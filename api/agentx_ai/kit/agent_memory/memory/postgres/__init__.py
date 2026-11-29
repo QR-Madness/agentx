@@ -94,9 +94,12 @@ def nearest_rows(
     than the index there, and never wrong. Otherwise the index is asked, and if it
     comes back with fewer rows than asked for, the admitted rows are ranked exactly
     after all. A short answer therefore always means there were no more rows to
-    find, never that the index stopped looking (``hnsw.max_scan_tuples``).
+    find, never that the index stopped looking (``hnsw.max_scan_tuples``). A
+    `limit` of zero or less asks for nothing and gets it.
     """
-    limit = max(1, int(limit))
+    limit = int(limit)
+    if limit <= 0:
+        return []
     bound = {**params, "embedding": vector_literal(embedding), "limit": limit}
     exactly = text(f"""
         WITH admitted AS MATERIALIZED (

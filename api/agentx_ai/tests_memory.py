@@ -8961,6 +8961,12 @@ class NearestRowsTest(TestCase):
         self.assertEqual([r["id"] for r in self._nearest(session, 5)], ["t1", "t9"])
         self.assertIn("WITH admitted AS MATERIALIZED", self._sql(session)[3])
 
+    def test_asking_for_nothing_asks_the_database_nothing(self):
+        session = MagicMock()
+        self.assertEqual(self._nearest(session, 0), [])
+        self.assertEqual(self._nearest(session, -3), [])
+        session.execute.assert_not_called()
+
     def test_an_old_pgvector_is_named_as_the_problem(self):
         from sqlalchemy.exc import ProgrammingError
         from agentx_ai.kit.agent_memory.memory.postgres import EXACT_SCAN_ROWS
@@ -9670,6 +9676,8 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         self.assertEqual(found[0]["source_turn_id"], "turn-7")
         self.assertNotIn("embedding", found[0])
         self.assertNotIn("distance", found[0])
+        none = self.semantic.vector_search_facts(self._direction(10), top_k=0, user_id=self.ada, channel=self.channel)
+        self.assertEqual(none, [])
         keyword = self.semantic.keyword_search_facts("committee", self.ada, [self.channel], 5)
         self.assertEqual([(row["id"], row["source_turn_id"]) for row in keyword], [(near.id, "turn-7")])
 
@@ -9863,6 +9871,76 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         ghost = Fact(claim="It meets on Fridays", source="user_stated")
         self.assertIsNone(self.semantic.supersede_fact("no-such-fact", ghost, self.ada, channel=self.channel))
         self.assertEqual(self._rows(self.ada, "SELECT count(*) FROM memory_facts"), [(2,)])
+
+    def test_a_value_that_is_not_text_names_nothing(self):
+        # An id, a name or a description can come straight from a model's JSON,
+        # where a number or a list may stand where a string was asked for. It is
+        # "not found", as on the graph, not a failed statement.
+        self._cast()
+        fact = self._fact("She keeps the minutes", about=(self.chair,))
+        for odd in (7, 3.5, True, ["x"], {"id": "x"}, None):
+            self.assertIsNone(self.semantic.get_entity_by_id(odd, self.ada))
+            self.assertIsNone(self.semantic.get_fact_by_id(odd, self.ada))
+            self.assertIsNone(self.semantic.find_entity_by_name_or_alias(odd, self.ada, self.channel))
+            self.assertIsNone(self.semantic.update_fact(odd, self.ada, confidence=0.1))
+            self.assertIsNone(self.semantic.update_entity(odd, self.ada, name="Taken"))
+            self.assertFalse(self.semantic.delete_fact(odd, self.ada))
+            self.assertFalse(self.semantic.delete_entity(odd, self.ada))
+            self.assertFalse(self.semantic.merge_entity_aliases(odd, self.ada, aliases=["x"]))
+            self.assertIsNone(self.semantic.link_fact_to_entity(fact.id, odd, self.ada))
+            self.assertIsNone(self.semantic.link_fact_to_entity(odd, self.chair.id, self.ada))
+            self.assertIsNone(self.semantic.unlink_fact_from_entity(odd, self.chair.id, self.ada))
+            self.assertIsNone(self.semantic.supersede_fact(odd, Fact(claim="x", source="s"), self.ada))
+            self.assertIsNone(self.semantic.get_entity_facts_and_relationships(odd, self.ada)["entity"])
+        # A merge takes what is text, and an object for the properties; the rest is ignored.
+        self.assertTrue(self.semantic.merge_entity_aliases(
+            self.chair.id, self.ada, aliases=["Countess", 7, None],
+            description=["not", "text"], properties=["founded 1815"],
+        ))
+        self.assertEqual(
+            self._rows(self.ada, "SELECT aliases, description, properties FROM memory_entities WHERE id = :id",
+                       id=self.chair.id),
+            [(["Ada", "Countess"], None, {})],
+        )
+        mixed = [self.chair.id, 7, None]
+        graph = self.semantic.get_entity_graph(mixed, depth=1, user_id=self.ada, channel=self.channel)
+        self.assertEqual([entity["id"] for entity in graph["entities"]], [self.chair.id])
+        about = self.semantic.get_facts_about_entities(mixed, self.ada, [self.channel], 5)
+        self.assertEqual([row["id"] for row in about], [fact.id])
+        self.assertEqual(self._rows(self.ada, "SELECT count(*) FROM memory_facts"), [(1,)])
+
+    def test_a_fact_lists_only_the_entities_that_exist(self):
+        self._cast()
+        fact = self._fact("She keeps the minutes", about=(self.chair,))
+        # A link whose entity is gone: one committed while its entity was being deleted.
+        self._rows(
+            self.ada,
+            "INSERT INTO memory_edges (user_id, src_type, src_id, rel, dst_type, dst_id) "
+            "VALUES (:u, 'fact', :f, 'ABOUT', 'entity', 'gone') RETURNING dst_id",
+            u=self.ada, f=fact.id,
+        )
+        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["entity_ids"], [self.chair.id])
+        self.assertEqual(self.semantic.list_facts(self.ada, channel=self.channel)[0][0]["entity_ids"], [self.chair.id])
+        # And it is not handed on to the fact that supersedes this one.
+        new = Fact(claim="She kept the minutes", source="user_stated")
+        self.semantic.supersede_fact(fact.id, new, self.ada, channel=self.channel)
+        self.assertEqual(
+            self._rows(self.ada, "SELECT dst_id FROM memory_edges WHERE src_id = :f AND rel = 'ABOUT'", f=new.id),
+            [(self.chair.id,)],
+        )
+
+    def test_a_gap_in_an_alias_list_does_not_stop_a_merge(self):
+        chair = self._entity("Ada Lovelace", "Person", axis=1, aliases=["Ada"])
+        self._rows(self.ada, "UPDATE memory_entities SET aliases = ARRAY['Ada', NULL] WHERE id = :id RETURNING id",
+                   id=chair.id)
+        self.assertTrue(self.semantic.merge_entity_aliases(chair.id, self.ada, aliases=["Countess", "ada"]))
+        self.semantic.upsert_entity(
+            Entity(id=chair.id, name="Ada Lovelace", type="Person", aliases=["Lady Lovelace"]),
+            user_id=self.ada, channel=self.channel,
+        )
+        self.assertEqual(
+            self.semantic.get_entity_by_id(chair.id, self.ada)["aliases"], ["Lady Lovelace", "Ada", "Countess"],
+        )
 
     def test_two_entities_can_be_related_in_two_ways_and_a_repeat_adds_to_the_first(self):
         self._cast()

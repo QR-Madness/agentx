@@ -62,7 +62,8 @@ _LIVE = (
 # What recall reads of a fact, and of an entity.
 _RECALLED_FACT = "id, claim, confidence, source, channel, salience, temporal_context, source_turn_id"
 _RECALLED_ENTITY = "id, name, type, description, salience, channel"
-# A node of the neighbourhood: the row as the graph returned it, without its vector.
+# A node of the neighbourhood: what a caller reads of the row the graph returned.
+# The vector, the owner and the properties are left out.
 _GRAPH_ENTITY = (
     "id, name, type, aliases, description, salience, channel, first_seen, last_accessed, access_count"
 )
@@ -71,9 +72,11 @@ _GRAPH_FACT = (
     "last_accessed, access_count, salience, temporal_context"
 )
 
-# Lowercase letters and digits only, as `semantic.entity_slug` computes it. `\W`
-# keeps the underscore, so that goes separately.
-_SLUG = r"regexp_replace(lower({}), '\W|_', '', 'g')"
+# Lowercase letters and digits only, as `semantic.entity_slug` computes it. What
+# counts as a letter is the database's own classification (in a `C`-locale database,
+# the ASCII ones). The colons are escaped for SQLAlchemy, which reads a bare one as
+# the start of a parameter.
+_SLUG = r"regexp_replace(lower({}), '[^[\:alnum\:]]', '', 'g')"
 
 # How many keywords one search weighs, and the saturation and length terms of
 # BM25 at their usual settings. A fact is a sentence, so a keyword counts once.
@@ -83,6 +86,19 @@ _BM25_B = 0.75
 
 # How many facts about one entity its neighbourhood carries (the graph's figure).
 _FACTS_PER_ENTITY = 50
+
+
+def _text(value: Any) -> str | None:
+    """`value` if it is text, else nothing. An id, a name or a description can come
+    straight from a model's JSON, where a number or a list may stand where a string
+    was asked for. Such a value names no row, as on the graph, instead of failing
+    the statement it is bound to."""
+    return value if isinstance(value, str) else None
+
+
+def _texts(values: Any) -> list[str]:
+    """The members of `values` that are text."""
+    return [value for value in (values or []) if isinstance(value, str)]
 
 
 def _columns(alias: str, columns: str) -> str:
@@ -104,7 +120,9 @@ _UPSERT_ENTITY = text("""
            aliases = EXCLUDED.aliases || ARRAY(
                SELECT kept.alias
                  FROM unnest(memory_entities.aliases) WITH ORDINALITY AS kept(alias, place)
-                WHERE kept.alias <> ALL (EXCLUDED.aliases)
+                WHERE kept.alias IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM unnest(EXCLUDED.aliases) AS given(alias)
+                                   WHERE given.alias = kept.alias)
                 ORDER BY kept.place),
            embedding = COALESCE(EXCLUDED.embedding, memory_entities.embedding),
            embedder = CASE WHEN EXCLUDED.embedding IS NULL THEN memory_entities.embedder
@@ -141,7 +159,8 @@ _MERGE_ALIASES = text("""
                  FROM (SELECT DISTINCT ON (lower(given.alias)) given.alias, given.place
                          FROM unnest(CAST(:aliases AS text[])) WITH ORDINALITY AS given(alias, place)
                         WHERE lower(given.alias) <> lower(e.name)
-                          AND lower(given.alias) NOT IN (SELECT lower(held) FROM unnest(e.aliases) AS held)
+                          AND NOT EXISTS (SELECT 1 FROM unnest(e.aliases) AS held(alias)
+                                           WHERE lower(held.alias) = lower(given.alias))
                         ORDER BY lower(given.alias), given.place) AS fresh
                 ORDER BY fresh.place),
            description = COALESCE(e.description, :description),
@@ -211,8 +230,9 @@ _COPY_ABOUT = text("""
     INSERT INTO memory_edges
         (user_id, src_type, src_id, rel, label, dst_type, dst_id, channel, confidence, props)
     SELECT user_id, src_type, :new_id, rel, label, dst_type, dst_id, channel, confidence, props
-      FROM memory_edges
+      FROM memory_edges x
      WHERE src_type = 'fact' AND src_id = :original_id AND rel = 'ABOUT' AND dst_type = 'entity'
+       AND EXISTS (SELECT 1 FROM memory_entities e WHERE e.user_id = x.user_id AND e.id = x.dst_id)
     ON CONFLICT DO NOTHING
 """)
 
@@ -221,6 +241,7 @@ _FACT_BY_ID = text("""
            f.created_at, f.last_accessed, f.access_count, f.salience, f.temporal_context,
            f.superseded_at, f.superseded_by_id, f.flagged_for_review,
            ARRAY(SELECT x.dst_id FROM memory_edges x
+                   JOIN memory_entities e ON e.user_id = x.user_id AND e.id = x.dst_id
                   WHERE x.user_id = f.user_id AND x.src_type = 'fact' AND x.src_id = f.id
                     AND x.rel = 'ABOUT' AND x.dst_type = 'entity'
                   ORDER BY x.created_at, x.dst_id) AS entity_ids
@@ -391,10 +412,11 @@ class PgSemanticMemory(SemanticMemory):
     def find_entity_by_name_or_alias(
         self, name: str, user_id: str, channel: str = "_global",
     ) -> dict[str, Any] | None:
-        """The user's entity in `channel` or ``_global`` whose name or an alias is
-        `name`, ignoring case, or failing that ignoring everything but letters and
-        digits. An exact name wins, then the most salient. None when there is none."""
-        if not name or not name.strip():
+        """The user's entity in `channel` or ``_global`` that `name` matches: by its
+        name or an alias, ignoring case, or by spelling, which ignores everything
+        but letters and digits. An entity whose name it is wins; among the others,
+        the most salient. None when there is none."""
+        if not isinstance(name, str) or not name.strip():
             return None
         with user_scope(require_user(user_id)) as session:
             row = session.execute(
@@ -421,20 +443,21 @@ class PgSemanticMemory(SemanticMemory):
         have under any capitalisation (its name included), a description if it has
         none, and the properties whose keys it lacks. False when the user has no
         such entity."""
-        clean = [alias.strip() for alias in (aliases or []) if alias and alias.strip()]
+        clean = [alias.strip() for alias in _texts(aliases) if alias.strip()]
         with user_scope(require_user(user_id)) as session:
             found = session.execute(_MERGE_ALIASES, {
-                "entity_id": entity_id,
+                "entity_id": _text(entity_id),
                 "aliases": clean,
-                "description": description,
-                "properties": json.dumps(properties or {}),
+                "description": _text(description),
+                # Anything but an object would turn the stored object into a list.
+                "properties": json.dumps(properties if isinstance(properties, dict) else {}),
             }).first()
         return found is not None
 
     def get_entity_by_id(self, entity_id: str, user_id: str) -> dict[str, Any] | None:
         """One entity of the user's, or None (another user's included)."""
         with user_scope(require_user(user_id)) as session:
-            row = session.execute(_ENTITY_BY_ID, {"entity_id": entity_id}).mappings().first()
+            row = session.execute(_ENTITY_BY_ID, {"entity_id": _text(entity_id)}).mappings().first()
         return _row(row) if row else None
 
     def update_entity(
@@ -456,7 +479,7 @@ class PgSemanticMemory(SemanticMemory):
         user has none by that id."""
         with user_scope(require_user(user_id)) as session:
             found = session.execute(_UPDATE_ENTITY, {
-                "entity_id": entity_id,
+                "entity_id": _text(entity_id),
                 "name": name,
                 "type": self._validate_entity_type(type) if type is not None else None,
                 "description": description,
@@ -490,7 +513,7 @@ class PgSemanticMemory(SemanticMemory):
         """Delete the user's entity and every relationship it had (the facts about
         it stay). True when there was one."""
         with user_scope(require_user(user_id)) as session:
-            deleted = session.execute(_DELETE_ENTITY, {"entity_id": entity_id}).first() is not None
+            deleted = session.execute(_DELETE_ENTITY, {"entity_id": _text(entity_id)}).first() is not None
         if deleted and self._audit_logger:
             self._audit_logger.log_write(
                 operation="delete",
@@ -554,7 +577,7 @@ class PgSemanticMemory(SemanticMemory):
         user = require_user(user_id)
         with user_scope(user) as session:
             found = session.execute(
-                _SUPERSEDE, {"original_id": original_fact_id, "new_id": new_fact.id},
+                _SUPERSEDE, {"original_id": _text(original_fact_id), "new_id": new_fact.id},
             ).first()
             if found is None:
                 logger.warning(f"Cannot supersede: fact {original_fact_id} not found")
@@ -591,7 +614,7 @@ class PgSemanticMemory(SemanticMemory):
         """One fact of the user's with the ids of the entities it is about, or
         None (another user's included)."""
         with user_scope(require_user(user_id)) as session:
-            row = session.execute(_FACT_BY_ID, {"fact_id": fact_id}).mappings().first()
+            row = session.execute(_FACT_BY_ID, {"fact_id": _text(fact_id)}).mappings().first()
         return _row(row) if row else None
 
     def update_fact(
@@ -613,7 +636,7 @@ class PgSemanticMemory(SemanticMemory):
         when the user has none by that id."""
         with user_scope(require_user(user_id)) as session:
             found = session.execute(_UPDATE_FACT, {
-                "fact_id": fact_id,
+                "fact_id": _text(fact_id),
                 "claim": claim,
                 "claim_hash": claim_hash,
                 "embedding": vector_literal(embedding),
@@ -647,7 +670,7 @@ class PgSemanticMemory(SemanticMemory):
     def delete_fact(self, fact_id: str, user_id: str, channel: str = "_global") -> bool:
         """Delete the user's fact and its links. True when there was one."""
         with user_scope(require_user(user_id)) as session:
-            deleted = session.execute(_DELETE_FACT, {"fact_id": fact_id}).first() is not None
+            deleted = session.execute(_DELETE_FACT, {"fact_id": _text(fact_id)}).first() is not None
         if deleted and self._audit_logger:
             self._audit_logger.log_write(
                 operation="delete",
@@ -666,9 +689,9 @@ class PgSemanticMemory(SemanticMemory):
         fact is then about (``id``, ``name``, ``type``), or None when the user has
         no such fact or no such entity."""
         with user_scope(require_user(user_id)) as session:
-            if session.execute(_FACT_EXISTS, {"fact_id": fact_id}).first() is None:
+            if session.execute(_FACT_EXISTS, {"fact_id": _text(fact_id)}).first() is None:
                 return None
-            if session.execute(_ENTITY_BY_ID, {"entity_id": entity_id}).first() is None:
+            if session.execute(_ENTITY_BY_ID, {"entity_id": _text(entity_id)}).first() is None:
                 return None
             self._link_about(session, fact_id, [entity_id], method="manual")
             return [dict(row) for row in session.execute(_FACT_ENTITIES, {"fact_id": fact_id}).mappings()]
@@ -679,9 +702,9 @@ class PgSemanticMemory(SemanticMemory):
         """Remove the link between a fact and an entity. Returns the entities the
         fact is still about, or None when the user has no such fact."""
         with user_scope(require_user(user_id)) as session:
-            if session.execute(_FACT_EXISTS, {"fact_id": fact_id}).first() is None:
+            if session.execute(_FACT_EXISTS, {"fact_id": _text(fact_id)}).first() is None:
                 return None
-            session.execute(_UNLINK_ABOUT, {"fact_id": fact_id, "entity_id": entity_id})
+            session.execute(_UNLINK_ABOUT, {"fact_id": fact_id, "entity_id": _text(entity_id)})
             return [dict(row) for row in session.execute(_FACT_ENTITIES, {"fact_id": fact_id}).mappings()]
 
     # -- recall -----------------------------------------------------------
@@ -826,7 +849,7 @@ class PgSemanticMemory(SemanticMemory):
             return []
         with user_scope(require_user(user_id)) as session:
             rows = session.execute(_FACTS_ABOUT_ENTITIES, {
-                "entity_ids": list(entity_ids),
+                "entity_ids": _texts(entity_ids),
                 "channels": list(channels),
                 "limit": max(0, int(limit)),
             }).mappings().all()
@@ -898,8 +921,8 @@ class PgSemanticMemory(SemanticMemory):
         confidence = props.pop("confidence", None)
         with user_scope(require_user(user_id)) as session:
             session.execute(_RELATE, {
-                "source_id": source_id,
-                "target_id": target_id,
+                "source_id": _text(source_id),
+                "target_id": _text(target_id),
                 "rel": rel_type.strip(),
                 "label": label,
                 "channel": channel,
@@ -935,7 +958,7 @@ class PgSemanticMemory(SemanticMemory):
         origin_scope, origin_params = channel_clause(channel)
         related_scope, _ = channel_clause(channel, column="e.channel")
         fact_scope, _ = channel_clause(channel, column="f.channel")
-        params = {**origin_params, "entity_ids": list(entity_ids)}
+        params = {**origin_params, "entity_ids": _texts(entity_ids)}
 
         origins = text(f"""
             SELECT {_GRAPH_ENTITY} FROM memory_entities
@@ -1036,7 +1059,7 @@ class PgSemanticMemory(SemanticMemory):
         its name and its target). `depth` is accepted and not used, as on the
         graph."""
         with user_scope(require_user(user_id)) as session:
-            entity = session.execute(_ENTITY_BY_ID, {"entity_id": entity_id}).mappings().first()
+            entity = session.execute(_ENTITY_BY_ID, {"entity_id": _text(entity_id)}).mappings().first()
             if entity is None:
                 return {"entity": None, "facts": [], "relationships": []}
             facts = session.execute(_ENTITY_FACTS, {"entity_id": entity_id}).mappings().all()
