@@ -27,7 +27,7 @@ class RetrievalWeights:
     Weights for combining different retrieval strategies.
 
     These weights can be overridden per-request by passing a dict
-    or RetrievalWeights to remember().
+    or RetrievalWeights to recall().
 
     Attributes:
         episodic: Weight for past conversation turns (default: 0.3)

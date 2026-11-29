@@ -11,7 +11,7 @@ driven in a detached daemon thread (`chat_run._drive_run`) that fans every event
 into a per-run Redis Stream; the live client and `/attach` both *tail* that stream
 (never the generator directly). So anything that can resolve the current `run_id`
 can publish a status by appending straight to the bus — which is the *only* way
-deep, sync, nested, or cross-thread phases (e.g. embedding inside `remember()`,
+deep, sync, nested, or cross-thread phases (e.g. embedding inside `recall()`,
 which runs on a separate daemon thread) could ever surface, since the generator is
 blocked in those calls and cannot yield. Routing **all** status through one ambient
 emitter keeps a single mechanism for the coarse phases now and deep phases later.

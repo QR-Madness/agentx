@@ -135,11 +135,37 @@ data-migration machinery would be complication without a beneficiary.
   user's copy, and as Slice 1 proceeds consolidation discovery and the admin and eval commands) is a
   method there. Its PostgreSQL twin is then the one and only user of the system role, which makes
   "nothing else may use it" checkable rather than a convention.
-- **Search.** Vector: cosine over HNSW with `hnsw.iterative_scan` and the scope in `WHERE`.
-  Keyword: `websearch_to_tsquery('simple', …)` with `ts_rank`. Fusion and reranking are already
+- **Search.** Vector: cosine over HNSW with `hnsw.iterative_scan` and the scope in `WHERE`, or
+  an exact ranking when few rows are admitted (`nearest_rows`, Slice 3a). Keyword: one pass over
+  the user's facts, ranked by BM25 with the user's own statistics; the first design,
+  `websearch_to_tsquery` with `ts_rank` through the GIN index, did not survive row-level security
+  ([semantic memory](#slice-3b--semantic-memory)). Fusion and reranking are already
   store-independent Python and do not change.
 - **API contract.** The memory endpoints and the graph view keep their response shapes; the store
   returns the same pydantic models (`models.py`).
+
+### Vocabulary
+
+Agreed with the user on 2026-11-29. The cut resets memory, so a stored name can change freely
+until then; each rename lands where its code is next written, and is ticked off here.
+
+| | Was | Is | Lands | Why |
+|---|---|---|---|---|
+| [x] | `AgentMemory.remember(query)` | `AgentMemory.recall(query)` | Its own change | "Remember this" keeps a fact (`POST /memory/facts/{id}/remember`, the `remember_this` tool); retrieval was already recall everywhere else |
+| [ ] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | One revision at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
+| [ ] | `memory_edges.label` | `predicate` | The same revision | It holds "works for" and "part of"; predicate is the standard word |
+| [ ] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | 3d, with the sweep | They are times named like flags, and a turn's role already says which applies |
+| [ ] | `Procedure.scope` | `channel` | 3c | Every other model says channel |
+| [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | The cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
+
+Also agreed, all for the cut: a closed list for a fact's `source` (it is free text, with five
+values in use); "core memory" as the one prose name for what rides every turn (salient core,
+reflex core and stable core today; the `salient_core_*` setting keys stay); and a memory glossary
+in `Development-Notes.md`. Spelling is American from here on, the repository's majority.
+
+Names that stay: episodic, semantic, procedural and working memory; consolidation, salience,
+supersede, promotion, channel; and the entity graph, which is still a graph whatever stores it.
+"Twin" and the `Pg` prefix are scaffolding and go at the cut.
 
 ### Slices
 
@@ -558,6 +584,16 @@ For Slice 4: how often these tables are vacuumed bounds how far the index path h
 **The neighbourhood query**, on 5,000 entities with 11,000 relationships and one entity related to
 1,000 of them: 10 to 36 ms at depth 2, the only depth the application asks for, and 43 to 151 ms
 at depth 3.
+
+**The salient core is read on every turn, and reads all of a user's facts to do it.** No index
+holds `salience`, so the query fetches the user's rows in the channels and keeps the top few:
+14.7 ms for a user with 50,000 facts, 5.0 ms for 10,000 entities. An index on
+`(user_id, salience)` would answer it from its first few entries, and salience is a plain
+comparison, so row-level security would let it. But an update that changes an indexed column
+cannot stay on its page, and decay changes salience across a user's facts on every pass: each of
+those updates would then be entered into every index again, the vector index included, which is
+the cost the fill factor was set to avoid. For Slice 4, with the decay twin's numbers in hand:
+leave the scan, or keep the core somewhere that decay does not rewrite.
 
 ### What Slice 3 inherits
 

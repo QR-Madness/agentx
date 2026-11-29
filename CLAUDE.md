@@ -226,5 +226,5 @@ Copy `.env.example` to `.env`. Key vars: `NEO4J_PASSWORD`, `POSTGRES_PASSWORD`, 
 ## Agent Memory Interface
 
 `AgentMemory` (`kit/agent_memory/memory/interface.py`) is the unified API: `store_turn`,
-`remember(query, top_k)`, `learn_fact`, `upsert_entity`, `record_tool_usage`, `reflect`, and
+`recall(query, top_k)`, `learn_fact`, `upsert_entity`, `record_tool_usage`, `reflect`, and
 goal tracking. Full method semantics + subsystem internals: [`Development-Notes.md`](Development-Notes.md).

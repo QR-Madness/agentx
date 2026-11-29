@@ -8266,7 +8266,7 @@ class UserRecapTest(MockRedisTestBase):
         from agentx_ai.mcp.internal_tools import recall_user_history
 
         mem = MagicMock()
-        mem.remember.return_value = MagicMock(relevant_turns=[], facts=[])
+        mem.recall.return_value = MagicMock(relevant_turns=[], facts=[])
 
         token = set_context(InternalToolContext(
             user_id="u1", channel="_default", agent_id=None, conversation_id="c1",

@@ -228,7 +228,7 @@ sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`a
   a thin **wrapper** (all-mandatory blocks) so the other callers stay byte-identical.
 - ✅ **Foundation #3 landed here**: the stable high-salience core (`AgentMemory.get_salient_core` →
   cheap non-vector `ORDER BY salience`, maintained-not-searched) is a high-priority persistent block
-  (prio 70, with the reflex procedures); query-specific `remember` recall is a lower-priority (30),
+  (prio 70, with the reflex procedures); query-specific `recall` is a lower-priority (30),
   droppable supplement that now yields to the transcript. Recall is deduped against the core by id.
 - ✅ **Context Inspector** seam: `LedgerResult.allocations` carries per-block requested/granted/status
   + budget/used totals (logged today; a UI view is the remaining follow-up).
