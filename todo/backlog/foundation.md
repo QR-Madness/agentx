@@ -25,7 +25,7 @@
    the in-flight provider stream) + persisting the steer as a real `conversation_logs` turn. See
    cluster below.
 3. ~~**Stable memory core**~~ — **shipped** as the Context Ledger (Memory-Roadmap §1.8). The transient
-   `remember(query=message)` block is now a low-priority, droppable *supplement*; a stable high-salience
+   `recall(query=message)` block is now a low-priority, droppable *supplement*; a stable high-salience
    core (`AgentMemory.get_salient_core` → cheap non-vector `ORDER BY salience`, maintained-not-searched
    like the reflex core) is injected every turn. `assemble_turn_context` evolved into `assemble_ledger`
    (`agent/context_ledger.py`): every preamble contributor registers `(priority, min/max_tokens,
@@ -45,7 +45,7 @@
    (mirrors the interactive stream), so a queued job picking up an existing conversation resumes warm.
    The **Alloy specialist** path was investigated and **intentionally left as-is**: specialists are
    task-scoped by contract (the system prompt explicitly tells them they *don't* see the user's
-   conversation) and already resume warm through deliberate shared-channel recall (`remember(query=task)`
+   conversation) and already resume warm through deliberate shared-channel recall (`recall(query=task)`
    surfaces relevant prior workflow/specialist turns); raw-transcript hydration would break that scoping
    and duplicate the existing mechanism. **Foundation #4 complete.**
 5. **Cost + gaps** — (a) ~~**cost tracking**~~ + (b) ~~**configure the global default model** (UI gap)~~

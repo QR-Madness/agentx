@@ -142,7 +142,7 @@ sequenceDiagram
     V->>A: Agent(config)
     A->>S: get_or_create(session_id)
     A->>M: store_turn(user_turn)
-    A->>M: remember(query)
+    A->>M: recall(query)
     M-->>A: MemoryBundle
 
     A->>PM: get_system_prompt(profile_id)

@@ -574,7 +574,7 @@ User Input → AgentMemory.store_turn()
 ### 2. Memory Retrieval
 
 ```
-Query → AgentMemory.remember()
+Query → AgentMemory.recall()
     └─→ MemoryRetriever.retrieve()
         ├─→ Generate query embedding
         ├─→ EpisodicMemory.vector_search() → relevant turns

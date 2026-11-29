@@ -21,7 +21,7 @@ sequenceDiagram
     C->>A: chat(message, session_id, profile_id)
     A->>A: SessionManager.get_or_create(session_id)
     A->>M: store_turn(user_turn)
-    A->>M: remember(message) → MemoryBundle
+    A->>M: recall(message) → MemoryBundle
 
     A->>PM: get_system_prompt(profile_id)
     A->>A: Build messages: system + context + memory + user

@@ -1709,7 +1709,7 @@ class MemoryLifecycleIntegrationTest(MemoryTestBase):
         self.assertEqual(len(recent), 1)
 
     def test_forgotten_fact_excluded_from_recall(self) -> None:
-        """forget_fact() retires a fact from remember() recall, not just de-ranks it.
+        """forget_fact() retires a fact from recall(), not just de-ranks it.
 
         Regression: forgotten facts (forget_fact stamps temporal_context='past' +
         salience≈0.05) still surfaced through vector / BM25 / entity-centric recall
@@ -1733,15 +1733,15 @@ class MemoryLifecycleIntegrationTest(MemoryTestBase):
 
         memory.forget_fact(forgotten.id, hard=False)
 
-        bundle = memory.remember("What is the user's favourite colour?", top_k=10)
+        bundle = memory.recall("What is the user's favourite colour?", top_k=10)
         recalled_ids = {f.get("id") for f in bundle.facts}
         self.assertIn(kept.id, recalled_ids, "kept fact should still be recalled")
         self.assertNotIn(
             forgotten.id, recalled_ids, "forgotten fact must not be recalled"
         )
 
-    def test_remember_retrieves_stored_turn(self) -> None:
-        """remember() finds previously stored turn by semantic similarity."""
+    def test_recall_retrieves_stored_turn(self) -> None:
+        """recall() finds previously stored turn by semantic similarity."""
 
         # Skip if embedding dimensions don't match schema
         if not embeddings_compatible():
@@ -1766,14 +1766,14 @@ class MemoryLifecycleIntegrationTest(MemoryTestBase):
         memory.store_turn(turn)
 
         # Query for Python-related content
-        bundle = memory.remember("What programming language do I like?", top_k=5)
+        bundle = memory.recall("What programming language do I like?", top_k=5)
 
         self.assertIsNotNone(bundle)
         # Should have some episodic results
         self.assertGreaterEqual(len(bundle.relevant_turns), 0)
 
     def test_full_memory_cycle_end_to_end(self) -> None:
-        """Complete cycle: store -> consolidate -> remember."""
+        """Complete cycle: store -> consolidate -> recall."""
 
         # Skip if embedding dimensions don't match schema
         if not embeddings_compatible():
@@ -1798,7 +1798,7 @@ class MemoryLifecycleIntegrationTest(MemoryTestBase):
         memory.store_turn(turn)
 
         # Remember
-        bundle = memory.remember("Where do I work?")
+        bundle = memory.recall("Where do I work?")
         self.assertIsNotNone(bundle)
 
 
@@ -3902,21 +3902,43 @@ class RecallLayerInterfaceIntegrationTest(TestCase):
         self.assertIn("recall_layer", source)
         self.assertIn("RecallLayer", source)
 
-    def test_remember_has_use_recall_layer_param(self) -> None:
-        """remember() should have use_recall_layer parameter."""
+    def test_recall_has_use_recall_layer_param(self) -> None:
+        """recall() should have use_recall_layer parameter."""
 
-        sig = inspect.signature(AgentMemory.remember)
+        sig = inspect.signature(AgentMemory.recall)
         params = list(sig.parameters.keys())
 
         self.assertIn("use_recall_layer", params)
 
-    def test_remember_defaults_to_recall_layer(self) -> None:
+    def test_recall_defaults_to_the_recall_layer(self) -> None:
         """use_recall_layer should default to True."""
 
-        sig = inspect.signature(AgentMemory.remember)
+        sig = inspect.signature(AgentMemory.recall)
         param = sig.parameters["use_recall_layer"]
 
         self.assertEqual(param.default, True)
+
+
+class RecallNamingTest(TestCase):
+    """Retrieval is called recall, everywhere: `AgentMemory.recall`, the recall
+    layer, the `recall_*` settings, the `recall_memory` tool. "Remember" is the
+    user's word for keeping a fact (`POST /memory/facts/{id}/remember`, the
+    `remember_this` tool), so the method that retrieves must not carry it."""
+
+    def test_agent_memory_retrieves_with_recall(self) -> None:
+        self.assertTrue(callable(AgentMemory.recall))
+        self.assertFalse(hasattr(AgentMemory, "remember"))
+
+    def test_no_caller_uses_the_old_name(self) -> None:
+        # Most callers hold a mock in tests, and a mock answers to any name: a
+        # stale call would return a mock instead of failing.
+        root = Path(__file__).resolve().parent
+        called = re.compile(r"\.remember\(")
+        stale = sorted(
+            str(path.relative_to(root)) for path in root.rglob("*.py")
+            if called.search(path.read_text(encoding="utf-8"))
+        )
+        self.assertEqual(stale, [])
 
 
 class RecallLayerEscapeLuceneTest(TestCase):

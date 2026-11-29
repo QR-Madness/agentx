@@ -676,7 +676,7 @@
       `usage_ledger.aggregate_usage(days, conversation_id=None)` (the view delegates — no
       duplicated SQL); tool renders totals + top-3 by model/agent/source, `"this"` scopes to
       the focused conversation.
-- [x] **`recall_memory`** — **shipped (`0.21.233`)**. `AgentMemory.remember` wrapped never-raise
+- [x] **`recall_memory`** — **shipped (`0.21.233`)**. `AgentMemory.recall` wrapped never-raise
       (it embeds + can raise, unlike the other sources); default `_global` channel with an
       explicit `channel` escape hatch.
 - [x] **Conversation management (the confirmed-write belt)** — **shipped (`0.21.233`)**.

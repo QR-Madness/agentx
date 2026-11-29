@@ -52,7 +52,7 @@
       the digest render, coaching layer v2, and the overflow notice all teach it). With the durable
       digest above, coverage OR retrievability always exists — including beyond the rehydration cap.
 - [x] **Stable memory core (kill transient memory injection)** — shipped (Foundation #3): the
-      salient core is the prio-70 maintained-not-searched block; `remember(query)` is the prio-30
+      salient core is the prio-70 maintained-not-searched block; `recall(query)` is the prio-30
       supplement, deduped against the core. (Record fixed — this had shipped but was never checked
       off here.)
 

@@ -3086,7 +3086,7 @@ async def agent_chat_stream(request):
                 try:
                     emit_status("recalling")
                     core_bundle = agent.memory.get_salient_core()
-                    memory_bundle = agent.memory.remember(
+                    memory_bundle = agent.memory.recall(
                         query=message,  # Use full message for the recall supplement
                         top_k=agent.config.memory_top_k,
                         time_window_hours=agent.config.memory_time_window_hours,
@@ -7204,7 +7204,7 @@ def memory_user_history(request):
 
     query = topic or "user background, preferences, goals"
     try:
-        bundle = memory.remember(query=query, top_k=limit * 2)
+        bundle = memory.recall(query=query, top_k=limit * 2)
     except Exception as e:
         logger.error(f"user-history recall failed: {e}")
         return JsonResponse({"error": f"Recall failed: {e}"}, status=500)

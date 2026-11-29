@@ -4,7 +4,7 @@ Golden-set retrieval eval (Memory-Roadmap §2.7 — the read-path sibling of
 ``eval_consolidation``).
 
 Seeds a known corpus of facts/entities/turns under an isolated eval user,
-then runs `remember()` for every golden query under each technique **arm**
+then runs `recall()` for every golden query under each technique **arm**
 (base-only, single techniques, fused, optional cross-encoder/HyDE/self-query),
 scoring recall@k + MRR against the expected ids. This is the harness that makes
 recall changes measurable — §2.10/§2.11 items are eval-gated on it (e.g. the
@@ -122,7 +122,7 @@ class Command(BaseCommand):
         parser.add_argument("--k", default=",".join(str(k) for k in DEFAULT_KS),
                             help="Comma-separated k values for recall@k (default: 1,5,10).")
         parser.add_argument("--top-k", type=int, default=10,
-                            help="top_k passed to remember() (default: 10; scoring uses max(k, top-k)).")
+                            help="top_k passed to recall() (default: 10; scoring uses max(k, top-k)).")
         parser.add_argument("--llm-model", default=None, metavar="PROVIDER:MODEL",
                             help="Pin recall_hyde_model/recall_self_query_model for LLM arms "
                                  "this run (process-local, never written to disk).")
@@ -270,14 +270,14 @@ class Command(BaseCommand):
         rows = []
         with pin_memory_settings(override):
             # Un-timed warmup: embed cache, BM25 prep, lazy cross-encoder load.
-            mem.remember("warmup probe", top_k=1, channels=[CHANNEL],
+            mem.recall("warmup probe", top_k=1, channels=[CHANNEL],
                          use_recall_layer=arm.use_recall_layer)
             if override.cross_encoder_enabled:
                 cross_encoder_loaded = mem.retriever._get_cross_encoder() is not None
 
             for q in queries:
                 t0 = perf_counter()
-                bundle = mem.remember(q.query, top_k=max_k, channels=[CHANNEL],
+                bundle = mem.recall(q.query, top_k=max_k, channels=[CHANNEL],
                                       use_recall_layer=arm.use_recall_layer)
                 latency_ms = (perf_counter() - t0) * 1000
                 fact_rank = [f["id"] for f in bundle.facts]

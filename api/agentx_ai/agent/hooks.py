@@ -6,7 +6,7 @@ performs the memory writes that used to be scattered (with their own try/except)
 through ``Agent.run()``/``Agent.chat()``. Moving them here lets a second agent —
 or a future telemetry/cost consumer — subscribe without editing the agent core.
 
-Note: retrieval (``memory.remember(...)``) is an active query whose result the
+Note: retrieval (``memory.recall(...)``) is an active query whose result the
 agent uses, not a fire-and-forget event, so it stays a direct call in the agent.
 """
 

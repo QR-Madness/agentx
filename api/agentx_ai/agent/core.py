@@ -741,7 +741,7 @@ class Agent:
         memory_bundle = None
         if self.memory:
             try:
-                memory_bundle = self.memory.remember(
+                memory_bundle = self.memory.recall(
                     query=task,
                     top_k=self.config.memory_top_k,
                     time_window_hours=self.config.memory_time_window_hours,
@@ -1057,7 +1057,7 @@ class Agent:
         memory_bundle = None
         if self.memory:
             try:
-                memory_bundle = self.memory.remember(
+                memory_bundle = self.memory.recall(
                     query=message,
                     top_k=self.config.memory_top_k,
                     time_window_hours=self.config.memory_time_window_hours,

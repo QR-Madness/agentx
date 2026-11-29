@@ -193,7 +193,7 @@ Defined in `kit/agent_memory/models.py`.
 
 ### MemoryBundle
 
-Aggregated retrieval result returned by `AgentMemory.remember()`.
+Aggregated retrieval result returned by `AgentMemory.recall()`.
 
 | Field | Type | Description |
 |-------|------|-------------|

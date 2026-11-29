@@ -58,7 +58,7 @@
       trigger, query by situation.** Four modes: **reflex core** (top general/project procedures
       injected every turn, maintained not searched = Tier-1 watchdog) — **shipped in Slice 1**
       (`ProceduralMemory.get_reflex_procedures` top-`strength` over recall channels, attached at the
-      `remember()` boundary, rendered by `MemoryBundle.to_context_string`, gated by `reflex_core_enabled`/
+      `recall()` boundary, rendered by `MemoryBundle.to_context_string`, gated by `reflex_core_enabled`/
       `reflex_core_limit`; Fix ③ done); **activation nerve** (match a *situation descriptor* built from
       goals+summary+fast-model intent-tag+entities+next-tool against trigger conditions — fires the
       procedure); **point-of-action** (action-bound procedures inject at the tool-call boundary);
