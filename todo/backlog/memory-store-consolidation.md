@@ -154,7 +154,7 @@ until then; each rename lands where its code is next written, and is ticked off 
 | [x] | `AgentMemory.remember(query)` | `AgentMemory.recall(query)` | Its own change | "Remember this" keeps a fact (`POST /memory/facts/{id}/remember`, the `remember_this` tool); retrieval was already recall everywhere else |
 | [x] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | Alembic `0012`, at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
 | [x] | `memory_edges.label` | `predicate` | Alembic `0012` | It holds "works for" and "part of"; predicate is the standard word |
-| [ ] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | 3d, with the sweep | They are times named like flags, and a turn's role already says which applies |
+| [x] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | Alembic `0013`, with the sweep's store (3d-1) | They are times named like flags, and a turn's role already says which applies |
 | [x] | `Procedure.scope` | `channel` | 3c, in the kit; the listings return `scope` beside it until the client moves at the cut | Every other model says channel |
 | [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | The cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
 
@@ -288,10 +288,18 @@ runs the suite against both backends.
         contract that runs on both stores. Before them, Alembic `0012` and the first three names
         of the [vocabulary](#vocabulary). Decisions:
         [procedural memory and goals](#slice-3c--procedural-memory-and-goals).
-  - [ ] **3d — the sweep and the cross-user store**: `ConsolidationStore`, `CrossUserStore`
-        (discovery, marking, decay, promotion, pattern detection, channels, wipe), with its
-        `EntityMaintenance` and `EvalHarness`, `MemoryOverview` and `get_user_context`. The first
-        user of `system_scope()`.
+  - [ ] **3d — the sweep and the cross-user store**, in three pull requests (about 69 public
+        methods in five classes; decisions under
+        [the sweep and the cross-user store](#slice-3d--the-sweep-and-the-cross-user-store)):
+    - [x] **3d-1 — the sweep's own store** (2026-11-29): `PgConsolidationStore` behind
+          `consolidation_store()`, `PgMemoryOverview` behind `memory_overview()` (the stats counts
+          and the user's profile, which moved out of `AgentMemory`), and Alembic `0013`, one
+          `consolidated_at` per turn. Six of the eight classes have a twin.
+    - [ ] **3d-2 — the cross-user store**: `CrossUserStore` (discovery, decay, cleanup, reset,
+          promotion, pattern detection, backfills, channels, wipe, agent renames). The first user
+          of `system_scope()`, with live tests on a sterile store, and the channel endpoints
+          scoped to their user.
+    - [ ] **3d-3 — behind its doors**: `EntityMaintenance` (one transaction) and `EvalHarness`.
   - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract).
   - [ ] **3f — the log-first turn write and switching on**: `conversation_logs` gains `turn_id`
         and `user_id`, the transcript and the projection are written in one transaction, the
@@ -347,7 +355,7 @@ a row maps onto the pydantic models without a translation table; the two excepti
 | Table | Holds | Notes |
 |-------|-------|-------|
 | `memory_conversations` | A conversation as memory sees it: scope, consolidation markers, archive flag | Also the outcome (`outcome_success`, `outcome_task_type`) that was an `Outcome` node |
-| `memory_turns` | The projection of a turn: text, vector, consolidation markers, archive flag | Cascades with its conversation. Partial indexes hold only the turns still to consolidate |
+| `memory_turns` | The projection of a turn: text, vector, when it was consolidated (`consolidated_at`, since `0013`), archive flag | Cascades with its conversation. Partial indexes hold only the turns still to consolidate |
 | `memory_entities` | Entities | HNSW; `(user_id, lower(name))` for the name lookup |
 | `memory_facts` | Facts | HNSW; generated `claim_tsv` (`simple`) with GIN; `(user_id, claim_hash)` for the duplicate check |
 | `memory_goals` | Goals | `parent_goal_id` is a foreign key that clears when the parent goes. Vector stored, not searched, so no index |
@@ -602,7 +610,7 @@ leave the scan, or keep the core somewhere that decay does not rewrite.
 
 `memory/postgres/procedural.py::PgProceduralMemory` and `memory/postgres/goal.py::PgGoalMemory`,
 built through `backend.procedural_memory()` and `backend.goal_memory()`. Four of the eight memory
-classes now have a twin.
+classes had a twin after this slice.
 
 **What the twins do differently, on purpose.** Each module's docstring is the full list, with a
 test on the PostgreSQL class for each entry.
@@ -637,6 +645,91 @@ at the default fill factor. That is not the per-search cost the fill factor of `
 - The consolidation eval harness records tool calls without a user (3d, with `EvalHarness`).
 - The exporter reads `tool_invocations` directly (3e).
 
+### Slice 3d — the sweep and the cross-user store
+
+**3d-1, the sweep's own store.** `memory/postgres/consolidation_store.py::PgConsolidationStore`,
+opened through `backend.consolidation_store()`, and `memory/postgres/overview.py::PgMemoryOverview`,
+built through `backend.memory_overview()`.
+
+**What the twins do differently, on purpose.** Each module's docstring is the full list, with a
+test on the PostgreSQL class for each entry.
+
+- **No session is held for a phase.** The graph class holds one session while a phase waits on a
+  language model, for minutes. In PostgreSQL that would be a transaction left idle, which holds
+  vacuum back. The twin's `open()` yields a store that holds nothing, and each call is its own
+  short transaction.
+- **Every call names the user** whose conversation is being consolidated. Six methods found a
+  node by id alone (`store_relationships`, `entity_exists`, `link_facts_to_conversation`,
+  `mark_turns` and the two conversation marks); they take an optional `user_id` on the graph
+  class, unused there, and the sweep passes the conversation's owner.
+- **The similarity checks rank the user's own facts.** The graph ranked the nearest three (or
+  ten) facts of every user and filtered afterwards, so another user's near neighbours could
+  crowd out this user's match; its own docstring called that a known limit.
+- **A forgotten fact stays forgotten** (item 12 of [what Slice 3 inherits](#what-slice-3-inherits)).
+  The hash check and the similarity check still find it, so the same claim extracted again is
+  not stored afresh. It is left out of the candidates a new claim is weighed against, out of the
+  newest facts and out of the lookup for the fact a correction names: a forgotten fact cannot
+  veto a new one, and is not brought back by being corrected.
+- **A turn has one mark** (the fourth name of the [vocabulary](#vocabulary), Alembic `0013`).
+  The marker a caller names says whose turns it is marking: `consolidated` marks user turns and
+  `self_consolidated` assistant turns, and neither marks the other's. That keeps the graph's
+  guarantee that the user sweep cannot settle an assistant's turn, with one column.
+- **A turn is marked only while it holds the text that was read.** In these tables a turn
+  stored again at its position keeps its id (3a), where the graph added a second turn. So a
+  turn rewritten while the sweep was reading it would have been marked with its new text unread,
+  and never read. The sweep now tells the store what it read of each turn (`mark_turns(read=…)`,
+  unused on the graph), and the twin compares a digest of it with the row. Found by the
+  independent review of this change. For the same reason a turn stored again by another speaker
+  loses its mark: the mark said the other sweep had read it.
+- **Relationships are written the way the semantic twin reads them** (item 9): `RELATES_TO`,
+  the meaning in `predicate`, the confidence in its column, kept at the higher of two.
+- **What a model sent in place of a value costs that value, not the batch.** A relationship's
+  meaning that is not text is stored as none, and a confidence that is not a number as unknown.
+  On the graph the first failed the whole batch and the second was stored as it came; a cast to
+  a number would have failed the batch here, after which the turns are marked and the
+  relationships never retried.
+- **A limit keeps the newest**, and **a needle of nothing finds nothing.** The graph's
+  entity-scoped read returned whichever facts it met first, and its text match treated an empty
+  needle as matching every fact.
+- **The counts are one query** where the graph asked nine, and **the user's profile costs
+  none.** Nothing writes a user's preferences, expertise or interests and the tables have no
+  home for them, so the twin answers with the user and three empty lists. The graph read them
+  on every recall and always found none.
+
+**Moved onto a memory class first.** `AgentMemory.get_user_context` held a graph query of its
+own. It is now `MemoryOverview.user_context`, unchanged, and `interface.py` names no graph
+connection (`MemoryBackendTest` holds it there).
+
+**A fault found on the way, fixed for both stores.** A correction whose original claim was only
+whitespace searched for the empty string, which the graph matches against every fact, and
+superseded the newest one. The sweep now treats such a correction as naming no fact.
+
+**Measured** (PostgreSQL 16.14, pgvector 0.8.2; one user holding 20,000 facts, 5,000 entities
+and 20,000 turns among 50,000 facts, inside a user scope):
+
+| Query | Time | How it reaches its rows |
+|---|---|---|
+| Hash check, and the check for a fact without a hash | 0.04 to 0.14 ms | `idx_memory_facts_claim_hash` |
+| Facts about two named entities, one of them the subject of 1,000 facts | 7.2 ms | The user's entities filtered by name, then the edges by their target |
+| The fact a correction names (a substring over 14,000 facts in reach) | 13 ms | A filter over the user's facts in the channel |
+| The stats counts, all five families | 9.6 ms | One pass per table |
+| Marking the 20 user turns of a conversation, each with a vector | 22 to 24 ms | By primary key |
+
+**No fill factor for `memory_turns`.** A mark is never a same-page update, because the partial
+indexes that list the turns still to read test the marked column, so each marked turn is entered
+into the turn's indexes again, the vector index included: about 1 ms a turn. A turn is marked
+once in its life, by a background sweep that has just waited seconds on a model. That is not
+the per-search cost the fill factor of `0011` answered.
+
+**Left for 3d-2 and 3d-3.** Discovery of the conversations to consolidate, and with it what the
+two partial indexes are worth under the system scope; decay and promotion passing a forgotten
+fact by; the owner lookup the procedure distiller needs; the channel endpoints.
+
+**Noted, not changed.** Names and claims are compared in lower case, folded in Python by the
+sweep and by `lower()` in the database, as in the semantic twin. In a database whose locale is
+`C` only ASCII letters fold there, so a name with other letters would not match. The bundled
+image is `en_US.utf8`; a check at startup belongs with the cut.
+
 ### What Slice 3 inherits
 
 Things the twins should do on purpose, not reproduce from the graph. Each is a decision to
@@ -669,6 +762,7 @@ confirm when its class is built.
 9. **Relationships are written the way the semantic twin reads them** (3d). An extracted
    relationship is `rel = 'RELATES_TO'` with its meaning in `predicate` and its confidence in the
    `confidence` column; the twin names a relationship by its label where it has one.
+   **Done in 3d-1.**
 10. **Tables whose rows are updated in place get room for it** (3c). The procedural tables keep
     counters as facts and entities do (`success_count`, `strength`, `last_used`). Measure, then
     give them the fill factor of `0011` and write the counters the way `stamp_access` does.
@@ -678,7 +772,8 @@ confirm when its class is built.
 12. **A forgotten fact stays forgotten** (3d, 3e). `forgotten_at` is the state (`0012`), and the
     twin's searches leave such a fact out. The sweep's duplicate check must still find it, so the
     same claim extracted again is not stored afresh; decay and promotion pass it by; and an export
-    carries the time, so an import does not bring the fact back to life.
+    carries the time, so an import does not bring the fact back to life. **The sweep's part is
+    done in 3d-1;** decay and promotion are 3d-2's, the export 3e's.
 
 ### Provider notes
 

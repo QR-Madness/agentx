@@ -9,7 +9,6 @@ if TYPE_CHECKING:
 
 from ..models import Turn, Entity, Fact, Goal, Strategy, MemoryBundle, compute_claim_hash
 from ..embeddings import get_embedder
-from ..connections import Neo4jConnection
 from ..config import get_settings
 from ..audit import MemoryAuditLogger, OperationType, MemoryType
 from ..events import (
@@ -23,7 +22,13 @@ from ..events import (
     EntityDeletedPayload,
     RetrievalCompletePayload,
 )
-from .backend import episodic_memory, goal_memory, procedural_memory, semantic_memory
+from .backend import (
+    episodic_memory,
+    goal_memory,
+    memory_overview,
+    procedural_memory,
+    semantic_memory,
+)
 from .working import WorkingMemory
 from .retrieval import MemoryRetriever, RetrievalWeights
 from .recall import RecallLayer
@@ -84,6 +89,7 @@ class AgentMemory:
         self.semantic = semantic_memory(audit_logger=self._audit_logger)
         self.procedural = procedural_memory(audit_logger=self._audit_logger)
         self.goal = goal_memory(audit_logger=self._audit_logger)
+        self.overview = memory_overview()
         self.working = WorkingMemory(
             user_id,
             conversation_id,
@@ -1043,35 +1049,7 @@ class AgentMemory:
         Returns:
             User context dictionary
         """
-        with Neo4jConnection.session() as session:
-            # Build channel filter for preferences
-            if self.channel and self.channel != "_global":
-                pref_channel_filter = "AND (p.channel = $channel OR p.channel = '_global' OR p.channel IS NULL)"
-            else:
-                pref_channel_filter = "AND (p.channel = '_global' OR p.channel IS NULL)"
-
-            result = session.run(f"""
-                MATCH (u:User {{id: $user_id}})
-                OPTIONAL MATCH (u)-[:HAS_PREFERENCE]->(p:Preference)
-                WHERE true {pref_channel_filter}
-                OPTIONAL MATCH (u)-[exp:HAS_EXPERTISE]->(t:Topic)
-                OPTIONAL MATCH (u)-[:INTERESTED_IN]->(i:Topic)
-                RETURN u,
-                       collect(DISTINCT p) AS preferences,
-                       collect(DISTINCT {{topic: t.name, level: exp.level}}) AS expertise,
-                       collect(DISTINCT i.name) AS interests
-            """, user_id=self.user_id, channel=self.channel)
-
-            record = result.single()
-            if not record:
-                return {}
-
-            return {
-                "user": dict(record["u"]) if record["u"] else {},
-                "preferences": [dict(p) for p in record["preferences"] if p],
-                "expertise": [e for e in record["expertise"] if e.get("topic")],
-                "interests": [i for i in record["interests"] if i]
-            }
+        return self.overview.user_context(self.user_id, self.channel)
 
     def what_worked_for(self, task_description: str, top_k: int = 5) -> list[Strategy]:
         """

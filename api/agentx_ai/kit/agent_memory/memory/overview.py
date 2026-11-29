@@ -1,9 +1,10 @@
-"""Counts across the memory types for one user: what the memory stats view shows.
+"""One user's memory at a glance: counts across the memory types, and the user's profile.
 
 Each per-type class answers questions about its own records; this one answers the
 dashboard's question about all of them at once (totals, and a per-channel breakdown),
-in one session. Its PostgreSQL twin (Decisions.md ADR-21, Slice 3) counts the same
-families from the memory tables.
+in one session, and the recall bundle's question about the user. Its PostgreSQL twin
+(``memory/postgres/overview.py``, Decisions.md ADR-21) counts the same families from
+the memory tables.
 """
 
 from typing import Any
@@ -12,7 +13,7 @@ from ..connections import Neo4jConnection
 
 
 class MemoryOverview:
-    """Totals and per-channel counts for one user's memory."""
+    """Totals and per-channel counts for one user's memory, and the user's profile."""
 
     def counts(self, user_id: str) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
         """``(totals, by_channel)``. Totals cover entities, facts, strategies, procedures
@@ -96,3 +97,38 @@ class MemoryOverview:
                 bucket(record)["turns"] = record["cnt"]
 
         return totals, by_channel
+
+    def user_context(self, user_id: str, channel: str | None = None) -> dict[str, Any]:
+        """The user's profile within reach of `channel`: ``user`` (the user's own
+        record), ``preferences``, ``expertise`` and ``interests``. Empty when the
+        user is unknown. Nothing writes preferences, expertise or interests today,
+        so those three come back empty."""
+        with Neo4jConnection.session() as session:
+            # Build channel filter for preferences
+            if channel and channel != "_global":
+                pref_channel_filter = "AND (p.channel = $channel OR p.channel = '_global' OR p.channel IS NULL)"
+            else:
+                pref_channel_filter = "AND (p.channel = '_global' OR p.channel IS NULL)"
+
+            result = session.run(f"""
+                MATCH (u:User {{id: $user_id}})
+                OPTIONAL MATCH (u)-[:HAS_PREFERENCE]->(p:Preference)
+                WHERE true {pref_channel_filter}
+                OPTIONAL MATCH (u)-[exp:HAS_EXPERTISE]->(t:Topic)
+                OPTIONAL MATCH (u)-[:INTERESTED_IN]->(i:Topic)
+                RETURN u,
+                       collect(DISTINCT p) AS preferences,
+                       collect(DISTINCT {{topic: t.name, level: exp.level}}) AS expertise,
+                       collect(DISTINCT i.name) AS interests
+            """, user_id=user_id, channel=channel)
+
+            record = result.single()
+            if not record:
+                return {}
+
+            return {
+                "user": dict(record["u"]) if record["u"] else {},
+                "preferences": [dict(p) for p in record["preferences"] if p],
+                "expertise": [e for e in record["expertise"] if e.get("topic")],
+                "interests": [i for i in record["interests"] if i]
+            }
