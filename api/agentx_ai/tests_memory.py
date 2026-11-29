@@ -3920,25 +3920,23 @@ class RecallLayerInterfaceIntegrationTest(TestCase):
 
 
 class RecallLayerEscapeLuceneTest(TestCase):
-    """Test Lucene query escaping for BM25 search."""
+    """Lucene query escaping for the graph's keyword search. It lives with the
+    graph class (`memory/semantic.py`): the escaping belongs to that store's query
+    language, not to recall."""
 
     def test_escape_special_chars(self) -> None:
         """Special Lucene characters should be escaped."""
-
-        mock_memory = MagicMock()
-        mock_retriever = MagicMock()
-
-        recall = RecallLayer(mock_memory, mock_retriever)
+        from agentx_ai.kit.agent_memory.memory.semantic import _escape_lucene
 
         # Test various special characters
-        result = recall._escape_lucene("test+query")
+        result = _escape_lucene("test+query")
         self.assertIn("\\+", result)
 
-        result = recall._escape_lucene("user@email.com")
+        result = _escape_lucene("user@email.com")
         # @ is not a special Lucene char, should remain
         self.assertIn("@", result)
 
-        result = recall._escape_lucene("path/to/file")
+        result = _escape_lucene("path/to/file")
         self.assertIn("\\/", result)
 
 
@@ -7456,19 +7454,25 @@ class MemoryStoreSchemaLiveTest(TestCase):
 
     def test_a_vector_search_ranks_only_the_users_own_rows(self):
         # The reason to move (ADR-21): the scope is part of the search, so another
-        # user's nearer vector can't take a place in this user's results.
+        # user's nearer vector can't take a place in this user's results. The
+        # search goes the way the twins' does (`nearest_rows`), because the index
+        # alone does not promise that: it ranks first and filters after, and what it
+        # ranks includes rows deleted since the last vacuum. Asked directly, on a
+        # database that has seen deletions, it can hand this user nothing.
+        from agentx_ai.kit.agent_memory.memory.postgres import nearest_rows, vector_literal
+
         dims = get_settings().embedding_dimensions
-        near = "[" + ",".join(["1"] * dims) + "]"
-        far = "[" + ",".join(["1"] + ["0"] * (dims - 1)) + "]"
+        near = [1.0] * dims
+        far = [1.0] + [0.0] * (dims - 1)
         self._as(self.grace)
-        self._entity(self.grace, "nearest", embedding=near)
+        self._entity(self.grace, "nearest", embedding=vector_literal(near))
         self._as(self.ada)
-        self._entity(self.ada, "mine", embedding=far)
-        found = self._run(
-            "SELECT user_id, id FROM memory_entities ORDER BY embedding <=> CAST(:q AS vector) LIMIT 1",
-            q=near,
-        ).all()
-        self.assertEqual([tuple(row) for row in found], [(self.ada, "mine")])
+        self._entity(self.ada, "mine", embedding=vector_literal(far))
+        found = nearest_rows(
+            self.session, table="memory_entities", columns="user_id, id", where="", params={},
+            embedding=near, limit=1,
+        )
+        self.assertEqual([(row["user_id"], row["id"]) for row in found], [(self.ada, "mine")])
 
     def test_fact_claims_are_keyword_searchable(self):
         self._as(self.ada)
@@ -7483,6 +7487,18 @@ class MemoryStoreSchemaLiveTest(TestCase):
             q="committee tuesdays",
         ).all()
         self.assertEqual([row[0] for row in found], ["f1"])
+
+    def test_the_tables_recall_stamps_leave_room_on_each_page(self):
+        # A stamp that fits on its row's page touches no index (Alembic 0011).
+        # Without the room, each recalled row is entered into the vector index again.
+        stamped = ["memory_entities", "memory_facts"]
+        options = self._run(
+            "SELECT c.relname, c.reloptions FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = current_schema() AND c.relname = ANY(:tables)",
+            tables=stamped,
+        )
+        self.assertEqual({row[0]: row[1] for row in options}, dict.fromkeys(stamped, ["fillfactor=80"]))
 
 
 class CrossUserStoreTest(TestCase):
@@ -8490,12 +8506,29 @@ class MemoryBackendTest(TestCase):
 
     def test_the_factory_builds_the_class_of_the_selected_store(self):
         from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
 
+        audit = MagicMock()
         with pin_memory_settings(self._settings("neo4j")):
             self.assertIs(type(self.backend.episodic_memory()), EpisodicMemory)
+            self.assertIs(type(self.backend.semantic_memory()), SemanticMemory)
         self.backend.memory_store.cache_clear()
         with pin_memory_settings(self._settings(" Postgres ")), patch.object(self.backend, "TWINS_MISSING", ()):
             self.assertIs(type(self.backend.episodic_memory()), PgEpisodicMemory)
+            semantic = self.backend.semantic_memory(audit_logger=audit)
+            self.assertIs(type(semantic), PgSemanticMemory)
+            self.assertIs(semantic._audit_logger, audit)
+
+    def test_no_caller_builds_a_class_that_has_a_factory(self):
+        # Naming the graph class would keep that caller on the graph after the switch.
+        root = Path(__file__).resolve().parent
+        built = re.compile(r"\b(EpisodicMemory|SemanticMemory)\(")
+        offenders = sorted(
+            str(path.relative_to(root)) for path in root.rglob("*.py")
+            if path.name not in ("tests.py", "tests_memory.py", "backend.py")
+            and built.search(path.read_text(encoding="utf-8"))
+        )
+        self.assertEqual(offenders, [], "build these through memory/backend.py instead")
 
     def test_the_missing_list_matches_the_twins_that_exist(self):
         # The list can only be shortened by adding the twin it names.
@@ -8526,7 +8559,10 @@ class MemoryTwinBoundaryTest(TestCase):
 
     PACKAGE = Path(__file__).resolve().parent / "kit" / "agent_memory" / "memory" / "postgres"
     # Methods a twin inherits on purpose, because they never touched the graph.
-    INHERITED = {"EpisodicMemory": {"store_turn_log", "get_conversation_agent_ids"}}
+    INHERITED: dict[str, set[str]] = {
+        "EpisodicMemory": {"store_turn_log", "get_conversation_agent_ids"},
+        "SemanticMemory": set(),
+    }
 
     def test_no_twin_module_holds_a_graph_query_or_opens_a_graph_session(self):
         import io
@@ -8546,8 +8582,9 @@ class MemoryTwinBoundaryTest(TestCase):
 
     def test_a_twin_overrides_every_method_that_ran_on_the_graph(self):
         from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
 
-        for graph_class, twin in ((EpisodicMemory, PgEpisodicMemory),):
+        for graph_class, twin in ((EpisodicMemory, PgEpisodicMemory), (SemanticMemory, PgSemanticMemory)):
             public = {
                 name for name, member in vars(graph_class).items()
                 if callable(member) and not name.startswith("_")
@@ -8937,3 +8974,1021 @@ class NearestRowsTest(TestCase):
         with self.assertRaises(RuntimeError) as refused:
             self._nearest(session, 1)
         self.assertIn("pgvector 0.8", str(refused.exception))
+
+
+class SemanticContract:
+    """What semantic memory does, whichever store it runs on. Each store's test
+    class supplies the class under test and a way to remove a user's rows.
+
+    Vectors are made up, so no embedding model is needed. Each run works in a
+    channel of its own: the graph reads the salient core by channel alone, and its
+    searches rank every user's rows before they filter.
+    """
+
+    semantic: Any
+    assertEqual: Any
+    assertIsNone: Any
+    assertIsNotNone: Any
+    assertAlmostEqual: Any
+    assertIsInstance: Any
+    assertGreaterEqual: Any
+    assertFalse: Any
+    assertTrue: Any
+    assertIn: Any
+    assertNotIn: Any
+    assertGreater: Any
+    addCleanup: Any
+
+    def _wipe(self, user_id: str) -> None:
+        raise NotImplementedError
+
+    def _contract_setup(self) -> None:
+        self.tag = uuid4().hex[:8]
+        self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
+        self.channel = f"minutes-{self.tag}"
+        for user in (self.ada, self.grace):
+            self.addCleanup(self._wipe, user)
+
+    @staticmethod
+    def _direction(axis: int, toward: int | None = None, by: float = 0.0) -> list[float]:
+        """A unit vector along `axis`; leaning `by` toward a second axis makes it a
+        known amount less similar to the plain one (cosine 1/sqrt(1 + by^2))."""
+        vector = [0.0] * get_settings().embedding_dimensions
+        vector[axis] = 1.0
+        if toward is not None:
+            vector[toward] = by
+        return vector
+
+    @staticmethod
+    def _eventually(read, settled, tries: int = 40):
+        """`read()` once `settled(result)` holds: the graph's indexes catch up a
+        moment after a write."""
+        found = read()
+        for _ in range(tries):
+            if settled(found):
+                break
+            sleep(0.2)
+            found = read()
+        return found
+
+    def _entity(self, name: str, type_: str = "Concept", *, axis: int, user: str | None = None,
+                channel: str | None = None, **fields) -> Entity:
+        entity = Entity(name=name, type=type_, embedding=self._direction(axis), **fields)
+        self.semantic.upsert_entity(entity, user_id=user or self.ada, channel=channel or self.channel)
+        return entity
+
+    def _fact(self, claim: str, *, axis: int = 40, about: tuple = (), user: str | None = None,
+              channel: str | None = None, vector: list[float] | None = None, **fields) -> Fact:
+        fact = Fact(
+            claim=claim, source=fields.pop("source", "extraction"),
+            entity_ids=[entity.id for entity in about],
+            embedding=vector or self._direction(axis), **fields,
+        )
+        self.semantic.store_fact(fact, user_id=user or self.ada, channel=channel or self.channel)
+        return fact
+
+    def _cast(self) -> None:
+        """A room, the person who chairs the committee, and the committee."""
+        self.room = self._entity(
+            "East Room", "Location", axis=0, aliases=["the east room"],
+            description="Where the committee meets", salience=0.7,
+        )
+        self.chair = self._entity("Ada Lovelace", "Person", axis=1, aliases=["Ada"], salience=0.9)
+        self.committee = self._entity("Committee", "Organization", axis=2)
+
+    # -- entities --------------------------------------------------------------
+
+    def test_an_entity_is_stored_refreshed_and_read_by_its_owner(self):
+        self._cast()
+        found = self.semantic.get_entity_by_id(self.room.id, self.ada)
+        self.assertEqual(
+            set(found),
+            {"id", "name", "type", "channel", "salience", "description", "aliases",
+             "last_accessed", "access_count", "first_seen"},
+        )
+        self.assertEqual(
+            (found["name"], found["type"], found["channel"], found["salience"], found["description"],
+             found["aliases"], found["access_count"]),
+            ("East Room", "Location", self.channel, 0.7, "Where the committee meets", ["the east room"], 1),
+        )
+        self.assertIsInstance(found["first_seen"], str)  # ISO, ready for JSON
+        self.assertIsInstance(found["last_accessed"], str)
+        self.assertIsNone(self.semantic.get_entity_by_id(self.room.id, self.grace))
+        self.assertIsNone(self.semantic.get_entity_by_id("no-such-entity", self.ada))
+
+        # Seen again: the name moves, new aliases lead, and what was not given stays.
+        again = Entity(id=self.room.id, name="The East Room", type="Location", aliases=["Room E"])
+        self.semantic.upsert_entity(again, user_id=self.ada, channel="somewhere-else")
+        found = self.semantic.get_entity_by_id(self.room.id, self.ada)
+        self.assertEqual(
+            (found["name"], found["aliases"], found["description"], found["access_count"],
+             found["channel"], found["salience"]),
+            ("The East Room", ["Room E", "the east room"], "Where the committee meets", 2, self.channel, 0.7),
+        )
+        # A type outside the allowed list is stored as the generic one.
+        odd = self._entity("Analytical Engine", "Contraption", axis=5)
+        self.assertEqual(self.semantic.get_entity_by_id(odd.id, self.ada)["type"], "Entity")
+
+    def test_an_entity_is_found_by_name_alias_or_spelling(self):
+        self._cast()
+        beacon = self._entity("Lighthouse", "Location", axis=3, channel="_global")
+        self._entity("East Room", "Location", axis=0, user=self.grace)
+
+        def find(name: str, user: str | None = None, channel: str | None = None):
+            return self.semantic.find_entity_by_name_or_alias(name, user or self.ada, channel or self.channel)
+
+        by_name = find("east room")
+        self.assertEqual(by_name["id"], self.room.id)
+        self.assertEqual(
+            set(by_name), {"id", "name", "type", "aliases", "description", "channel", "salience"},
+        )
+        self.assertEqual(find("ADA")["id"], self.chair.id)             # an alias, any case
+        self.assertEqual(find("east-room")["id"], self.room.id)        # letters and digits only
+        self.assertEqual(find(" Lighthouse ")["id"], beacon.id)        # `_global` is always in reach
+        self.assertIsNone(find("east room", channel="somewhere-else"))
+        self.assertIsNone(find("nowhere"))
+        self.assertIsNone(find("   "))
+        self.assertIsNone(find("ada", user=f"contract-{self.tag}-nobody"))
+        # A name outranks an alias, however salient the entity the alias belongs to.
+        namesake = self._entity("Ada", "Concept", axis=4, salience=0.1)
+        self.assertEqual(find("ada")["id"], namesake.id)
+
+    def test_name_rows_list_a_scope_least_salient_first(self):
+        self._cast()
+        self._entity("Lighthouse", "Location", axis=3, channel="_global", salience=0.2)
+        self._entity("Annex", "Location", axis=4, channel="somewhere-else")
+        self._entity("Elsewhere", "Location", axis=5, user=self.grace)
+        rows = self.semantic.entity_name_rows(self.ada, self.channel)
+        self.assertEqual(
+            [(row["name"], row["salience"]) for row in rows],
+            [("Lighthouse", 0.2), ("Committee", 0.5), ("East Room", 0.7), ("Ada Lovelace", 0.9)],
+        )
+        self.assertEqual(set(rows[0]), {"id", "name", "aliases", "salience"})
+        self.assertEqual(rows[3]["aliases"], ["Ada"])
+
+    def test_merging_adds_what_is_new_and_overwrites_nothing(self):
+        self._cast()
+        merged = self.semantic.merge_entity_aliases(
+            self.chair.id, self.ada, aliases=["ada", "Countess", "  ", "Ada Lovelace"],
+            description="Chairs the committee",
+        )
+        self.assertTrue(merged)
+        found = self.semantic.get_entity_by_id(self.chair.id, self.ada)
+        self.assertEqual(
+            (found["aliases"], found["description"], found["access_count"]),
+            (["Ada", "Countess"], "Chairs the committee", 2),
+        )
+        self.semantic.merge_entity_aliases(self.chair.id, self.ada, description="Someone else entirely")
+        self.assertEqual(
+            self.semantic.get_entity_by_id(self.chair.id, self.ada)["description"], "Chairs the committee",
+        )
+        self.assertFalse(self.semantic.merge_entity_aliases(self.chair.id, self.grace, aliases=["Intruder"]))
+        self.assertFalse(self.semantic.merge_entity_aliases("no-such-entity", self.ada, aliases=["Ghost"]))
+
+    def test_an_entity_is_updated_and_deleted_by_its_owner(self):
+        self._cast()
+        fact = self._fact("The east room seats twelve", about=(self.room,))
+        updated = self.semantic.update_entity(
+            self.room.id, self.ada, name="Old East Room", description="Closed for repairs", aliases=["Room E"],
+        )
+        self.assertEqual(
+            (updated["name"], updated["description"], updated["aliases"], updated["type"]),
+            ("Old East Room", "Closed for repairs", ["Room E"], "Location"),
+        )
+        self.assertIsNone(self.semantic.update_entity(self.room.id, self.grace, name="Taken"))
+        self.assertIsNone(self.semantic.update_entity("no-such-entity", self.ada, name="Ghost"))
+        self.assertEqual(self.semantic.get_entity_by_id(self.room.id, self.ada)["name"], "Old East Room")
+
+        self.assertFalse(self.semantic.delete_entity(self.room.id, self.grace))
+        self.assertTrue(self.semantic.delete_entity(self.room.id, self.ada))
+        self.assertFalse(self.semantic.delete_entity(self.room.id, self.ada))
+        self.assertIsNone(self.semantic.get_entity_by_id(self.room.id, self.ada))
+        # The fact about it stays, and is about nothing now.
+        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["entity_ids"], [])
+
+    # -- facts -----------------------------------------------------------------
+
+    def test_a_fact_is_stored_with_its_links_and_read_by_its_owner(self):
+        self._cast()
+        fact = Fact(
+            claim="The committee meets on Tuesdays in the east room", source="extraction",
+            entity_ids=[self.room.id, self.committee.id, "no-such-entity"], source_turn_id="turn-7",
+            embedding=self._direction(40), confidence=0.8, salience=0.6, temporal_context="current",
+        )
+        self.semantic.store_fact(fact, user_id=self.ada, channel=self.channel)
+        found = self.semantic.get_fact_by_id(fact.id, self.ada)
+        self.assertEqual(
+            set(found),
+            {"id", "claim", "claim_hash", "confidence", "source", "source_turn_id", "channel", "created_at",
+             "last_accessed", "access_count", "salience", "temporal_context", "superseded_at",
+             "superseded_by_id", "flagged_for_review", "entity_ids"},
+        )
+        self.assertEqual(
+            (found["claim"], found["claim_hash"], found["confidence"], found["source"], found["source_turn_id"],
+             found["channel"], found["salience"], found["temporal_context"], found["access_count"]),
+            (fact.claim, fact.claim_hash, 0.8, "extraction", "turn-7", self.channel, 0.6, "current", 0),
+        )
+        # Linked to the entities that exist; the id that names nothing is dropped.
+        self.assertEqual(sorted(found["entity_ids"]), sorted([self.room.id, self.committee.id]))
+        self.assertIsInstance(found["created_at"], str)
+        self.assertIsNone(found["superseded_at"])
+        self.assertIsNone(found["superseded_by_id"])
+        self.assertFalse(found["flagged_for_review"])
+        self.assertIsNone(self.semantic.get_fact_by_id(fact.id, self.grace))
+        self.assertIsNone(self.semantic.get_fact_by_id("no-such-fact", self.ada))
+
+    def test_a_fact_is_updated_and_deleted_by_its_owner(self):
+        fact = self._fact("The committee meets on Tuesdays", confidence=0.8)
+        updated = self.semantic.update_fact(fact.id, self.ada, confidence=0.4, temporal_context="past")
+        self.assertEqual(
+            (updated["confidence"], updated["temporal_context"], updated["claim"], updated["source"]),
+            (0.4, "past", "The committee meets on Tuesdays", "extraction"),
+        )
+        self.assertIsNone(self.semantic.update_fact(fact.id, self.grace, confidence=0.1))
+        self.assertIsNone(self.semantic.update_fact("no-such-fact", self.ada, confidence=0.1))
+        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["confidence"], 0.4)
+
+        self.assertFalse(self.semantic.delete_fact(fact.id, self.grace))
+        self.assertTrue(self.semantic.delete_fact(fact.id, self.ada))
+        self.assertFalse(self.semantic.delete_fact(fact.id, self.ada))
+        self.assertIsNone(self.semantic.get_fact_by_id(fact.id, self.ada))
+
+    def test_superseding_a_fact_retires_it_and_hands_its_links_on(self):
+        self._cast()
+        old = self._fact("The committee meets on Tuesdays", about=(self.room, self.committee))
+        new = Fact(
+            claim="The committee meets on Wednesdays", source="user_stated", embedding=self._direction(41),
+        )
+        stored = self.semantic.supersede_fact(old.id, new, self.ada, channel=self.channel)
+        self.assertEqual(stored.id, new.id)
+        retired = self.semantic.get_fact_by_id(old.id, self.ada)
+        self.assertEqual((retired["confidence"], retired["superseded_by_id"]), (0.1, new.id))
+        self.assertIsNotNone(retired["superseded_at"])
+        current = self.semantic.get_fact_by_id(new.id, self.ada)
+        self.assertEqual(
+            (current["claim"], current["source"], current["channel"]),
+            ("The committee meets on Wednesdays", "user_stated", self.channel),
+        )
+        self.assertEqual(sorted(current["entity_ids"]), sorted([self.room.id, self.committee.id]))
+        self.assertIsNone(current["superseded_at"])
+
+        other = Fact(claim="It meets on Fridays", source="user_stated")
+        self.assertIsNone(self.semantic.supersede_fact("no-such-fact", other, self.ada))
+        self.assertIsNone(self.semantic.supersede_fact(new.id, other, self.grace))
+        self.assertIsNone(self.semantic.get_fact_by_id(other.id, self.ada))
+
+    def test_a_link_between_a_fact_and_an_entity_is_made_and_removed_by_hand(self):
+        self._cast()
+        fact = self._fact("She keeps the minutes")
+        about = self.semantic.link_fact_to_entity(fact.id, self.chair.id, self.ada)
+        self.assertEqual(about, [{"id": self.chair.id, "name": "Ada Lovelace", "type": "Person"}])
+        self.assertEqual(self.semantic.link_fact_to_entity(fact.id, self.chair.id, self.ada), about)  # once
+        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["entity_ids"], [self.chair.id])
+        self.assertIsNone(self.semantic.link_fact_to_entity(fact.id, "no-such-entity", self.ada))
+        self.assertIsNone(self.semantic.link_fact_to_entity("no-such-fact", self.chair.id, self.ada))
+        self.assertIsNone(self.semantic.link_fact_to_entity(fact.id, self.chair.id, self.grace))
+
+        self.assertIsNone(self.semantic.unlink_fact_from_entity("no-such-fact", self.chair.id, self.ada))
+        self.assertIsNone(self.semantic.unlink_fact_from_entity(fact.id, self.chair.id, self.grace))
+        self.assertEqual(self.semantic.unlink_fact_from_entity(fact.id, self.chair.id, self.ada), [])
+        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["entity_ids"], [])
+
+    # -- recall ----------------------------------------------------------------
+
+    def test_fact_search_returns_the_users_live_facts_best_first(self):
+        self._cast()
+        near = self._fact("The committee meets on Tuesdays", axis=10, about=(self.room,))
+        shared = self._fact("Minutes are kept for a year", vector=self._direction(10, 12, 0.3), channel="_global")
+        further = self._fact("The east room seats twelve", vector=self._direction(10, 13, 1.0))
+        # Four facts that point exactly where the query does and must not be found.
+        doubted = self._fact("It may meet on Mondays", axis=10, confidence=0.2)
+        forgotten = self._fact("It met on Sundays", axis=10, temporal_context="past", salience=0.05)
+        replaced = self._fact("It meets on Thursdays", axis=10)
+        self.semantic.supersede_fact(
+            replaced.id, Fact(claim="It never meets on Thursdays", source="user_stated",
+                              embedding=self._direction(14)),
+            self.ada, channel=self.channel,
+        )
+        theirs = self._fact("Another user's fact", axis=10, user=self.grace)
+        query = self._direction(10)
+
+        def search(**options) -> list[dict[str, Any]]:
+            return self.semantic.vector_search_facts(query, user_id=self.ada, **{"top_k": 10, **options})
+
+        found = self._eventually(
+            lambda: search(channel=self.channel),
+            lambda rows: [row["id"] for row in rows[:3]] == [near.id, shared.id, further.id],
+        )
+        ids = [row["id"] for row in found]
+        self.assertEqual(ids[:3], [near.id, shared.id, further.id])
+        for hidden in (doubted, forgotten, replaced, theirs):
+            self.assertNotIn(hidden.id, ids)
+        best = found[0]
+        self.assertGreaterEqual(
+            set(best),
+            {"id", "claim", "confidence", "source", "channel", "salience", "temporal_context", "entities", "score"},
+        )
+        self.assertEqual((best["claim"], best["entities"]), ("The committee meets on Tuesdays", ["East Room"]))
+        self.assertAlmostEqual(best["score"], 1.0, places=3)
+        self.assertAlmostEqual(found[1]["score"], (1 + 1 / 1.09 ** 0.5) / 2, places=3)
+        self.assertAlmostEqual(found[2]["score"], (1 + 1 / 2 ** 0.5) / 2, places=3)
+        self.assertEqual(found[1]["channel"], "_global")  # a named channel includes it
+
+        self.assertIn(doubted.id, [row["id"] for row in search(channel=self.channel, min_confidence=0.0)])
+        self.assertEqual([row["id"] for row in search(channel="_global")], [shared.id])
+        # Being recalled is recorded on the fact.
+        self.assertGreaterEqual(self.semantic.get_fact_by_id(near.id, self.ada)["access_count"], 1)
+
+    def test_entity_search_returns_the_users_entities_best_first(self):
+        self._cast()
+        beacon = Entity(name="Lighthouse", type="Location", embedding=self._direction(1, 6, 0.3))
+        self.semantic.upsert_entity(beacon, user_id=self.ada, channel="_global")
+        theirs = self._entity("Another user's entity", axis=1, user=self.grace)
+        query = self._direction(1)
+
+        def search(channel: str | None) -> list[dict[str, Any]]:
+            return self.semantic.vector_search_entities(query, top_k=10, user_id=self.ada, channel=channel)
+
+        found = self._eventually(
+            lambda: search(self.channel),
+            lambda rows: [row["id"] for row in rows[:2]] == [self.chair.id, beacon.id],
+        )
+        ids = [row["id"] for row in found]
+        self.assertEqual(ids[:2], [self.chair.id, beacon.id])
+        self.assertNotIn(theirs.id, ids)
+        self.assertEqual(
+            set(found[0]), {"id", "name", "type", "description", "salience", "channel", "score"},
+        )
+        self.assertEqual((found[0]["name"], found[0]["type"], found[0]["salience"]), ("Ada Lovelace", "Person", 0.9))
+        self.assertAlmostEqual(found[0]["score"], 1.0, places=3)
+        self.assertEqual([row["id"] for row in search("_global")], [beacon.id])
+        self.assertGreaterEqual(self.semantic.get_entity_by_id(self.chair.id, self.ada)["access_count"], 2)
+
+    def test_keyword_search_finds_any_keyword_and_puts_the_rare_one_first(self):
+        # Two words only this run's facts hold. The visible facts are all six words
+        # long, so their order is decided by which keywords they hold and how rare
+        # those are, on either store and whatever else its index holds.
+        rare, hidden_word = f"zq{self.tag}", f"zh{self.tag}"
+        both = self._fact(f"The committee elected {rare} quite unanimously")
+        only_rare = self._fact(f"A portrait of {rare} hangs upstairs")
+        common = [
+            self._fact(claim) for claim in (
+                "The committee meets every second Tuesday", "The committee keeps its printed minutes",
+                "The committee reports to the board", "The committee has seven voting members",
+            )
+        ]
+        elsewhere = self._fact(f"Elsewhere {hidden_word} is on file", channel="somewhere-else")
+        forgotten = self._fact(f"Once {hidden_word} was a nickname", temporal_context="past", salience=0.05)
+        replaced = self._fact(f"The archive misfiled {hidden_word} once")
+        self.semantic.supersede_fact(
+            replaced.id, Fact(claim="It was refiled within days", source="user_stated"),
+            self.ada, channel=self.channel,
+        )
+        theirs = self._fact(f"Another user also knows {hidden_word}", user=self.grace)
+        expected = {both.id, only_rare.id, *(fact.id for fact in common)}
+        keywords = f"{rare} committee {hidden_word}"
+
+        def search(channels: list[str], limit: int = 20) -> list[dict[str, Any]]:
+            return self.semantic.keyword_search_facts(keywords, self.ada, channels, limit)
+
+        found = self._eventually(
+            lambda: search([self.channel]), lambda rows: {row["id"] for row in rows} == expected,
+        )
+        ids = [row["id"] for row in found]
+        self.assertEqual(set(ids), expected)  # any one keyword is enough
+        for hidden in (elsewhere, forgotten, replaced, theirs):
+            self.assertNotIn(hidden.id, ids)
+        self.assertEqual(ids[:2], [both.id, only_rare.id])
+        scores = [row["score"] for row in found]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        # Both keywords outweigh one, and a rare keyword outweighs a common one.
+        self.assertGreater(scores[0], scores[1])
+        self.assertGreater(scores[1], scores[2])
+        self.assertGreaterEqual(
+            set(found[0]),
+            {"id", "claim", "confidence", "source", "channel", "salience", "temporal_context", "score"},
+        )
+        wider = self._eventually(
+            lambda: search([self.channel, "somewhere-else"]),
+            lambda rows: elsewhere.id in {row["id"] for row in rows},
+        )
+        self.assertIn(elsewhere.id, [row["id"] for row in wider])
+        self.assertEqual(self.semantic.keyword_search_facts(f"nothing{self.tag}", self.ada, [self.channel], 20), [])
+        self.assertEqual([row["id"] for row in search([self.channel], limit=2)], [both.id, only_rare.id])
+        self.assertEqual(search([self.channel], limit=0), [])
+
+    def test_the_facts_about_entities_come_most_confident_first(self):
+        self._cast()
+        first = self._fact("The committee meets in the east room", about=(self.room, self.committee), confidence=0.9)
+        second = self._fact("The committee has seven members", about=(self.committee,), confidence=0.7)
+        self._fact("Ada Lovelace was born in spring", about=(self.chair,), confidence=0.95)
+        replaced = self._fact("The committee has five members", about=(self.committee,), confidence=0.99)
+        correction = Fact(claim="Membership grew to seven", source="user_stated", confidence=0.3)
+        self.semantic.supersede_fact(replaced.id, correction, self.ada, channel=self.channel)
+        wanted = [self.committee.id, self.room.id]
+        rows = self.semantic.get_facts_about_entities(wanted, self.ada, [self.channel], 10)
+        # The superseded fact is gone; the one that replaced it took over its link.
+        self.assertEqual([row["id"] for row in rows], [first.id, second.id, correction.id])
+        self.assertEqual(sorted(rows[0]["linked_entities"]), ["Committee", "East Room"])
+        self.assertEqual(rows[1]["linked_entities"], ["Committee"])
+        self.assertGreaterEqual(
+            set(rows[0]),
+            {"id", "claim", "confidence", "source", "channel", "salience", "temporal_context", "linked_entities"},
+        )
+        self.assertEqual(len(self.semantic.get_facts_about_entities(wanted, self.ada, [self.channel], 1)), 1)
+        self.assertEqual(self.semantic.get_facts_about_entities(wanted, self.ada, ["somewhere-else"], 10), [])
+        self.assertEqual(self.semantic.get_facts_about_entities(wanted, self.grace, [self.channel], 10), [])
+
+    def test_the_salient_core_is_the_most_salient_current_facts_and_entities(self):
+        self._cast()
+        high = self._fact("She prefers mornings", salience=0.9)
+        middling = self._fact("She takes tea without milk", salience=0.7)
+        self._fact("She once owned a horse", salience=0.3)
+        self._fact("She lived abroad", salience=0.95, temporal_context="past")
+        replaced = self._fact("She prefers evenings", salience=0.99)
+        self.semantic.supersede_fact(
+            replaced.id, Fact(claim="She gave up evenings", source="user_stated"), self.ada, channel=self.channel,
+        )
+        facts = self.semantic.get_salient_facts([self.channel], limit=8, min_salience=0.6, user_id=self.ada)
+        self.assertEqual([fact["id"] for fact in facts], [high.id, middling.id])
+        self.assertEqual(
+            set(facts[0]), {"id", "claim", "confidence", "channel", "salience", "temporal_context"},
+        )
+        top = self.semantic.get_salient_facts([self.channel], limit=1, min_salience=0.6, user_id=self.ada)
+        self.assertEqual([fact["id"] for fact in top], [high.id])
+        self.assertEqual(self.semantic.get_salient_facts([self.channel], limit=0, user_id=self.ada), [])
+        self.assertEqual(self.semantic.get_salient_facts([], user_id=self.ada), [])
+
+        entities = self.semantic.get_salient_entities([self.channel], limit=8, min_salience=0.6, user_id=self.ada)
+        self.assertEqual([entity["id"] for entity in entities], [self.chair.id, self.room.id])
+        self.assertEqual(
+            set(entities[0]), {"id", "name", "type", "channel", "salience", "description"},
+        )
+        self.assertEqual(self.semantic.get_salient_entities([], user_id=self.ada), [])
+
+    # -- relationships and the neighbourhood -------------------------------------
+
+    def _relate(self) -> None:
+        """The chair chairs the committee; the committee meets in the room."""
+        self.semantic.create_relationship(
+            self.chair.id, self.committee.id, "CHAIRS", user_id=self.ada, channel=self.channel,
+        )
+        self.semantic.create_relationship(
+            self.committee.id, self.room.id, "MEETS_IN", user_id=self.ada, channel=self.channel,
+        )
+
+    def test_an_entitys_detail_holds_its_facts_and_its_relationships(self):
+        self._cast()
+        self._relate()
+        self.semantic.create_relationship(
+            self.chair.id, self.room.id, "RELATES_TO", {"type": "works in", "confidence": 0.8},
+            user_id=self.ada, channel=self.channel,
+        )
+        sure = self._fact("Ada Lovelace chairs the committee", about=(self.chair, self.committee), confidence=0.9)
+        unsure = self._fact("Ada Lovelace may retire", about=(self.chair,), confidence=0.4)
+        detail = self.semantic.get_entity_facts_and_relationships(self.chair.id, self.ada)
+        self.assertEqual(detail["entity"]["name"], "Ada Lovelace")
+        self.assertEqual([fact["id"] for fact in detail["facts"]], [sure.id, unsure.id])
+        self.assertGreaterEqual(set(detail["facts"][0]), {"id", "claim", "confidence", "source", "channel"})
+        self.assertFalse(detail["facts"][0].get("promoted_from"))
+        # A relationship goes by its label where it has one, by its kind otherwise.
+        self.assertEqual(
+            sorted((rel["type"], rel["target"]["id"]) for rel in detail["relationships"]),
+            sorted([("CHAIRS", self.committee.id), ("works in", self.room.id)]),
+        )
+        self.assertEqual(
+            self.semantic.get_entity_facts_and_relationships(self.committee.id, self.ada)["relationships"],
+            [{"type": "MEETS_IN", "target": {"id": self.room.id, "name": "East Room", "type": "Location"}}],
+        )
+        self.assertEqual(
+            self.semantic.get_entity_facts_and_relationships(self.chair.id, self.grace),
+            {"entity": None, "facts": [], "relationships": []},
+        )
+
+    def test_the_neighbourhood_of_an_entity_is_what_it_is_related_to_and_the_facts_about_it(self):
+        self._cast()
+        self._relate()
+        about_chair = self._fact("Ada Lovelace was born in spring", about=(self.chair,))
+        self._fact("The committee has seven members", about=(self.committee,))
+
+        def reached(depth: int, **options) -> dict[str, Any]:
+            return self.semantic.get_entity_graph(
+                [self.chair.id], depth=depth, user_id=self.ada, channel=self.channel, **options,
+            )
+
+        one = reached(1)
+        self.assertEqual([entity["id"] for entity in one["entities"]], [self.chair.id])
+        self.assertEqual(
+            [(r["entity"]["id"], r["relationship"], r["path_length"]) for r in one["related"]],
+            [(self.committee.id, "CHAIRS", 1)],
+        )
+        self.assertEqual(one["related"][0]["entity"]["name"], "Committee")
+        one["related"][0]["entity"]["final_score"] = 1.0  # recall scores these in place
+        self.assertEqual([fact["id"] for fact in one["facts"]], [about_chair.id])
+        self.assertEqual(one["facts"][0]["claim"], "Ada Lovelace was born in spring")
+
+        two = [(r["entity"]["id"], r["relationship"], r["path_length"]) for r in reached(2)["related"]]
+        self.assertIn((self.committee.id, "CHAIRS", 1), two)
+        self.assertIn((self.room.id, "MEETS_IN", 2), two)
+        self.assertEqual(len(reached(2, max_related=1)["related"]), 1)
+        self.assertEqual(
+            self.semantic.get_entity_graph([self.chair.id], depth=2, user_id=self.grace, channel=self.channel),
+            {"entities": [], "related": [], "facts": []},
+        )
+
+    # -- listings --------------------------------------------------------------
+
+    def test_entities_are_listed_by_salience_with_a_total(self):
+        self._cast()
+        self._entity("Lighthouse", "Location", axis=3, channel="_global", salience=0.4)
+        self._entity("Annex", "Location", axis=4, channel="somewhere-else")
+        self._entity("Elsewhere", "Location", axis=5, user=self.grace)
+
+        def names(**options) -> tuple[list[str], int]:
+            rows, total = self.semantic.list_entities(self.ada, **{"channel": self.channel, **options})
+            return [row["name"] for row in rows], total
+
+        rows, total = self.semantic.list_entities(self.ada, channel=self.channel)
+        self.assertEqual(total, 4)
+        self.assertEqual(
+            [row["name"] for row in rows], ["Ada Lovelace", "East Room", "Committee", "Lighthouse"],
+        )
+        self.assertEqual(
+            set(rows[0]),
+            {"id", "name", "type", "channel", "salience", "description", "last_accessed", "access_count",
+             "first_seen"},
+        )
+        self.assertIsInstance(rows[0]["first_seen"], str)
+        self.assertEqual(names(channel="_all")[1], 5)
+        self.assertEqual(names(channel="_global"), (["Lighthouse"], 1))
+        self.assertEqual(names(search="ROOM"), (["East Room"], 1))
+        self.assertEqual(names(entity_type="Person"), (["Ada Lovelace"], 1))
+        self.assertEqual(names(limit=1, offset=1), (["East Room"], 4))
+
+    def test_facts_are_listed_by_confidence_with_the_entities_they_are_about(self):
+        self._cast()
+        first = self._fact("The committee meets on Tuesdays", about=(self.room,), confidence=0.9, source_turn_id="t-1")
+        second = self._fact("Minutes are printed", confidence=0.7)
+        third = self._fact("Tea is served at four", confidence=0.5, channel="_global")
+        self._fact("An annex is planned", confidence=0.95, channel="somewhere-else")
+        self._fact("Another user's fact", confidence=0.99, user=self.grace)
+
+        def ids(**options) -> tuple[list[str], int]:
+            rows, total = self.semantic.list_facts(self.ada, **{"channel": self.channel, **options})
+            return [row["id"] for row in rows], total
+
+        rows, total = self.semantic.list_facts(self.ada, channel=self.channel)
+        self.assertEqual(([row["id"] for row in rows], total), ([first.id, second.id, third.id], 3))
+        self.assertGreaterEqual(
+            set(rows[0]),
+            {"id", "claim", "confidence", "source", "channel", "source_turn_id", "created_at", "promoted_from",
+             "entity_ids", "entities"},
+        )
+        self.assertEqual(
+            (rows[0]["entity_ids"], rows[0]["entities"], rows[0]["source_turn_id"]),
+            ([self.room.id], [{"id": self.room.id, "name": "East Room", "type": "Location"}], "t-1"),
+        )
+        self.assertEqual((rows[1]["entity_ids"], rows[1]["entities"]), ([], []))
+        self.assertFalse(rows[0]["promoted_from"])  # the client shows a badge when this is set
+        self.assertIsInstance(rows[0]["created_at"], str)
+        self.assertEqual(ids(channel="_all")[1], 4)
+        self.assertEqual(ids(channel="_global"), ([third.id], 1))
+        self.assertEqual(ids(min_confidence=0.6), ([first.id, second.id], 2))
+        self.assertEqual(ids(search="TUESDAYS"), ([first.id], 1))
+        self.assertEqual(ids(limit=1, offset=1), ([second.id], 3))
+
+
+@skipUnless(neo4j_running(), "Neo4j not running")
+class SemanticNeo4jContractTest(SemanticContract, TestCase):
+    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
+
+    def setUp(self):
+        self.semantic = SemanticMemory()
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with Neo4jConnection.session() as session:
+            session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
+            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class SemanticPostgresContractTest(SemanticContract, TestCase):
+    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
+
+        self.scope = scope
+        self.semantic = PgSemanticMemory()
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
+            session.execute(text("DELETE FROM memory_facts"))
+            session.execute(text("DELETE FROM memory_entities"))
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def test_every_call_names_a_user(self):
+        entity = Entity(name="Whose is this?", type="Concept")
+        fact = Fact(claim="Whose is this?", source="extraction")
+        vector = self._direction(0)
+        calls = (
+            lambda: self.semantic.upsert_entity(entity),
+            lambda: self.semantic.find_entity_by_name_or_alias("someone", ""),
+            lambda: self.semantic.entity_name_rows("", self.channel),
+            lambda: self.semantic.merge_entity_aliases("e", "", aliases=["a"]),
+            lambda: self.semantic.get_entity_by_id("e", ""),
+            lambda: self.semantic.update_entity("e", "", name="n"),
+            lambda: self.semantic.delete_entity("e", ""),
+            lambda: self.semantic.store_fact(fact),
+            lambda: self.semantic.supersede_fact("f", fact, ""),
+            lambda: self.semantic.get_fact_by_id("f", ""),
+            lambda: self.semantic.update_fact("f", "", confidence=0.5),
+            lambda: self.semantic.delete_fact("f", ""),
+            lambda: self.semantic.link_fact_to_entity("f", "e", ""),
+            lambda: self.semantic.unlink_fact_from_entity("f", "e", ""),
+            lambda: self.semantic.vector_search_facts(vector),
+            lambda: self.semantic.vector_search_entities(vector),
+            lambda: self.semantic.keyword_search_facts("word", "", [self.channel], 5),
+            lambda: self.semantic.get_facts_about_entities(["e"], "", [self.channel], 5),
+            lambda: self.semantic.get_salient_facts([self.channel]),
+            lambda: self.semantic.get_salient_entities([self.channel]),
+            lambda: self.semantic.create_relationship("a", "b", "KNOWS"),
+            lambda: self.semantic.get_entity_graph(["e"]),
+            lambda: self.semantic.get_entity_facts_and_relationships("e", ""),
+            lambda: self.semantic.list_entities(""),
+            lambda: self.semantic.list_facts(""),
+        )
+        for call in calls:
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_an_id_belongs_to_its_user(self):
+        # Two users may hold the same id, an imported pack for one: neither touches the other's.
+        shared_entity, shared_fact = f"entity-{self.tag}", f"fact-{self.tag}"
+        for user, name, claim in ((self.ada, "Ada's room", "Ada's fact"), (self.grace, "Grace's room", "Grace's fact")):
+            self.semantic.upsert_entity(
+                Entity(id=shared_entity, name=name, type="Location"), user_id=user, channel=self.channel,
+            )
+            self.semantic.store_fact(
+                Fact(id=shared_fact, claim=claim, source="extraction", entity_ids=[shared_entity]),
+                user_id=user, channel=self.channel,
+            )
+        self.assertEqual(self.semantic.get_entity_by_id(shared_entity, self.ada)["name"], "Ada's room")
+        self.assertEqual(self.semantic.get_entity_by_id(shared_entity, self.grace)["name"], "Grace's room")
+        self.semantic.update_fact(shared_fact, self.grace, confidence=0.1)
+        self.assertTrue(self.semantic.delete_entity(shared_entity, self.grace))
+        mine = self.semantic.get_fact_by_id(shared_fact, self.ada)
+        self.assertEqual((mine["claim"], mine["confidence"], mine["entity_ids"]), ("Ada's fact", 0.8, [shared_entity]))
+
+    def test_a_link_never_joins_two_users(self):
+        self._cast()
+        theirs = self._entity("Grace's study", "Location", axis=7, user=self.grace)
+        fact = self._fact("She works late", about=(self.chair, theirs))
+        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["entity_ids"], [self.chair.id])
+        self.assertIsNone(self.semantic.link_fact_to_entity(fact.id, theirs.id, self.ada))
+        self.semantic.create_relationship(self.chair.id, theirs.id, "WORKS_IN", user_id=self.ada)
+        self.semantic.create_relationship(theirs.id, self.chair.id, "HOSTS", user_id=self.ada)
+        for user in (self.ada, self.grace):
+            self.assertEqual(self._rows(user, "SELECT count(*) FROM memory_edges WHERE src_type = 'entity'"), [(0,)])
+
+    def test_search_is_complete_and_a_recalled_fact_carries_its_source_turn(self):
+        near = self._fact("The committee meets on Tuesdays", axis=10, source_turn_id="turn-7")
+        next_best = self._fact("Minutes are kept for a year", vector=self._direction(10, 12, 0.3))
+        # Exact matches that are filtered out. The graph ranked these first and then
+        # dropped them, so asking for two could return fewer than two.
+        for n in range(6):
+            self._fact(f"A doubtful claim, number {n}", axis=10, confidence=0.1)
+            self._fact(f"Another user's fact, number {n}", axis=10, user=self.grace)
+        found = self.semantic.vector_search_facts(self._direction(10), top_k=2, user_id=self.ada, channel=self.channel)
+        self.assertEqual([row["id"] for row in found], [near.id, next_best.id])
+        self.assertEqual(found[0]["source_turn_id"], "turn-7")
+        self.assertNotIn("embedding", found[0])
+        self.assertNotIn("distance", found[0])
+        keyword = self.semantic.keyword_search_facts("committee", self.ada, [self.channel], 5)
+        self.assertEqual([(row["id"], row["source_turn_id"]) for row in keyword], [(near.id, "turn-7")])
+
+    def test_a_search_stamps_what_it_returns_and_never_waits_for_a_held_row(self):
+        from threading import Thread
+
+        held = self._fact("The committee meets on Tuesdays", axis=10)
+        free = self._fact("Minutes are kept for a year", axis=11)
+        beyond = self._fact("Tea is served at four", axis=12)
+        outcome: dict[str, Any] = {}
+
+        def search() -> None:
+            outcome["found"] = self.semantic.vector_search_facts(
+                self._direction(10), top_k=2, user_id=self.ada, channel=self.channel,
+            )
+
+        with self.scope.user_scope(self.ada) as session:  # a writer in the middle of its work
+            session.execute(text("SELECT id FROM memory_facts WHERE id = :id FOR UPDATE"), {"id": held.id})
+            worker = Thread(target=search)
+            worker.start()
+            worker.join(timeout=20)
+            waited = worker.is_alive()
+        worker.join(timeout=20)
+        self.assertFalse(waited, "the search waited for a row another transaction held")
+        self.assertEqual(outcome["found"][0]["id"], held.id)
+        returned = {row["id"] for row in outcome["found"]}
+        counts = dict(self._rows(self.ada, "SELECT id, access_count FROM memory_facts"))
+        # Stamped: what was returned and not held. Not what was only a candidate.
+        self.assertEqual(counts[held.id], 0)
+        self.assertEqual(
+            {fact_id: counts[fact_id] for fact_id in (free.id, beyond.id)},
+            {fact_id: int(fact_id in returned) for fact_id in (free.id, beyond.id)},
+        )
+        self.assertEqual(sum(counts.values()), 1)
+
+    def test_a_vector_names_the_model_that_made_it(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        entity = self._entity("East Room", "Location", axis=0)
+        bare = Entity(name="Annex", type="Location")
+        self.semantic.upsert_entity(bare, user_id=self.ada, channel=self.channel)
+        fact = self._fact("The committee meets on Tuesdays", axis=10)
+        plain = Fact(claim="No vector yet", source="extraction")
+        self.semantic.store_fact(plain, user_id=self.ada, channel=self.channel)
+        named = "SELECT id, embedding IS NOT NULL, embedder FROM {} ORDER BY embedding IS NULL, id"
+        self.assertEqual(
+            self._rows(self.ada, named.format("memory_entities")),
+            [(entity.id, True, embedder_name()), (bare.id, False, None)],
+        )
+        self.assertEqual(
+            self._rows(self.ada, named.format("memory_facts")),
+            [(fact.id, True, embedder_name()), (plain.id, False, None)],
+        )
+        # A vector that arrives later names its model then; an update without one changes neither.
+        self.semantic.update_fact(plain.id, self.ada, claim="Now with a vector", embedding=self._direction(11))
+        self.semantic.update_fact(fact.id, self.ada, confidence=0.5)
+        self.semantic.update_entity(bare.id, self.ada, name="North Annex", embedding=self._direction(1))
+        self.assertEqual(self._rows(self.ada, "SELECT DISTINCT embedder FROM memory_facts"), [(embedder_name(),)])
+        self.assertEqual(self._rows(self.ada, "SELECT DISTINCT embedder FROM memory_entities"), [(embedder_name(),)])
+
+    def test_the_neighbourhood_follows_relationships_between_entities_only(self):
+        self._cast()
+        self._relate()
+        beacon = self._entity("Lighthouse", "Location", axis=3, salience=0.95)
+        self.semantic.create_relationship(
+            self.chair.id, self.room.id, "RELATES_TO", {"type": "works in"}, user_id=self.ada,
+        )
+        # Named in one fact with the chair, and nothing more: the graph reached it in
+        # two steps through that fact, and through the user's own node besides.
+        shared = self._fact("Ada Lovelace once visited the lighthouse", about=(self.chair, beacon))
+        replaced = self._fact("Ada Lovelace chairs nothing", about=(self.chair,), confidence=0.99)
+        self.semantic.supersede_fact(
+            replaced.id, Fact(claim="Ada Lovelace chairs the committee", source="user_stated", confidence=0.9),
+            self.ada, channel=self.channel,
+        )
+        graph = self.semantic.get_entity_graph([self.chair.id], depth=3, user_id=self.ada, channel=self.channel)
+        related = [(r["entity"]["name"], r["relationship"], r["path_length"]) for r in graph["related"]]
+        # Each entity once, by its shortest path, nearest first and then most salient;
+        # a relationship is called by its label where it has one.
+        self.assertEqual(related, [("East Room", "works in", 1), ("Committee", "CHAIRS", 1)])
+        self.assertNotIn("embedding", graph["related"][0]["entity"])
+        self.assertNotIn("embedding", graph["entities"][0])
+        claims = [fact["claim"] for fact in graph["facts"]]
+        self.assertEqual(claims, ["Ada Lovelace chairs the committee", shared.claim])  # live ones, surest first
+        self.assertIsInstance(graph["facts"][0]["created_at"], str)
+        # A channel the entities are not in has no neighbourhood.
+        self.assertEqual(
+            self.semantic.get_entity_graph([self.chair.id], user_id=self.ada, channel="somewhere-else"),
+            {"entities": [], "related": [], "facts": []},
+        )
+        # Several starting entities: each brings its own nearest, and one they share is listed once.
+        both = self.semantic.get_entity_graph(
+            [self.chair.id, self.committee.id], depth=1, user_id=self.ada, channel=self.channel, max_related=1,
+        )
+        self.assertEqual(
+            sorted((r["entity"]["name"], r["path_length"]) for r in both["related"]),
+            [("Ada Lovelace", 1), ("East Room", 1)],
+        )
+        shared_once = self.semantic.get_entity_graph(
+            [self.chair.id, self.committee.id], depth=1, user_id=self.ada, channel=self.channel,
+        )
+        self.assertEqual(
+            sorted(r["entity"]["name"] for r in shared_once["related"]), ["Ada Lovelace", "Committee", "East Room"],
+        )
+
+    def test_keywords_weigh_by_the_users_own_facts(self):
+        rare = f"zq{self.tag}"
+        self._fact(f"A portrait of {rare} hangs upstairs")
+        for claim in ("The committee meets on Tuesdays", "The committee keeps minutes", "The committee has seven members"):
+            self._fact(claim)
+
+        def scores() -> list[tuple[str, float]]:
+            rows = self.semantic.keyword_search_facts(f"{rare} committee", self.ada, [self.channel], 10)
+            return [(row["id"], round(row["score"], 6)) for row in rows]
+
+        before = scores()
+        self.assertEqual(len(before), 4)
+        # Another user fills the same channel with the word that is rare for this one.
+        for n in range(40):
+            self._fact(f"Entry {n} mentions {rare} again", user=self.grace)
+        self.assertEqual(scores(), before)
+        # Punctuation, repeats and more words than are weighed are all harmless.
+        self.assertEqual(self.semantic.keyword_search_facts("!!! --- ...", self.ada, [self.channel], 10), [])
+        many = " ".join(f"word{n}" for n in range(60)) + f" {rare} {rare}"
+        self.assertEqual(self.semantic.keyword_search_facts(many, self.ada, [self.channel], 10), [])
+        # A word given twice, in whatever case or punctuation, weighs once.
+        once = self.semantic.keyword_search_facts(rare, self.ada, [self.channel], 10)
+        thrice = self.semantic.keyword_search_facts(
+            f"{rare} {rare.upper()} {rare}.", self.ada, [self.channel], 10,
+        )
+        self.assertEqual(len(once), 1)
+        self.assertEqual([(row["id"], row["score"]) for row in thrice], [(once[0]["id"], once[0]["score"])])
+
+    def test_merging_adds_properties_and_keeps_the_ones_held(self):
+        chair = self._entity("Ada Lovelace", "Person", axis=1, properties={"born": 1815})
+        self.semantic.merge_entity_aliases(
+            chair.id, self.ada, aliases=["Countess", "countess"], properties={"born": 1900, "title": "Countess"},
+        )
+        self.assertEqual(
+            self._rows(self.ada, "SELECT aliases, properties FROM memory_entities WHERE id = :id", id=chair.id),
+            [(["Countess"], {"born": 1815, "title": "Countess"})],
+        )
+        self.semantic.update_entity(chair.id, self.ada, properties={"title": "Lady"})  # an update replaces
+        self.assertEqual(
+            self._rows(self.ada, "SELECT properties FROM memory_entities WHERE id = :id", id=chair.id),
+            [({"title": "Lady"},)],
+        )
+
+    def test_a_name_is_matched_in_any_script(self):
+        writer = self._entity("Zoë Müller-Öz", "Person", axis=1)
+        self.assertEqual(
+            self.semantic.find_entity_by_name_or_alias("zoë müller öz", self.ada, self.channel)["id"], writer.id,
+        )
+        self.assertEqual(
+            self.semantic.find_entity_by_name_or_alias("ZOË_MÜLLER_ÖZ", self.ada, self.channel)["id"], writer.id,
+        )
+        self.assertIsNone(self.semantic.find_entity_by_name_or_alias("zo mller z", self.ada, self.channel))
+
+    def test_the_salient_core_and_the_listings_are_the_users_own(self):
+        mine = self._fact("She prefers mornings", salience=0.9)
+        self._fact("Another user prefers evenings", salience=0.99, user=self.grace)
+        self._entity("Grace's study", "Location", axis=7, user=self.grace, salience=0.99)
+        facts = self.semantic.get_salient_facts([self.channel], user_id=self.ada)
+        self.assertEqual([fact["id"] for fact in facts], [mine.id])
+        self.assertEqual(self.semantic.get_salient_entities([self.channel], user_id=self.ada), [])
+        # No promotion is reported as nothing at all, because the client shows a
+        # badge for anything else; a promoted fact names the channels it came from.
+        self.assertIsNone(self.semantic.list_facts(self.ada, channel=self.channel)[0][0]["promoted_from"])
+        self._rows(self.ada, "UPDATE memory_facts SET promoted_from = ARRAY['minutes'] RETURNING id")
+        self.assertEqual(
+            self.semantic.list_facts(self.ada, channel=self.channel)[0][0]["promoted_from"], ["minutes"],
+        )
+
+    def test_superseding_records_why_and_the_new_fact_keeps_what_it_was_given(self):
+        old = self._fact("The committee meets on Tuesdays")
+        new = Fact(
+            claim="The committee meets on Wednesdays", source="user_stated", salience=0.85,
+            temporal_context="current", embedding=self._direction(41),
+        )
+        self.semantic.supersede_fact(old.id, new, self.ada, channel=self.channel, reason="contradiction")
+        self.assertEqual(
+            self._rows(self.ada, "SELECT salience, temporal_context, supersedes_id FROM memory_facts WHERE id = :id",
+                       id=new.id),
+            [(0.85, "current", old.id)],
+        )
+        self.assertEqual(
+            self._rows(self.ada, "SELECT src_id, dst_id, props FROM memory_edges WHERE rel = 'SUPERSEDES'"),
+            [(new.id, old.id, {"reason": "contradiction"})],
+        )
+        # Nothing is written when there is nothing to supersede.
+        ghost = Fact(claim="It meets on Fridays", source="user_stated")
+        self.assertIsNone(self.semantic.supersede_fact("no-such-fact", ghost, self.ada, channel=self.channel))
+        self.assertEqual(self._rows(self.ada, "SELECT count(*) FROM memory_facts"), [(2,)])
+
+    def test_two_entities_can_be_related_in_two_ways_and_a_repeat_adds_to_the_first(self):
+        self._cast()
+        relate = self.semantic.create_relationship
+        relate(self.chair.id, self.committee.id, "RELATES_TO", {"type": "chairs", "confidence": 0.6, "since": 1840},
+               user_id=self.ada, channel=self.channel)
+        relate(self.chair.id, self.committee.id, "RELATES_TO", {"type": "founded"}, user_id=self.ada)
+        relate(self.chair.id, self.committee.id, "RELATES_TO", {"type": "chairs", "until": 1852}, user_id=self.ada)
+        self.assertEqual(
+            self._rows(self.ada, "SELECT rel, label, confidence, props FROM memory_edges ORDER BY label"),
+            [("RELATES_TO", "chairs", 0.6, {"since": 1840, "until": 1852}), ("RELATES_TO", "founded", None, {})],
+        )
+        detail = self.semantic.get_entity_facts_and_relationships(self.chair.id, self.ada)
+        self.assertEqual(sorted(rel["type"] for rel in detail["relationships"]), ["chairs", "founded"])
+        with self.assertRaises(ValueError):
+            relate(self.chair.id, self.committee.id, "  ", user_id=self.ada)
+        relate(self.chair.id, "no-such-entity", "KNOWS", user_id=self.ada)  # nothing to relate to: no row
+        self.assertEqual(self._rows(self.ada, "SELECT count(*) FROM memory_edges"), [(2,)])
+
+
+class MemoryTwinHelpersTest(TestCase):
+    """memory/postgres: what the twins share besides `nearest_rows`."""
+
+    def test_a_channel_clause_has_the_three_meanings_recall_uses(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import channel_clause
+
+        self.assertEqual(channel_clause(None), ("", {}))
+        self.assertEqual(channel_clause("_all"), ("", {}))
+        self.assertEqual(channel_clause("_global"), (" AND channel = '_global'", {}))
+        self.assertEqual(
+            channel_clause("minutes"), (" AND (channel = :channel OR channel = '_global')", {"channel": "minutes"}),
+        )
+        self.assertEqual(
+            channel_clause("minutes", column="f.channel", param="scope"),
+            (" AND (f.channel = :scope OR f.channel = '_global')", {"scope": "minutes"}),
+        )
+
+    def test_a_stamp_is_written_without_waiting_for_a_row_or_for_the_disk(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import stamp_access
+
+        session = MagicMock()
+        stamp_access(session, "memory_facts", [])
+        session.execute.assert_not_called()  # nothing recalled: no write, and no transaction setting
+
+        stamp_access(session, "memory_facts", ("f2", "f1"))
+        relaxed, stamp = session.execute.call_args_list
+        self.assertEqual(str(relaxed.args[0]), "SET LOCAL synchronous_commit = off")
+        sql = " ".join(str(stamp.args[0]).split())
+        self.assertIn("UPDATE memory_facts SET last_accessed = NOW(), access_count = access_count + 1", sql)
+        # Rows are taken in one order, and a held one is passed over.
+        self.assertIn("ORDER BY id FOR UPDATE SKIP LOCKED", sql)
+        self.assertEqual(stamp.args[1], {"ids": ["f2", "f1"]})
+
+    def test_a_keyword_search_binds_every_word_and_asks_nothing_for_none(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import semantic as twin
+
+        session = MagicMock()
+        session.execute.return_value.mappings.return_value.all.return_value = []
+        scope = MagicMock()
+        scope.return_value.__enter__.return_value = session
+        with patch.object(twin, "user_scope", scope):
+            memory = twin.PgSemanticMemory()
+            self.assertEqual(memory.keyword_search_facts("   ", "ada", ["minutes"], 5), [])
+            self.assertEqual(memory.keyword_search_facts("tea", "ada", [], 5), [])
+            scope.assert_not_called()
+
+            words = " ".join(f"w{n}" for n in range(40)) + " w0 '; DROP TABLE memory_facts; --"
+            memory.keyword_search_facts(words, "ada", ["minutes"], 0)
+        scope.assert_called_once_with("ada")
+        query, params = session.execute.call_args.args
+        # Words are bound, never written into the statement; repeats count once and
+        # only the first few are weighed.
+        self.assertNotIn("DROP TABLE", str(query))
+        self.assertEqual(
+            params, {**{f"word_{n}": f"w{n}" for n in range(twin._MAX_KEYWORDS)}, "channels": ["minutes"], "limit": 0},
+        )
+        self.assertEqual(str(query).count("plainto_tsquery('simple', :word_"), 2 * twin._MAX_KEYWORDS)
+
+
+class RecallStoreSeamTest(TestCase):
+    """The recall layer asks the semantic class for its keyword search and for the
+    facts about entities, so both follow the store the class runs on; a failure
+    there costs one technique, not the recall."""
+
+    def setUp(self):
+        self.memory = MagicMock()
+        self.recall = RecallLayer(self.memory, MagicMock())
+
+    def test_the_keyword_arm_is_the_stores_own_search(self):
+        self.memory.semantic.keyword_search_facts.return_value = [{"id": "f1", "claim": "tea at four", "score": 2.0}]
+        found = self.recall._bm25_search(keywords="tea four", user_id="ada", channels=["minutes"], limit=7)
+        self.assertEqual(found, [{"id": "f1", "claim": "tea at four", "score": 2.0}])
+        self.memory.semantic.keyword_search_facts.assert_called_once_with(
+            keywords="tea four", user_id="ada", channels=["minutes"], limit=7,
+        )
+        self.memory.semantic.keyword_search_facts.side_effect = RuntimeError("the index is rebuilding")
+        self.assertEqual(self.recall._bm25_search(keywords="tea", user_id="ada", channels=["minutes"], limit=7), [])
+
+    def test_the_facts_about_entities_are_the_stores_own_query(self):
+        self.memory.semantic.get_facts_about_entities.return_value = [{"id": "f1", "claim": "tea at four"}]
+        found = self.recall._get_facts_for_entities(entity_ids=["e1"], user_id="ada", channels=["minutes"], limit=3)
+        self.assertEqual(found, [{"id": "f1", "claim": "tea at four"}])
+        self.memory.semantic.get_facts_about_entities.assert_called_once_with(
+            entity_ids=["e1"], user_id="ada", channels=["minutes"], limit=3,
+        )
+        self.memory.semantic.get_facts_about_entities.side_effect = RuntimeError("no connection")
+        self.assertEqual(
+            self.recall._get_facts_for_entities(entity_ids=["e1"], user_id="ada", channels=["minutes"], limit=3), [],
+        )
+
+    def test_recall_holds_no_query_of_its_own(self):
+        source = inspect.getsource(inspect.getmodule(RecallLayer))
+        self.assertEqual(MemoryStoreBoundaryTest._measure(source), (0, 0), "(graph queries, graph sessions)")
+        self.assertNotIn("Neo4jConnection", source)
+
+    def test_the_salient_core_names_its_user(self):
+        from types import SimpleNamespace
+
+        with patch("agentx_ai.kit.agent_memory.memory.interface.get_embedder", return_value=MagicMock()):
+            memory = AgentMemory(user_id="ada")
+        memory._settings = SimpleNamespace(
+            salient_core_enabled=True, salient_core_limit=8, salient_core_min_salience=0.6,
+        )
+        memory.semantic = MagicMock()
+        memory.semantic.get_salient_facts.return_value = []
+        memory.semantic.get_salient_entities.return_value = []
+        memory.get_salient_core()
+        self.assertEqual(memory.semantic.get_salient_facts.call_args.kwargs["user_id"], "ada")
+        self.assertEqual(memory.semantic.get_salient_entities.call_args.kwargs["user_id"], "ada")

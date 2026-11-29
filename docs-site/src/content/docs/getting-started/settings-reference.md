@@ -3190,6 +3190,7 @@ Read-only plumbing, plus a few values set elsewhere in the app rather than on a 
 | `max_query_length` | int | `10000` | memory | read-only |
 | `max_results_per_conversation` | int | `3` | memory | read-only |
 | `max_working_memory_items` | int | `50` | memory | read-only |
+| `memory_store` | str | `neo4j` | memory | read-only |
 | `neo4j_max_connection_lifetime` | int | `300` | memory | read-only |
 | `neo4j_password` | str | *(secret)* | memory | read-only |
 | `neo4j_uri` | str | *(secret)* | memory | read-only |

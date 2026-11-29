@@ -139,3 +139,46 @@ def similarity(distance: Any) -> float:
     """The score recall expects for a cosine distance: the graph's scale, where 1
     is identical and 0.5 is unrelated, so thresholds mean the same on both stores."""
     return 1.0 - float(distance) / 2.0
+
+
+def channel_clause(
+    channel: str | None, column: str = "channel", param: str = "channel",
+) -> tuple[str, dict[str, Any]]:
+    """A channel condition on `column` and its parameters, to append to a WHERE
+    clause: empty or starting with ``AND``. `None` or ``_all`` is every channel,
+    ``_global`` only itself, and a named channel is itself and ``_global``.
+
+    `column` and `param` are the caller's own names, never input.
+    """
+    if channel is None or channel == "_all":
+        return "", {}
+    if channel == "_global":
+        return f" AND {column} = '_global'", {}
+    return f" AND ({column} = :{param} OR {column} = '_global')", {param: channel}
+
+
+_RELAXED_COMMIT = text("SET LOCAL synchronous_commit = off")
+
+
+def stamp_access(session: Session, table: str, ids: Sequence[str]) -> None:
+    """Record that rows `ids` of `table` were just recalled (``last_accessed``,
+    ``access_count``): the signal that decay and promotion read.
+
+    A stamp is advice, not a record, and is written that way. A row another
+    transaction holds is skipped instead of waited for, so a search never queues
+    behind a writer and a missed stamp costs one count. And the transaction that
+    carries it does not wait for its commit to reach the disk: a crash can lose the
+    last moments of stamps and nothing else. Call this only where the stamp is the
+    transaction's one write. `table` is the caller's constant, never input.
+    """
+    if not ids:
+        return
+    session.execute(_RELAXED_COMMIT)
+    session.execute(text(f"""
+        UPDATE {table}
+           SET last_accessed = NOW(), access_count = access_count + 1
+         WHERE id IN (
+             SELECT id FROM {table} WHERE id = ANY(CAST(:ids AS text[]))
+              ORDER BY id FOR UPDATE SKIP LOCKED
+         )
+    """), {"ids": list(ids)})  # noqa: S608 — the table is the caller's constant; ids are bound

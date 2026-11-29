@@ -2679,11 +2679,11 @@ def _build_entity_index(user_id: str, channel: str) -> dict[str, str]:
     two entities resolves to the more salient one (mirrors the live resolver's
     ordering). Built once per channel and reused across that channel's facts.
     """
-    from ..memory.semantic import SemanticMemory
+    from ..memory.backend import semantic_memory
 
     # Ascending salience so higher-salience entries overwrite lower ones on key collision.
     index: dict[str, str] = {}
-    for r in SemanticMemory().entity_name_rows(user_id, channel):
+    for r in semantic_memory().entity_name_rows(user_id, channel):
         names = [r["name"], *(r["aliases"] or [])]
         for nm in names:
             if not nm:

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from ..config import get_settings
 from .episodic import EpisodicMemory
+from .semantic import SemanticMemory
 
 if TYPE_CHECKING:
     from ..audit import MemoryAuditLogger
@@ -34,7 +35,6 @@ POSTGRES = "postgres"
 # removes its line; the store can be selected once this is empty. A test holds
 # the list to the factories below, so it cannot be emptied by hand.
 TWINS_MISSING: tuple[str, ...] = (
-    "SemanticMemory",
     "ProceduralMemory",
     "GoalMemory",
     "ConsolidationStore",
@@ -66,3 +66,12 @@ def episodic_memory(audit_logger: MemoryAuditLogger | None = None) -> EpisodicMe
 
         return PgEpisodicMemory(audit_logger=audit_logger)
     return EpisodicMemory(audit_logger=audit_logger)
+
+
+def semantic_memory(audit_logger: MemoryAuditLogger | None = None) -> SemanticMemory:
+    """The semantic memory class for this process's store."""
+    if memory_store() == POSTGRES:
+        from .postgres.semantic import PgSemanticMemory
+
+        return PgSemanticMemory(audit_logger=audit_logger)
+    return SemanticMemory(audit_logger=audit_logger)
