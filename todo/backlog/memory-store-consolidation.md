@@ -141,6 +141,29 @@ data-migration machinery would be complication without a beneficiary.
 - **API contract.** The memory endpoints and the graph view keep their response shapes; the store
   returns the same pydantic models (`models.py`).
 
+### Vocabulary
+
+Agreed with the user on 2026-11-29. The cut resets memory, so a stored name can change freely
+until then; each rename lands where its code is next written, and is ticked off here.
+
+| | Was | Is | Lands | Why |
+|---|---|---|---|---|
+| [x] | `AgentMemory.remember(query)` | `AgentMemory.recall(query)` | Its own change | "Remember this" keeps a fact (`POST /memory/facts/{id}/remember`, the `remember_this` tool); retrieval was already recall everywhere else |
+| [ ] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | One revision at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
+| [ ] | `memory_edges.label` | `predicate` | The same revision | It holds "works for" and "part of"; predicate is the standard word |
+| [ ] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | 3d, with the sweep | They are times named like flags, and a turn's role already says which applies |
+| [ ] | `Procedure.scope` | `channel` | 3c | Every other model says channel |
+| [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | The cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
+
+Also agreed, all for the cut: a closed list for a fact's `source` (it is free text, with five
+values in use); "core memory" as the one prose name for what rides every turn (salient core,
+reflex core and stable core today; the `salient_core_*` setting keys stay); and a memory glossary
+in `Development-Notes.md`. Spelling is American from here on, the repository's majority.
+
+Names that stay: episodic, semantic, procedural and working memory; consolidation, salience,
+supersede, promotion, channel; and the entity graph, which is still a graph whatever stores it.
+"Twin" and the `Pg` prefix are scaffolding and go at the cut.
+
 ### Slices
 
 One PR per slice, or per sub-slice where one is named. From Slice 3 on, CI's `backend-live` job
