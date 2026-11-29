@@ -146,11 +146,14 @@ class Fact(BaseModel):
     superseded_by_id: str | None = None
     supersedes_id: str | None = None  # ID of fact this supersedes
 
+    # When the user asked to forget it: out of recall, still on record
+    forgotten_at: datetime | None = None
+
     # Review flags
     flagged_for_review: bool = False
 
     @field_validator(
-        "created_at", "last_accessed", "superseded_at", mode="before"
+        "created_at", "last_accessed", "superseded_at", "forgotten_at", mode="before"
     )
     @classmethod
     def _coerce_dt(cls, v: Any) -> Any:

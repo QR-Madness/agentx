@@ -37,7 +37,7 @@ Rules (enforced by scripts/check_alembic.py in `task docs:check`)
 2. Single head — keep history linear (no forks). Author against current head.
 3. New PG table/column/index = a revision. Never reach for a "bootstrap" file.
 
-Memory tables (0009 to 0011 — Decisions.md ADR-21)
+Memory tables (0009 to 0012 — Decisions.md ADR-21)
 --------------------------------------------------
 The ten `memory_*` tables of 0009 force row-level security (0010): a transaction
 sees the rows of the user it named with `SET LOCAL agentx.user_id`, and nothing
@@ -61,6 +61,9 @@ granted to it first.
 fits on the row's own page touches no index; one that does not is entered into
 every index again, the vector index included. A memory table whose rows are
 updated in place beside a vector index wants the same setting.
+
+0012 gives a fact its `forgotten_at` and renames `memory_edges.label` to
+`predicate`: two of the names agreed for the store (the plan's "Vocabulary").
 
 Under row-level security only a leakproof condition can be an index condition:
 equality is, `lower()`, `LIKE` and the text-search match are not. An index on an
