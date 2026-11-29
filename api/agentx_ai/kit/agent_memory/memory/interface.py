@@ -23,8 +23,7 @@ from ..events import (
     EntityDeletedPayload,
     RetrievalCompletePayload,
 )
-from .backend import episodic_memory
-from .semantic import SemanticMemory
+from .backend import episodic_memory, semantic_memory
 from .procedural import ProceduralMemory
 from .working import WorkingMemory
 from .goal import GoalMemory
@@ -84,7 +83,7 @@ class AgentMemory:
 
         # Sub-modules (with audit logger injection)
         self.episodic = episodic_memory(audit_logger=self._audit_logger)
-        self.semantic = SemanticMemory(audit_logger=self._audit_logger)
+        self.semantic = semantic_memory(audit_logger=self._audit_logger)
         self.procedural = ProceduralMemory(audit_logger=self._audit_logger)
         self.goal = GoalMemory(audit_logger=self._audit_logger)
         self.working = WorkingMemory(
@@ -849,10 +848,10 @@ class AgentMemory:
         channels = self._default_recall_channels()
         try:
             bundle.facts = self.semantic.get_salient_facts(
-                channels, limit=lim, min_salience=floor
+                channels, limit=lim, min_salience=floor, user_id=self.user_id
             )
             bundle.entities = self.semantic.get_salient_entities(
-                channels, limit=lim, min_salience=floor
+                channels, limit=lim, min_salience=floor, user_id=self.user_id
             )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"get_salient_core failed: {e}")

@@ -274,8 +274,12 @@ runs the suite against both backends.
   - [x] **3a — the seam and episodic memory** (2026-11-28): `memory/backend.py`,
         `memory/postgres/` and `PgEpisodicMemory` (conversations and turns), with the contract
         tests run on both stores.
-  - [ ] **3b — semantic memory**: entities, facts and `memory_edges`; the two vector searches,
-        the keyword search (`recall.py`), the neighbourhood expansion.
+  - [x] **3b — semantic memory** (2026-11-29): `PgSemanticMemory` (entities, facts and the
+        `memory_edges` between them) behind `semantic_memory()`. The recall layer's two graph
+        queries, the keyword search and the facts about matched entities, moved onto the semantic
+        class, so they have twins too and `recall.py` holds no query. Alembic
+        `0011_memory_store_fillfactor`. The contract (18 assertions) runs on both stores. Decisions
+        and measurements: [semantic memory](#slice-3b--semantic-memory).
   - [ ] **3c — procedural memory and goals**: procedures, strategies, tools and tool
         invocations; goals.
   - [ ] **3d — the sweep and the cross-user store**: `ConsolidationStore`, `CrossUserStore`
@@ -489,12 +493,94 @@ what the scope's round trips cost each query.
 | Relaxed order recalls better than strict; sort again afterwards | Reproduced here | 3a |
 | Small tenants are better served by an exact scan | Reproduced here | 3a; threshold to Slice 4 |
 | pgvector 0.8.3 and 0.8.4 fixed HNSW corruption and errors during vacuum; 0.8.7 an IVFFlat build overflow | Confirmed in the upstream changelog | The stack's image is the floating `pgvector/pgvector:pg16` (0.8.2 in the copy on the development machine). Pin `0.8.7-pg16` and run `ALTER EXTENSION vector UPDATE` before the cut |
-| `ts_rank` has no corpus statistics, so on one-sentence facts it cannot tell a rare name from a common word | From the survey, not measured | 3b: use the keyword match to find candidates and leave the order to fusion; measure in Slice 4 |
-| Under row-level security a keyword match that is not leakproof may not be usable as an index condition | From the survey, mechanism documented | 3b: read the plan of the fact keyword query for a large user before relying on the GIN index |
+| `ts_rank` has no corpus statistics, so on one-sentence facts it cannot tell a rare name from a common word | Avoided in 3b | The twin does not use `ts_rank`: it weighs each keyword by its rarity among the user's facts. Compare with the graph's ranking in Slice 4 |
+| Under row-level security a keyword match that is not leakproof may not be usable as an index condition | Reproduced here: 1.7 ms through the index without row-level security, 19.5 ms as a filter with it | 3b: the search reads the user's facts once. What to do with the index: Slice 4 ([semantic memory](#slice-3b--semantic-memory)) |
 | Neo4j builds its index with `m` 16 and `ef_construction` 100; pgvector defaults to 64 | From the survey | Slice 4: rebuild with a matching or higher value and measure; the tables are empty until the cut, so a rebuild is free |
 | Neo4j quantises its vector index by default | Doubtful for this stack, which runs 5.15 | Slice 4: check the index's settings before treating the graph's recall as a quantised baseline |
 | An acceptance test for parity: recall against exact ground truth with the user filter applied, per size of user, non-inferior within a stated margin | A proposal from the survey | Slice 4, with open question 2 |
 | Keep vectors in a side table keyed by model, so a change of model can be backfilled and switched | A proposal from the survey | Not adopted. `embedder` on each row finds what to redo; a second model at a different width needs its own revision. Revisit with Memory-Roadmap §1.3 |
+
+### Slice 3b — semantic memory
+
+`memory/postgres/semantic.py::PgSemanticMemory`, built through `backend.semantic_memory()`. The
+recall layer had two graph queries of its own: the keyword search, and the facts about the
+entities a query matched. They are now methods of the semantic class (`keyword_search_facts`,
+`get_facts_about_entities`), so they follow the store, and `recall.py` holds no query.
+
+**What the twin does differently, on purpose.** The module's docstring is the full list, and each
+entry has a test on the PostgreSQL class.
+
+- Every call names a user, the salient core included. The graph read that by channel alone.
+- An id belongs to its user. On the graph an entity or fact was matched by id alone, so one user's
+  upsert could overwrite another's entity and a fact could be linked to it.
+- A recalled fact carries its `source_turn_id`. The graph's searches left it out, so a lead back
+  to a past conversation could be drawn only from a fact reached through an entity.
+- The neighbourhood (`get_entity_graph`) follows relationships between entities, lists each
+  related entity once by its shortest path, and returns live facts only. This settles item 5 of
+  [what Slice 3 inherits](#what-slice-3-inherits).
+- `merge_entity_aliases` adds the properties an entity lacks, as its docstring always said. The
+  graph filled them in only when the entity had none.
+- A name is matched in any script. The graph's pattern kept a–z and 0–9 while the Python side of
+  the same comparison kept every letter, so an accented name could not be matched by its spelling.
+
+**The keyword search cannot use its index.** Under row-level security PostgreSQL will use a
+condition as an index condition only if evaluating it cannot reveal a row the policy hides
+(a leakproof function). The text-search match is not marked that way, and neither is `lower()`.
+Measured on 50,000 facts of one user among 100,000 (PostgreSQL 16.14):
+
+| The same keyword match | Plan | Time |
+|---|---|---|
+| Without row-level security | The GIN index on `claim_tsv` | 1.7 ms |
+| In a user scope | The user's rows by `user_id`, with the match as a filter | 19.5 ms |
+
+So the search reads the user's facts once, and takes from that one pass what a ranking needs: how
+many facts there are and how long they run. The score is BM25 with a keyword counted once per fact,
+each keyword weighted by how rare it is among the user's own facts (the graph's index weighed it
+by every user's). For the 50,000-fact user a search takes 27 ms when the keywords are rare and
+102 ms when eight keywords each appear in about half the facts: roughly 0.5 ms per 1,000 facts.
+What follows from that, for Slice 4 to decide against measured recall:
+
+- `idx_memory_facts_claim_tsv` serves no scoped query. Drop it or replace it.
+- If the keyword arm is too slow for large users: a table of `(user_id, word, fact_id)` with an
+  ordinary index. Equality on text may be pushed into an index, so the lookup becomes an index
+  scan, and the per-word counts the ranking needs come with it.
+- `idx_memory_entities_name`, on `(user_id, lower(name))`, narrows to the user and no further, for
+  the same reason. A stored lower-case name column would make the name lookup an index condition.
+
+**Recall stamps what it returns, cheaply.** `last_accessed` and `access_count` feed decay and
+promotion, so a search writes. Three choices keep that from costing the search
+(`postgres/__init__.py::stamp_access`):
+
+- It stamps the rows it returns. The graph also stamped the candidates it went on to discard.
+- A row another transaction holds is skipped, not waited for, so a search never queues behind a
+  writer and a missed stamp costs one count.
+- The stamp's transaction does not wait for the disk (`synchronous_commit = off` for that
+  transaction alone): 3.2 ms against 7.5 ms. A crash can lose the last moments of stamps and
+  nothing else.
+
+The tables also leave room on each page: Alembic `0011_memory_store_fillfactor` sets a fill factor
+of 80 on `memory_facts` and `memory_entities`. An update writes a new copy of its row, and when
+the copy does not fit on the row's own page every index gets a new entry, the vector index among
+them. Measured on 20,000 facts with vectors, stamping the 50 rows of one search:
+
+| Fill factor | A fact's first stamp | Facts recalled again and again |
+|---|---|---|
+| 100 (the default) | 65 ms | 9.4 ms |
+| 90 | 32 ms | 6.5 ms |
+| 80 | 13.5 ms | 3.4 ms |
+
+At 80 a stamp costs about what its round trip costs (2.8 ms). The heap grows by a quarter, 37 MB
+to 47 MB for 120,000 facts, beside 280 MB of vectors and indexes.
+
+**The vector index ranks deleted rows too**, until a vacuum removes them. A Slice 2 live test asked
+the index directly for a user's nearest entity, and began to get nothing back once the table had
+seen deletions (1,685 dead rows). It now searches through `nearest_rows`, as the twins do: few
+admitted rows are ranked exactly, and a short answer from the index is ranked exactly after all.
+For Slice 4: how often these tables are vacuumed bounds how far the index path has to scan.
+
+**The neighbourhood query**, on 5,000 entities with 11,000 relationships and one entity related to
+1,000 of them: 10 to 36 ms at depth 2, the only depth the application asks for, and 43 to 151 ms
+at depth 3.
 
 ### What Slice 3 inherits
 
@@ -516,13 +602,22 @@ confirm when its class is built.
 4. **Tool statistics are per user.** `record_invocation` needs the user it is recording for.
 5. **Neighbourhood expansion says what it follows.** The graph's `(e)-[*1..3]-(related:Entity)`
    follows any relationship through any node, the user node included, so at depth 2 every entity
-   a user has is "related" to every other. The twin's recursive query should follow entity
-   relationships, and co-mention through facts if Slice 4 shows recall needs it.
+   a user has is "related" to every other. **Decided in 3b:** the twin follows relationships
+   between entities. Co-mention through facts is one more branch of the same query, to add only
+   if Slice 4 shows recall needs it.
 6. **`embedder` is written with every vector.**
 7. **pgvector 0.8 or later**, for iterative index scans. The bundled image has it; the twin
    should say so clearly at startup if a database does not.
 8. **The cross-user maintenance methods get live tests** gated on a sterile store (the Slice 1
    gap), now that `system_scope()` gives them one way in.
+9. **Relationships are written the way the semantic twin reads them** (3d). An extracted
+   relationship is `rel = 'RELATES_TO'` with its meaning in `label` and its confidence in the
+   `confidence` column; the twin names a relationship by its label where it has one.
+10. **Tables whose rows are updated in place get room for it** (3c). The procedural tables keep
+    counters as facts and entities do (`success_count`, `strength`, `last_used`). Measure, then
+    give them the fill factor of `0011` and write the counters the way `stamp_access` does.
+11. **A promoted copy keeps its source's `source_turn_id`** (3d), so a lead can be drawn from it
+    as from any recalled fact.
 
 ### Provider notes
 

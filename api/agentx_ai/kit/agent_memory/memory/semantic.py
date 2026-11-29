@@ -27,6 +27,13 @@ def entity_slug(name: str) -> str:
     return "".join(ch for ch in name.strip().lower() if ch.isalnum())
 
 
+def _escape_lucene(text: str) -> str:
+    """Escape the characters the graph's full-text query parser gives meaning to."""
+    for char in r'+-&|!(){}[]^"~*?:\/':
+        text = text.replace(char, f"\\{char}")
+    return text
+
+
 class SemanticMemory:
     """Handles entities, facts, and conceptual knowledge."""
 
@@ -1189,6 +1196,85 @@ class SemanticMemory:
                 facts.append(fact)
             return facts, total
 
+    def keyword_search_facts(
+        self,
+        keywords: str,
+        user_id: str,
+        channels: list[str],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """The user's live facts in ``channels`` that hold any of the space-separated
+        ``keywords``, best match first: the keyword arm of hybrid recall.
+
+        On the graph this is the ``fact_search`` full-text index, ranked by its BM25
+        score over every user's facts. Superseded and forgotten facts are left out.
+        """
+        with Neo4jConnection.session() as session:
+            result = session.run("""
+        CALL db.index.fulltext.queryNodes('fact_search', $keywords)
+        YIELD node AS f, score
+        WHERE f.user_id = $user_id
+          AND f.channel IN $channels
+          AND f.superseded_at IS NULL
+          // Exclude forgotten/retired facts (forget_fact: past + salience≈0.05).
+          AND NOT (coalesce(f.temporal_context, 'current') = 'past'
+                   AND coalesce(f.salience, 0.5) < 0.1)
+        RETURN f.id AS id,
+               f.claim AS claim,
+               f.confidence AS confidence,
+               f.source AS source,
+               f.channel AS channel,
+               f.salience AS salience,
+               f.temporal_context AS temporal_context,
+               score
+        ORDER BY score DESC
+        LIMIT $limit
+        """,
+                keywords=_escape_lucene(keywords),
+                user_id=user_id,
+                channels=channels,
+                limit=limit,
+            )
+            return [dict(r) for r in result]
+
+    def get_facts_about_entities(
+        self,
+        entity_ids: list[str],
+        user_id: str,
+        channels: list[str],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """The user's live facts in ``channels`` that are about any of the entities,
+        most confident first, each with the names of those entities it is about
+        (``linked_entities``): the second step of entity-centric recall."""
+        with Neo4jConnection.session() as session:
+            result = session.run("""
+        MATCH (f:Fact)-[:ABOUT]->(e:Entity)
+        WHERE e.id IN $entity_ids
+          AND f.user_id = $user_id
+          AND f.channel IN $channels
+          AND f.superseded_at IS NULL
+          // Exclude forgotten/retired facts (forget_fact: past + salience≈0.05).
+          AND NOT (coalesce(f.temporal_context, 'current') = 'past'
+                   AND coalesce(f.salience, 0.5) < 0.1)
+        RETURN DISTINCT f.id AS id,
+               f.claim AS claim,
+               f.confidence AS confidence,
+               f.source AS source,
+               f.channel AS channel,
+               f.salience AS salience,
+               f.temporal_context AS temporal_context,
+               collect(e.name) AS linked_entities
+        ORDER BY f.confidence DESC, f.salience DESC
+        LIMIT $limit
+        """,
+                entity_ids=entity_ids,
+                user_id=user_id,
+                channels=channels,
+                limit=limit,
+            )
+            return [dict(r) for r in result]
+
     def get_salient_facts(
         self,
         channels: list[str],
@@ -1196,6 +1282,7 @@ class SemanticMemory:
         limit: int = 8,
         min_salience: float = 0.6,
         min_confidence: float = 0.0,
+        user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """The stable high-salience core: top facts by salience across ``channels``.
 
@@ -1205,6 +1292,10 @@ class SemanticMemory:
         (``superseded_at``) and retired/forgotten ones (``forget`` drops salience to
         0.05 and flips ``temporal_context`` to ``past``), so only durable, current,
         high-value knowledge surfaces.
+
+        ``user_id`` is not used on the graph, where the channels alone select the
+        facts (promoted ``_global`` facts there have no owner to match); the
+        PostgreSQL twin requires it.
         """
         if not channels:
             return []
@@ -1239,11 +1330,13 @@ class SemanticMemory:
         *,
         limit: int = 8,
         min_salience: float = 0.6,
+        user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Companion to :meth:`get_salient_facts` — top entities by salience.
 
         Same maintained-not-searched contract; surfaces the durable entities the
-        agent should always keep in view alongside the salient facts.
+        agent should always keep in view alongside the salient facts. ``user_id``
+        is not used on the graph, as there; the PostgreSQL twin requires it.
         """
         if not channels:
             return []

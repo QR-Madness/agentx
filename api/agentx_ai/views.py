@@ -6700,8 +6700,8 @@ def memory_entities(request):
         offset = (page - 1) * limit
 
         # Get semantic memory instance
-        from .kit.agent_memory.memory.semantic import SemanticMemory
-        semantic = SemanticMemory()
+        from .kit.agent_memory.memory.backend import semantic_memory
+        semantic = semantic_memory()
 
         entities, total = semantic.list_entities(
             user_id=DEFAULT_USER_ID,
@@ -6744,8 +6744,8 @@ def memory_entity_graph(request, entity_id):
     try:
         depth = min(3, max(1, int(request.GET.get('depth', 2))))
 
-        from .kit.agent_memory.memory.semantic import SemanticMemory
-        semantic = SemanticMemory()
+        from .kit.agent_memory.memory.backend import semantic_memory
+        semantic = semantic_memory()
 
         result = semantic.get_entity_facts_and_relationships(
             entity_id=entity_id,
@@ -6789,8 +6789,8 @@ def memory_facts(request):
         search = request.GET.get('search', None)
         offset = (page - 1) * limit
 
-        from .kit.agent_memory.memory.semantic import SemanticMemory
-        semantic = SemanticMemory()
+        from .kit.agent_memory.memory.backend import semantic_memory
+        semantic = semantic_memory()
 
         facts, total = semantic.list_facts(
             user_id=DEFAULT_USER_ID,
@@ -6962,8 +6962,8 @@ def memory_fact_entities(request, fact_id):
         if not entity_id or not isinstance(entity_id, str):
             return json_error("entity_id is required")
 
-        from .kit.agent_memory.memory.semantic import SemanticMemory
-        semantic = SemanticMemory()
+        from .kit.agent_memory.memory.backend import semantic_memory
+        semantic = semantic_memory()
 
         if request.method == 'POST':
             entities = semantic.link_fact_to_entity(fact_id, entity_id, DEFAULT_USER_ID)
