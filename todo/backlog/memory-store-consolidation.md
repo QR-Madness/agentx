@@ -155,7 +155,7 @@ until then; each rename lands where its code is next written, and is ticked off 
 | [x] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | Alembic `0012`, at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
 | [x] | `memory_edges.label` | `predicate` | Alembic `0012` | It holds "works for" and "part of"; predicate is the standard word |
 | [ ] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | 3d, with the sweep | They are times named like flags, and a turn's role already says which applies |
-| [ ] | `Procedure.scope` | `channel` | 3c | Every other model says channel |
+| [x] | `Procedure.scope` | `channel` | 3c, in the kit; the listings return `scope` beside it until the client moves at the cut | Every other model says channel |
 | [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | The cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
 
 Also agreed, all for the cut: a closed list for a fact's `source` (it is free text, with five
@@ -283,8 +283,11 @@ runs the suite against both backends.
         class, so they have twins too and `recall.py` holds no query. Alembic
         `0011_memory_store_fillfactor`. The contract (18 assertions) runs on both stores. Decisions
         and measurements: [semantic memory](#slice-3b--semantic-memory).
-  - [ ] **3c — procedural memory and goals**: procedures, strategies, tools and tool
-        invocations; goals.
+  - [x] **3c — procedural memory and goals** (2026-11-29): `PgProceduralMemory` (procedures,
+        strategies, a user's tool statistics and tool calls) and `PgGoalMemory`, each with a
+        contract that runs on both stores. Before them, Alembic `0012` and the first three names
+        of the [vocabulary](#vocabulary). Decisions:
+        [procedural memory and goals](#slice-3c--procedural-memory-and-goals).
   - [ ] **3d — the sweep and the cross-user store**: `ConsolidationStore`, `CrossUserStore`
         (discovery, marking, decay, promotion, pattern detection, channels, wipe), with its
         `EntityMaintenance` and `EvalHarness`, `MemoryOverview` and `get_user_context`. The first
@@ -595,6 +598,45 @@ those updates would then be entered into every index again, the vector index inc
 the cost the fill factor was set to avoid. For Slice 4, with the decay twin's numbers in hand:
 leave the scan, or keep the core somewhere that decay does not rewrite.
 
+### Slice 3c — procedural memory and goals
+
+`memory/postgres/procedural.py::PgProceduralMemory` and `memory/postgres/goal.py::PgGoalMemory`,
+built through `backend.procedural_memory()` and `backend.goal_memory()`. Four of the eight memory
+classes now have a twin.
+
+**What the twins do differently, on purpose.** Each module's docstring is the full list, with a
+test on the PostgreSQL class for each entry.
+
+- Every call names a user, the reflex core included. The graph read that by channel alone,
+  searched and counted procedures across users, and strengthened one by its id.
+- A tool's statistics belong to a user (item 4 of [what Slice 3 inherits](#what-slice-3-inherits)).
+  On the graph one node per tool was shared, so one user's latency moved everyone's average.
+- A tool call in a conversation's first turn is recorded (item 3): the conversation's row is made
+  if it is missing. And it is recorded once, in `memory_tool_invocations`; the twin does not also
+  write the `tool_invocations` audit table, which retires at the cut.
+- A goal says what it is part of wherever it is read. On the graph only `get_goal` reported the
+  parent; the two listings fetched it and dropped it. A goal's deadline is kept as well.
+- A strategy comes back with its channel. The graph's search dropped it, so every found strategy
+  read as `_global`.
+
+**A procedure's channel is called that** (the fifth name of the [vocabulary](#vocabulary)): the
+model field and `learn_procedure(channel=…)`. The listings and the reflex core still return `scope`
+beside `channel`, because the client reads it in four places; that key goes when the client moves,
+at the cut.
+
+**No fill factor for the procedural tables** (item 10). Strengthening a procedure is one row per
+distilled batch, written by a background job: 9 to 11 ms a call on 2,000 procedures with vectors
+at the default fill factor. That is not the per-search cost the fill factor of `0011` answered.
+
+**Left for the slices that own them:**
+
+- The staging table of procedure candidates (`procedure_candidates`) has no owner column, and
+  the distillation job reads it with its own SQL. The twin inherits the three methods that use it.
+  When the job cannot name a conversation's owner the twin refuses the write, the candidates stay
+  pending, and the job reports it (3d, with the cross-user store's owner lookup).
+- The consolidation eval harness records tool calls without a user (3d, with `EvalHarness`).
+- The exporter reads `tool_invocations` directly (3e).
+
 ### What Slice 3 inherits
 
 Things the twins should do on purpose, not reproduce from the graph. Each is a decision to
@@ -611,8 +653,9 @@ confirm when its class is built.
    `views.py` then has nothing left to do.
 3. **Tool invocations are recorded for a conversation's first turn too.** The graph matches the
    conversation and silently records nothing when it does not exist yet, which is every tool
-   call of a first turn. The twin creates the conversation row first.
+   call of a first turn. The twin creates the conversation row first. **Done in 3c.**
 4. **Tool statistics are per user.** `record_invocation` needs the user it is recording for.
+   **Done in 3c.**
 5. **Neighbourhood expansion says what it follows.** The graph's `(e)-[*1..3]-(related:Entity)`
    follows any relationship through any node, the user node included, so at depth 2 every entity
    a user has is "related" to every other. **Decided in 3b:** the twin follows relationships
@@ -629,6 +672,7 @@ confirm when its class is built.
 10. **Tables whose rows are updated in place get room for it** (3c). The procedural tables keep
     counters as facts and entities do (`success_count`, `strength`, `last_used`). Measure, then
     give them the fill factor of `0011` and write the counters the way `stamp_access` does.
+    **Measured in 3c, and not needed:** one row per background job, about 10 ms.
 11. **A promoted copy keeps its source's `source_turn_id`** (3d), so a lead can be drawn from it
     as from any recalled fact.
 12. **A forgotten fact stays forgotten** (3d, 3e). `forgotten_at` is the state (`0012`), and the

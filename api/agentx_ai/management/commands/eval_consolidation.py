@@ -409,12 +409,12 @@ class Command(BaseCommand):
         that detect_patterns() gates on.
         """
         from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+        from agentx_ai.kit.agent_memory.memory.backend import procedural_memory
         channel = CHANNEL_PREFIX + case.name
         conv_id = str(uuid4())
         harness = CrossUserStore().eval_harness()
         harness.seed_conversation(conv_id, channel)
-        proc = ProceduralMemory()
+        proc = procedural_memory()
         for i, tool in enumerate(case.tool_sequence):
             proc.record_invocation(
                 conversation_id=conv_id, turn_id=None, tool_name=tool,

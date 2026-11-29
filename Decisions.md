@@ -717,7 +717,7 @@ revisions; the Neo4j runner lives until the cut).
 behind the memory classes) and 2 (the schema: ten tables with forced row-level security, Alembic
 `0009` and `0010`) have shipped, and Slice 3 has begun: `memory/backend.py` picks the store once
 per process from `MEMORY_STORE` and refuses `postgres` until every class has a twin
-(`TWINS_MISSING`); episodic and semantic memory have theirs. The cut happens only after the recall-parity
+(`TWINS_MISSING`); episodic, semantic, procedural and goal memory have theirs. The cut happens only after the recall-parity
 gate (`eval_recall` on both backends); if parity cannot be reached, the work stops before it with
 Neo4j in place and nothing lost.
 **Row-level security, as built (Slice 2):** memory queries run as one of two roles that cannot log

@@ -7066,8 +7066,8 @@ def memory_strategies(request):
         limit = min(100, max(1, int(request.GET.get('limit', 20))))
         offset = (page - 1) * limit
 
-        from .kit.agent_memory.memory.procedural import ProceduralMemory
-        procedural = ProceduralMemory()
+        from .kit.agent_memory.memory.backend import procedural_memory
+        procedural = procedural_memory()
 
         strategies, total = procedural.list_strategies(
             user_id=DEFAULT_USER_ID,
@@ -7114,8 +7114,8 @@ def memory_procedures(request):
         limit = min(100, max(1, int(request.GET.get('limit', 20))))
         offset = (page - 1) * limit
 
-        from .kit.agent_memory.memory.procedural import ProceduralMemory
-        procedural = ProceduralMemory()
+        from .kit.agent_memory.memory.backend import procedural_memory
+        procedural = procedural_memory()
 
         procedures, total = procedural.list_procedures(
             user_id=DEFAULT_USER_ID,
