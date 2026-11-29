@@ -161,6 +161,7 @@ Defined in `kit/agent_memory/models.py`.
 | `superseded_at` | datetime | `null` | When superseded by correction |
 | `superseded_by_id` | string | `null` | ID of superseding fact |
 | `supersedes_id` | string | `null` | ID of fact this supersedes |
+| `forgotten_at` | datetime | `null` | When it was forgotten: out of recall, still on record |
 | `flagged_for_review` | bool | `false` | Flagged for contradiction review |
 
 ### Goal

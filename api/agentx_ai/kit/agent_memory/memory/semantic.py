@@ -9,7 +9,7 @@ from typing import LiteralString
 from ..models import Entity, Fact
 from ..connections import Neo4jConnection
 from ..config import get_settings
-from ..query_utils import CypherFilterBuilder, convert_record_datetimes
+from ..query_utils import CypherFilterBuilder, convert_all_datetimes, convert_record_datetimes
 
 if TYPE_CHECKING:
     from ..audit import MemoryAuditLogger
@@ -462,6 +462,7 @@ class SemanticMemory:
                        f.temporal_context AS temporal_context,
                        f.superseded_at AS superseded_at,
                        f.superseded_by_id AS superseded_by_id,
+                       f.forgotten_at AS forgotten_at,
                        f.flagged_for_review AS flagged_for_review,
                        entity_ids
             """, fact_id=fact_id, user_id=user_id)
@@ -469,7 +470,9 @@ class SemanticMemory:
             record = result.single()
             if not record:
                 return None
-            return convert_record_datetimes(dict(record))
+            # Every time as an ISO string: this dict goes out as JSON, and the
+            # times of superseding and forgetting are not among the usual fields.
+            return convert_all_datetimes(dict(record))
 
     def update_fact(
         self,
@@ -541,6 +544,58 @@ class SemanticMemory:
                 },
             )
 
+        return self.get_fact_by_id(fact_id, user_id)
+
+    def forget_fact(
+        self,
+        fact_id: str,
+        user_id: str,
+        channel: str = "_global",
+    ) -> dict[str, Any] | None:
+        """Retire a fact from recall and keep it on record ("forget this").
+
+        On the graph a forgotten fact is one marked as about the past, with its
+        salience at 0.05 and its confidence cut to three tenths (never below
+        0.05): the searches test for the first two. The time is stamped as well
+        (``forgotten_at``), which on the PostgreSQL twin is the whole of the
+        state. Forgetting a fact a second time changes nothing.
+
+        Returns the fact, or None when the user has none by that id.
+        """
+        current = self.get_fact_by_id(fact_id, user_id)
+        if current is None:
+            return None
+        if current.get("forgotten_at"):
+            return current
+        lowered = max(0.05, round(float(current.get("confidence") or 0.5) * 0.3, 3))
+        with Neo4jConnection.session() as session:
+            session.run("""
+                MATCH (f:Fact {id: $fact_id})
+                WHERE f.user_id = $user_id
+                SET f.confidence = $confidence,
+                    f.temporal_context = $temporal_context,
+                    f.salience = $salience,
+                    f.forgotten_at = datetime()
+            """,
+                fact_id=fact_id,
+                user_id=user_id,
+                confidence=lowered,
+                temporal_context="past",
+                salience=0.05,
+            ).consume()
+
+        if self._audit_logger:
+            self._audit_logger.log_write(
+                operation="update",
+                memory_type="semantic",
+                user_id=user_id,
+                channel=channel,
+                record_ids=[fact_id],
+                metadata={
+                    "entity_kind": "fact",
+                    "fields_updated": ["confidence", "temporal_context", "salience", "forgotten_at"],
+                },
+            )
         return self.get_fact_by_id(fact_id, user_id)
 
     def delete_fact(

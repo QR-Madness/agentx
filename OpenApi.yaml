@@ -4973,9 +4973,10 @@ paths:
       operationId: memoryFactForget
       summary: Forget a fact (soft-retire by default)
       description: >-
-        Soft mode (default) marks the fact `temporal_context: past` and lowers
-        its confidence + salience so recall de-prioritizes it, while preserving
-        provenance. `hard: true` deletes the node permanently.
+        Soft mode (default) retires the fact from recall and keeps it on record
+        with its provenance; the returned fact carries `forgotten_at`. On the
+        current store it is also marked `temporal_context: past` with its
+        confidence and salience lowered. `hard: true` deletes it permanently.
       parameters:
         - $ref: '#/components/parameters/FactId'
       requestBody:
@@ -7415,6 +7416,11 @@ components:
         source_turn_id:
           type: string
           nullable: true
+        forgotten_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the fact was forgotten (soft). Absent or null for a fact in recall.
         access_count:
           type: integer
         entity_ids:

@@ -423,9 +423,9 @@ class AgentMemory:
 
     def forget_fact(self, fact_id: str, hard: bool = False) -> dict[str, Any]:
         """
-        "Forget" a fact. Soft (default) retires it for recall while preserving
-        provenance: marks ``temporal_context="past"`` and drops both confidence
-        and salience so it sinks in ranking. ``hard=True`` deletes the node.
+        "Forget" a fact. Soft (default) retires it from recall and keeps it on
+        record, with its provenance; how a store marks that is the store's own
+        (`SemanticMemory.forget_fact`). ``hard=True`` deletes it.
 
         Returns ``{"success": bool, "mode": "soft"|"hard", ...}``.
         """
@@ -433,23 +433,22 @@ class AgentMemory:
             deleted = self.delete_fact(fact_id)
             return {"success": deleted, "mode": "hard", "fact_id": fact_id}
 
-        current = self.semantic.get_fact_by_id(fact_id, self.user_id)
-        if current is None:
+        forgotten = self.semantic.forget_fact(fact_id, self.user_id, channel=self.channel)
+        if forgotten is None:
             return {"success": False, "mode": "soft", "fact_id": fact_id}
 
-        lowered = round(float(current.get("confidence") or 0.5) * 0.3, 3)
-        updated = self.update_fact(
-            fact_id,
-            confidence=max(0.05, lowered),
-            temporal_context="past",
-            salience=0.05,
+        self.events.emit(
+            MemoryEventEmitter.FACT_UPDATED,
+            FactUpdatedPayload(
+                event_name=MemoryEventEmitter.FACT_UPDATED,
+                fact_id=fact_id,
+                fields_updated=["forgotten_at"],
+                user_id=self.user_id,
+                channel=self.channel,
+            ),
         )
-        return {
-            "success": updated is not None,
-            "mode": "soft",
-            "fact_id": fact_id,
-            "fact": updated,
-        }
+        self._invalidate_retrieval_cache()
+        return {"success": True, "mode": "soft", "fact_id": fact_id, "fact": forgotten}
 
     def get_fact_provenance(self, fact_id: str) -> dict[str, Any]:
         """

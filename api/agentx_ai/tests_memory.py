@@ -237,22 +237,38 @@ class FactSalienceForgetTest(TestCase):
 
     def test_forget_fact_soft_retires_with_past_and_low_salience(self) -> None:
         mock_session = create_mock_neo4j_session()
-        # get_fact_by_id (current) -> update_fact single {"id"} -> get_fact_by_id (updated)
+        # get_fact_by_id (current) -> the store's own mark -> get_fact_by_id (as it now is)
         mock_session.run.return_value.single.side_effect = [
             {"id": "f1", "claim": "c", "confidence": 0.8},
-            {"id": "f1"},
-            {"id": "f1", "claim": "c", "confidence": 0.24, "temporal_context": "past", "salience": 0.05},
+            {"id": "f1", "claim": "c", "confidence": 0.24, "temporal_context": "past", "salience": 0.05,
+             "forgotten_at": "2026-11-29T00:00:00+00:00"},
         ]
         memory, mock_neo4j = self._memory(mock_session)
+        memory.events = MagicMock()
         with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
             result = memory.forget_fact("f1", hard=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(result["mode"], "soft")
-        update_kwargs = mock_session.run.call_args_list[1][1]
-        self.assertEqual(update_kwargs["temporal_context"], "past")
-        self.assertEqual(update_kwargs["salience"], 0.05)
-        self.assertEqual(update_kwargs["confidence"], round(0.8 * 0.3, 3))
+        self.assertEqual(result["fact"]["forgotten_at"], "2026-11-29T00:00:00+00:00")
+        marked = mock_session.run.call_args_list[1]
+        self.assertIn("f.forgotten_at = datetime()", marked[0][0])  # the graph stamps the time too
+        self.assertEqual(marked[1]["temporal_context"], "past")
+        self.assertEqual(marked[1]["salience"], 0.05)
+        self.assertEqual(marked[1]["confidence"], round(0.8 * 0.3, 3))
+        # Whoever listens hears that the fact changed, and the next recall is not served from cache.
+        self.assertEqual(memory.events.emit.call_args.args[1].fields_updated, ["forgotten_at"])
+
+    def test_forgetting_a_forgotten_fact_changes_nothing(self) -> None:
+        mock_session = create_mock_neo4j_session()
+        mock_session.run.return_value.single.side_effect = [
+            {"id": "f1", "claim": "c", "confidence": 0.24, "forgotten_at": "2026-11-29T00:00:00+00:00"},
+        ]
+        memory, mock_neo4j = self._memory(mock_session)
+        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
+            result = memory.forget_fact("f1", hard=False)
+        self.assertTrue(result["success"])
+        self.assertEqual(mock_session.run.call_count, 1)  # read once, marked not again
 
     def test_forget_fact_missing_returns_failure(self) -> None:
         mock_session = create_mock_neo4j_session()
@@ -7194,11 +7210,12 @@ class MemoryStoreSchemaLiveTest(TestCase):
             u=user_id, id=entity_id, name=f"entity {entity_id}", embedding=embedding,
         )
 
-    def _edge(self, user_id: str, src: tuple[str, str], rel: str, dst: tuple[str, str], label: str = "") -> None:
+    def _edge(self, user_id: str, src: tuple[str, str], rel: str, dst: tuple[str, str],
+              predicate: str = "") -> None:
         self._run(
-            "INSERT INTO memory_edges (user_id, src_type, src_id, rel, label, dst_type, dst_id) "
-            "VALUES (:u, :st, :sid, :rel, :label, :dt, :did)",
-            u=user_id, st=src[0], sid=src[1], rel=rel, label=label, dt=dst[0], did=dst[1],
+            "INSERT INTO memory_edges (user_id, src_type, src_id, rel, predicate, dst_type, dst_id) "
+            "VALUES (:u, :st, :sid, :rel, :predicate, :dt, :did)",
+            u=user_id, st=src[0], sid=src[1], rel=rel, predicate=predicate, dt=dst[0], did=dst[1],
         )
 
     def _mine(self, table: str) -> list[tuple]:
@@ -7390,10 +7407,10 @@ class MemoryStoreSchemaLiveTest(TestCase):
         )
         self._edge(self.ada, ("fact", "f1"), "ABOUT", ("entity", "e1"))
         self._edge(self.ada, ("fact", "f1"), "ABOUT", ("entity", "e2"))
-        # Two entities can be related in more than one way: the label is in the key.
-        self._edge(self.ada, ("entity", "e1"), "RELATES_TO", ("entity", "e2"), label="chairs")
-        self._edge(self.ada, ("entity", "e1"), "RELATES_TO", ("entity", "e2"), label="founded")
-        self._edge(self.ada, ("entity", "e2"), "RELATES_TO", ("entity", "e1"), label="reports to")
+        # Two entities can be related in more than one way: the predicate is in the key.
+        self._edge(self.ada, ("entity", "e1"), "RELATES_TO", ("entity", "e2"), predicate="chairs")
+        self._edge(self.ada, ("entity", "e1"), "RELATES_TO", ("entity", "e2"), predicate="founded")
+        self._edge(self.ada, ("entity", "e2"), "RELATES_TO", ("entity", "e1"), predicate="reports to")
         self.assertEqual(self._count("memory_edges"), 5)
 
         self._run("DELETE FROM memory_entities WHERE id = 'e1'")
@@ -9209,7 +9226,7 @@ class SemanticContract:
             set(found),
             {"id", "claim", "claim_hash", "confidence", "source", "source_turn_id", "channel", "created_at",
              "last_accessed", "access_count", "salience", "temporal_context", "superseded_at",
-             "superseded_by_id", "flagged_for_review", "entity_ids"},
+             "superseded_by_id", "forgotten_at", "flagged_for_review", "entity_ids"},
         )
         self.assertEqual(
             (found["claim"], found["claim_hash"], found["confidence"], found["source"], found["source_turn_id"],
@@ -9221,6 +9238,7 @@ class SemanticContract:
         self.assertIsInstance(found["created_at"], str)
         self.assertIsNone(found["superseded_at"])
         self.assertIsNone(found["superseded_by_id"])
+        self.assertIsNone(found["forgotten_at"])
         self.assertFalse(found["flagged_for_review"])
         self.assertIsNone(self.semantic.get_fact_by_id(fact.id, self.grace))
         self.assertIsNone(self.semantic.get_fact_by_id("no-such-fact", self.ada))
@@ -9251,7 +9269,7 @@ class SemanticContract:
         self.assertEqual(stored.id, new.id)
         retired = self.semantic.get_fact_by_id(old.id, self.ada)
         self.assertEqual((retired["confidence"], retired["superseded_by_id"]), (0.1, new.id))
-        self.assertIsNotNone(retired["superseded_at"])
+        self.assertIsInstance(retired["superseded_at"], str)  # ISO: this goes out as JSON
         current = self.semantic.get_fact_by_id(new.id, self.ada)
         self.assertEqual(
             (current["claim"], current["source"], current["channel"]),
@@ -9264,6 +9282,45 @@ class SemanticContract:
         self.assertIsNone(self.semantic.supersede_fact("no-such-fact", other, self.ada))
         self.assertIsNone(self.semantic.supersede_fact(new.id, other, self.grace))
         self.assertIsNone(self.semantic.get_fact_by_id(other.id, self.ada))
+
+    def test_forgetting_a_fact_takes_it_out_of_recall_and_keeps_it_on_record(self):
+        self._cast()
+        word = f"zf{self.tag}"
+        kept = self._fact(f"The {word} committee meets on Tuesdays", axis=10, about=(self.room,), salience=0.9)
+        gone = self._fact(
+            f"The {word} committee met on Sundays", vector=self._direction(10, 12, 0.3), about=(self.room,),
+            salience=0.9,
+        )
+        forgotten = self.semantic.forget_fact(gone.id, self.ada, channel=self.channel)
+        self.assertEqual((forgotten["id"], forgotten["claim"]), (gone.id, gone.claim))
+        self.assertIsInstance(forgotten["forgotten_at"], str)
+
+        def searched() -> list[str]:
+            rows = self.semantic.vector_search_facts(
+                self._direction(10), top_k=10, min_confidence=0.0, user_id=self.ada, channel=self.channel,
+            )
+            return [row["id"] for row in rows]
+
+        def worded() -> list[str]:
+            return [row["id"] for row in self.semantic.keyword_search_facts(word, self.ada, [self.channel], 10)]
+
+        # Searched four ways and found in none.
+        self.assertEqual(self._eventually(searched, lambda ids: ids == [kept.id]), [kept.id])
+        self.assertEqual(self._eventually(worded, lambda ids: ids == [kept.id]), [kept.id])
+        about = self.semantic.get_facts_about_entities([self.room.id], self.ada, [self.channel], 10)
+        self.assertEqual([row["id"] for row in about], [kept.id])
+        core = self.semantic.get_salient_facts([self.channel], min_salience=0.6, user_id=self.ada)
+        self.assertEqual([row["id"] for row in core], [kept.id])
+        # Still on record: readable by its id and listed.
+        self.assertEqual(self.semantic.get_fact_by_id(gone.id, self.ada)["claim"], gone.claim)
+        listed, total = self.semantic.list_facts(self.ada, channel=self.channel)
+        self.assertEqual((sorted(row["id"] for row in listed), total), (sorted([kept.id, gone.id]), 2))
+        # Forgetting twice is forgetting once, and only the owner can.
+        again = self.semantic.forget_fact(gone.id, self.ada, channel=self.channel)
+        self.assertEqual(again["forgotten_at"], forgotten["forgotten_at"])
+        self.assertIsNone(self.semantic.forget_fact(kept.id, self.grace))
+        self.assertIsNone(self.semantic.forget_fact("no-such-fact", self.ada))
+        self.assertIsNone(self.semantic.get_fact_by_id(kept.id, self.ada)["forgotten_at"])
 
     def test_a_link_between_a_fact_and_an_entity_is_made_and_removed_by_hand(self):
         self._cast()
@@ -9290,7 +9347,8 @@ class SemanticContract:
         further = self._fact("The east room seats twelve", vector=self._direction(10, 13, 1.0))
         # Four facts that point exactly where the query does and must not be found.
         doubted = self._fact("It may meet on Mondays", axis=10, confidence=0.2)
-        forgotten = self._fact("It met on Sundays", axis=10, temporal_context="past", salience=0.05)
+        forgotten = self._fact("It met on Sundays", axis=10)
+        self.semantic.forget_fact(forgotten.id, self.ada, channel=self.channel)
         replaced = self._fact("It meets on Thursdays", axis=10)
         self.semantic.supersede_fact(
             replaced.id, Fact(claim="It never meets on Thursdays", source="user_stated",
@@ -9366,7 +9424,8 @@ class SemanticContract:
             )
         ]
         elsewhere = self._fact(f"Elsewhere {hidden_word} is on file", channel="somewhere-else")
-        forgotten = self._fact(f"Once {hidden_word} was a nickname", temporal_context="past", salience=0.05)
+        forgotten = self._fact(f"Once {hidden_word} was a nickname")
+        self.semantic.forget_fact(forgotten.id, self.ada, channel=self.channel)
         replaced = self._fact(f"The archive misfiled {hidden_word} once")
         self.semantic.supersede_fact(
             replaced.id, Fact(claim="It was refiled within days", source="user_stated"),
@@ -9479,7 +9538,7 @@ class SemanticContract:
         self.assertEqual([fact["id"] for fact in detail["facts"]], [sure.id, unsure.id])
         self.assertGreaterEqual(set(detail["facts"][0]), {"id", "claim", "confidence", "source", "channel"})
         self.assertFalse(detail["facts"][0].get("promoted_from"))
-        # A relationship goes by its label where it has one, by its kind otherwise.
+        # A relationship goes by its predicate where it has one, by its kind otherwise.
         self.assertEqual(
             sorted((rel["type"], rel["target"]["id"]) for rel in detail["relationships"]),
             sorted([("CHAIRS", self.committee.id), ("works in", self.room.id)]),
@@ -9778,7 +9837,7 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         graph = self.semantic.get_entity_graph([self.chair.id], depth=3, user_id=self.ada, channel=self.channel)
         related = [(r["entity"]["name"], r["relationship"], r["path_length"]) for r in graph["related"]]
         # Each entity once, by its shortest path, nearest first and then most salient;
-        # a relationship is called by its label where it has one.
+        # a relationship is called by its predicate where it has one.
         self.assertEqual(related, [("East Room", "works in", 1), ("Committee", "CHAIRS", 1)])
         self.assertNotIn("embedding", graph["related"][0]["entity"])
         self.assertNotIn("embedding", graph["entities"][0])
@@ -9894,6 +9953,24 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         self.assertIsNone(self.semantic.supersede_fact("no-such-fact", ghost, self.ada, channel=self.channel))
         self.assertEqual(self._rows(self.ada, "SELECT count(*) FROM memory_facts"), [(2,)])
 
+    def test_forgetting_leaves_a_fact_as_it_was_and_the_past_is_not_forgotten(self):
+        fact = self._fact("She prefers evenings", axis=11, confidence=0.8, salience=0.7, temporal_context="current")
+        self.semantic.forget_fact(fact.id, self.ada, channel=self.channel)
+        self.assertEqual(
+            self._rows(
+                self.ada,
+                "SELECT confidence, salience, temporal_context, forgotten_at IS NOT NULL "
+                "FROM memory_facts WHERE id = :id", id=fact.id,
+            ),
+            [(0.8, 0.7, "current", True)],
+        )
+        # About the past and barely salient: the pair the graph read as "forgotten".
+        # Nobody forgot this one, so it is still recalled.
+        aged = self._fact("She lived abroad", axis=10, confidence=0.6, salience=0.05, temporal_context="past")
+        found = self.semantic.vector_search_facts(self._direction(10), top_k=5, user_id=self.ada, channel=self.channel)
+        self.assertEqual([row["id"] for row in found], [aged.id])
+        self.assertIsNone(self.semantic.forget_fact(7, self.ada))  # not text: no such fact
+
     def test_a_value_that_is_not_text_names_nothing(self):
         # An id, a name or a description can come straight from a model's JSON,
         # where a number or a list may stand where a string was asked for. It is
@@ -9972,7 +10049,7 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         relate(self.chair.id, self.committee.id, "RELATES_TO", {"type": "founded"}, user_id=self.ada)
         relate(self.chair.id, self.committee.id, "RELATES_TO", {"type": "chairs", "until": 1852}, user_id=self.ada)
         self.assertEqual(
-            self._rows(self.ada, "SELECT rel, label, confidence, props FROM memory_edges ORDER BY label"),
+            self._rows(self.ada, "SELECT rel, predicate, confidence, props FROM memory_edges ORDER BY predicate"),
             [("RELATES_TO", "chairs", 0.6, {"since": 1840, "until": 1852}), ("RELATES_TO", "founded", None, {})],
         )
         detail = self.semantic.get_entity_facts_and_relationships(self.chair.id, self.ada)

@@ -23,6 +23,9 @@ what it does differently, it does on purpose (Decisions.md ADR-22):
   related entity once, nearest first, and live facts only. The graph followed any
   relationship through any node, the user's own included, so two hops reached
   every entity a user had; and it returned superseded and forgotten facts.
+- **Forgetting is a state.** A forgotten fact has a time of forgetting and is
+  otherwise as it was. The graph marked it as about the past and cut its salience
+  and confidence, and its searches tested for that pair.
 - **Rows come back without their vector**, and with times as ISO strings.
 """
 
@@ -51,13 +54,10 @@ from . import (
 
 logger = logging.getLogger(__name__)
 
-# A fact that recall may return: not superseded, and not forgotten. `forget_fact`
-# marks a fact as past and drops its salience to 0.05; a fact that is merely about
-# the past keeps its salience, and stays.
-_LIVE = (
-    "{f}superseded_at IS NULL AND NOT "
-    "(COALESCE({f}temporal_context, 'current') = 'past' AND {f}salience < 0.1)"
-)
+# A fact that recall may return: not superseded, and not forgotten. Forgetting is
+# a state of its own (`forgotten_at`). On the graph it was a code, "about the past
+# and barely salient", which a fact that had simply aged could also satisfy.
+_LIVE = "{f}superseded_at IS NULL AND {f}forgotten_at IS NULL"
 
 # What recall reads of a fact, and of an entity.
 _RECALLED_FACT = "id, claim, confidence, source, channel, salience, temporal_context, source_turn_id"
@@ -228,8 +228,8 @@ _RECORD_SUPERSESSION = text("""
 
 _COPY_ABOUT = text("""
     INSERT INTO memory_edges
-        (user_id, src_type, src_id, rel, label, dst_type, dst_id, channel, confidence, props)
-    SELECT user_id, src_type, :new_id, rel, label, dst_type, dst_id, channel, confidence, props
+        (user_id, src_type, src_id, rel, predicate, dst_type, dst_id, channel, confidence, props)
+    SELECT user_id, src_type, :new_id, rel, predicate, dst_type, dst_id, channel, confidence, props
       FROM memory_edges x
      WHERE src_type = 'fact' AND src_id = :original_id AND rel = 'ABOUT' AND dst_type = 'entity'
        AND EXISTS (SELECT 1 FROM memory_entities e WHERE e.user_id = x.user_id AND e.id = x.dst_id)
@@ -239,7 +239,7 @@ _COPY_ABOUT = text("""
 _FACT_BY_ID = text("""
     SELECT f.id, f.claim, f.claim_hash, f.confidence, f.source, f.source_turn_id, f.channel,
            f.created_at, f.last_accessed, f.access_count, f.salience, f.temporal_context,
-           f.superseded_at, f.superseded_by_id, f.flagged_for_review,
+           f.superseded_at, f.superseded_by_id, f.forgotten_at, f.flagged_for_review,
            ARRAY(SELECT x.dst_id FROM memory_edges x
                    JOIN memory_entities e ON e.user_id = x.user_id AND e.id = x.dst_id
                   WHERE x.user_id = f.user_id AND x.src_type = 'fact' AND x.src_id = f.id
@@ -264,6 +264,13 @@ _UPDATE_FACT = text("""
 """)
 
 _DELETE_FACT = text("DELETE FROM memory_facts WHERE id = :fact_id RETURNING id")
+# Forgetting twice is forgetting once: the first time stands.
+_FORGET_FACT = text("""
+    UPDATE memory_facts
+       SET forgotten_at = COALESCE(forgotten_at, NOW())
+     WHERE id = :fact_id
+    RETURNING id
+""")
 _FACT_EXISTS = text("SELECT 1 FROM memory_facts WHERE id = :fact_id")
 
 _ENTITY_BY_ID = text("""
@@ -289,16 +296,16 @@ _UPDATE_ENTITY = text("""
 _DELETE_ENTITY = text("DELETE FROM memory_entities WHERE id = :entity_id RETURNING id")
 
 # Both ends must be the user's own entities. A second call for the same pair,
-# relationship and label adds to what the first one recorded.
+# relationship and predicate adds to what the first one recorded.
 _RELATE = text("""
     INSERT INTO memory_edges
-        (user_id, src_type, src_id, rel, label, dst_type, dst_id, channel, confidence, props)
-    SELECT s.user_id, 'entity', s.id, :rel, :label, 'entity', t.id, :channel, :confidence,
+        (user_id, src_type, src_id, rel, predicate, dst_type, dst_id, channel, confidence, props)
+    SELECT s.user_id, 'entity', s.id, :rel, :predicate, 'entity', t.id, :channel, :confidence,
            CAST(:props AS jsonb)
       FROM memory_entities s
       JOIN memory_entities t ON t.user_id = s.user_id
      WHERE s.id = :source_id AND t.id = :target_id
-    ON CONFLICT (user_id, src_type, src_id, rel, label, dst_type, dst_id) DO UPDATE
+    ON CONFLICT (user_id, src_type, src_id, rel, predicate, dst_type, dst_id) DO UPDATE
        SET props = memory_edges.props || EXCLUDED.props,
            channel = EXCLUDED.channel,
            confidence = COALESCE(EXCLUDED.confidence, memory_edges.confidence)
@@ -314,10 +321,10 @@ _ENTITY_FACTS = text("""
      LIMIT 50
 """)
 
-# A relationship is called by its label where it has one ("works for"), else by
-# its kind: the sweep stores every extracted relationship under one kind.
+# A relationship is called by its predicate where it has one ("works for"), else
+# by its kind: the sweep stores every extracted relationship under one kind.
 _ENTITY_RELATIONSHIPS = text("""
-    SELECT COALESCE(NULLIF(x.label, ''), x.rel) AS type,
+    SELECT COALESCE(NULLIF(x.predicate, ''), x.rel) AS type,
            t.id AS target_id, t.name AS target_name, t.type AS target_type
       FROM memory_edges x
       JOIN memory_entities t ON t.user_id = x.user_id AND t.id = x.dst_id
@@ -331,6 +338,7 @@ _SALIENT_FACTS = text("""
       FROM memory_facts
      WHERE channel = ANY(CAST(:channels AS text[]))
        AND superseded_at IS NULL
+       AND forgotten_at IS NULL
        AND COALESCE(temporal_context, 'current') <> 'past'
        AND salience >= :min_salience
        AND confidence >= :min_confidence
@@ -364,12 +372,12 @@ _FACTS_ABOUT_ENTITIES = text(f"""
 # The entities one relationship away from `{node}`, in either direction, and what
 # the relationship is called. Only relationships between two entities count.
 _NEIGHBOURS = """
-            SELECT x.dst_id AS other, COALESCE(NULLIF(x.label, ''), x.rel) AS relationship
+            SELECT x.dst_id AS other, COALESCE(NULLIF(x.predicate, ''), x.rel) AS relationship
               FROM memory_edges x
              WHERE x.user_id = {node}.user_id AND x.src_type = 'entity'
                AND x.src_id = {node}.{id} AND x.dst_type = 'entity'
             UNION ALL
-            SELECT x.src_id, COALESCE(NULLIF(x.label, ''), x.rel)
+            SELECT x.src_id, COALESCE(NULLIF(x.predicate, ''), x.rel)
               FROM memory_edges x
              WHERE x.user_id = {node}.user_id AND x.dst_type = 'entity'
                AND x.dst_id = {node}.{id} AND x.src_type = 'entity'
@@ -682,6 +690,27 @@ class PgSemanticMemory(SemanticMemory):
             )
         return deleted
 
+    def forget_fact(self, fact_id: str, user_id: str, channel: str = "_global") -> dict[str, Any] | None:
+        """Retire the user's fact from recall and keep it on record: it is no
+        longer searched or part of the salient core, and is still listed and
+        readable by its id. Nothing about it changes but ``forgotten_at``, and a
+        second call leaves the first time standing. Returns the fact, or None
+        when the user has none by that id."""
+        with user_scope(require_user(user_id)) as session:
+            found = session.execute(_FORGET_FACT, {"fact_id": _text(fact_id)}).first()
+        if found is None:
+            return None
+        if self._audit_logger:
+            self._audit_logger.log_write(
+                operation="update",
+                memory_type="semantic",
+                user_id=user_id,
+                channel=channel,
+                record_ids=[fact_id],
+                metadata={"entity_kind": "fact", "fields_updated": ["forgotten_at"]},
+            )
+        return self.get_fact_by_id(fact_id, user_id)
+
     def link_fact_to_entity(
         self, fact_id: str, entity_id: str, user_id: str,
     ) -> list[dict[str, Any]] | None:
@@ -865,8 +894,8 @@ class PgSemanticMemory(SemanticMemory):
         user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """The user's most salient current facts in `channels`: the stable core
-        that rides every turn. Superseded facts and facts about the past are left
-        out."""
+        that rides every turn. Superseded and forgotten facts and facts about the
+        past are left out."""
         if not channels:
             return []
         with user_scope(require_user(user_id)) as session:
@@ -910,21 +939,21 @@ class PgSemanticMemory(SemanticMemory):
         channel: str = "_global",
     ) -> None:
         """Relate two of the user's entities. `rel_type` is the kind of
-        relationship; a ``type`` among `properties` is its label ("works for"), and
+        relationship; a ``type`` among `properties` is its predicate ("works for"), and
         a numeric ``confidence`` its confidence. Two entities can be related in
         more than one way; the same way twice adds to what was recorded. Nothing
         happens when either entity is not the user's."""
         if not rel_type or not rel_type.strip():
             raise ValueError("a relationship needs a type")
         props = dict(properties or {})
-        label = str(props.pop("type", None) or "")
+        predicate = str(props.pop("type", None) or "")
         confidence = props.pop("confidence", None)
         with user_scope(require_user(user_id)) as session:
             session.execute(_RELATE, {
                 "source_id": _text(source_id),
                 "target_id": _text(target_id),
                 "rel": rel_type.strip(),
-                "label": label,
+                "predicate": predicate,
                 "channel": channel,
                 "confidence": float(confidence) if isinstance(confidence, (int, float)) else None,
                 "props": json.dumps(props),

@@ -152,8 +152,8 @@ until then; each rename lands where its code is next written, and is ticked off 
 | | Was | Is | Lands | Why |
 |---|---|---|---|---|
 | [x] | `AgentMemory.remember(query)` | `AgentMemory.recall(query)` | Its own change | "Remember this" keeps a fact (`POST /memory/facts/{id}/remember`, the `remember_this` tool); retrieval was already recall everywhere else |
-| [ ] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | One revision at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
-| [ ] | `memory_edges.label` | `predicate` | The same revision | It holds "works for" and "part of"; predicate is the standard word |
+| [x] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | Alembic `0012`, at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
+| [x] | `memory_edges.label` | `predicate` | Alembic `0012` | It holds "works for" and "part of"; predicate is the standard word |
 | [ ] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | 3d, with the sweep | They are times named like flags, and a turn's role already says which applies |
 | [ ] | `Procedure.scope` | `channel` | 3c | Every other model says channel |
 | [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | The cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
@@ -352,7 +352,7 @@ a row maps onto the pydantic models without a translation table; the two excepti
 | `memory_procedures` | Procedures | HNSW |
 | `memory_tools` | A user's running statistics for a tool | Per user; the graph's `Tool` nodes were shared by every user |
 | `memory_tool_invocations` | Tool calls | Cascades with its conversation. Carries the audit table's columns so `tool_invocations` can retire at the cut |
-| `memory_edges` | Many-to-many relationships | `(src_type, src_id, rel, label, dst_type, dst_id)`, with `confidence`, `props` and an optional `channel` |
+| `memory_edges` | Many-to-many relationships | `(src_type, src_id, rel, predicate, dst_type, dst_id)`, with `confidence`, `props` and an optional `channel` (`predicate` was `label` until `0012`) |
 
 Every embedded table also has `embedder`, the model that produced the vector (Memory-Roadmap
 §1.3), so a change of model can find the rows it has to redo.
@@ -383,7 +383,7 @@ Two things the edge table has to get right, both from how the graph is written:
 
 - **Two entities can be related in more than one way.** Consolidation merges on
   `RELATES_TO {type}`, so the meaning ("works for", "part of") is part of the key. It is the
-  `label` column, and it is in the primary key.
+  `predicate` column (`label` until `0012`), and it is in the primary key.
 - **A deleted node takes its edges with it** (`DETACH DELETE`). A polymorphic table cannot have
   foreign keys, so a trigger does it (`memory_detach_edges`), for the five kinds of node an edge
   may join; a check constraint keeps any other kind out.
@@ -624,13 +624,17 @@ confirm when its class is built.
 8. **The cross-user maintenance methods get live tests** gated on a sterile store (the Slice 1
    gap), now that `system_scope()` gives them one way in.
 9. **Relationships are written the way the semantic twin reads them** (3d). An extracted
-   relationship is `rel = 'RELATES_TO'` with its meaning in `label` and its confidence in the
+   relationship is `rel = 'RELATES_TO'` with its meaning in `predicate` and its confidence in the
    `confidence` column; the twin names a relationship by its label where it has one.
 10. **Tables whose rows are updated in place get room for it** (3c). The procedural tables keep
     counters as facts and entities do (`success_count`, `strength`, `last_used`). Measure, then
     give them the fill factor of `0011` and write the counters the way `stamp_access` does.
 11. **A promoted copy keeps its source's `source_turn_id`** (3d), so a lead can be drawn from it
     as from any recalled fact.
+12. **A forgotten fact stays forgotten** (3d, 3e). `forgotten_at` is the state (`0012`), and the
+    twin's searches leave such a fact out. The sweep's duplicate check must still find it, so the
+    same claim extracted again is not stored afresh; decay and promotion pass it by; and an export
+    carries the time, so an import does not bring the fact back to life.
 
 ### Provider notes
 
