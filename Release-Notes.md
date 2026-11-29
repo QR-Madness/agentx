@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.311 -->
+<!-- release-version: 0.21.312 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and

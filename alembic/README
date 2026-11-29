@@ -37,8 +37,8 @@ Rules (enforced by scripts/check_alembic.py in `task docs:check`)
 2. Single head — keep history linear (no forks). Author against current head.
 3. New PG table/column/index = a revision. Never reach for a "bootstrap" file.
 
-Memory tables (0009, 0010 — Decisions.md ADR-21)
-------------------------------------------------
+Memory tables (0009 to 0011 — Decisions.md ADR-21)
+--------------------------------------------------
 The ten `memory_*` tables of 0009 force row-level security (0010): a transaction
 sees the rows of the user it named with `SET LOCAL agentx.user_id`, and nothing
 if it named nobody. The app enters a scope only through
@@ -55,6 +55,17 @@ either place.
 a downgrade keeps them while another database still uses them. Migrating as a
 role that is not a superuser needs CREATEROLE, or the two roles created and
 granted to it first.
+
+0011 leaves a fifth of each page free on `memory_facts` and `memory_entities`
+(fill factor 80). Recall stamps the rows it returns, and an update whose new copy
+fits on the row's own page touches no index; one that does not is entered into
+every index again, the vector index included. A memory table whose rows are
+updated in place beside a vector index wants the same setting.
+
+Under row-level security only a leakproof condition can be an index condition:
+equality is, `lower()`, `LIKE` and the text-search match are not. An index on an
+expression, or a GIN index, serves no query that runs in a user scope. Index plain
+columns, led by `user_id`.
 
 Caveat: the baseline adopts an existing schema in place (CREATE … IF NOT EXISTS),
 so it does NOT re-run intermediate ALTERs — a DB must be fresh or already at the

@@ -408,7 +408,7 @@ class RecallLayer:
         bm25_top_scores = []
 
         if keywords:
-            # BM25 search using Neo4j full-text index
+            # Keyword search, by the store
             bm25_results = self._bm25_search(
                 keywords=keywords,
                 user_id=user_id,
@@ -468,53 +468,16 @@ class RecallLayer:
         channels: list[str],
         limit: int,
     ) -> list[dict[str, Any]]:
-        """Execute BM25 search using Neo4j full-text index."""
-        from ..connections import Neo4jConnection
-
-        # Escape special Lucene characters
-        escaped_keywords = self._escape_lucene(keywords)
-
-        query = """
-        CALL db.index.fulltext.queryNodes('fact_search', $keywords)
-        YIELD node AS f, score
-        WHERE f.user_id = $user_id
-          AND f.channel IN $channels
-          AND f.superseded_at IS NULL
-          // Exclude forgotten/retired facts (forget_fact: past + salience≈0.05).
-          AND NOT (coalesce(f.temporal_context, 'current') = 'past'
-                   AND coalesce(f.salience, 0.5) < 0.1)
-        RETURN f.id AS id,
-               f.claim AS claim,
-               f.confidence AS confidence,
-               f.source AS source,
-               f.channel AS channel,
-               f.salience AS salience,
-               f.temporal_context AS temporal_context,
-               score
-        ORDER BY score DESC
-        LIMIT $limit
-        """
-
+        """The keyword arm of hybrid recall. The search is the store's own
+        (`SemanticMemory.keyword_search_facts`); a failure there costs this arm,
+        not the recall."""
         try:
-            with Neo4jConnection.session() as session:
-                result = session.run(
-                    query,
-                    keywords=escaped_keywords,
-                    user_id=user_id,
-                    channels=channels,
-                    limit=limit,
-                )
-                return [dict(r) for r in result]
+            return list(self.memory.semantic.keyword_search_facts(
+                keywords=keywords, user_id=user_id, channels=channels, limit=limit,
+            ))
         except Exception as e:
             logger.warning(f"[RecallLayer:Hybrid] BM25 search failed: {e}")
             return []
-
-    def _escape_lucene(self, text: str) -> str:
-        """Escape special Lucene query characters."""
-        special_chars = r'+-&|!(){}[]^"~*?:\/'
-        for char in special_chars:
-            text = text.replace(char, f"\\{char}")
-        return text
 
     def _extract_keywords(self, query: str) -> str:
         """Extract meaningful keywords from query for BM25."""
@@ -661,40 +624,12 @@ class RecallLayer:
         channels: list[str],
         limit: int,
     ) -> list[dict[str, Any]]:
-        """Get facts linked to entities via ABOUT relationship."""
-        from ..connections import Neo4jConnection
-
-        query = """
-        MATCH (f:Fact)-[:ABOUT]->(e:Entity)
-        WHERE e.id IN $entity_ids
-          AND f.user_id = $user_id
-          AND f.channel IN $channels
-          AND f.superseded_at IS NULL
-          // Exclude forgotten/retired facts (forget_fact: past + salience≈0.05).
-          AND NOT (coalesce(f.temporal_context, 'current') = 'past'
-                   AND coalesce(f.salience, 0.5) < 0.1)
-        RETURN DISTINCT f.id AS id,
-               f.claim AS claim,
-               f.confidence AS confidence,
-               f.source AS source,
-               f.channel AS channel,
-               f.salience AS salience,
-               f.temporal_context AS temporal_context,
-               collect(e.name) AS linked_entities
-        ORDER BY f.confidence DESC, f.salience DESC
-        LIMIT $limit
-        """
-
+        """The facts about the matched entities (`SemanticMemory.get_facts_about_entities`).
+        A failure there costs this technique, not the recall."""
         try:
-            with Neo4jConnection.session() as session:
-                result = session.run(
-                    query,
-                    entity_ids=entity_ids,
-                    user_id=user_id,
-                    channels=channels,
-                    limit=limit,
-                )
-                return [dict(r) for r in result]
+            return list(self.memory.semantic.get_facts_about_entities(
+                entity_ids=entity_ids, user_id=user_id, channels=channels, limit=limit,
+            ))
         except Exception as e:
             logger.warning(f"[RecallLayer:EntityCentric] Graph query failed: {e}")
             return []
