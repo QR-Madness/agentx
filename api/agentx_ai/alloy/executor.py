@@ -797,7 +797,7 @@ class AlloyExecutor:
         memory = specialist.memory if profile.enable_memory else None
         if memory is not None:
             try:
-                bundle = memory.remember(
+                bundle = memory.recall(
                     query=task,
                     top_k=specialist.config.memory_top_k,
                     time_window_hours=specialist.config.memory_time_window_hours,

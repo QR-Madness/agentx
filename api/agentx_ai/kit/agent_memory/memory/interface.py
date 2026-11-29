@@ -44,7 +44,7 @@ class AgentMemory:
         memory.store_turn(turn)
 
         # Retrieve relevant context for a query
-        context = memory.remember("What did we discuss about Python?")
+        context = memory.recall("What did we discuss about Python?")
 
         # Learn a new fact
         memory.learn_fact("User prefers concise responses", source="inferred")
@@ -831,7 +831,7 @@ class AgentMemory:
         failure it logs and returns an empty bundle so a turn is never broken.
 
         Injected as a high-priority, stable preamble block while query-specific
-        ``remember`` recall rides along as a lower-priority supplement.
+        ``recall`` rides along as a lower-priority supplement.
         """
         bundle = MemoryBundle()
         s = self.settings
@@ -871,7 +871,7 @@ class AgentMemory:
 
     # Retrieval operations
 
-    def remember(
+    def recall(
         self,
         query: str,
         top_k: int = 10,
@@ -946,7 +946,7 @@ class AgentMemory:
                 )
 
             # Reflex core (Slice 1): always-on "how we work here" procedures,
-            # *maintained, not searched* — attached at the remember() boundary so
+            # *maintained, not searched* — attached at the recall() boundary so
             # it appears every turn regardless of which recall technique built the
             # bundle (procedural recall is trigger-conditional, not content-similar).
             if result is not None and include_procedural:

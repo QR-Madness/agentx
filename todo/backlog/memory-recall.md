@@ -127,7 +127,7 @@ regression is not a win.
 
 ### ⭐ Active Memory Recall — close the query-formulation gap
 
-> The real gap isn't *retrieval*, it's **query formulation**. Recall is `remember(query=message)` —
+> The real gap isn't *retrieval*, it's **query formulation**. Recall is `recall(query=message)` —
 > the literal user turn is the query. But "should we go after this idea?" has near-zero overlap with
 > the facts that matter (our goals, prior decisions, constraints, what we're mid-build on). A human
 > partner first asks *themselves* "what are we trying to accomplish? what are we working on?" — an
@@ -136,7 +136,7 @@ regression is not a win.
 > needs memory in-context *before* it generates, so this can't be streamed in after the fact. Ties
 > foundation #3 (stable memory core) + the Retrieval Quality items below.
 
-- [ ] **Tier 2 — smart pre-turn recall (start here; the 80/20)** — replace `remember(query=message)`
+- [ ] **Tier 2 — smart pre-turn recall (start here; the 80/20)** — replace `recall(query=message)`
       with: (1) a **conversational query rewrite / step-back** (one fast-model call: "should we go
       after this?" → "active goals; current project scope; prior strategic decisions; known
       constraints/risks"); (2) **anchor retrieval on `get_active_goals()` + `session.summary`**, not

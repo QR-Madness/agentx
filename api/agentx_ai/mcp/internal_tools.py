@@ -466,7 +466,7 @@ def recall_user_history(
     query = topic.strip() if topic else "user background, preferences, goals"
 
     try:
-        bundle = memory.remember(query=query, top_k=capped * 2)
+        bundle = memory.recall(query=query, top_k=capped * 2)
     except Exception as e:
         return {"error": f"Recall failed: {e}", "success": False}
 

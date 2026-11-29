@@ -318,7 +318,7 @@ turn = Turn(
 memory.store_turn(turn)
 
 # Retrieve
-context = memory.remember("test message")
+context = memory.recall("test message")
 print(context.to_context_string())
 
 # Clean up
@@ -436,7 +436,7 @@ for i, content in enumerate(["Hello", "How are you?", "Tell me about Python"]):
     memory.store_turn(turn)
 
 # Test retrieval
-context = memory.remember("Python programming", top_k=5)
+context = memory.recall("Python programming", top_k=5)
 print(f"Found {len(context.relevant_turns)} relevant turns")
 
 # Test semantic memory

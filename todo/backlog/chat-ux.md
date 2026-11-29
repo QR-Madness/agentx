@@ -47,7 +47,7 @@
       (recalling/composing) + `streaming/tool_loop.py` (thinking/running_tool/reading, shared with plan
       exec). Client: `onStatus` → `streamReducer` `activity` → the `ChatPanel` spinner line.
 - [ ] **Per-phase status events (deep sub-phases)** — the deferred fine grain: `embedding` /
-      `reranking` inside `remember()`/`RecallLayer`, `reasoning_step N` inside the reasoner. Now a
+      `reranking` inside `recall()`/`RecallLayer`, `reasoning_step N` inside the reasoner. Now a
       **drop-in** `emit_status("embedding", …)` — phases are reserved in `STATUS_PHASES` and the
       `{detail, group, progress}` contract fields + client `activity` shape already carry them. Only
       real work: the **embedding daemon thread** can't see the `ContextVar`, so its queued job must

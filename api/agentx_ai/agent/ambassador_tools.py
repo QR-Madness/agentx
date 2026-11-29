@@ -1035,7 +1035,7 @@ def _render_usage_report(days: int, conversation_id: str) -> str:
 
 def _render_recall(query: str, top_k: int, channel: str, user_id: str) -> str:
     """What the agents' long-term memory knows — knowledge, not logs. Unlike the
-    Postgres/Redis reads, ``remember`` can raise (and costs an embedder
+    Postgres/Redis reads, ``recall`` can raise (and costs an embedder
     round-trip), so this wraps its own degrade for a friendlier note (the
     ``_conversation_goals_line`` doctrine)."""
     try:
@@ -1044,7 +1044,7 @@ def _render_recall(query: str, top_k: int, channel: str, user_id: str) -> str:
         memory = get_agent_memory(user_id=user_id, channel="_global")
         if memory is None:
             return "(The memory system is unavailable right now.)"
-        bundle = memory.remember(
+        bundle = memory.recall(
             query,
             top_k=top_k,
             channels=[channel] if channel else ["_global"],
