@@ -135,8 +135,11 @@ data-migration machinery would be complication without a beneficiary.
   user's copy, and as Slice 1 proceeds consolidation discovery and the admin and eval commands) is a
   method there. Its PostgreSQL twin is then the one and only user of the system role, which makes
   "nothing else may use it" checkable rather than a convention.
-- **Search.** Vector: cosine over HNSW with `hnsw.iterative_scan` and the scope in `WHERE`.
-  Keyword: `websearch_to_tsquery('simple', …)` with `ts_rank`. Fusion and reranking are already
+- **Search.** Vector: cosine over HNSW with `hnsw.iterative_scan` and the scope in `WHERE`, or
+  an exact ranking when few rows are admitted (`nearest_rows`, Slice 3a). Keyword: one pass over
+  the user's facts, ranked by BM25 with the user's own statistics; the first design,
+  `websearch_to_tsquery` with `ts_rank` through the GIN index, did not survive row-level security
+  ([semantic memory](#slice-3b--semantic-memory)). Fusion and reranking are already
   store-independent Python and do not change.
 - **API contract.** The memory endpoints and the graph view keep their response shapes; the store
   returns the same pydantic models (`models.py`).
@@ -581,6 +584,16 @@ For Slice 4: how often these tables are vacuumed bounds how far the index path h
 **The neighbourhood query**, on 5,000 entities with 11,000 relationships and one entity related to
 1,000 of them: 10 to 36 ms at depth 2, the only depth the application asks for, and 43 to 151 ms
 at depth 3.
+
+**The salient core is read on every turn, and reads all of a user's facts to do it.** No index
+holds `salience`, so the query fetches the user's rows in the channels and keeps the top few:
+14.7 ms for a user with 50,000 facts, 5.0 ms for 10,000 entities. An index on
+`(user_id, salience)` would answer it from its first few entries, and salience is a plain
+comparison, so row-level security would let it. But an update that changes an indexed column
+cannot stay on its page, and decay changes salience across a user's facts on every pass: each of
+those updates would then be entered into every index again, the vector index included, which is
+the cost the fill factor was set to avoid. For Slice 4, with the decay twin's numbers in hand:
+leave the scan, or keep the core somewhere that decay does not rewrite.
 
 ### What Slice 3 inherits
 
