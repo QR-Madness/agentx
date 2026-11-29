@@ -18,12 +18,15 @@ behaviour against both stores.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from functools import cache
 from typing import TYPE_CHECKING
 
 from ..config import get_settings
+from .consolidation_store import ConsolidationStore
 from .episodic import EpisodicMemory
 from .goal import GoalMemory
+from .overview import MemoryOverview
 from .procedural import ProceduralMemory
 from .semantic import SemanticMemory
 
@@ -37,10 +40,8 @@ POSTGRES = "postgres"
 # removes its line; the store can be selected once this is empty. A test holds
 # the list to the factories below, so it cannot be emptied by hand.
 TWINS_MISSING: tuple[str, ...] = (
-    "ConsolidationStore",
     "CrossUserStore",
     "PortabilityStore",
-    "MemoryOverview",
 )
 
 
@@ -93,3 +94,22 @@ def goal_memory(audit_logger: MemoryAuditLogger | None = None) -> GoalMemory:
 
         return PgGoalMemory(audit_logger=audit_logger)
     return GoalMemory(audit_logger=audit_logger)
+
+
+def consolidation_store() -> AbstractContextManager[ConsolidationStore]:
+    """The consolidation sweep's store for this process's store, opened for one
+    phase of the sweep: ``with consolidation_store() as store:``."""
+    if memory_store() == POSTGRES:
+        from .postgres.consolidation_store import PgConsolidationStore
+
+        return PgConsolidationStore.open()
+    return ConsolidationStore.open()
+
+
+def memory_overview() -> MemoryOverview:
+    """The memory overview class for this process's store."""
+    if memory_store() == POSTGRES:
+        from .postgres.overview import PgMemoryOverview
+
+        return PgMemoryOverview()
+    return MemoryOverview()

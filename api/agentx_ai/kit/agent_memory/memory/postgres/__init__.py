@@ -28,6 +28,14 @@ def require_user(user_id: str | None) -> str:
     return user_id
 
 
+def texts(values: Any) -> list[str]:
+    """The members of `values` that are text. An id or a name can come straight
+    from a model's JSON, where a number or a list may stand where a string was
+    asked for. Such a value names no row, as on the graph, instead of failing the
+    statement it is bound to."""
+    return [value for value in (values or []) if isinstance(value, str)]
+
+
 def vector_literal(embedding: Sequence[float] | None) -> str | None:
     """A vector as pgvector reads it (``[0.1,0.2,…]``), or None for no vector."""
     if embedding is None:

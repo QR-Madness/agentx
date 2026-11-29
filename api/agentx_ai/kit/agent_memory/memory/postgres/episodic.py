@@ -7,8 +7,8 @@ what it does differently, it does on purpose (Decisions.md ADR-22):
   user's turns. Here each call runs in that user's row-level-security scope.
 - **A turn position is stored once.** Storing a turn at an index that is taken
   replaces it and keeps its id, so the facts drawn from it still point at it; the
-  graph added a second turn at the same position. If the text changed, the turn's
-  consolidation marks are cleared, so the new text is read again.
+  graph added a second turn at the same position. If the text changed, or who
+  spoke it, the turn's consolidation mark is cleared, so it is read again.
 - **The roster is read from the turns.** The graph kept a node per agent and
   conversation; who spoke, and under which name last, is already in the turns.
 - **Search is scoped, and complete.** The graph ranked every user's turns and
@@ -37,7 +37,7 @@ from . import embedder_name, nearest_rows, require_user, similarity, vector_lite
 # A turn as the graph returned it: `index`, not the column's name, and no vector.
 _TURN_COLUMNS = (
     "id, conversation_id, turn_index AS index, timestamp, role, content, token_count, "
-    "channel, user_id, agent_id, agent_name, consolidated, self_consolidated, archived"
+    "channel, user_id, agent_id, agent_name, consolidated_at, archived"
 )
 
 _ENSURE_CONVERSATION = text("""
@@ -63,10 +63,9 @@ _STORE_TURN = text("""
            agent_name = EXCLUDED.agent_name,
            embedding = EXCLUDED.embedding,
            embedder = EXCLUDED.embedder,
-           consolidated = CASE WHEN memory_turns.content IS DISTINCT FROM EXCLUDED.content
-                               THEN NULL ELSE memory_turns.consolidated END,
-           self_consolidated = CASE WHEN memory_turns.content IS DISTINCT FROM EXCLUDED.content
-                                    THEN NULL ELSE memory_turns.self_consolidated END,
+           consolidated_at = CASE WHEN memory_turns.content IS DISTINCT FROM EXCLUDED.content
+                                    OR memory_turns.role IS DISTINCT FROM EXCLUDED.role
+                                  THEN NULL ELSE memory_turns.consolidated_at END,
            content = EXCLUDED.content
     RETURNING id
 """)

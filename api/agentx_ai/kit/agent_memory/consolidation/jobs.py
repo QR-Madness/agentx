@@ -249,6 +249,10 @@ def _handle_user_correction(
 
     # Find facts that might match the original claim (fuzzy match)
     original_lower = correction.original_claim.strip().lower()
+    if not original_lower:
+        # Only whitespace: it names no fact, and an empty needle would match them all.
+        logger.debug("Correction detected but its original claim is blank")
+        return False
 
     matching_facts = store.facts_containing(user_id, channel, original_lower[:50])
 
@@ -697,7 +701,7 @@ def _batch_store_relationships(
     if not valid_rels:
         return 0
 
-    store.store_relationships(valid_rels)
+    store.store_relationships(valid_rels, user_id=user_id)
 
     return len(valid_rels)
 
@@ -797,7 +801,7 @@ def _ensure_agent_entities(
         ent_id = f"agent:{user_id}:{agent_id}"
         name = member.get("name") or agent_id
         try:
-            if store.entity_exists(ent_id):
+            if store.entity_exists(ent_id, user_id=user_id):
                 continue
             mem = _get_or_create_memory(memory_cache, user_id, "_global")
             mem.upsert_entity(Entity(
@@ -1639,7 +1643,7 @@ def _link_facts_and_relationships(
     # Batch create DERIVED_FROM relationships for all stored facts
     if stored_fact_ids:
         try:
-            store.link_facts_to_conversation(conv_id, stored_fact_ids)
+            store.link_facts_to_conversation(conv_id, stored_fact_ids, user_id=user_id)
         except Exception as e:
             logger.warning(f"Batch DERIVED_FROM creation failed: {e}")
 
@@ -1659,14 +1663,28 @@ def _link_facts_and_relationships(
     return rel_count
 
 
-def _mark_turns_consolidated(store: ConsolidationStore, turn_ids: list[str], prop: str) -> None:
-    """Stamp ``t.<prop> = datetime()`` on the given turns so they are never
+def _texts_read(turns: list[dict[str, Any]]) -> dict[str, str]:
+    """What the sweep read of each turn, by turn id. The store marks a turn only
+    while it still holds that text, so one rewritten mid-sweep is read again."""
+    return {
+        turn["id"]: turn["content"]
+        for turn in turns
+        if isinstance(turn.get("id"), str) and isinstance(turn.get("content"), str)
+    }
+
+
+def _mark_turns_consolidated(
+    store: ConsolidationStore, turn_ids: list[str], prop: str, user_id: str,
+    read: dict[str, str] | None = None,
+) -> None:
+    """Stamp the given turns of `user_id` as consolidated so they are never
     re-consolidated. ``prop`` is ``consolidated`` (user turns) or
-    ``self_consolidated`` (assistant turns). No-op on an empty list.
+    ``self_consolidated`` (assistant turns); `read` is the text that was read of
+    each (`_texts_read`). No-op on an empty list.
     """
     if not turn_ids:
         return
-    store.mark_turns(turn_ids, prop)
+    store.mark_turns(turn_ids, prop, user_id=user_id, read=read)
 
 
 async def _consolidate_user_conversation(
@@ -1721,9 +1739,11 @@ async def _consolidate_user_conversation(
         # sweep instead of being skipped with their facts lost. Turns of a *failed*
         # window are already absent from processed_turn_ids and retry regardless.
         # Keep c.consolidated as a coarse "last-touched" marker.
-        _mark_turns_consolidated(store, extracted.processed_turn_ids, "consolidated")
+        _mark_turns_consolidated(
+            store, extracted.processed_turn_ids, "consolidated", user_id, read=_texts_read(turns),
+        )
         if extracted.processed_turn_ids:
-            store.mark_conversation_consolidated(conv_id)
+            store.mark_conversation_consolidated(conv_id, user_id=user_id)
 
     if not extracted.relevant_turns:
         logger.debug(f"No relevant turns in conversation {conv_id}, skipping extraction")
@@ -1971,9 +1991,11 @@ async def _consolidate_assistant_conversation(
     # Mark the processed assistant turns (never re-consolidated); a failed turn is
     # omitted and retries next sweep. c.self_consolidated is a coarse last-touched
     # marker, no longer the gate.
-    _mark_turns_consolidated(store, processed_ids, "self_consolidated")
+    _mark_turns_consolidated(
+        store, processed_ids, "self_consolidated", user_id, read=_texts_read(a_turns),
+    )
     if processed_ids:
-        store.mark_conversation_self_consolidated(conv_id)
+        store.mark_conversation_self_consolidated(conv_id, user_id=user_id)
 
 
 async def consolidate_episodic_to_semantic(
@@ -1997,7 +2019,7 @@ async def consolidate_episodic_to_semantic(
     Returns:
         Dictionary with consolidation metrics
     """
-    from ..memory.consolidation_store import ConsolidationStore
+    from ..memory.backend import consolidation_store
     from ..memory.cross_user import CrossUserStore
 
     job_start = time.perf_counter()
@@ -2016,7 +2038,7 @@ async def consolidate_episodic_to_semantic(
     # =========================================================================
     # Phase 1: User-turn consolidation into semantic memory
     # =========================================================================
-    with ConsolidationStore.open() as store:
+    with consolidation_store() as store:
         records, total_in_neo4j = _fetch_pending_conversations(only_conversation_id)
 
         if progress_callback:
@@ -2054,7 +2076,7 @@ async def consolidate_episodic_to_semantic(
     # =========================================================================
     self_memory_cache: dict[str, AgentMemory] = {}
 
-    with ConsolidationStore.open() as store:
+    with consolidation_store() as store:
         # Turn-level idempotency (assistant self-knowledge): only assistant turns
         # not yet marked ``t.self_consolidated``; collect only those. Discovery
         # spans every user, so it reads through CrossUserStore.
