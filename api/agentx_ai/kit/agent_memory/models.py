@@ -219,7 +219,7 @@ class Procedure(BaseModel):
     trigger_features: dict[str, Any] = Field(default_factory=dict)  # situation features (later activation)
     body: str  # the replayable approach / instruction
     rationale: str = ""  # why this is the right behavior
-    scope: str = "_global"  # channel scope (_global | user | project | _self_{agent})
+    channel: str = "_global"  # where it applies (_global | user | project | _self_{agent})
     agent_id: str | None = None
     strength: int = 1  # replay/reinforce count
     evidence_refs: list[str] = Field(default_factory=list)  # candidate ids + conversation ids

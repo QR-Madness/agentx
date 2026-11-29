@@ -77,9 +77,14 @@ class ProceduralMemory:
         latency_ms: int,
         channel: str = "_global",
         turn_index: int | None = None,
+        user_id: str | None = None,
     ) -> None:
         """
         Record a tool invocation.
+
+        ``user_id`` is not used on the graph, where a tool's statistics are one
+        node shared by every user; the PostgreSQL twin keeps them per user and
+        requires it.
 
         Args:
             conversation_id: Conversation ID
@@ -251,7 +256,7 @@ class ProceduralMemory:
         trigger: str,
         body: str,
         rationale: str = "",
-        scope: str = "_global",
+        channel: str = "_global",
         agent_id: str | None = None,
         signal_kinds: list[str] | None = None,
         evidence_refs: list[str] | None = None,
@@ -268,7 +273,7 @@ class ProceduralMemory:
             trigger=trigger,
             body=body,
             rationale=rationale,
-            scope=scope,
+            channel=channel,
             agent_id=agent_id,
             signal_kinds=signal_kinds or [],
             evidence_refs=evidence_refs or [],
@@ -286,8 +291,8 @@ class ProceduralMemory:
                     trigger_features: $trigger_features,
                     body: $body,
                     rationale: $rationale,
-                    channel: $scope,
-                    scope: $scope,
+                    channel: $channel,
+                    scope: $channel,
                     agent_id: $agent_id,
                     strength: 1,
                     evidence_refs: $evidence_refs,
@@ -316,7 +321,7 @@ class ProceduralMemory:
                 trigger_features=json.dumps(procedure.trigger_features),
                 body=procedure.body,
                 rationale=procedure.rationale,
-                scope=procedure.scope,
+                channel=procedure.channel,
                 agent_id=procedure.agent_id,
                 evidence_refs=procedure.evidence_refs,
                 signal_kinds=procedure.signal_kinds,
@@ -334,10 +339,12 @@ class ProceduralMemory:
         evidence_refs: list[str] | None = None,
         signal_kinds: list[str] | None = None,
         channel: str | None = None,
+        user_id: str | None = None,
     ) -> bool:
         """Strengthen an existing Procedure (replay): ``strength += 1``, merge
         evidence + signal kinds, bump ``last_reinforced``. Repurposes the dead
-        ``reinforce_strategy`` write pattern."""
+        ``reinforce_strategy`` write pattern. ``user_id`` is not used on the graph
+        (the id and channel select the procedure); the PostgreSQL twin requires it."""
         with Neo4jConnection.session() as session:
             filters = CypherFilterBuilder("p")
             filters.add_channel_filter(channel)
@@ -371,11 +378,13 @@ class ProceduralMemory:
         channels: list[str] | None = None,
         top_k: int = 5,
         min_score: float | None = None,
+        user_id: str | None = None,
     ) -> list[Procedure]:
         """Vector-search procedures by ``trigger + body`` similarity (used for
         dedupe-on-write and the deferred deliberate-recall mode). ``min_score``
         filters to cosine-similar matches (dedupe). Returns [] when no embedder is
-        available."""
+        available. ``user_id`` is not used on the graph, which searches the
+        channels across users; the PostgreSQL twin requires it."""
         embedding = self._safe_embed(query)
         if embedding is None:
             return []
@@ -421,7 +430,7 @@ class ProceduralMemory:
                             trigger=record["trigger"] or "",
                             body=record["body"] or "",
                             rationale=record["rationale"] or "",
-                            scope=record["scope"] or "_global",
+                            channel=record["scope"] or "_global",
                             agent_id=record["agent_id"],
                             strength=record["strength"] or 1,
                             evidence_refs=record["evidence_refs"] or [],
@@ -441,12 +450,16 @@ class ProceduralMemory:
         channels: list[str],
         *,
         limit: int = 5,
+        user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """The reflex core: top-``strength`` procedures across the recall channels.
 
         Non-vector and *maintained, not searched* — injected every turn regardless
         of query content (procedural recall is trigger-conditional, not content-
-        similar). Returns lightweight dicts for prompt rendering.
+        similar). Returns lightweight dicts for prompt rendering. ``scope`` in
+        them is the channel under its old name, kept until the client stops
+        reading it. ``user_id`` is not used on the graph, where the channels alone
+        select the procedures; the PostgreSQL twin requires it.
         """
         if not channels:
             return []
@@ -457,6 +470,7 @@ class ProceduralMemory:
                 WHERE p.channel IN $channels
                 RETURN p.trigger AS trigger,
                        p.body AS body,
+                       p.channel AS channel,
                        p.scope AS scope,
                        coalesce(p.strength, 1) AS strength
                 ORDER BY strength DESC, p.last_reinforced DESC
@@ -467,8 +481,9 @@ class ProceduralMemory:
             )
             return [dict(record) for record in result]
 
-    def count_procedures(self, *, channel: str | None = None) -> int:
-        """Count stored procedures (observability / stats)."""
+    def count_procedures(self, *, channel: str | None = None, user_id: str | None = None) -> int:
+        """Count stored procedures (observability / stats). ``user_id`` is not used
+        on the graph, which counts every user's; the PostgreSQL twin requires it."""
         with Neo4jConnection.session() as session:
             filters = CypherFilterBuilder("p")
             filters.add_channel_filter(channel)

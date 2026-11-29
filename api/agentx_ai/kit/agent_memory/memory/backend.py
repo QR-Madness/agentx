@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING
 
 from ..config import get_settings
 from .episodic import EpisodicMemory
+from .goal import GoalMemory
+from .procedural import ProceduralMemory
 from .semantic import SemanticMemory
 
 if TYPE_CHECKING:
@@ -35,8 +37,6 @@ POSTGRES = "postgres"
 # removes its line; the store can be selected once this is empty. A test holds
 # the list to the factories below, so it cannot be emptied by hand.
 TWINS_MISSING: tuple[str, ...] = (
-    "ProceduralMemory",
-    "GoalMemory",
     "ConsolidationStore",
     "CrossUserStore",
     "PortabilityStore",
@@ -75,3 +75,21 @@ def semantic_memory(audit_logger: MemoryAuditLogger | None = None) -> SemanticMe
 
         return PgSemanticMemory(audit_logger=audit_logger)
     return SemanticMemory(audit_logger=audit_logger)
+
+
+def procedural_memory(audit_logger: MemoryAuditLogger | None = None) -> ProceduralMemory:
+    """The procedural memory class for this process's store."""
+    if memory_store() == POSTGRES:
+        from .postgres.procedural import PgProceduralMemory
+
+        return PgProceduralMemory(audit_logger=audit_logger)
+    return ProceduralMemory(audit_logger=audit_logger)
+
+
+def goal_memory(audit_logger: MemoryAuditLogger | None = None) -> GoalMemory:
+    """The goal memory class for this process's store."""
+    if memory_store() == POSTGRES:
+        from .postgres.goal import PgGoalMemory
+
+        return PgGoalMemory(audit_logger=audit_logger)
+    return GoalMemory(audit_logger=audit_logger)

@@ -2193,9 +2193,9 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
     re-run after a mid-job crash converge rather than double-create (the Procedure
     write is Neo4j, the candidate mark is PostgreSQL — no cross-store transaction).
     """
-    from ..memory.procedural import ProceduralMemory
+    from ..memory.backend import procedural_memory
 
-    procedural = ProceduralMemory()
+    procedural = procedural_memory()
     extraction_service = get_extraction_service()
     settings = get_settings()
     dedupe_threshold = settings.procedural_dedupe_threshold
@@ -2266,20 +2266,22 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
         conv_ids = list({str(c.conversation_id) for c in cands})
         agent_id = next((c.agent_id for c in cands if c.agent_id), None)
 
-        # Dedupe-on-write: a cosine-similar existing procedure in scope is
-        # strengthened instead of duplicated.
-        existing = procedural.find_procedures(
-            f"{result.trigger}\n{result.body}",
-            channels=[scope],
-            top_k=1,
-            min_score=dedupe_threshold,
-        )
         try:
+            # Dedupe-on-write: a cosine-similar existing procedure in scope is
+            # strengthened instead of duplicated.
+            existing = procedural.find_procedures(
+                f"{result.trigger}\n{result.body}",
+                channels=[scope],
+                top_k=1,
+                min_score=dedupe_threshold,
+                user_id=user_id,
+            )
             if existing and procedural.reinforce_procedure(
                 existing[0].id,
                 evidence_refs=evidence,
                 signal_kinds=signals,
                 channel=scope,
+                user_id=user_id,
             ):
                 reinforced += 1
                 procedural.mark_candidates(cand_ids, "distilled", distilled_into=existing[0].id)
@@ -2288,7 +2290,7 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
                     trigger=result.trigger,
                     body=result.body,
                     rationale=result.rationale,
-                    scope=scope,
+                    channel=scope,
                     agent_id=agent_id,
                     signal_kinds=signals,
                     evidence_refs=evidence,

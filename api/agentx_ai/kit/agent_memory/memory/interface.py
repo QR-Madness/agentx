@@ -23,10 +23,8 @@ from ..events import (
     EntityDeletedPayload,
     RetrievalCompletePayload,
 )
-from .backend import episodic_memory, semantic_memory
-from .procedural import ProceduralMemory
+from .backend import episodic_memory, goal_memory, procedural_memory, semantic_memory
 from .working import WorkingMemory
-from .goal import GoalMemory
 from .retrieval import MemoryRetriever, RetrievalWeights
 from .recall import RecallLayer
 
@@ -84,8 +82,8 @@ class AgentMemory:
         # Sub-modules (with audit logger injection)
         self.episodic = episodic_memory(audit_logger=self._audit_logger)
         self.semantic = semantic_memory(audit_logger=self._audit_logger)
-        self.procedural = ProceduralMemory(audit_logger=self._audit_logger)
-        self.goal = GoalMemory(audit_logger=self._audit_logger)
+        self.procedural = procedural_memory(audit_logger=self._audit_logger)
+        self.goal = goal_memory(audit_logger=self._audit_logger)
         self.working = WorkingMemory(
             user_id,
             conversation_id,
@@ -743,7 +741,8 @@ class AgentMemory:
                 tool_output=tool_output,
                 success=success,
                 latency_ms=latency_ms,
-                channel=self.channel
+                channel=self.channel,
+                user_id=self.user_id,
             )
         except Exception as e:
             record_success = False
@@ -807,12 +806,14 @@ class AgentMemory:
         if not getattr(self.settings, "reflex_core_enabled", True):
             return
         limit = int(getattr(self.settings, "reflex_core_limit", 5))
-        bundle.procedures = self.procedural.get_reflex_procedures(channels, limit=limit)
+        bundle.procedures = self.procedural.get_reflex_procedures(
+            channels, limit=limit, user_id=self.user_id,
+        )
 
     def get_reflex_procedures(self, *, limit: int = 5) -> list[dict[str, Any]]:
         """Reflex-core procedures for this instance's default recall channels."""
         return self.procedural.get_reflex_procedures(
-            self._default_recall_channels(), limit=limit
+            self._default_recall_channels(), limit=limit, user_id=self.user_id,
         )
 
     def get_salient_core(
@@ -866,7 +867,7 @@ class AgentMemory:
 
     def count_procedures(self, *, channel: str | None = None) -> int:
         """Count distilled procedures (observability / stats)."""
-        return self.procedural.count_procedures(channel=channel)
+        return self.procedural.count_procedures(channel=channel, user_id=self.user_id)
 
     # Retrieval operations
 

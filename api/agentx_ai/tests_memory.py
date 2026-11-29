@@ -90,6 +90,7 @@ from agentx_ai.kit.agent_memory.memory.working import WorkingMemory
 from agentx_ai.kit.agent_memory.models import (
     Entity,
     Fact,
+    Goal,
     MemoryBundle,
     Turn,
     compute_claim_hash,
@@ -5162,7 +5163,7 @@ class MemoryPortabilityTest(MemoryTestBase):
             trigger=trigger,
             body="give options with rationales",
             rationale="the user prefers to weigh alternatives",
-            scope=scope,
+            channel=scope,
             signal_kinds=["explicit_rule"],
             evidence_refs=["cand:test"],
             conversation_ids=conversation_ids or [],
@@ -5743,7 +5744,7 @@ class ProcedureWritePathTest(TestCase):
                 trigger="when presenting a recommendation",
                 body="give options with rationales",
                 rationale="user prefers to weigh alternatives",
-                scope="_global",
+                channel="_global",
                 signal_kinds=["explicit_rule"],
                 evidence_refs=["cand:1"],
                 conversation_ids=["conv-1"],
@@ -5847,7 +5848,7 @@ class ProcedureDistillJobTest(TestCase):
         with patch(f'{jobs_mod}.get_postgres_session', return_value=pg), \
              patch(f'{jobs_mod}.get_extraction_service', return_value=ext), \
              patch(f'{jobs_mod}._resolve_user_for_conversation', return_value="default"), \
-             patch('agentx_ai.kit.agent_memory.memory.procedural.ProceduralMemory', return_value=proc):
+             patch('agentx_ai.kit.agent_memory.memory.backend.procedural_memory', return_value=proc):
             from agentx_ai.kit.agent_memory.consolidation.jobs import distill_procedures
             result = asyncio.run(distill_procedures())
         return result, proc
@@ -5889,9 +5890,12 @@ class ProcedureDistillJobTest(TestCase):
             rows=[self._row(signal="correction", agent_id="bold-cosmic-falcon")],
             distill_result=keep,
         )
-        # Scope passed to distill + write should be the agent's self-channel.
-        scope_arg = proc.learn_procedure.call_args.kwargs["scope"]
-        self.assertEqual(scope_arg, "_self_bold-cosmic-falcon")
+        # The channel passed to distill + write should be the agent's self-channel.
+        channel_arg = proc.learn_procedure.call_args.kwargs["channel"]
+        self.assertEqual(channel_arg, "_self_bold-cosmic-falcon")
+        # Every step names the conversation's owner: the search for a duplicate too.
+        self.assertEqual(proc.find_procedures.call_args.kwargs["user_id"], "default")
+        self.assertEqual(proc.learn_procedure.call_args.kwargs["user_id"], "default")
 
 
 class RecallScoringTest(TestCase):
@@ -8544,24 +8548,33 @@ class MemoryBackendTest(TestCase):
             self.assertIn(missing, str(refused.exception))
 
     def test_the_factory_builds_the_class_of_the_selected_store(self):
+        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
         from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
         from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
 
         audit = MagicMock()
+        factories = (
+            (self.backend.episodic_memory, EpisodicMemory, PgEpisodicMemory),
+            (self.backend.semantic_memory, SemanticMemory, PgSemanticMemory),
+            (self.backend.procedural_memory, ProceduralMemory, PgProceduralMemory),
+            (self.backend.goal_memory, GoalMemory, PgGoalMemory),
+        )
         with pin_memory_settings(self._settings("neo4j")):
-            self.assertIs(type(self.backend.episodic_memory()), EpisodicMemory)
-            self.assertIs(type(self.backend.semantic_memory()), SemanticMemory)
+            for build, graph_class, _twin in factories:
+                self.assertIs(type(build()), graph_class)
         self.backend.memory_store.cache_clear()
         with pin_memory_settings(self._settings(" Postgres ")), patch.object(self.backend, "TWINS_MISSING", ()):
-            self.assertIs(type(self.backend.episodic_memory()), PgEpisodicMemory)
-            semantic = self.backend.semantic_memory(audit_logger=audit)
-            self.assertIs(type(semantic), PgSemanticMemory)
-            self.assertIs(semantic._audit_logger, audit)
+            for build, _graph_class, twin in factories:
+                built = build(audit_logger=audit)
+                self.assertIs(type(built), twin)
+                self.assertIs(built._audit_logger, audit)
 
     def test_no_caller_builds_a_class_that_has_a_factory(self):
         # Naming the graph class would keep that caller on the graph after the switch.
         root = Path(__file__).resolve().parent
-        built = re.compile(r"\b(EpisodicMemory|SemanticMemory)\(")
+        built = re.compile(r"\b(EpisodicMemory|SemanticMemory|ProceduralMemory|GoalMemory)\(")
         offenders = sorted(
             str(path.relative_to(root)) for path in root.rglob("*.py")
             if path.name not in ("tests.py", "tests_memory.py", "backend.py")
@@ -8601,6 +8614,9 @@ class MemoryTwinBoundaryTest(TestCase):
     INHERITED: dict[str, set[str]] = {
         "EpisodicMemory": {"store_turn_log", "get_conversation_agent_ids"},
         "SemanticMemory": set(),
+        # The staging table of procedure candidates was always in PostgreSQL.
+        "ProceduralMemory": {"stage_candidate", "count_candidates", "mark_candidates"},
+        "GoalMemory": set(),
     }
 
     def test_no_twin_module_holds_a_graph_query_or_opens_a_graph_session(self):
@@ -8620,10 +8636,17 @@ class MemoryTwinBoundaryTest(TestCase):
         self.assertEqual(offenders, {}, "(graph queries, Neo4jConnection references) per module")
 
     def test_a_twin_overrides_every_method_that_ran_on_the_graph(self):
+        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
         from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
         from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
 
-        for graph_class, twin in ((EpisodicMemory, PgEpisodicMemory), (SemanticMemory, PgSemanticMemory)):
+        pairs = (
+            (EpisodicMemory, PgEpisodicMemory), (SemanticMemory, PgSemanticMemory),
+            (ProceduralMemory, PgProceduralMemory), (GoalMemory, PgGoalMemory),
+        )
+        for graph_class, twin in pairs:
             public = {
                 name for name, member in vars(graph_class).items()
                 if callable(member) and not name.startswith("_")
@@ -10169,3 +10192,528 @@ class RecallStoreSeamTest(TestCase):
         memory.get_salient_core()
         self.assertEqual(memory.semantic.get_salient_facts.call_args.kwargs["user_id"], "ada")
         self.assertEqual(memory.semantic.get_salient_entities.call_args.kwargs["user_id"], "ada")
+
+
+class _PlacedEmbedder:
+    """Stands in for the embedder in the contract tests: a text is embedded where
+    the test placed it, so no model is needed. A text nobody placed has no
+    embedding, which is what a missing model looks like to the caller."""
+
+    def __init__(self) -> None:
+        self._where: dict[str, list[float]] = {}
+
+    def place(self, text_value: str, axis: int, toward: int | None = None, by: float = 0.0) -> str:
+        vector = [0.0] * get_settings().embedding_dimensions
+        vector[axis] = 1.0
+        if toward is not None:
+            vector[toward] = by
+        self._where[text_value] = vector
+        return text_value
+
+    def embed_single(self, text_value: str) -> list[float]:
+        return self._where[text_value]
+
+
+class ProceduralContract:
+    """What procedural memory does, whichever store it runs on. Each store's test
+    class supplies the class under test and a way to remove a user's rows. Each
+    run works in a channel, and with tool names, of its own: the graph counts and
+    searches procedures across users, and keeps one node per tool for everyone."""
+
+    procedural: Any
+    assertEqual: Any
+    assertTrue: Any
+    assertFalse: Any
+    assertIsInstance: Any
+    assertGreaterEqual: Any
+    assertAlmostEqual: Any
+    addCleanup: Any
+
+    def _wipe(self, user_id: str) -> None:
+        raise NotImplementedError
+
+    def _contract_setup(self) -> None:
+        self.tag = uuid4().hex[:8]
+        self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
+        self.channel = f"practice-{self.tag}"
+        self.placed = _PlacedEmbedder()
+        self.procedural.embedder = self.placed
+        for user in (self.ada, self.grace):
+            self.addCleanup(self._wipe, user)
+
+    _eventually = staticmethod(SemanticContract._eventually)
+
+    def _procedure(self, trigger: str, body: str, *, axis: int, toward: int | None = None, by: float = 0.0,
+                   user: str | None = None, channel: str | None = None, **fields) -> Any:
+        self.placed.place(f"{trigger}\n{body}", axis, toward, by)
+        return self.procedural.learn_procedure(
+            trigger=trigger, body=body, channel=channel or self.channel, user_id=user or self.ada, **fields,
+        )
+
+    def _strategy(self, description: str, *, axis: int, toward: int | None = None, by: float = 0.0,
+                  tools: tuple[str, ...] = (), success: bool = True, user: str | None = None,
+                  channel: str | None = None) -> Any:
+        self.placed.place(description, axis, toward, by)
+        return self.procedural.learn_strategy(
+            description, "comparing sources", list(tools), success=success,
+            user_id=user or self.ada, channel=channel or self.channel,
+        )
+
+    def test_a_procedure_is_learned_listed_and_counted(self):
+        learned = self._procedure(
+            "when presenting a recommendation", "give the options with a reason for each", axis=20,
+            rationale="the user weighs alternatives", agent_id="ash",
+            signal_kinds=["explicit_rule"], evidence_refs=["cand:1"],
+        )
+        self._procedure("when summarising", "lead with the conclusion", axis=21, channel="_global")
+        self._procedure("when filing", "use the long date", axis=22, channel="somewhere-else")
+        self._procedure("when greeting", "be brief", axis=23, user=self.grace, channel=f"other-{self.tag}")
+        self.assertEqual((learned.channel, learned.strength), (self.channel, 1))
+
+        rows, total = self.procedural.list_procedures(self.ada, channel=self.channel)
+        self.assertEqual(total, 2)
+        mine = next(row for row in rows if row["id"] == learned.id)
+        self.assertGreaterEqual(
+            set(mine),
+            {"id", "trigger", "body", "rationale", "scope", "agent_id", "strength", "signal_kinds",
+             "evidence_refs", "channel", "last_reinforced"},
+        )
+        self.assertEqual(
+            (mine["trigger"], mine["body"], mine["rationale"], mine["channel"], mine["scope"], mine["agent_id"],
+             mine["strength"], mine["signal_kinds"], mine["evidence_refs"]),
+            ("when presenting a recommendation", "give the options with a reason for each",
+             "the user weighs alternatives", self.channel, self.channel, "ash", 1, ["explicit_rule"], ["cand:1"]),
+        )
+        self.assertIsInstance(mine["last_reinforced"], str)
+        self.assertEqual(self.procedural.list_procedures(self.ada, channel="_all")[1], 3)
+        self.assertEqual(self.procedural.list_procedures(self.ada, channel="_global")[1], 1)
+        self.assertEqual(len(self.procedural.list_procedures(self.ada, channel=self.channel, limit=1)[0]), 1)
+        self.assertEqual(self.procedural.list_procedures(f"contract-{self.tag}-nobody", channel="_all"), ([], 0))
+        # A count takes the channel as recall does: itself and `_global`.
+        self.assertEqual(self.procedural.count_procedures(channel=self.channel, user_id=self.ada), 2)
+
+    def test_reinforcing_a_procedure_strengthens_it_and_adds_only_what_is_new(self):
+        learned = self._procedure(
+            "when presenting a recommendation", "give the options with a reason for each", axis=20,
+            signal_kinds=["explicit_rule"], evidence_refs=["cand:1"],
+        )
+        reinforced = self.procedural.reinforce_procedure(
+            learned.id, evidence_refs=["cand:1", "cand:2"], signal_kinds=["correction"],
+            channel=self.channel, user_id=self.ada,
+        )
+        self.assertTrue(reinforced)
+        row = self.procedural.list_procedures(self.ada, channel=self.channel)[0][0]
+        self.assertEqual(
+            (row["strength"], row["evidence_refs"], row["signal_kinds"]),
+            (2, ["cand:1", "cand:2"], ["explicit_rule", "correction"]),
+        )
+        self.assertFalse(self.procedural.reinforce_procedure(
+            learned.id, channel=f"elsewhere-{self.tag}", user_id=self.ada,
+        ))
+        self.assertFalse(self.procedural.reinforce_procedure("no-such-procedure", user_id=self.ada))
+        self.assertEqual(self.procedural.list_procedures(self.ada, channel=self.channel)[0][0]["strength"], 2)
+
+    def test_procedures_are_found_by_likeness_and_the_reflex_core_is_the_strongest(self):
+        exact = self._procedure("when presenting a recommendation", "give the options", axis=20)
+        near = self._procedure("when recommending", "list the options", axis=20, toward=24, by=0.3)
+        far = self._procedure("when filing", "use the long date", axis=21)
+        asked = self.placed.place("how should a recommendation be presented?", 20)
+
+        def find(**options) -> list[str]:
+            found = self.procedural.find_procedures(
+                asked, channels=[self.channel], user_id=self.ada, **{"top_k": 2, **options},
+            )
+            return [procedure.id for procedure in found]
+
+        self.assertEqual(self._eventually(find, lambda ids: ids == [exact.id, near.id]), [exact.id, near.id])
+        self.assertEqual(find(min_score=0.99), [exact.id])  # the near one is 0.979 alike
+        self.assertEqual(find(top_k=1), [exact.id])
+        found = self.procedural.find_procedures(asked, channels=[self.channel], top_k=1, user_id=self.ada)[0]
+        self.assertEqual((found.trigger, found.body, found.channel, found.strength),
+                         ("when presenting a recommendation", "give the options", self.channel, 1))
+        # A query that cannot be embedded finds nothing, and breaks nothing.
+        self.assertEqual(
+            self.procedural.find_procedures("never placed", channels=[self.channel], user_id=self.ada), [],
+        )
+
+        for _ in range(2):
+            self.procedural.reinforce_procedure(far.id, channel=self.channel, user_id=self.ada)
+        core = self.procedural.get_reflex_procedures([self.channel], limit=2, user_id=self.ada)
+        self.assertEqual((core[0]["trigger"], core[0]["strength"]), ("when filing", 3))
+        self.assertEqual(len(core), 2)
+        self.assertGreaterEqual(set(core[0]), {"trigger", "body", "channel", "scope", "strength"})
+        self.assertEqual((core[0]["channel"], core[0]["scope"]), (self.channel, self.channel))
+        self.assertEqual(self.procedural.get_reflex_procedures([], user_id=self.ada), [])
+
+    def test_a_strategy_is_learned_found_by_what_worked_and_reinforced(self):
+        worked = self._strategy("compare two sources before answering", axis=30, tools=("search", "summarise"))
+        failed = self._strategy("ask the user to choose a source", axis=30, toward=34, by=0.3, success=False)
+        other = self._strategy("draft first and check afterwards", axis=31)
+        asked = self.placed.place("how should sources be compared?", 30)
+
+        def find(top_k: int = 3) -> list[str]:
+            found = self.procedural.find_strategies(asked, top_k=top_k, user_id=self.ada, channel=self.channel)
+            return [strategy.id for strategy in found]
+
+        # One that never worked is not offered, however alike it is.
+        self.assertEqual(self._eventually(find, lambda ids: ids == [worked.id, other.id]), [worked.id, other.id])
+        best = self.procedural.find_strategies(asked, top_k=1, user_id=self.ada, channel=self.channel)[0]
+        self.assertEqual(
+            (best.description, best.tool_sequence, best.success_count, best.failure_count),
+            ("compare two sources before answering", ["search", "summarise"], 1, 0),
+        )
+        # Once it has worked it is offered, ranked by how often it worked and how alike it is.
+        self.assertTrue(self.procedural.reinforce_strategy(failed.id, True, user_id=self.ada, channel=self.channel))
+        self.assertEqual(
+            self._eventually(find, lambda ids: ids == [worked.id, other.id, failed.id]),
+            [worked.id, other.id, failed.id],
+        )
+        self.assertFalse(self.procedural.reinforce_strategy(worked.id, True, user_id=self.grace, channel=self.channel))
+        self.assertFalse(self.procedural.reinforce_strategy("no-such-strategy", True, user_id=self.ada))
+
+        rows, total = self.procedural.list_strategies(self.ada, channel=self.channel)
+        self.assertEqual(total, 3)
+        self.assertGreaterEqual(
+            set(rows[0]),
+            {"id", "description", "tool_sequence", "success_count", "failure_count", "success_rate", "channel",
+             "last_used"},
+        )
+        rates = {row["id"]: (row["success_count"], row["failure_count"], row["success_rate"]) for row in rows}
+        self.assertEqual(rates, {worked.id: (1, 0, 1.0), failed.id: (1, 1, 0.5), other.id: (1, 0, 1.0)})
+        self.assertIsInstance(rows[0]["last_used"], str)
+        self.assertEqual(self.procedural.list_strategies(self.ada, channel="_global"), ([], 0))
+
+    def test_tool_calls_are_counted_and_show_in_the_statistics_of_strategies(self):
+        search, summarise = f"search-{self.tag}", f"summarise-{self.tag}"
+        conversation = str(uuid4())
+        for tool, worked, took in ((search, True, 100), (search, False, 300), (summarise, True, 40)):
+            self.procedural.record_invocation(
+                conversation_id=conversation, turn_id=None, tool_name=tool, tool_input={"about": "sources"},
+                tool_output={"found": 3}, success=worked, latency_ms=took, channel=self.channel, turn_index=0,
+                user_id=self.ada,
+            )
+        self._strategy("compare two sources before answering", axis=30, tools=(search, summarise, search))
+        self._strategy("ask the user to choose a source", axis=31, tools=(search,), success=False)
+
+        stats = {row["tool"]: row for row in self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)}
+        self.assertEqual(set(stats), {search, summarise})
+        self.assertEqual(
+            set(stats[search]), {"tool", "usage_count", "success_count", "success_rate", "avg_latency"},
+        )
+        # A tool counts once per strategy that uses it; its latency is the mean of its calls.
+        self.assertEqual(
+            (stats[search]["usage_count"], stats[search]["success_count"], stats[search]["success_rate"]),
+            (2, 1, 0.5),
+        )
+        self.assertAlmostEqual(stats[search]["avg_latency"], 200.0, places=3)
+        self.assertEqual((stats[summarise]["usage_count"], stats[summarise]["success_rate"]), (1, 1.0))
+        self.assertAlmostEqual(stats[summarise]["avg_latency"], 40.0, places=3)
+
+        by_task = self.procedural.get_tool_stats(task_type="comparing", user_id=self.ada, channel=self.channel)
+        self.assertEqual([row["tool"] for row in by_task], [summarise, search])  # most successful first
+        self.assertEqual(
+            set(by_task[0]), {"tool", "successes", "failures", "success_rate", "avg_latency"},
+        )
+        self.assertEqual(self.procedural.get_tool_stats(task_type="gardening", user_id=self.ada, channel=self.channel), [])
+
+
+@skipUnless(neo4j_running() and postgres_running(), "Neo4j and PostgreSQL not both running")
+class ProceduralNeo4jContractTest(ProceduralContract, TestCase):
+    """The contract, on the graph: the behaviour the PostgreSQL twin has to match.
+    (The graph class also writes each tool call to an audit table in PostgreSQL.)"""
+
+    def setUp(self):
+        self.procedural = ProceduralMemory()
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with Neo4jConnection.session() as session:
+            session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
+            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
+            session.run("MATCH (t:Tool) WHERE t.name ENDS WITH $tag DETACH DELETE t", tag=self.tag).consume()
+        with get_postgres_session() as session:
+            session.execute(text("DELETE FROM tool_invocations WHERE channel = :channel"), {"channel": self.channel})
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class ProceduralPostgresContractTest(ProceduralContract, TestCase):
+    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
+
+        self.scope = scope
+        self.procedural = PgProceduralMemory()
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges and calls go with them
+            for table in ("memory_procedures", "memory_strategies", "memory_tools", "memory_conversations"):
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def test_every_call_names_a_user(self):
+        self.placed.place("t\nb", 20)
+        self.placed.place("d", 30)
+        calls = (
+            lambda: self.procedural.record_invocation("c", None, "tool", {}, None, True, 5),
+            lambda: self.procedural.get_tool_stats(),
+            lambda: self.procedural.learn_procedure(trigger="t", body="b"),
+            lambda: self.procedural.reinforce_procedure("p"),
+            lambda: self.procedural.find_procedures("t\nb"),
+            lambda: self.procedural.get_reflex_procedures([self.channel]),
+            lambda: self.procedural.count_procedures(),
+            lambda: self.procedural.list_procedures(""),
+            lambda: self.procedural.learn_strategy("d", "c", []),
+            lambda: self.procedural.find_strategies("d"),
+            lambda: self.procedural.reinforce_strategy("s", True),
+            lambda: self.procedural.list_strategies(""),
+        )
+        for call in calls:
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_a_tool_call_is_recorded_once_even_in_a_conversations_first_turn(self):
+        conversation = str(uuid4())  # no turn of it is stored yet
+        self.procedural.record_invocation(
+            conversation, None, "search", {"about": "sources"}, {"found": 3}, True, 120,
+            channel=self.channel, turn_index=0, user_id=self.ada,
+        )
+        self.procedural.record_invocation(
+            conversation, None, "search", {"about": "more"}, None, False, 80, channel=self.channel, user_id=self.ada,
+        )
+        self.assertEqual(
+            self._rows(self.ada, "SELECT id, channel FROM memory_conversations"), [(conversation, self.channel)],
+        )
+        self.assertEqual(
+            self._rows(
+                self.ada,
+                "SELECT tool_name, turn_index, tool_input, tool_output, success, latency_ms, channel "
+                "FROM memory_tool_invocations ORDER BY id",
+            ),
+            [("search", 0, {"about": "sources"}, {"found": 3}, True, 120, self.channel),
+             ("search", None, {"about": "more"}, None, False, 80, self.channel)],
+        )
+        self.assertEqual(
+            self._rows(self.ada, "SELECT name, usage_count, success_count, avg_latency_ms FROM memory_tools"),
+            [("search", 2, 1, 100.0)],
+        )
+
+    def test_a_tools_statistics_are_the_users_own(self):
+        for user, took in ((self.ada, 100), (self.grace, 900), (self.grace, 700)):
+            self.procedural.record_invocation(
+                str(uuid4()), None, "search", {}, "ok", True, took, channel=self.channel, user_id=user,
+            )
+        self._strategy("compare two sources before answering", axis=30, tools=("search",))
+        stats = self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)
+        # Another user's slow calls do not move this user's average.
+        self.assertEqual([(row["tool"], row["avg_latency"]) for row in stats], [("search", 100.0)])
+        self.assertEqual(self.procedural.get_tool_stats(user_id=self.grace, channel=self.channel), [])
+
+    def test_the_reflex_core_the_search_and_the_count_are_the_users_own(self):
+        mine = self._procedure("when presenting a recommendation", "give the options", axis=20)
+        # Another user's procedure in the same channel: exactly what is asked for, and stronger.
+        theirs = self._procedure("when recommending", "decide for the user", axis=20, user=self.grace)
+        for _ in range(3):
+            self.procedural.reinforce_procedure(theirs.id, user_id=self.grace)
+        asked = self.placed.place("how should a recommendation be presented?", 20)
+        core = self.procedural.get_reflex_procedures([self.channel], user_id=self.ada)
+        self.assertEqual([row["trigger"] for row in core], ["when presenting a recommendation"])
+        found = self.procedural.find_procedures(asked, channels=[self.channel], user_id=self.ada)
+        self.assertEqual([procedure.id for procedure in found], [mine.id])
+        self.assertEqual(self.procedural.count_procedures(channel=self.channel, user_id=self.ada), 1)
+        self.assertFalse(self.procedural.reinforce_procedure(theirs.id, user_id=self.ada))
+        self.assertFalse(self.procedural.reinforce_procedure(7, user_id=self.ada))  # not text: no such procedure
+
+    def test_what_is_learned_points_only_at_the_users_own_conversations(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        mine, theirs = str(uuid4()), str(uuid4())
+        self.procedural.record_invocation(mine, None, "search", {}, None, True, 5, user_id=self.ada)
+        self.procedural.record_invocation(theirs, None, "search", {}, None, True, 5, user_id=self.grace)
+        learned = self._procedure(
+            "when presenting a recommendation", "give the options", axis=20,
+            conversation_ids=[mine, theirs, "no-such-conversation"],
+        )
+        self.placed.place("compare two sources before answering", 30)
+        strategy = self.procedural.learn_strategy(
+            "compare two sources before answering", "comparing sources", ["search"],
+            from_conversation_id=mine, success=False, user_id=self.ada, channel=self.channel,
+        )
+        self.assertEqual(
+            self._rows(self.ada, "SELECT src_type, src_id, rel, dst_id FROM memory_edges ORDER BY src_type"),
+            [("procedure", learned.id, "DISTILLED_FROM", mine), ("strategy", strategy.id, "FAILED_IN", mine)],
+        )
+        # A vector names the model that made it, and a strategy keeps its channel.
+        self.assertEqual(
+            self._rows(self.ada, "SELECT embedder FROM memory_procedures UNION SELECT embedder FROM memory_strategies"),
+            [(embedder_name(),)],
+        )
+        self.assertTrue(self.procedural.reinforce_strategy(strategy.id, True, user_id=self.ada))
+        asked = self.placed.place("how should sources be compared?", 30)
+        found = self.procedural.find_strategies(asked, user_id=self.ada, channel=self.channel)
+        self.assertEqual([(s.id, s.channel) for s in found], [(strategy.id, self.channel)])
+
+
+class GoalContract:
+    """What goal memory does, whichever store it runs on."""
+
+    goals: Any
+    assertEqual: Any
+    assertIsNone: Any
+    assertTrue: Any
+    assertFalse: Any
+    assertIsInstance: Any
+    addCleanup: Any
+
+    def _wipe(self, user_id: str) -> None:
+        raise NotImplementedError
+
+    def _contract_setup(self) -> None:
+        self.tag = uuid4().hex[:8]
+        self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
+        self.channel = f"plans-{self.tag}"
+        self.conversation = str(uuid4())
+        for user in (self.ada, self.grace):
+            self.addCleanup(self._wipe, user)
+
+    def _goal(self, description: str, *, user: str | None = None, channel: str | None = None,
+              conversation: str | None = None, **fields) -> Goal:
+        goal = Goal(description=description, **fields)
+        self.goals.add_goal(
+            goal, user or self.ada, channel=channel or self.channel, conversation_id=conversation,
+        )
+        return goal
+
+    def test_a_goal_is_stored_and_read_by_its_owner_within_reach_of_its_channel(self):
+        goal = self._goal("Finish the annual report", priority=4, conversation=self.conversation)
+        shared = self._goal("Keep the archive tidy", channel="_global")
+        found = self.goals.get_goal(goal.id, self.ada, channel=self.channel)
+        self.assertEqual(
+            (found.id, found.description, found.status, found.priority, found.channel, found.conversation_id,
+             found.parent_goal_id),
+            (goal.id, "Finish the annual report", "active", 4, self.channel, self.conversation, None),
+        )
+        self.assertIsInstance(found.created_at, datetime)
+        self.assertEqual(self.goals.get_goal(shared.id, self.ada, channel=self.channel).description,
+                         "Keep the archive tidy")  # `_global` is always in reach
+        self.assertIsNone(self.goals.get_goal(goal.id, self.ada, channel="_global"))
+        self.assertIsNone(self.goals.get_goal(goal.id, self.ada, channel="somewhere-else"))
+        self.assertIsNone(self.goals.get_goal(goal.id, self.grace, channel=self.channel))
+        self.assertIsNone(self.goals.get_goal("no-such-goal", self.ada, channel=self.channel))
+
+    def test_a_goal_can_be_part_of_another(self):
+        whole = self._goal("Finish the annual report")
+        part = self._goal("Draft the summary", parent_goal_id=whole.id)
+        orphan = self._goal("Collect the figures", parent_goal_id="no-such-goal")
+        self.assertEqual(self.goals.get_goal(part.id, self.ada, channel=self.channel).parent_goal_id, whole.id)
+        self.assertIsNone(self.goals.get_goal(orphan.id, self.ada, channel=self.channel).parent_goal_id)
+
+    def test_active_goals_come_most_urgent_first_and_completing_one_removes_it(self):
+        urgent = self._goal("Send the figures today", priority=5)
+        routine = self._goal("File last month's minutes", priority=2)
+        shared = self._goal("Keep the archive tidy", priority=3, channel="_global")
+        self._goal("Plan the annex", priority=5, channel="somewhere-else")
+        self._goal("Another user's goal", priority=5, user=self.grace)
+
+        def active(channel: str | None = None) -> list[str]:
+            return [goal.id for goal in self.goals.get_active_goals(self.ada, channel=channel or self.channel)]
+
+        self.assertEqual(active(), [urgent.id, shared.id, routine.id])
+        self.assertEqual(active("_global"), [shared.id])
+        self.assertFalse(self.goals.complete_goal(urgent.id, self.grace, channel=self.channel))
+        self.assertFalse(self.goals.complete_goal("no-such-goal", self.ada, channel=self.channel))
+        self.assertFalse(self.goals.complete_goal(urgent.id, self.ada, channel="somewhere-else"))
+        self.assertTrue(self.goals.complete_goal(urgent.id, self.ada, result="Sent at noon", channel=self.channel))
+        self.assertEqual(active(), [shared.id, routine.id])
+        self.assertEqual(self.goals.get_goal(urgent.id, self.ada, channel=self.channel).status, "completed")
+        self.assertTrue(self.goals.complete_goal(routine.id, self.ada, status="abandoned", channel=self.channel))
+        self.assertEqual(self.goals.get_goal(routine.id, self.ada, channel=self.channel).status, "abandoned")
+
+    def test_the_goals_of_a_conversation_come_active_first_whatever_their_channel(self):
+        first = self._goal("Draft the summary", conversation=self.conversation)
+        second = self._goal("Check the figures", conversation=self.conversation, channel="_self_ash")
+        self._goal("An unrelated goal", conversation=str(uuid4()))
+        self._goal("Another user's goal", conversation=self.conversation, user=self.grace)
+        self.goals.complete_goal(second.id, self.ada, channel="_self_ash")
+        third = self._goal("Send it for review", conversation=self.conversation)
+        found = self.goals.get_goals_for_conversation(self.conversation, self.ada)
+        self.assertEqual([goal.id for goal in found], [third.id, first.id, second.id])
+        self.assertEqual([goal.status for goal in found], ["active", "active", "completed"])
+        self.assertEqual(self.goals.get_goals_for_conversation(str(uuid4()), self.ada), [])
+
+
+@skipUnless(neo4j_running(), "Neo4j not running")
+class GoalNeo4jContractTest(GoalContract, TestCase):
+    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
+
+        self.goals = GoalMemory()
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with Neo4jConnection.session() as session:
+            session.run("MATCH (u:User {id: $u})-[:HAS_GOAL]->(g:Goal) DETACH DELETE g", u=user_id).consume()
+            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class GoalPostgresContractTest(GoalContract, TestCase):
+    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
+
+        self.scope = scope
+        self.goals = PgGoalMemory()
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:
+            session.execute(text("DELETE FROM memory_goals"))
+
+    def test_every_call_names_a_user(self):
+        calls = (
+            lambda: self.goals.add_goal(Goal(description="Whose is this?"), ""),
+            lambda: self.goals.get_goal("g", ""),
+            lambda: self.goals.complete_goal("g", ""),
+            lambda: self.goals.get_active_goals(""),
+            lambda: self.goals.get_goals_for_conversation(self.conversation, ""),
+        )
+        for call in calls:
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_a_goal_says_what_it_is_part_of_wherever_it_is_read_and_keeps_its_deadline(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        due = datetime.now(UTC) + timedelta(days=7)
+        whole = self._goal("Finish the annual report", conversation=self.conversation)
+        vector = [0.0] * get_settings().embedding_dimensions
+        vector[0] = 1.0
+        part = self._goal(
+            "Draft the summary", parent_goal_id=whole.id, conversation=self.conversation, deadline=due,
+            embedding=vector,
+        )
+        listed = {goal.id: goal for goal in self.goals.get_active_goals(self.ada, channel=self.channel)}
+        self.assertEqual(listed[part.id].parent_goal_id, whole.id)
+        in_conversation = {goal.id: goal for goal in self.goals.get_goals_for_conversation(self.conversation, self.ada)}
+        self.assertEqual(in_conversation[part.id].parent_goal_id, whole.id)
+        self.assertEqual(in_conversation[part.id].deadline, due)
+        self.assertIsNone(listed[part.id].embedding)  # stored, never searched, not sent back
+        with self.scope.user_scope(self.ada) as session:
+            stored = session.execute(text(
+                "SELECT embedding IS NOT NULL, embedder FROM memory_goals WHERE id = :id"
+            ), {"id": part.id}).one()
+            self.assertEqual(tuple(stored), (True, embedder_name()))
+            # A goal whose parent is removed stops having one; it is not removed with it.
+            session.execute(text("DELETE FROM memory_goals WHERE id = :id"), {"id": whole.id})
+        self.assertIsNone(self.goals.get_goal(part.id, self.ada, channel=self.channel).parent_goal_id)
+        self.assertIsNone(self.goals.get_goal(7, self.ada, channel=self.channel))  # not text: no such goal
