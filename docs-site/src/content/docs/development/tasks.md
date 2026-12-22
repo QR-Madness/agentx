@@ -191,6 +191,23 @@ task memory:import -- --input <file>.json --mode replace --channel _global
 `--mode merge` (default) upserts and leaves other data untouched; `--mode replace`
 wipes the target channel first. Pass `--dry-run` to parse + summarize without writing.
 
+### Debug Attribution
+
+Runs a scripted multi-agent conversation through real consolidation, with the real
+extraction model, and reports which channel each fact landed in. It seeds under a
+throwaway user and wipes that user's memory when the run ends.
+
+```bash
+task memory:debug-attribution -- --scenario directive --agents "Mobius,Jeff"
+
+# Leave the run's data in place to inspect; later, run under it again and wipe it
+task memory:debug-attribution -- --scenario mixed --keep
+task memory:debug-attribution -- --user-id debug-1a2b3c4d
+```
+
+A `--user-id` the command did not mint is never wiped: the scenario stays in that user's
+memory, and consolidating it can supersede one of the user's own facts.
+
 ## Testing
 
 ### Run All Tests

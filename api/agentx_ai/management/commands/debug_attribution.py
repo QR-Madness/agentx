@@ -13,12 +13,17 @@ consolidates **only that conversation** (`consolidate_episodic_to_semantic(only_
 so the rest of the cluster is never touched. All three extraction-stage models (combined /
 correction / contradiction) are pinned to ``--model`` so a single provider serves the whole run.
 
-Cleanup deletes that user, and only a user this command minted. The wipe takes everything
-stored under the id, so an id of any other shape is never wiped: with ``--user-id`` set to
-one, the scenario's conversation and the facts drawn from it stay under that user, and the
-run says so. That is still not a harmless thing to do to a real user's memory. Consolidation
-compares the scripted claims with the facts the user already has, and a correction or a
-contradiction can supersede one of them.
+When the run ends it wipes that user's memory, and only for a user this command minted. The
+wipe takes everything stored under the id, so an id of any other shape is never wiped: with
+``--user-id`` set to one, the scenario's conversation and the facts drawn from it stay under
+that user, and the run says so. That is still not a harmless thing to do to a real user's
+memory. Consolidation compares the scripted claims with the facts the user already has, and a
+correction or a contradiction can supersede one of them.
+
+The wipe is not a complete undo. It removes the memory itself: the conversation, its turns,
+and the facts and entities drawn from them. It leaves the user's own node in the graph, the
+conversation's rows in the transcript (``conversation_logs``), the run's rows in the audit
+log, and its working memory until that expires.
 
 Usage:
     python manage.py debug_attribution --scenario directive --agents "Mobius,Jeff"
@@ -101,8 +106,8 @@ SCENARIOS: dict[str, dict] = {
 class Command(BaseCommand):
     help = (
         "Run a scripted multi-agent conversation through real consolidation (scoped to "
-        "just that conversation) and report per-channel attribution. Wipes the throwaway "
-        "user it seeds under, and never a user it did not mint."
+        "just that conversation) and report per-channel attribution. Wipes the memory of "
+        "the throwaway user it seeds under, and never that of a user it did not mint."
     )
 
     def add_arguments(self, parser):
@@ -214,19 +219,23 @@ class Command(BaseCommand):
         return _OWN_USER_ID.fullmatch(user_id) is not None
 
     def _clean_up(self, user_id: str, *, keep: bool) -> None:
-        """Wipe the run's user, if it is this command's to wipe.
+        """Wipe the memory of the run's user, if it is this command's to wipe.
 
         The wipe takes everything stored under the id, not what this run added. An id
         the command did not mint belongs to someone, so nothing under it is deleted.
+        It is not a complete undo either: the module docstring says what stays.
         """
         if keep:
             self.stdout.write(self.style.WARNING(f"\n--keep: data left under user {user_id}"))  # type: ignore[attr-defined]
         elif self._is_own(user_id):
             self._wipe_user(user_id)
-            self.stdout.write(f"\ncleaned up debug user {user_id}")
+            self.stdout.write(
+                f"\nwiped the memory of debug user {user_id} "
+                "(its transcript rows, audit rows and user node stay)"
+            )
         else:
             self.stdout.write(self.style.WARNING(  # type: ignore[attr-defined]
-                f"\nnot cleaned up: {user_id} is not an id this command mints, so nothing "
+                f"\nnot wiped: {user_id} is not an id this command mints, so nothing "
                 "under it is deleted. The scenario's conversation and the facts drawn from "
                 "it stay there."))
 

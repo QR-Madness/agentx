@@ -958,7 +958,13 @@ It has a test now.
   an id of the shape it mints (`debug-` and eight hex digits), so a kept run can still be
   named and wiped; any other id is seeded and read, never wiped, and the run says so. *Left:*
   whether it should refuse to run under such an id at all. The scenario stays in that user's
-  memory, and consolidating it can supersede one of the user's own facts.
+  memory, and consolidating it can supersede one of the user's own facts. *Also left:* the
+  wipe is not a complete undo, on a minted user either. `wipe_user` removes what carries the
+  user's id in the memory store, so each run leaves the user's own `User` node (which
+  `list_user_ids` then lists), the scripted conversation's rows in `conversation_logs`, the
+  run's audit rows, and its working memory until that expires. The command says so now. It is
+  the same gap as the test residue above, and one change should close both: the harness wipe
+  removes the user's own node, and the command removes its conversation from the transcript.
 - *Two of a user's promoted copies whose names differ only in case stay two.* Promotion finds a
   copy by its exact name, so "Kyoto" in one channel and "KYOTO" in another each get one, and
   with copies out of dedupe nothing folds them. On the graph a scan of every user's entities

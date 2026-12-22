@@ -254,9 +254,10 @@ double-compress the same content).
 - `python manage.py debug_attribution --scenario directive --agents "Mobius,Jeff"` seeds a
   scripted multi-agent conversation, runs **real** consolidation, and reports which channel
   every fact landed in (+ `[:ABOUT]` links) with pass/fail expectations. It seeds under a
-  throwaway user (`debug-` and eight hex digits) and wipes that user when the run ends;
-  `--keep` leaves it to inspect. A `--user-id` of any other shape is never wiped, and the
-  scenario stays under it. See [Task Commands](../development/tasks.md).
+  throwaway user (`debug-` and eight hex digits) and wipes that user's memory when the run
+  ends (the scripted transcript and its audit rows stay); `--keep` leaves it to inspect. A
+  `--user-id` of any other shape is never wiped, and the scenario stays under it. See
+  [Task Commands](../development/tasks.md#debug-attribution).
 
 ## Maintaining this manifest
 
