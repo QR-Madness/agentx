@@ -1089,3 +1089,11 @@ Each names the slice that has to settle it.
    the database superuser, which is why memory queries drop to `agentx_memory`. A shared
    deployment should connect as a role that is not a superuser, so that a query that forgets its
    scope sees nothing rather than everything; the migrations and the tests already run that way.
+6. **Transcript rows a delegation overwrote** (before Slice 5). Until v0.21.319 a delegation's
+   result was stored at a position counted from its executor, not from the conversation, so it
+   replaced the text of the transcript row already there: the conversation's opening turns
+   (`Development-Notes.md`, Agent Teams). The transcript is not reset at the cut, so those rows
+   stay as they are. The graph still holds what was replaced, because it creates a `Turn` for
+   every store and rewrites none: the original turn and the result sit at one position of one
+   conversation. A one-off repair can put the original text back and give the result a position
+   of its own, but only while the graph exists. Repair before the cut, or accept the loss?

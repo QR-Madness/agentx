@@ -10487,6 +10487,37 @@ class AdhocDelegationTest(TestCase):
         self.assertEqual(done["status"], "success")  # the supervisor still gets the result
         self.assertIsNone(record.call_args.kwargs["ref"])  # and the spend is still recorded
 
+    def test_a_supervisor_without_memory_reads_no_transcript(self):
+        """It stores no turn, so it has no position to ask for. Asking anyway opened a
+        database session for every delegation, in every test of this class too."""
+        from agentx_ai.alloy import executor as executor_module
+
+        ex = self._make_executor()
+        self.assertIsNone(ex.supervisor.memory)
+        with patch.object(executor_module, "_next_free_position") as free:
+            _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex)
+        self.assertEqual(done["status"], "success")
+        free.assert_not_called()
+
+    def test_executors_that_share_positions_store_their_results_one_after_another(self):
+        """What a nested executor is built with (its parent's positions): the results
+        of the two never land on one position, whichever finishes first."""
+        from agentx_ai.alloy import executor as executor_module
+
+        parent, nested = self._make_executor(), self._make_executor()
+        parent.supervisor.memory, nested.supervisor.memory = MagicMock(), MagicMock()
+        nested._turn_positions = parent._turn_positions
+        with patch.object(executor_module, "_next_free_position", return_value=7) as free, \
+             patch("agentx_ai.agent.usage_ledger.record_usage"):
+            for ex in (parent, nested, parent):
+                self._delegate_with_stream(self._one_line_stream, ex=ex)
+
+        def stored_at(ex):
+            return [call.args[0].index for call in ex.supervisor.memory.store_turn.call_args_list]
+
+        self.assertEqual((stored_at(parent), stored_at(nested)), ([7, 9], [8]))
+        free.assert_called_once_with("sess")
+
     def test_positions_are_read_once_and_shared_by_executors_running_at_once(self):
         from agentx_ai.alloy import executor as executor_module
 
@@ -10513,7 +10544,13 @@ class AdhocDelegationTest(TestCase):
             cm.__enter__.return_value = session
             with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session", return_value=cm):
                 self.assertEqual(executor_module._next_free_position("c1"), expected)
-            self.assertEqual(session.execute.call_args.args[1], {"cid": "c1"})
+            statement, parameters = session.execute.call_args.args
+            # This conversation's highest position, and no other's.
+            self.assertEqual(
+                " ".join(str(statement).split()),
+                "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :cid",
+            )
+            self.assertEqual(parameters, {"cid": "c1"})
         with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session",
                    side_effect=RuntimeError("postgres down")), \
              self.assertLogs("agentx_ai.alloy.executor", level="WARNING"):

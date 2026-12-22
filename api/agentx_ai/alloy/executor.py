@@ -690,11 +690,6 @@ class AlloyExecutor:
                 "status": status,
                 "result_preview": accumulated[:200],
             })
-        # The result's place in the conversation: the next position nothing holds,
-        # not this delegation's place in `history` (see `_TurnPositions`). None when
-        # the transcript cannot be read; no turn is stored then.
-        turn_index = await self._turn_positions.take()
-
         # ------- cost estimate (reuses the supervisor done-event path) -------
         cost: CostEstimate | None = None
         try:
@@ -708,6 +703,12 @@ class AlloyExecutor:
         # Store the full accumulated specialist output (no pre-truncation):
         # recall is responsible for budgeting, not the storage layer.
         if memory_for_goal is not None:
+            # The result's place in the conversation: the next position nothing holds,
+            # not this delegation's place in `history` (see `_TurnPositions`). None when
+            # the transcript cannot be read; no turn is stored then. Asked for only
+            # here: a supervisor without memory stores no turn, so it has no position
+            # to ask for and no transcript to read.
+            turn_index = await self._turn_positions.take()
             try:
                 if turn_index is None:
                     raise LookupError("the conversation's next free position could not be read")
