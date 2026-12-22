@@ -8964,6 +8964,89 @@ class EvalHarnessStoreTest(TestCase):
         self.assertEqual(facts, [{"claim": "Mobius prefers brevity", "about": ["Mobius"]}])
 
 
+class DebugAttributionCleanupTest(TestCase):
+    """``debug_attribution`` wipes the memory of the user it seeded under when the run ends,
+    and only for a user it minted: the wipe takes everything stored under the id."""
+
+    def _run(self, *arguments: str, seed_error: Exception | None = None) -> str:
+        """Run the command with its model stubbed out and a stand-in for the store.
+        Returns what it printed. ``self.seeded_under`` is the user it ran under,
+        ``self.wiped`` the users it wiped, and ``self.asked_of_store`` names every call
+        that reached the store, so a second way to a delete would show."""
+        from io import StringIO
+        from types import SimpleNamespace
+
+        from django.core.management import call_command
+
+        from agentx_ai.management.commands.debug_attribution import Command
+
+        self.seeded_under: str | None = None
+        seed = MagicMock(return_value="conversation-1", side_effect=seed_error)
+        store = MagicMock()
+        output = StringIO()
+        try:
+            with patch.object(Command, "_load_dotenv"), \
+                 patch.object(Command, "_resolve_agents",
+                              return_value=[SimpleNamespace(name="Ada", agent_id="ada")]), \
+                 patch.object(Command, "_build_override_and_validate",
+                              return_value=Settings.model_construct()), \
+                 patch.object(Command, "_seed", seed), \
+                 patch.object(Command, "_build_report",
+                              return_value={"labels": {}, "facts": {}, "checks": []}), \
+                 patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store",
+                       return_value=store), \
+                 patch("agentx_ai.kit.agent_memory.consolidation.jobs.consolidate_episodic_to_semantic",
+                       new=AsyncMock()):
+                call_command("debug_attribution", "--model", "stub:model", *arguments, stdout=output)
+        finally:
+            self.asked_of_store = [name for name, _, _ in store.mock_calls]
+            self.wiped = [
+                wipe.args[0] for wipe in store.eval_harness.return_value.wipe_user.call_args_list
+            ]
+            if seed.call_args is not None:
+                self.seeded_under = seed.call_args.args[2]
+        return output.getvalue()
+
+    def test_the_user_it_minted_is_wiped_when_the_run_ends(self):
+        output = self._run()
+        assert self.seeded_under is not None
+        self.assertRegex(self.seeded_under, r"\Adebug-[0-9a-f]{8}\Z")
+        self.assertEqual(self.wiped, [self.seeded_under])
+        # The wipe is all the run asks of the store.
+        self.assertEqual(self.asked_of_store, ["eval_harness", "eval_harness().wipe_user"])
+        self.assertIn(f"wiped the memory of debug user {self.seeded_under}", output)
+
+    def test_a_user_it_did_not_mint_is_never_wiped(self):
+        for given in ("default", str(uuid4()), "debug-", "debug-1a2b3c4", "debug-1a2b3c4d5",
+                      "debug-1A2B3C4D", "my-debug-1a2b3c4d", "debug-1a2b3c4d ", "debug-1a2b3c4d\n"):
+            with self.subTest(user_id=given):
+                output = self._run("--user-id", given)
+                self.assertEqual(self.seeded_under, given)  # the scenario still runs under it
+                self.assertEqual(self.asked_of_store, [])
+                self.assertIn("not wiped", output)
+                self.assertNotIn("wiped the memory", output)
+
+    def test_a_user_kept_by_an_earlier_run_is_wiped_when_it_is_named(self):
+        self._run("--user-id", "debug-1a2b3c4d")
+        self.assertEqual((self.seeded_under, self.wiped), ("debug-1a2b3c4d", ["debug-1a2b3c4d"]))
+
+    def test_keep_wipes_nobody(self):
+        for arguments in ((), ("--user-id", "debug-1a2b3c4d"), ("--user-id", "default")):
+            with self.subTest(arguments=arguments):
+                output = self._run("--keep", *arguments)
+                self.assertEqual(self.asked_of_store, [])
+                self.assertIn("--keep", output)
+
+    def test_a_run_that_fails_wipes_its_own_user_and_no_other(self):
+        with self.assertRaises(RuntimeError):
+            self._run(seed_error=RuntimeError("the store went away"))
+        self.assertIsNotNone(self.seeded_under)
+        self.assertEqual(self.wiped, [self.seeded_under])
+        with self.assertRaises(RuntimeError):
+            self._run("--user-id", "default", seed_error=RuntimeError("the store went away"))
+        self.assertEqual((self.seeded_under, self.asked_of_store), ("default", []))
+
+
 class EmbeddingDimensionTest(TestCase):
     """EmbeddingProvider.output_dimensions across sentence-transformers' rename of
     get_sentence_embedding_dimension (5.x warns on the old name; <5 lacks the new one)."""

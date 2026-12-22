@@ -2012,9 +2012,11 @@ async def consolidate_episodic_to_semantic(
 
     Args:
         progress_callback: Optional callback(stage, details) for progress reporting.
-        only_conversation_id: If set, restrict both phases to this one conversation
-            (the rest of the cluster is left untouched). Used by the
-            ``debug_attribution`` harness for a fast, non-destructive single-run.
+        only_conversation_id: If set, restrict both phases to this one conversation:
+            no other conversation is consolidated. What is extracted from it is still
+            checked against the user's existing facts, so a correction or a
+            contradiction in it can supersede one of them. Used by the
+            ``debug_attribution`` harness, under a throwaway user, for a fast single run.
 
     Returns:
         Dictionary with consolidation metrics
