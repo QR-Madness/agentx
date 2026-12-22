@@ -98,12 +98,15 @@ from agentx_ai.kit.agent_memory.models import (
 from agentx_ai.prompts.loader import get_prompt_loader
 from agentx_ai.test_utils import (
     APITestBase,
+    LiveMemoryTestBase,
     MemoryTestBase,
     create_mock_neo4j_session,
     create_mock_postgres_session,
     create_mock_redis_client,
     docker_services_running,
     embeddings_compatible,
+    ensure_audit_partitions,
+    forget_test_user,
     has_configured_provider,
     STERILE_GRAPH_MARK,
     STERILE_MARK,
@@ -1631,8 +1634,103 @@ class GraphTraversalLimitsTest(TestCase):
 # Phase 11.8+: Integration Tests (Require Docker)
 # =============================================================================
 
+class ForgetTestUserGuardTest(TestCase):
+    """What ``forget_test_user`` refuses, and that the live base class asks for it. No store."""
+
+    def test_an_id_no_test_minted_is_refused_before_a_store_is_touched(self) -> None:
+        minted = str(uuid4())
+        not_minted = ("default", "", "debug-1a2b3c4d", "*", minted.upper(), "{" + minted + "}",
+                      minted.replace("-", ""), minted + " ", minted[:-1] + "*", None, 7)
+        with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session") as graph, \
+             patch("agentx_ai.kit.agent_memory.connections.get_postgres_session") as postgres, \
+             patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client") as redis:
+            for value in not_minted:
+                for arguments in ((value, minted), (minted, value)):
+                    with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                        forget_test_user(*arguments)  # type: ignore[arg-type]
+        for store in (graph, postgres, redis):
+            store.assert_not_called()
+
+    def test_the_live_base_class_forgets_its_user_when_a_test_ends(self) -> None:
+        """The cleanup is registered by ``setUp``, so a test cannot forget to ask for it."""
+
+        class Case(LiveMemoryTestBase):
+            def runTest(self) -> None:  # a TestCase needs a method to be made; never run
+                raise AssertionError("not meant to run")
+
+        case = Case()
+        with patch("agentx_ai.test_utils.forget_test_user") as forget:
+            case.setUp()
+            forget.assert_not_called()
+            case.doCleanups()
+        forget.assert_called_once_with(case.test_user_id, case.test_conversation_id)
+
+
 @skipUnless(docker_services_running(), "Docker services not running")
-class MemoryLifecycleIntegrationTest(MemoryTestBase):
+class ForgetTestUserTest(MemoryTestBase):
+    """A live test's user is removed from every store it reached, and nobody else's is."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        ensure_audit_partitions()
+
+    def _store(self, user_id: str, conversation_id: str) -> None:
+        memory = AgentMemory(user_id=user_id, conversation_id=conversation_id, channel="_global")
+        memory.store_turn(Turn(
+            id=str(uuid4()),
+            conversation_id=conversation_id,
+            index=0,
+            role="user",
+            content="A turn that a test leaves behind",
+            timestamp=datetime.now(UTC),
+        ))
+        memory.learn_fact("A test left this fact behind", source="explicit", confidence=0.9)
+
+    def _left(self, user_id: str, conversation_id: str) -> dict[str, int]:
+        from agentx_ai.kit.agent_memory.connections import RedisConnection
+
+        with Neo4jConnection.session() as session:
+            record = session.run(
+                "MATCH (n) WHERE n.user_id = $u OR (n:User AND n.id = $u) RETURN count(n) AS n",
+                u=user_id,
+            ).single()
+            assert record is not None
+        with get_postgres_session() as session:
+            transcript = session.execute(
+                text("SELECT count(*) FROM conversation_logs WHERE conversation_id = :c"),
+                {"c": conversation_id},
+            ).scalar()
+            audit = session.execute(
+                text("SELECT count(*) FROM memory_audit_log WHERE user_id = :u"), {"u": user_id}
+            ).scalar()
+        keys = list(RedisConnection.get_client().scan_iter(match=f"*:{user_id}:*"))
+        return {"graph": record["n"], "transcript": transcript or 0, "audit": audit or 0, "redis": len(keys)}
+
+    def test_nothing_of_the_user_is_left_and_another_users_rows_stay(self) -> None:
+        if not embeddings_compatible():
+            self.skipTest("Embedding dimensions mismatch (local=768 vs schema=1536)")
+        if get_settings().audit_log_level == "off":
+            self.skipTest("Audit logging is disabled")
+        other_user, other_conversation = str(uuid4()), str(uuid4())
+        self.addCleanup(forget_test_user, other_user, other_conversation)
+        self.addCleanup(forget_test_user, self.test_user_id, self.test_conversation_id)
+        self._store(self.test_user_id, self.test_conversation_id)
+        self._store(other_user, other_conversation)
+        others = self._left(other_user, other_conversation)
+        for place, count in self._left(self.test_user_id, self.test_conversation_id).items():
+            self.assertGreater(count, 0, f"nothing was stored in {place}, so its removal proves nothing")
+
+        forget_test_user(self.test_user_id, self.test_conversation_id)
+
+        self.assertEqual(
+            self._left(self.test_user_id, self.test_conversation_id),
+            {"graph": 0, "transcript": 0, "audit": 0, "redis": 0},
+        )
+        self.assertEqual(self._left(other_user, other_conversation), others)
+
+
+@skipUnless(docker_services_running(), "Docker services not running")
+class MemoryLifecycleIntegrationTest(LiveMemoryTestBase):
     """Test full cycle: store turn -> extract -> consolidate -> retrieve."""
 
     def test_store_turn_persists_to_neo4j(self) -> None:
@@ -1860,8 +1958,12 @@ class Neo4jVectorSearchTest(MemoryTestBase):
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
-class PostgresAuditLogTest(MemoryTestBase):
+class PostgresAuditLogTest(LiveMemoryTestBase):
     """Test PostgreSQL audit log captures operations."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        ensure_audit_partitions()
 
     def test_write_operation_logged(self) -> None:
         """store_turn() creates audit log entry."""
@@ -1907,31 +2009,40 @@ class PostgresAuditLogTest(MemoryTestBase):
             )
             row = result.fetchone()
 
-            if row:
-                self.assertEqual(row.operation, "store")
+        self.assertIsNotNone(row, "the write left no audit row")
+        assert row is not None
+        self.assertEqual((row.operation, row.memory_type, row.success), ("store", "episodic", True))
 
     def test_audit_log_includes_channel(self) -> None:
-        """Audit entries include channel column."""
+        """An audit entry says which channel the write was made in."""
+
+        if get_settings().audit_log_level == "off":
+            self.skipTest("Audit logging is disabled")
+        if not embeddings_compatible():
+            self.skipTest("Embedding dimensions mismatch (local=768 vs schema=1536)")
+
+        channel = f"audit-{uuid4().hex[:8]}"
+        memory = AgentMemory(
+            user_id=self.test_user_id,
+            conversation_id=self.test_conversation_id,
+            channel=channel,
+        )
+        memory.store_turn(Turn(
+            id=str(uuid4()),
+            conversation_id=self.test_conversation_id,
+            index=0,
+            role="user",
+            content="Audit channel test message",
+            timestamp=datetime.now(UTC),
+        ))
 
         with get_postgres_session() as session:
-            # Check if partitioned table has channel column via parent table inspection
-            # memory_audit_log is partitioned, so check the parent table definition
-            result = session.execute(text("""
-                SELECT column_name
-                FROM information_schema.columns
-                WHERE table_name LIKE 'memory_audit_log%'
-                AND column_name = 'channel'
-                LIMIT 1
-            """))
-            row = result.fetchone()
+            channels = session.execute(
+                text("SELECT source_channel FROM memory_audit_log WHERE user_id = :u AND operation = 'store'"),
+                {"u": self.test_user_id},
+            ).scalars().all()
 
-            # Channel column should exist in audit log tables
-            # Note: If partitions don't exist yet, this may be None
-            # In that case, we check that the column is expected in the schema
-            if row is None:
-                # Check via SQL definition - this is a schema design test
-                # The column should be defined even if no partitions exist
-                self.skipTest("No audit log partitions exist yet")
+        self.assertEqual(channels, [channel])
 
 
 @override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint tests don't auth; stay green regardless of local .env

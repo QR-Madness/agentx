@@ -3,7 +3,7 @@ Shared test utilities, base classes, and helper functions.
 
 This module provides common infrastructure for tests.py and tests_memory.py:
 - Skip-condition helpers (Docker, providers, models, embeddings)
-- Base test classes (APITestBase, MemoryTestBase, MockRedisTestBase)
+- Base test classes (APITestBase, MemoryTestBase, LiveMemoryTestBase, MockRedisTestBase)
 - Mock factory functions (Neo4j, PostgreSQL, Redis)
 - Shared mock constants (compressor config)
 """
@@ -12,7 +12,7 @@ import os
 import socket
 from typing import Any
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.test import Client, TestCase
 
@@ -250,6 +250,89 @@ class MemoryTestBase(TestCase):
     def setUp(self) -> None:
         self.test_user_id: str = str(uuid4())
         self.test_conversation_id: str = str(uuid4())
+
+
+def forget_test_user(user_id: str, conversation_id: str) -> None:
+    """Remove what a live test stored under the user and the conversation it minted.
+
+    ``AgentMemory`` writes in four places: the graph (the user, the conversation and
+    what hangs from them), the transcript, the audit log and Redis. A test that mints
+    a user and leaves it leaves all four behind, on whatever stores the run reaches.
+    CI's are new each run; a developer's own are not. And what is left is not inert:
+    the graph's turn search ranks every user's turns and only then keeps the asker's,
+    so six leftover turns were enough to push a later test's own turn out of its
+    answer.
+
+    Everything that carries either id is deleted, so both must be ids a test minted, and
+    an id of any other shape is refused before a store is touched: the user every real
+    conversation runs under is called ``default``.
+    """
+    for name, value in (("user_id", user_id), ("conversation_id", conversation_id)):
+        if not _is_minted(value):
+            raise ValueError(
+                f"forget_test_user deletes everything stored under an id, so it takes only "
+                f"an id a test minted with uuid4(): {name}={value!r}"
+            )
+
+    from sqlalchemy import text
+
+    from agentx_ai.kit.agent_memory.config import get_settings
+    from agentx_ai.kit.agent_memory.connections import (
+        Neo4jConnection,
+        RedisConnection,
+        get_postgres_session,
+    )
+
+    with Neo4jConnection.session() as session:
+        session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
+        session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
+    with get_postgres_session() as session:
+        session.execute(
+            text("DELETE FROM conversation_logs WHERE conversation_id = :c"), {"c": conversation_id}
+        )
+        session.execute(text("DELETE FROM memory_audit_log WHERE user_id = :u"), {"u": user_id})
+    client = RedisConnection.get_client()
+    for stem in ("working", get_settings().retrieval_cache_key_prefix):
+        keys = list(client.scan_iter(match=f"{stem}:{user_id}:*"))
+        if keys:
+            client.delete(*keys)
+
+
+def _is_minted(value: object) -> bool:
+    """Whether the value is what ``str(uuid4())`` gives: the form the test bases mint."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def ensure_audit_partitions() -> None:
+    """Make sure the audit log can take a row written now.
+
+    The audit log is partitioned by day. The schema makes the first month's partitions
+    and a daily job the ones after, so a test store that outlives the month without that
+    job running has none for today. A write is then dropped with a warning, and a test
+    that reads its audit row back finds nothing. Today's partition is made here if it is
+    missing, and tomorrow's for a run that crosses midnight.
+    """
+    from sqlalchemy import text
+
+    from agentx_ai.kit.agent_memory.connections import get_postgres_session
+
+    with get_postgres_session() as session:
+        session.execute(
+            text("SELECT create_audit_partition(CURRENT_DATE), create_audit_partition(CURRENT_DATE + 1)")
+        )
+
+
+class LiveMemoryTestBase(MemoryTestBase):
+    """Base for memory tests that write to the real stores, and remove what they wrote."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(forget_test_user, self.test_user_id, self.test_conversation_id)
 
 
 class MockRedisTestBase(TestCase):
