@@ -223,7 +223,7 @@ Runs Django test suite.
 task test:ci
 ```
 
-Runs the same full suite with Hugging Face offline, as CI does. Tests that need a translation model you haven't downloaded skip instead of fetching it; everything else runs.
+Runs the same full suite with Hugging Face offline, as CI does. Tests that need a model you haven't downloaded skip instead of fetching it; everything else runs.
 
 ### Live Suite (real databases)
 ```bash
@@ -238,16 +238,16 @@ Runs the full suite against the running Neo4j, PostgreSQL and Redis. The databas
 task test:quick
 ```
 
-Runs the subset of tests that don't load translation/embedding models.
+Runs the subset of tests that don't load the embedding models.
 
 ### Run Specific Test
 ```bash
-uv run python api/manage.py test agentx_ai.tests.TranslationKitTest
+uv run python api/manage.py test agentx_ai.tests.HealthCheckTest
 ```
 
 ### Run Single Test Method
 ```bash
-uv run python api/manage.py test agentx_ai.tests.TranslationKitTest.test_translate_to_french
+uv run python api/manage.py test agentx_ai.tests.HealthCheckTest.test_health_endpoint
 ```
 
 ### Client Tests (Vitest)
@@ -408,7 +408,7 @@ Run `task --list-all` for the full set (120+ tasks). Other groups worth knowing:
 | `mcp:*` | `mcp:servers`, `mcp:tools`, `mcp:resources`, `mcp:health` | Inspect MCP servers/tools (API must be running) |
 | `auth:*` | `auth:setup`, `auth:setup:force`, `auth:check` | Manage the root password (Phase 17 auth) |
 | `cluster:*` | `cluster:new`, `cluster:up`, `cluster:migrate`, `cluster:down`, `cluster:status`, `cluster:list` | Production deployment unit — single or multi-instance (`CLUSTER=name`) |
-| `models:*` | `models:download`, `models:cache`, `models:clear`, `warmup:embeddings` | HuggingFace model management |
+| `models:*` | `models:cache`, `models:clear`, `warmup:embeddings` | HuggingFace model management |
 | `check:*` | `check:static`, `check:types`, `check:build` | Static analysis (lint + types + build) |
 | `lint:*` / `format:*` | `lint:python`, `lint:client`, `format:python`, `format:client` | Lint and format |
 | `logs:*` / `debug:*` | `logs:api`, `logs:docker`, `logs:keys:status`, `logs:seal`, `logs:rotate-keys`, `logs:rotate-keys:deep`, `debug:env`, `debug:ports` | Logging, diagnostics, and encrypted-archive key management |

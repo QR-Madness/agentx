@@ -55,7 +55,6 @@ export interface HealthResponse {
   api: { status: string };
   compute?: { device: string; cuda_available: boolean };
   embeddings?: { provider: string; model: string; dimensions: number } | null;
-  translation?: { status: string; models?: Record<string, unknown> };
   memory?: {
     neo4j?: { status: string };
     postgres?: { status: string };
@@ -950,25 +949,6 @@ export interface ServerWorkflow {
   canvas: Record<string, unknown>;
   created_at: string | null;
   updated_at: string | null;
-}
-
-export interface TranslateRequest {
-  text: string;
-  targetLanguage: string;
-  sourceLanguage?: string;
-}
-
-export interface TranslateResponse {
-  original: string;
-  translatedText: string;
-  sourceLanguage?: string;
-  targetLanguage: string;
-}
-
-export interface LanguageDetectResponse {
-  original: string;
-  detected_language: string;
-  confidence: number;
 }
 
 // === Config Types ===

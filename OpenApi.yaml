@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: AgentX AI API
   description: >-
-    REST API for the AgentX AI platform — translation, agents, reasoning, MCP tools, model
+    REST API for the AgentX AI platform — agents, reasoning, MCP tools, model
     providers, prompts, multi-agent workflows, persistent memory, background jobs, and config.
 
 
@@ -28,8 +28,6 @@ tags:
     description: Health, version, and index.
   - name: Auth
     description: Optional single-user session authentication (Phase 17).
-  - name: Translation
-    description: Language detection and NLLB-200 translation.
   - name: MCP
     description: Model Context Protocol servers, tools, and resources.
   - name: Providers
@@ -282,90 +280,6 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-
-  /tools/language-detect-20:
-    get:
-      tags: [Translation]
-      operationId: languageDetectGet
-      summary: Detect language (query form)
-      parameters:
-        - name: text
-          in: query
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Detection result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LanguageDetectResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-    post:
-      tags: [Translation]
-      operationId: languageDetect
-      summary: Detect language of text
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text:
-                  type: string
-                  example: "Bonjour, comment allez-vous?"
-      responses:
-        '200':
-          description: Detection result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LanguageDetectResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-
-  /tools/translate:
-    post:
-      tags: [Translation]
-      operationId: translate
-      summary: Translate text (NLLB-200)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text, targetLanguage]
-              properties:
-                text:
-                  type: string
-                  example: "Hello, world!"
-                targetLanguage:
-                  type: string
-                  description: NLLB code (e.g. fra_Latn) or ISO 639-1 (e.g. fr).
-                  example: "fra_Latn"
-                sourceLanguage:
-                  type: string
-                  description: Optional; auto-detected if omitted.
-      responses:
-        '200':
-          description: Translation result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TranslateResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '405':
-          description: Method not allowed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
 
   /tools/search-health:
     get:
@@ -6323,9 +6237,6 @@ components:
         api:
           type: object
           additionalProperties: true
-        translation:
-          type: object
-          additionalProperties: true
         compute:
           type: object
           description: Resolved compute device (device, cuda_available).
@@ -6391,30 +6302,6 @@ components:
         last_active:
           type: string
           format: date-time
-
-    LanguageDetectResult:
-      type: object
-      properties:
-        original:
-          type: string
-        detected_language:
-          type: string
-          description: ISO 639-1 code
-          example: fr
-        confidence:
-          type: number
-          format: float
-          example: 98.5
-
-    TranslateResult:
-      type: object
-      properties:
-        original:
-          type: string
-        translatedText:
-          type: string
-        targetLanguage:
-          type: string
 
     McpServer:
       type: object

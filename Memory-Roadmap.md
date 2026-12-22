@@ -184,8 +184,8 @@ any of it — a resumable plan or a checkpoint silently vanishing.
 - Promote **checkpoints, plan snapshots, rolling summary** to PostgreSQL (the summary item
   is already tracked; fold checkpoints/plans into the same pass — they're
   `conversation_logs`-adjacent, not cache).
-- Remaining Redis splits into documented tiers: `volatile-lru` cache (translation,
-  embedding cache, recap, prefetch) vs. `noeviction` state (run buffers, steer queues,
+- Remaining Redis splits into documented tiers: `volatile-lru` cache (embedding
+  cache, recap, prefetch) vs. `noeviction` state (run buffers, steer queues,
   ambassador sidecars). Resolve the 16.7 open question ("thread persistence depth") with
   this tier decision, not ad hoc.
 - Durable-execution practice (recall survey B.3): any tool call that can be **replayed on

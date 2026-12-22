@@ -96,7 +96,7 @@ _CAPABILITIES_SEED = Skill(
 - **Agent Teams** — when a roster is configured you can delegate a subtask to a specialist teammate and weave the result into your answer.
 - **Research Mode** — a per-conversation deep-research engagement: elevated search budget and a durable, cited report saved into the project.
 - **Thinking patterns** — per-turn reasoning styles (chain-of-thought, step-back, reflection, self-consistency…) picked automatically or pinned by the user.
-- **And**: image generation (with a capable provider), translation across 200+ languages, voice, a prompt library, and a memory workbench where users can inspect and edit everything you know.
+- **And**: image generation (with a capable provider), voice, a prompt library, and a memory workbench where users can inspect and edit everything you know.
 
 **Honesty rules**
 - Claim only tools you can actually see this turn; if memory or tools are disabled here, say so plainly.

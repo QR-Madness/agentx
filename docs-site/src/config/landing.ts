@@ -3,7 +3,7 @@
 // Ported from the design handoff (landing.jsx / common.jsx / system-map.jsx).
 
 /** Product version — keep in sync with ../../../versions.yaml (api.version). */
-export const version = '0.21.325';
+export const version = '0.21.326';
 
 export type Feature = {
   key: string;
@@ -69,7 +69,7 @@ export const FEATURES: Feature[] = [
     key: 'orchestration',
     label: 'Orchestration',
     desc: 'Agent Teams — a lead hands subtasks to specialist teammates over a shared channel, with @-mention routing and ad-hoc agent-to-agent delegation.',
-    color: 'var(--c-translation)',
+    color: 'var(--c-orchestration)',
     tag: 'teams · delegate',
     href: '/docs/features/multi-agent',
   },
@@ -170,7 +170,7 @@ export const PILLARS: Pillar[] = [
       {
         title: 'Ambassador — a parallel narrator',
         desc: 'A dedicated agent runs alongside your conversation and briefs you on it — by voice or text — without ever entering the transcript. Step away, come back, and ask what your agents have been doing.',
-        color: 'var(--c-translation)',
+        color: 'var(--c-orchestration)',
         tag: 'briefs you, live',
         href: '/docs/features/multi-agent',
       },
@@ -257,7 +257,6 @@ export const POWERED_BY: Dependency[] = [
   { name: 'React', href: 'https://react.dev/' },
   { name: 'Vite', href: 'https://vite.dev/' },
   { name: 'Tailwind CSS', href: 'https://tailwindcss.com/' },
-  { name: 'NLLB-200', href: 'https://huggingface.co/facebook/nllb-200-distilled-600M' },
   { name: 'Hugging Face', href: 'https://huggingface.co/' },
   { name: 'sentence-transformers', href: 'https://www.sbert.net/' },
   { name: 'Neo4j', href: 'https://neo4j.com/' },

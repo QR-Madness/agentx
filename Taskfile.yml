@@ -962,20 +962,6 @@ tasks:
 # MODEL MANAGEMENT
 # ============================================================================
 
-  models:download:
-    desc: "Pre-download AI models (translation, embeddings)"
-    cmds:
-      - echo "📥 Downloading translation models..."
-      - uv run python -c "
-        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, pipeline
-        print('Downloading NLLB-200 translation model...')
-        AutoModelForSeq2SeqLM.from_pretrained('facebook/nllb-200-distilled-600M')
-        AutoTokenizer.from_pretrained('facebook/nllb-200-distilled-600M')
-        print('Downloading language detection model...')
-        pipeline('text-classification', model='eleldar/language-detection')
-        print('✅ Models downloaded!')
-        "
-
   models:cache:
     desc: "Show HuggingFace cache location and size"
     cmds:

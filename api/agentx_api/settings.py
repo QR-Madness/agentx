@@ -257,7 +257,6 @@ except Exception as _log_setup_exc:  # noqa: BLE001 — never let logging setup 
 # Currently permissive for private server development.
 
 # API Input Limits (used by views for validation)
-AGENTX_MAX_TEXT_LENGTH = int(os.environ.get('AGENTX_MAX_TEXT_LENGTH', 100000))  # 100KB default
 AGENTX_MAX_CHAT_LENGTH = int(os.environ.get('AGENTX_MAX_CHAT_LENGTH', 10000))   # 10KB for chat messages
 
 # Rate limiting (placeholder - not enforced yet)

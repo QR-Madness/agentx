@@ -18,13 +18,10 @@ uv run python api/manage.py test agentx_ai
 
 ```bash
 # Run a specific test class
-uv run python api/manage.py test agentx_ai.tests.TranslationKitTest
+uv run python api/manage.py test agentx_ai.tests.HealthCheckTest
 
 # Run a single test method
-uv run python api/manage.py test agentx_ai.tests.TranslationKitTest.test_translate_to_french
-
-# Run health check tests
-uv run python api/manage.py test agentx_ai.tests.HealthCheckTest
+uv run python api/manage.py test agentx_ai.tests.HealthCheckTest.test_health_endpoint
 ```
 
 ### Verbose Output
@@ -36,13 +33,12 @@ uv run python api/manage.py test agentx_ai --verbosity=2
 
 ## Test Structure
 
-Tests are located in `api/agentx_ai/tests.py` and organized by feature:
+Tests live in two files, organized by feature into test classes:
 
 ```
-api/agentx_ai/tests.py
-├── TranslationKitTest      # Translation system tests
-├── HealthCheckTest         # API health endpoint tests
-└── LanguageDetectionTest   # Language detection tests
+api/agentx_ai/
+├── tests.py         # Non-memory tests (API endpoints, MCP, providers, reasoning, …)
+└── tests_memory.py  # Memory-system tests (mock-based, fast)
 ```
 
 ## Writing Tests
@@ -82,13 +78,10 @@ class APIEndpointTest(TestCase):
         data = response.json()
         self.assertEqual(data['status'], 'healthy')
     
-    def test_translation_endpoint(self):
-        response = self.client.post(
-            '/api/tools/translate',
-            data={'text': 'Hello', 'targetLanguage': 'fra_Latn'},
-            content_type='application/json'
-        )
+    def test_version_endpoint(self):
+        response = self.client.get('/api/version')
         self.assertEqual(response.status_code, 200)
+        self.assertIn('protocol_version', response.json())
 ```
 
 ### Skipping Tests
@@ -110,8 +103,8 @@ class MyTest(TestCase):
 
 Test individual functions and classes in isolation:
 
-- Translation kit methods
-- Language lexicon conversions
+- Prompt composition
+- Tool-output compression
 - Memory utilities
 
 ### Integration Tests
@@ -127,7 +120,7 @@ Test component interactions:
 Test complete user flows (future):
 
 - Client → API → Model → Response
-- Full translation workflow
+- A full chat turn with tool use
 
 ## Database Tests
 
@@ -167,7 +160,7 @@ open htmlcov/index.html
 
 ## Best Practices
 
-1. **Descriptive names**: `test_translate_english_to_french` not `test_1`
+1. **Descriptive names**: `test_recall_prefers_the_newer_fact` not `test_1`
 2. **One assertion focus**: Each test should verify one behavior
 3. **Independent tests**: Tests shouldn't depend on each other
 4. **Fast tests**: Mock external services when possible

@@ -14,7 +14,6 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useAmbassador } from '../../contexts/AmbassadorContext';
 import { useEscapeToClose } from '../../contexts/ModalContext';
 import { LogsPanel } from '../logs/LogsPanel';
-import { TranslationPanel } from '../panels/TranslationPanel';
 import { UnifiedSettings } from '../unified-settings/UnifiedSettings';
 import { ToolkitPage } from '../toolkit/ToolkitPage';
 import { UnifiedProfileEditor } from '../unified-profile-editor/UnifiedProfileEditor';
@@ -170,14 +169,6 @@ export function ConversationsDrawerContent({ onClose }: ModalContentProps) {
 export function ToolsModalContent({ onClose }: ModalContentProps) {
   // Phase 18.2: full-screen Toolkit replaces the read-only ToolsPanel drawer.
   return <ToolkitPage isOpen={true} onClose={onClose} />;
-}
-
-export function TranslationModalContent({ onClose: _onClose }: ModalContentProps) {
-  return (
-    <div className="modal-content-wrapper">
-      <TranslationPanel />
-    </div>
-  );
 }
 
 /**

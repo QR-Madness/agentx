@@ -56,7 +56,6 @@ from agentx_ai.kit.agent_memory.memory.retrieval import (
     RetrievalWeights,
 )
 from agentx_ai.kit.agent_memory.memory.working import WorkingMemory
-from agentx_ai.kit.translation import LanguageLexicon
 from agentx_ai.mcp import ServerConfig, ServerRegistry
 from agentx_ai.mcp.internal_tools import execute_internal_tool, get_internal_tools, is_retrieval_tool
 from agentx_ai.mcp.server_registry import TransportType
@@ -74,59 +73,9 @@ from agentx_ai.test_utils import (
     MockRedisTestBase,
     docker_services_running,
     has_configured_provider,
-    translation_models_available,
 )
 
 import agentx_ai.agent.tool_output_compressor as _compressor_mod
-
-_NO_TRANSLATION_MODELS = "translation models not cached and HF is offline"
-
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-class TranslationKitTest(APITestBase):
-
-    @skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-    def test_language_detect_post(self) -> None:
-        """Test that the language detection API works with POST."""
-        response = self.client.post(
-            "/api/tools/language-detect-20",
-            data={"text": "Bonjour, comment allez-vous?"},
-            content_type="application/json"
-        )
-        data = response.json()  # type: ignore[union-attr]
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        self.assertIn('detected_language', data)
-        self.assertIn('confidence', data)
-        self.assertEqual(data['detected_language'], 'fr')
-
-    @skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-    def test_language_detect_get(self) -> None:
-        """Test backwards compatibility with GET request."""
-        response = self.client.get("/api/tools/language-detect-20")
-        data = response.json()  # type: ignore[union-attr]
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        self.assertIn('detected_language', data)
-        # Default text is English
-        self.assertEqual(data['detected_language'], 'en')
-
-    def test_lexicon_convert_level_i_to_level_ii(self) -> None:
-        """Test that the lexicon converts level I language codes to level II language codes."""
-        lexicon = LanguageLexicon(verbose=True)
-        level_i_language = "en"
-        level_ii_language = lexicon.convert_level_i_detection_to_level_ii(level_i_language)
-        self.assertEqual(level_ii_language, "eng_Latn")
-        self.assertTrue(level_ii_language in lexicon.level_ii_languages)
-
-    @skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-    def test_translate_to_french(self) -> None:
-        """Test that the translation API works."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello, AgentX AI!", "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-
 
 class HealthCheckTest(APITestBase):
 
@@ -137,7 +86,8 @@ class HealthCheckTest(APITestBase):
         self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
         self.assertIn('status', data)
         self.assertIn('api', data)
-        self.assertIn('translation', data)
+        # The Translation kit is gone; health no longer reports it.
+        self.assertNotIn('translation', data)
         self.assertEqual(data['api']['status'], 'healthy')
 
     @skipUnless(docker_services_running(), "Docker services not running")
@@ -1429,114 +1379,6 @@ class MCPServerRegistryTest(TestCase):
         self.assertEqual(attempted, ["wanted"])
         self.assertEqual(results["wanted"]["status"], "connected")
         self.assertNotIn("skipped", results)
-
-
-# =============================================================================
-# Phase 10: Translation Tests
-# =============================================================================
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-@skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-class TranslationLanguagePairsTest(APITestBase):
-    """Test translation across multiple language pairs."""
-
-    def test_translate_english_to_spanish(self) -> None:
-        """Test English to Spanish translation."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello, how are you?", "targetLanguage": "spa_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-        self.assertTrue(len(data['translatedText']) > 0)
-
-    def test_translate_english_to_german(self) -> None:
-        """Test English to German translation."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Good morning", "targetLanguage": "deu_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-
-    def test_translate_english_to_japanese(self) -> None:
-        """Test English to Japanese translation."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Thank you", "targetLanguage": "jpn_Jpan"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-class TranslationErrorHandlingTest(APITestBase):
-    """Test translation error handling."""
-
-    def test_translate_invalid_language_code(self) -> None:
-        """Test translation with invalid language code."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello", "targetLanguage": "invalid_code"},
-            content_type="application/json"
-        )
-        self.assertIn(response.status_code, [400, 500])  # type: ignore[union-attr]
-
-    def test_translate_empty_text(self) -> None:
-        """Test translation with empty text."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "", "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertIn(response.status_code, [200, 400])  # type: ignore[union-attr]
-
-    def test_translate_missing_target_language(self) -> None:
-        """Test translation with missing target language."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 400)  # type: ignore[union-attr]
-
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-@skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-class TranslationLongTextTest(APITestBase):
-    """Test translation with various text lengths."""
-
-    def test_translate_short_text(self) -> None:
-        """Test translation of short text."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hi", "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-
-    def test_translate_paragraph(self) -> None:
-        """Test translation of a paragraph."""
-        text = (
-            "The quick brown fox jumps over the lazy dog. "
-            "This is a test of the translation system. "
-            "It should handle multiple sentences correctly."
-        )
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": text, "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-        self.assertTrue(len(data['translatedText']) > 20)
 
 
 # =============================================================================
@@ -10246,91 +10088,87 @@ class AdhocDelegationTest(TestCase):
         self.assertNotIn("exhibits", dlg_results[0]["delegation"])
 
 
-class TranslationInternalToolsTest(TestCase):
-    """detect_language + translate_text internal tools (kit mocked — no model load)."""
+class RemovedTranslationToolsTest(APITestBase):
+    """The Translation kit is gone. A profile list, a stored transcript or an old
+    client that still names its tools or routes must load and run without them."""
 
-    def test_tools_registered(self) -> None:
-        from agentx_ai.mcp.internal_tools import is_internal_tool, get_internal_tools
+    _REMOVED = ("translate_text", "detect_language")
 
-        self.assertTrue(is_internal_tool("detect_language"))
-        self.assertTrue(is_internal_tool("translate_text"))
-        names = {t.name for t in get_internal_tools()}
-        self.assertIn("detect_language", names)
-        self.assertIn("translate_text", names)
+    def test_tools_not_registered_or_offered(self) -> None:
+        from agentx_ai.mcp.internal_tools import find_internal_tool, get_internal_tools, is_internal_tool
 
-    def test_detect_language(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        offered = {t.name for t in get_internal_tools()}
+        for name in self._REMOVED:
+            self.assertFalse(is_internal_tool(name))
+            self.assertIsNone(find_internal_tool(name))
+            self.assertNotIn(name, offered)
 
-        kit = MagicMock()
-        kit.detect_language_level_i.return_value = ("fr", 98.5)
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.detect_language("Bonjour tout le monde")
+    def test_executing_a_removed_tool_is_an_error_result_not_a_crash(self) -> None:
+        from agentx_ai.mcp.internal_tools import execute_internal_tool
 
-        self.assertTrue(result["success"])
-        self.assertEqual(result["language"], "fr")
-        self.assertEqual(result["confidence"], 98.5)
+        tr = execute_internal_tool("translate_text", {"text": "Hello", "target_language": "fr"})
+        self.assertFalse(tr.success)
+        self.assertTrue(tr.is_error)
+        self.assertIn("not found", tr.error or "")
 
-    def test_detect_language_empty(self) -> None:
-        from agentx_ai.mcp import internal_tools
+    def test_profile_naming_removed_tools_loads(self) -> None:
+        import tempfile
+        from pathlib import Path
 
-        result = internal_tools.detect_language("   ")
-        self.assertFalse(result["success"])
+        import yaml
 
-    def test_translate_level_1_for_bare_code(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        from agentx_ai.agent.profiles import ProfileManager
 
-        kit = MagicMock()
-        kit.translate_text.return_value = "Bonjour"
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.translate_text("Hello", "fr")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "profiles.yaml"
+            path.write_text(yaml.safe_dump({"profiles": [{
+                "id": "polyglot",
+                "name": "Polyglot",
+                "allowed_tools": ["_internal.translate_text", "_internal.checkpoint"],
+                "blocked_tools": ["_internal.detect_language"],
+            }]}))
+            profile = ProfileManager(config_path=path).get_profile("polyglot")
+        self.assertIsNotNone(profile)
+        assert profile is not None
+        self.assertIn("_internal.translate_text", profile.allowed_tools or [])
 
-        self.assertTrue(result["success"])
-        self.assertEqual(result["translated_text"], "Bonjour")
-        # Bare code → level 1
-        _, kwargs = kit.translate_text.call_args
-        self.assertEqual(kwargs["target_language_level"], 1)
+    def test_allow_list_naming_removed_tools_offers_only_what_exists(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.mcp.tool_executor import ToolInfo
 
-    def test_translate_level_2_for_nllb_code(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        def exposed(allowed: list[str]) -> list[str] | None:
+            agent = Agent(AgentConfig(enable_tools=True, allowed_tools=allowed, blocked_tools=[]))
+            client = MagicMock()
+            client.list_tools = MagicMock(return_value=[
+                ToolInfo(name="checkpoint", description="ck", input_schema={}, server_name="_internal"),
+            ])
+            client.list_connections = MagicMock(return_value=[])
+            client.registry.list = MagicMock(return_value=[])
+            agent._mcp_client = client
+            tools = agent._get_tools_for_provider()
+            return None if tools is None else [t["function"]["name"] for t in tools]
 
-        kit = MagicMock()
-        kit.translate_text.return_value = "Hallo"
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.translate_text("Hello", "deu_Latn")
+        self.assertEqual(exposed(["_internal.translate_text", "_internal.checkpoint"]), ["checkpoint"])
+        # A list that named only the removed tool now offers none (no crash, no tools).
+        self.assertIsNone(exposed(["_internal.translate_text"]))
 
-        self.assertTrue(result["success"])
-        _, kwargs = kit.translate_text.call_args
-        self.assertEqual(kwargs["target_language_level"], 2)
+    def test_shipped_skills_do_not_promise_translation(self) -> None:
+        from pathlib import Path
 
-    def test_translate_unsupported_lists_supported(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        import yaml
 
-        kit = MagicMock()
-        kit.translate_text.side_effect = ValueError("Language xx not supported")
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.translate_text("Hello", "xx")
+        from agentx_ai.agent.skills import _ONE_TIME_SEEDS
 
-        self.assertFalse(result["success"])
-        self.assertIn("supported", result)
-        self.assertIn("french", result["supported"])  # level_i_languages map
+        for seed in _ONE_TIME_SEEDS.values():
+            self.assertNotIn("translation", seed.body.lower(), seed.id)
+        cluster_copy = Path(__file__).resolve().parents[1] / "defaults" / "skills.yaml"
+        for skill in yaml.safe_load(cluster_copy.read_text())["skills"]:
+            self.assertNotIn("translation", skill["body"].lower(), skill["id"])
 
-    def test_translate_missing_args(self) -> None:
-        from agentx_ai.mcp import internal_tools
-
-        self.assertFalse(internal_tools.translate_text("", "fr")["success"])
-        self.assertFalse(internal_tools.translate_text("hi", "")["success"])
-
-    def test_execute_internal_tool_wraps_result(self) -> None:
-        from agentx_ai.mcp import internal_tools
-
-        kit = MagicMock()
-        kit.translate_text.return_value = "Hola"
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            tr = internal_tools.execute_internal_tool(
-                "translate_text", {"text": "Hello", "target_language": "es"}
-            )
-        self.assertTrue(tr.success)
-        self.assertIn("Hola", tr.content[0]["text"])
+    @override_settings(AGENTX_AUTH_ENABLED=False)
+    def test_routes_are_gone(self) -> None:
+        self.assertEqual(self.client.post("/api/tools/translate", data={}, content_type="application/json").status_code, 404)  # type: ignore[union-attr]
+        self.assertEqual(self.client.get("/api/tools/language-detect-20").status_code, 404)  # type: ignore[union-attr]
 
 
 class TaskPlannerNormalizationTest(TestCase):

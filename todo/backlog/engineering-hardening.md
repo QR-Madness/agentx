@@ -79,8 +79,8 @@
       `gates` (lint/types/docs) · `backend-tests` (`task test:ci` = the whole `tests` + `tests_memory`
       run HF-offline) · `client-tests` (`task test:client`) · `manager`. The WS-4 sweep happened: 7
       endpoint classes 401'd without a local `.env` (auth defaults on) and now carry the override.
-      The 8 tests that need the translation models skip offline via `translation_models_available()`
-      (`test_utils.py`) instead of pulling them, so a fresh runner proves the rest. A fresh checkout
+      The 8 tests that needed the translation models skipped offline instead of pulling them (they
+      went with the Translation kit, 2026-12-22), so a fresh runner proves the rest. A fresh checkout
       has no `data/config.json`, so CI is config-sterile by construction (the `test:sterile` class).
 - [x] **Live-database tests in CI** — **shipped** (2026-11-11). The suite's ~45 database-backed
       tests skipped in CI (no services), so nothing ran them on a clean checkout: two endpoint
