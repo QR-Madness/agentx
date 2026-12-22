@@ -1093,8 +1093,8 @@ def _get_storage_metrics() -> dict:
 
     # Neo4j store size (the JMX counter, else an estimate from the node count)
     try:
-        from .kit.agent_memory.memory.cross_user import CrossUserStore
-        storage["neo4j_size_mb"] = CrossUserStore().graph_size_mb()
+        from .kit.agent_memory.memory.backend import cross_user_store
+        storage["neo4j_size_mb"] = cross_user_store().graph_size_mb()
     except Exception:
         pass
 
@@ -6103,14 +6103,14 @@ def memory_channels(request):
     GET: List all channels with item counts
     POST: Create a new named channel
     """
-    from .kit.agent_memory.memory.cross_user import CrossUserStore
+    from .kit.agent_memory.memory.backend import cross_user_store
 
     if request.method == 'GET':
         # List all channels with item counts
         try:
             channels = []
 
-            for row in CrossUserStore().list_channels():
+            for row in cross_user_store().list_channels(user_id=DEFAULT_USER_ID):
                 channels.append({
                     "name": row["channel"],
                     "is_default": row["channel"] == "_global",
@@ -6160,7 +6160,7 @@ def memory_channels(request):
                 }, status=400)
 
             # Check if channel already exists
-            if CrossUserStore().channel_exists(channel_name):
+            if cross_user_store().channel_exists(channel_name, user_id=DEFAULT_USER_ID):
                 return JsonResponse({
                     "error": f"Channel '{channel_name}' already exists"
                 }, status=409)
@@ -6589,7 +6589,7 @@ def memory_channel_delete(request, name):
     DELETE: Remove the channel and all associated data
     """
     from .kit.agent_memory.connections import PostgresConnection, RedisConnection
-    from .kit.agent_memory.memory.cross_user import CrossUserStore
+    from .kit.agent_memory.memory.backend import cross_user_store
 
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
@@ -6610,13 +6610,14 @@ def memory_channel_delete(request, name):
             "facts": 0,
             "strategies": 0,
             "goals": 0,
+            "procedures": 0,
             "conversations": 0,
             "postgres_rows": 0,
             "redis_keys": 0,
         }
 
-        # Delete from Neo4j
-        deleted_counts.update(CrossUserStore().delete_channel(name))
+        # Delete from the memory store
+        deleted_counts.update(cross_user_store().delete_channel(name, user_id=DEFAULT_USER_ID))
 
         # Delete from PostgreSQL
         try:

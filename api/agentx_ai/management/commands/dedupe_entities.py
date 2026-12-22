@@ -157,14 +157,14 @@ class Command(BaseCommand):
             self.stdout.write(f"  semantic pass: ENABLED (threshold {threshold})")
 
         try:
-            from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+            from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         except ImportError as e:
             raise CommandError(f"Could not import the memory store: {e}") from e
 
         # Run everything inside a single explicit transaction so dry-run
         # rollback covers both passes atomically. Leaving the block without a
         # commit (an exception included) rolls it back.
-        with CrossUserStore().entity_maintenance() as store:
+        with cross_user_store().entity_maintenance() as store:
             in_channel_summary = self._run_in_channel_pass(
                 store,
                 user_id=user_id,

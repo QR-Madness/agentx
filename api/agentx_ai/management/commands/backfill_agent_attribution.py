@@ -86,7 +86,7 @@ class Command(BaseCommand):
         )
 
         try:
-            from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+            from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
             from agentx_ai.kit.agent_memory.models import Entity, compute_claim_hash
             from agentx_ai.kit.agent_memory.memory.interface import AgentMemory
             from agentx_ai.agent.profiles import get_profile_manager
@@ -99,7 +99,7 @@ class Command(BaseCommand):
             if not profiles:
                 raise CommandError(f"No profile with agent_id {only_agent!r}")
 
-        store = CrossUserStore()
+        store = cross_user_store()
         totals = {"facts_renamed": 0, "links_added": 0, "entities_ensured": 0}
         # Cache of (user_id, agent_id) → ensured, so we embed each Agent entity once.
         ensured: set[tuple[str, str]] = set()
@@ -149,7 +149,7 @@ class Command(BaseCommand):
                 totals["links_added"] += 1
                 if apply:
                     store.attribute_fact_to_agent(
-                        fid, new_claim, compute_claim_hash(new_claim), ent_id,
+                        fid, new_claim, compute_claim_hash(new_claim), ent_id, user_id=user_id,
                     )
 
         self.stdout.write(
