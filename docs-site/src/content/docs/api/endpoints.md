@@ -1435,7 +1435,7 @@ POST /api/memory/channels
 DELETE /api/memory/channels/{name}
 ```
 
-Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis. Cannot delete `_global`.
+Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis: its turns, entities, facts, strategies, goals, procedures and conversations. Cannot delete `_global`.
 
 **Response:**
 ```json
@@ -1443,7 +1443,7 @@ Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis. C
   "message": "Channel 'my-project' deleted successfully",
   "deleted": {
     "turns": 10, "entities": 5, "facts": 8,
-    "strategies": 1, "goals": 0, "conversations": 2,
+    "strategies": 1, "goals": 0, "procedures": 1, "conversations": 2,
     "postgres_rows": 15, "redis_keys": 3
   }
 }

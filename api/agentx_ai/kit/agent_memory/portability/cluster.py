@@ -23,14 +23,14 @@ def _noop_log(_msg: str) -> None:
 
 def count_conversations() -> int:
     """Number of conversations in the connected cluster."""
-    from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-    return CrossUserStore().count_conversations()
+    from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+    return cross_user_store().count_conversations()
 
 
 def wipe_cluster(log: Log = _noop_log, err: Log = _noop_log) -> None:
     """DESTROY all memory data: every Neo4j node + the PG mirror tables."""
-    from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-    result = CrossUserStore().wipe_all()
+    from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+    result = cross_user_store().wipe_all()
     if result.pg_error:
         err(f"  postgres wipe note: {result.pg_error}")
     log(f"  wiped Neo4j nodes={result.graph_nodes}, postgres rows={result.pg_rows}")
@@ -38,8 +38,8 @@ def wipe_cluster(log: Log = _noop_log, err: Log = _noop_log) -> None:
 
 def list_user_ids() -> list[str]:
     """Every user id in the store. Snapshots are cluster-wide because the wipe is."""
-    from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-    return CrossUserStore().list_user_ids()
+    from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+    return cross_user_store().list_user_ids()
 
 
 def testing_core_path(name: str) -> Path:

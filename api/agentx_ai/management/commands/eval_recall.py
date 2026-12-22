@@ -195,14 +195,14 @@ class Command(BaseCommand):
 
     def _reset_access_stats(self):
         """Zero the access reinforcement recall writes as a side effect (D4)."""
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        CrossUserStore().eval_harness().reset_access_stats(EVAL_USER)
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+        cross_user_store().eval_harness().reset_access_stats(EVAL_USER)
 
     def _cleanup(self):
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from sqlalchemy import text
-        harness = CrossUserStore().eval_harness()
+        harness = cross_user_store().eval_harness()
         harness.wipe_user(EVAL_USER)
         harness.wipe_channel_prefix(CHANNEL_PREFIX)
         try:

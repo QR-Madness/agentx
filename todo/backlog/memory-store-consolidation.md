@@ -295,11 +295,15 @@ runs the suite against both backends.
           `consolidation_store()`, `PgMemoryOverview` behind `memory_overview()` (the stats counts
           and the user's profile, which moved out of `AgentMemory`), and Alembic `0013`, one
           `consolidated_at` per turn. Six of the eight classes have a twin.
-    - [ ] **3d-2 — the cross-user store**: `CrossUserStore` (discovery, decay, cleanup, reset,
-          promotion, pattern detection, backfills, channels, wipe, agent renames). The first user
-          of `system_scope()`, with live tests on a sterile store, and the channel endpoints
-          scoped to their user.
+    - [x] **3d-2 — the cross-user store** (2026-12-21): `PgCrossUserStore` behind
+          `cross_user_store()`: discovery, decay, cleanup, reset, promotion, pattern detection,
+          backfills, channels, wipe, agent renames. The first user of `system_scope()`, with a
+          contract that runs on both stores wherever the store is sterile (the run says so
+          and each database says so itself), and the channel endpoints scoped to their user.
+          Seven classes have a twin.
     - [ ] **3d-3 — behind its doors**: `EntityMaintenance` (one transaction) and `EvalHarness`.
+          Both are in `TWINS_MISSING` by name now, so the switch waits for them too; the
+          cross-user twin's two doors raise until then.
   - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract).
   - [ ] **3f — the log-first turn write and switching on**: `conversation_logs` gains `turn_id`
         and `user_id`, the transcript and the projection are written in one transaction, the
@@ -640,8 +644,11 @@ at the default fill factor. That is not the per-search cost the fill factor of `
 
 - The staging table of procedure candidates (`procedure_candidates`) has no owner column, and
   the distillation job reads it with its own SQL. The twin inherits the three methods that use it.
-  When the job cannot name a conversation's owner the twin refuses the write, the candidates stay
-  pending, and the job reports it (3d, with the cross-user store's owner lookup).
+  **Done in 3d-2**, and not as first written here: the job asks the store whose each candidate
+  is before anything reaches the model, and distills two users' candidates apart. Candidates
+  nobody can be named for are discarded and counted (`unowned`) rather than left pending, since
+  nothing would ever name their owner and they would be read, and reported, on every run. Where
+  the lookup itself fails they stay pending.
 - The consolidation eval harness records tool calls without a user (3d, with `EvalHarness`).
 - The exporter reads `tool_invocations` directly (3e).
 
@@ -721,9 +728,103 @@ into the turn's indexes again, the vector index included: about 1 ms a turn. A t
 once in its life, by a background sweep that has just waited seconds on a model. That is not
 the per-search cost the fill factor of `0011` answered.
 
-**Left for 3d-2 and 3d-3.** Discovery of the conversations to consolidate, and with it what the
-two partial indexes are worth under the system scope; decay and promotion passing a forgotten
-fact by; the owner lookup the procedure distiller needs; the channel endpoints.
+**Left by 3d-1, taken up in 3d-2 below:** discovery of the conversations to consolidate, decay
+and promotion passing a forgotten fact by, the owner lookup the procedure distiller needs, and
+the channel endpoints.
+
+**3d-2, the cross-user store.** `memory/postgres/cross_user.py::PgCrossUserStore`, built through
+`backend.cross_user_store()`. Its 32 methods (the two doors apart) are the store-wide work: what
+the scheduled jobs find and maintain, the channel endpoints, the cluster snapshot's counts and
+wipe, and the agent rename.
+
+- **Two scopes, each for one thing.** Finding work spans every user, and so does maintenance that
+  is the same for everyone (decay, archiving, a reset, a wipe): the system scope, which this
+  module alone may name. Acting on one user's row runs in that user's scope. Of the 32 methods,
+  19 use the system scope, 12 a user's, and one (what the store occupies) neither.
+- **An id belongs to its user**, so an id alone no longer says which row. Every row a cross-user
+  read returns names its owner, and every write to one row takes it (twelve methods gained an
+  optional `user_id` on the graph class, two a `source_id`; the jobs pass what the read
+  returned). Where two users hold a conversation with the same id, `owner_of_conversation`
+  names neither.
+- **Every row has an owner** (item 1). A promoted `_global` copy is made for the user whose row
+  earned it and looked for among that user's rows; a detected strategy belongs to the owner of
+  the conversation it was detected in, in that conversation's channel. On the graph both had no
+  owner and were everyone's.
+- **A promoted copy is the row it came from** (item 11): it keeps the vector, and a fact keeps
+  its `source_turn_id` and claim hash, so it can be recalled, led back from, and found by the
+  sweep's duplicate check. The graph's copy had no vector and could only be read by name.
+- **A forgotten fact is passed by** (item 12) by decay, by promotion and by the link backfill;
+  a forgotten `_global` copy still counts as the copy, so none is minted beside it.
+- **Channels are a user's own** (the Slice 1b finding). `list_channels`, `channel_exists` and
+  `delete_channel` take the requesting user; the handlers pass it. The delete now removes the
+  channel's procedures too, on both stores, and reports them.
+- **Discovery picks its ten conversations first** and reads only their pending turns, in order.
+  The graph collected every pending turn in the store before it kept ten conversations, which
+  after a reset is all of them.
+- **A detected pattern's tools are in name order**, so the same tools are the same strategy
+  next time; the graph kept whatever order it met them in.
+- **A conversation counts once.** Two runs can read the same conversation (the worker and a run
+  started by hand). The twin takes it only while it is unmarked, under a row lock, so the second
+  finds it counted; the graph counts it twice. Nothing in the schema makes a strategy unique, so
+  first sight of a pattern is taken one at a time, under an advisory lock on the pattern.
+- **Decay goes in eight passes**, each its own transaction, a row falling in one pass by a hash
+  of its key. A decay rewrites every stale row, and a row is cheap to rewrite only while its new
+  version fits in the room its page keeps free (a fifth, `0011`). Measured on 5,000 entities and
+  10,000 facts with vectors: one statement took 7.3 s and 18 s and held every row for it; eight
+  passes took 0.09 to 0.13 s and 0.12 to 0.24 s each, every update staying on its page. What
+  counts as stale is settled before the first pass, so a row decays once. A run that fails part
+  way leaves the earlier passes decayed and the rest for the next run, which decays every row
+  as any run does.
+
+**Faults found in the graph class on the way, fixed there.** The channel delete reported one of
+each kind however many it removed (it counted per row and read the first), and left the
+channel's procedures behind. Pattern detection passed a missing task type on as nothing, which
+neither store can key a strategy on; it is "general" now, as the description already said.
+
+**The contract** (`CrossUserContract`, 14 assertions on both stores, 9 more on the twin, one on
+the graph alone) runs only on a sterile store, and the gate has two halves. The run says so:
+`test_utils.sterile_store()`, an explicit `AGENTX_TEST_STERILE_STORE=1` that CI's live job sets
+and `task test:live` does not. Each database then says so itself, before a class touches
+anything (`require_sterile_stores`): PostgreSQL by the comment on the database, the graph by a
+constraint of a fixed name, neither of which a wipe removes. CI's live job marks its two service
+containers in a step of its own. The second half is the review's finding: the flag alone could
+outlive the databases it was set for, in a shell or a settings file, and the next run from there
+would have emptied whatever stood on the same ports. Item 8 is closed by the contract. The
+graph's own `wipe_all` is still not run live: it deletes the graph's schema markers with
+everything else.
+
+**Checked twice more.** A mutation pass over the twin (43 changes to its statements and scopes):
+42 are caught. The one that is not, dropping the owner from the join that links a fact to the
+entities it names, cannot be observed, because that statement runs in the owner's scope and
+row-level security already shows it no one else's rows. Then an independent review of the whole
+change, which found the gate above and these, all fixed here: the graph's pattern read returned
+a conversation once per user who had written to it (the one edit that could have changed the
+live store's results); the distiller took a whole scope's owner from its first candidate and
+fell back to the default user when it could name none; one conversation that failed stopped
+pattern detection for the rest; the twin could count a conversation twice and mint a pattern
+twice under overlapping runs; channels were listed in the database's collation, not the
+graph's order; and the decay test would have passed with every row in one pass.
+
+**Found by the review and left, each where it belongs:**
+
+- *A promoted copy is recalled beside its source* in the channel it came from: recall drops
+  duplicates by id, and the copy is another row with the same claim. The graph has this through
+  its keyword search; the twin adds the vector search, because the copy keeps its vector. A
+  copy also does not follow its source when that is superseded or forgotten, on either store.
+  Both belong to recall and to the semantic twin, and to Slice 4, where recall is measured.
+- *The channel delete endpoint* removes the requesting user's memory and every user's
+  transcript and working-memory rows for the channel. The same thing while the API has one
+  user; 3f gives the transcript its owner.
+- *The storage endpoint* reports the memory tables under `neo4j_size_mb`, inside what
+  `postgres_size_mb` already counts. The field is renamed at the cut.
+- *A reset* rewrites every marked turn in one statement, the cost the decay passes avoid. It is
+  an action an operator takes by hand, and it is all or nothing on purpose; not measured.
+- *Promotion* reads every fact that already has its copy again on each run and finds the copy
+  by claim rather than by its hash. Cost only.
+- *Not yet tested on the twin:* which copy is preferred when a user has several with one
+  claim; archiving, pruning and the vector backfill on an id two users share; promotion,
+  pattern detection and the link backfill from job to rows (their jobs are tested against
+  mocks, and Slice 4's run goes through all three).
 
 **Noted, not changed.** Names and claims are compared in lower case, folded in Python by the
 sweep and by `lower()` in the database, as in the semantic twin. In a database whose locale is
@@ -739,6 +840,7 @@ confirm when its class is built.
    minted by promotion (no `user_id`, no vector), and strategies minted by pattern detection (no
    `user_id`, no channel). The tables refuse them. The twin gives a promoted copy its source's
    owner, and a detected strategy the owner of the conversation it was detected in.
+   **Done in 3d-2.**
 2. **The turn write becomes log-first** (Memory-Roadmap §1.1). Transcript row and projection in
    one transaction, the transcript first; a turn that cannot be embedded is still written and
    projected later. For a rebuild to keep ids stable the transcript needs to carry `turn_id` and
@@ -758,7 +860,7 @@ confirm when its class is built.
 7. **pgvector 0.8 or later**, for iterative index scans. The bundled image has it; the twin
    should say so clearly at startup if a database does not.
 8. **The cross-user maintenance methods get live tests** gated on a sterile store (the Slice 1
-   gap), now that `system_scope()` gives them one way in.
+   gap), now that `system_scope()` gives them one way in. **Done in 3d-2** (`CrossUserContract`).
 9. **Relationships are written the way the semantic twin reads them** (3d). An extracted
    relationship is `rel = 'RELATES_TO'` with its meaning in `predicate` and its confidence in the
    `confidence` column; the twin names a relationship by its label where it has one.
@@ -768,12 +870,12 @@ confirm when its class is built.
     give them the fill factor of `0011` and write the counters the way `stamp_access` does.
     **Measured in 3c, and not needed:** one row per background job, about 10 ms.
 11. **A promoted copy keeps its source's `source_turn_id`** (3d), so a lead can be drawn from it
-    as from any recalled fact.
+    as from any recalled fact. **Done in 3d-2.**
 12. **A forgotten fact stays forgotten** (3d, 3e). `forgotten_at` is the state (`0012`), and the
     twin's searches leave such a fact out. The sweep's duplicate check must still find it, so the
     same claim extracted again is not stored afresh; decay and promotion pass it by; and an export
     carries the time, so an import does not bring the fact back to life. **The sweep's part is
-    done in 3d-1;** decay and promotion are 3d-2's, the export 3e's.
+    done in 3d-1, decay and promotion in 3d-2;** the export is 3e's.
 
 ### Provider notes
 
