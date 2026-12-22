@@ -505,6 +505,137 @@ class EmbeddingStorageFormatTest(TestCase):
         self.assertIsInstance(recovered[0], float)
 
 
+class StorableValueTest(TestCase):
+    """PostgreSQL holds no NUL character, in a text or in JSON, no text can carry half of a
+    surrogate pair, and JSON has no word for NaN or the infinities: what memory is given to
+    store is given without them."""
+
+    def test_the_nul_character_is_dropped_through_dicts_lists_and_keys(self):
+        from agentx_ai.kit.agent_memory.models import storable_json, storable_text
+
+        self.assertEqual(storable_text("first\x00second"), "firstsecond")
+        self.assertEqual(
+            storable_json({"k\x00": ["a\x00", ("b\x00", 1)], "none": None, "number": 1.5, 7: "x\x00"}),
+            {"k": ["a", ("b", 1)], "none": None, "number": 1.5, 7: "x"},
+        )
+        self.assertEqual(storable_json({"k\x00": 1}), {"k": 1})  # a key alone is a change
+
+    def test_half_of_a_surrogate_pair_becomes_the_replacement_character(self):
+        from agentx_ai.kit.agent_memory.models import storable_json, storable_text
+
+        high, low = chr(0xD83D), chr(0xDE00)  # the two halves of one character
+        self.assertEqual(storable_text(f"cut{high}"), "cut\ufffd")
+        self.assertEqual(storable_text(f"{low}cut"), "\ufffdcut")
+        self.assertEqual(storable_text(f"a{low}{high}b"), "a\ufffd\ufffdb")  # the wrong way round: two halves
+        self.assertEqual(storable_text(f"a{high}{low}b"), "a\U0001f600b")  # the right way round: the character
+        self.assertEqual(storable_text(f"a\x00b{high}"), "ab\ufffd")
+        self.assertEqual(storable_json({f"k{high}": [f"v{low}"]}), {"k\ufffd": ["v\ufffd"]})
+        whole = "na\u00efve caf\u00e9 \U0001f600"  # a text with no half in it is not rebuilt
+        self.assertIs(storable_text(whole), whole)
+
+    def test_what_is_nested_deeper_than_python_follows_comes_back_as_given(self):
+        from agentx_ai.kit.agent_memory.models import storable_json
+
+        deep: list = []
+        innermost = deep
+        for _ in range(5000):
+            innermost.append([])
+            innermost = innermost[0]
+        innermost.append("a\x00")
+        self.assertIs(storable_json(deep), deep)
+        turn = Turn(conversation_id="c", index=0, role="user", content="plain", metadata={"deep": deep})
+        self.assertIs(turn.metadata["deep"], deep)
+
+    def test_a_number_json_has_no_word_for_is_null(self):
+        from agentx_ai.kit.agent_memory.models import storable_json
+
+        self.assertEqual(
+            storable_json({"score": float("nan"), "bounds": [float("inf"), float("-inf"), 0.5], "count": 3}),
+            {"score": None, "bounds": [None, None, 0.5], "count": 3},
+        )
+
+    def test_what_needs_no_change_comes_back_as_the_object_it_was(self):
+        from agentx_ai.kit.agent_memory.models import storable_json, storable_text
+
+        plain = "plain text"
+        self.assertIs(storable_text(plain), plain)
+        for other in (None, 3, 2.5, True, b"a\x00b"):  # bytes are not a text the stores are given
+            self.assertIs(storable_json(other), other)
+        inner, pair = {"said": ["a", 1.5]}, ("b", 2)
+        whole = {"delegation": inner, "pair": pair, "tags": ["x"]}
+        self.assertIs(storable_json(whole), whole)
+        # A change rebuilds only what holds it: the rest is still the caller's.
+        changed = storable_json({"delegation": inner, "pair": pair, "tool": "read\x00"})
+        self.assertEqual(changed["tool"], "read")
+        self.assertIs(changed["delegation"], inner)
+        self.assertIs(changed["pair"], pair)
+        self.assertEqual(storable_json(("a\x00", 1)), ("a", 1))
+        self.assertEqual(storable_json(["a\x00", 1]), ["a", 1])
+
+    def test_a_turn_is_built_storable(self):
+        turn = Turn(
+            conversation_id="c", index=0, role="tool_result", content="first\x00second",
+            metadata={"tool": "read\x00", "delegation": {"said": ["a\x00b"]}, "score": float("nan")},
+        )
+        self.assertEqual(turn.content, "firstsecond")
+        self.assertEqual(turn.metadata, {"tool": "read", "delegation": {"said": ["ab"]}, "score": None})
+
+    def test_a_turn_given_bytes_is_built_storable(self):
+        # A text field takes bytes and decodes them only after an earlier hook would have run.
+        turn = Turn.model_validate(
+            {"conversation_id": "c", "index": 0, "role": "tool_result", "content": b"first\x00second"}
+        )
+        self.assertEqual(turn.content, "firstsecond")
+
+    def test_a_turn_that_needed_no_change_keeps_what_the_caller_gave(self):
+        inner = {"said": ["a"]}
+        turn = Turn(conversation_id="c", index=0, role="user", content="plain", metadata={"delegation": inner})
+        self.assertIs(turn.metadata["delegation"], inner)
+        changed = Turn(
+            conversation_id="c", index=1, role="user", content="plain", metadata={"delegation": inner, "tool": "x\x00"},
+        )
+        self.assertIs(changed.metadata["delegation"], inner)
+
+
+class ImportedTranscriptRowTest(TestCase):
+    """The import writes the transcript's rows and the tool calls as it read them, without
+    building a turn: it makes them storable itself."""
+
+    def _importer(self):
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+
+        return MemoryImporter(user_id="u")
+
+    def test_a_transcript_row_is_bound_storable(self):
+        params = self._importer()._pg_log_params({
+            "conversation_id": "c", "turn_index": 0, "role": "tool_result",
+            "content": f"first\x00second{chr(0xD83D)}",
+            "metadata": {"tool": "read\x00", "score": float("nan")},
+        })
+        self.assertEqual(params["content"], "firstsecond\ufffd")
+        self.assertEqual(json.loads(params["metadata"]), {"tool": "read", "score": None})
+
+    def test_a_tool_call_row_is_bound_storable(self):
+        params = self._importer()._pg_tool_params({
+            "conversation_id": "c", "turn_index": 0, "tool_name": "read",
+            "tool_input": {"path": "a\x00b"},
+            "tool_output": {"read": ["first\x00second"], "score": float("inf")},
+            "error_message": "no such file\x00",
+        })
+        self.assertEqual(json.loads(params["tool_input"]), {"path": "ab"})
+        self.assertEqual(json.loads(params["tool_output"]), {"read": ["firstsecond"], "score": None})
+        self.assertEqual(params["error_message"], "no such file")
+
+    def test_a_row_that_carries_none_of_it_is_bound_as_it_was(self):
+        log = self._importer()._pg_log_params({"conversation_id": "c", "turn_index": 0})
+        self.assertEqual((log["content"], log["metadata"]), (None, "{}"))
+        tool = self._importer()._pg_tool_params({"conversation_id": "c", "tool_input": {"path": "a"}})
+        self.assertEqual(
+            (tool["tool_input"], tool["tool_output"], tool["error_message"]), ('{"path": "a"}', None, None),
+        )
+        self.assertEqual(self._importer()._json_param('{"k": 1}'), '{"k": 1}')  # JSON text stays text
+
+
 class TurnAgentAttributionTest(TestCase):
     """Phase 16.1 — store_turn_log persists turn.agent_id into conversation_logs."""
 
@@ -4062,6 +4193,21 @@ class RecallLayerInterfaceIntegrationTest(TestCase):
         param = sig.parameters["use_recall_layer"]
 
         self.assertEqual(param.default, True)
+
+    def test_recall_searches_without_the_nul_character(self) -> None:
+        # A query's words are bound into PostgreSQL, whose driver refuses a text that carries a
+        # NUL: a message pasted from a file in another encoding would otherwise recall nothing.
+        for use_recall_layer in (True, False):
+            memory = MagicMock()
+            memory.user_id, memory.channel, memory.conversation_id, memory.session_id = "u", "_global", None, None
+            memory.recall_layer.recall.return_value = MemoryBundle()
+            memory.retriever.retrieve.return_value = MemoryBundle()
+
+            AgentMemory.recall(memory, "first\x00second", top_k=3, use_recall_layer=use_recall_layer)
+
+            search = memory.recall_layer.recall if use_recall_layer else memory.retriever.retrieve
+            self.assertEqual(search.call_args.kwargs["query"], "firstsecond")
+            self.assertEqual(memory._audit_logger.log_read.call_args.kwargs["query_text"], "firstsecond")
 
 
 class RecallNamingTest(TestCase):
@@ -9563,6 +9709,7 @@ class EpisodicContract:
 
     episodic: Any
     assertEqual: Any
+    skipTest: Any
     assertIsNone: Any
     assertAlmostEqual: Any
     assertIsInstance: Any
@@ -9616,6 +9763,45 @@ class EpisodicContract:
         self.assertEqual([(t["index"], t["role"], t["channel"]) for t in first],
                          [(0, "user", "minutes"), (1, "assistant", "minutes")])
         self.assertEqual(self.episodic.get_conversation_turns(self.conversation, self.grace), [])
+
+    @staticmethod
+    def _forget_transcript(conversation_id: str) -> None:
+        with get_postgres_session() as session:
+            session.execute(text("DELETE FROM conversation_logs WHERE conversation_id = :c"), {"c": conversation_id})
+
+    def test_a_turn_whose_text_holds_a_nul_character_is_stored_without_it(self):
+        # PostgreSQL holds no NUL character, and its driver refuses a text that carries one: such
+        # a turn (a tool's output read from a binary file, say) could not be written at all, in
+        # memory or in the transcript. Nor does its JSON take NaN.
+        if not postgres_running():
+            self.skipTest("the transcript is in PostgreSQL, which is not running")
+        turn = Turn(
+            conversation_id=self.conversation, index=0, role="tool_result",
+            content=f"first\x00second{chr(0xD83D)}",  # a NUL, and half of a surrogate pair
+            embedding=self._direction(0),
+            metadata={
+                "tool": "read\x00", "delegation": {"said": ["a\x00b"]}, "score": float("nan"),
+                "cut": f"a{chr(0xDE00)}",
+            },
+        )
+        self.addCleanup(self._forget_transcript, self.conversation)
+        self.episodic.store_turn(turn, user_id=self.ada, channel="minutes")
+        self.episodic.store_turn_log(turn, channel="minutes")
+
+        (held,) = self.episodic.get_conversation_turns(self.conversation, self.ada)
+        self.assertEqual(held["content"], "firstsecond\ufffd")
+        with get_postgres_session() as session:
+            row = session.execute(
+                text("SELECT content, metadata FROM conversation_logs WHERE conversation_id = :c AND turn_index = 0"),
+                {"c": self.conversation},
+            ).one()
+        self.assertEqual(
+            (row.content, row.metadata),
+            (
+                "firstsecond\ufffd",
+                {"tool": "read", "delegation": {"said": ["ab"]}, "score": None, "cut": "a\ufffd"},
+            ),
+        )
 
     def test_a_turn_by_its_id_belongs_to_its_user(self):
         turns = self._store_three()
@@ -11317,6 +11503,25 @@ class ProceduralContract:
         )
         self.assertEqual(self.procedural.get_tool_stats(task_type="gardening", user_id=self.ada, channel=self.channel), [])
 
+    def test_a_tool_call_whose_input_or_output_holds_a_nul_character_is_recorded(self):
+        # What a call was given and gave back is kept as JSON in PostgreSQL, which holds no NUL and
+        # has no word for an infinity.
+        tool, conversation = f"read-{self.tag}", str(uuid4())
+        self.procedural.record_invocation(
+            conversation_id=conversation, turn_id=None, tool_name=tool, tool_input={"path": "a\x00b"},
+            tool_output={"read": ["first\x00second"], "score": float("inf"), "cut": f"x{chr(0xD83D)}"},
+            success=True, latency_ms=70, channel=self.channel,
+            turn_index=0, user_id=self.ada,
+        )
+        self.assertEqual(
+            self._recorded(tool),
+            [({"path": "ab"}, {"read": ["firstsecond"], "score": None, "cut": "x\ufffd"})],
+        )
+        self._strategy("read the file before quoting it", axis=32, tools=(tool,))
+        (stats,) = self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)
+        self.assertEqual((stats["tool"], stats["usage_count"]), (tool, 1))
+        self.assertAlmostEqual(stats["avg_latency"], 70.0, places=3)
+
 
 @skipUnless(neo4j_running() and postgres_running(), "Neo4j and PostgreSQL not both running")
 class ProceduralNeo4jContractTest(ProceduralContract, TestCase):
@@ -11334,6 +11539,14 @@ class ProceduralNeo4jContractTest(ProceduralContract, TestCase):
             session.run("MATCH (t:Tool) WHERE t.name ENDS WITH $tag DETACH DELETE t", tag=self.tag).consume()
         with get_postgres_session() as session:
             session.execute(text("DELETE FROM tool_invocations WHERE channel = :channel"), {"channel": self.channel})
+
+    def _recorded(self, tool: str) -> list[tuple]:
+        with get_postgres_session() as session:
+            rows = session.execute(
+                text("SELECT tool_input, tool_output FROM tool_invocations WHERE channel = :channel AND tool_name = :tool"),
+                {"channel": self.channel, "tool": tool},
+            )
+            return [tuple(row) for row in rows]
 
 
 @skipUnless(postgres_running(), "PostgreSQL not running")
@@ -11356,6 +11569,11 @@ class ProceduralPostgresContractTest(ProceduralContract, TestCase):
     def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
         with self.scope.user_scope(user_id) as session:
             return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def _recorded(self, tool: str) -> list[tuple]:
+        return self._rows(
+            self.ada, "SELECT tool_input, tool_output FROM memory_tool_invocations WHERE tool_name = :tool", tool=tool,
+        )
 
     def test_every_call_names_a_user(self):
         self.placed.place("t\nb", 20)

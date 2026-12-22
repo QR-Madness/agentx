@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -46,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
-from ...models import compute_claim_hash
+from ...models import compute_claim_hash, storable_json, storable_text
 from ..portability_store import _RELATIONSHIP_KIND, _STRUCTURAL_KINDS, PortabilityStore
 from ..scope import user_scope
 from . import embedder_name, require_user, vector_literal
@@ -359,27 +358,6 @@ def _vector(value: Any) -> str | None:
 _INT_LIMIT, _REAL_LIMIT = 2**31, 1e308
 
 
-def _text(value: str) -> str:
-    """A text as the database holds it: without the NUL character, which the graph
-    held and the database has no place for, in a column or in JSON."""
-    return value.replace("\x00", "")
-
-
-def _json_safe(value: Any) -> Any:
-    """A JSON value as the database takes it. Python reads NaN and the infinities
-    from a file, and JSON has no word for them: each is null here. A text loses
-    its NUL characters (`_text`)."""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, str):
-        return _text(value)
-    if isinstance(value, dict):
-        return {_text(key) if isinstance(key, str) else key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_json_safe(item) for item in value]
-    return value
-
-
 def _coerced(value: Any, sql_type: str) -> Any:
     """A file's value as its column can take it, or None where it cannot. A file is
     not this build's own output only: a value of the wrong kind (a word where a
@@ -390,7 +368,7 @@ def _coerced(value: Any, sql_type: str) -> Any:
         return None
     if sql_type == _TEXT:
         if isinstance(value, str):
-            return _text(value)
+            return storable_text(value)
         return json.dumps(value, default=str, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
     if sql_type in (_INT, _REAL):
         # A number its column cannot hold is no number here: a count past what the
@@ -405,14 +383,14 @@ def _coerced(value: Any, sql_type: str) -> Any:
     if sql_type == _TS:
         return value if isinstance(value, str) else (value.isoformat() if hasattr(value, "isoformat") else None)
     if sql_type == _LIST:
-        return [_text(item) for item in value if isinstance(item, str)] if isinstance(value, list) else None
+        return [storable_text(item) for item in value if isinstance(item, str)] if isinstance(value, list) else None
     # A JSON column holds an object. The graph kept one as JSON text.
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
             return None
-    return _json_safe(value) if isinstance(value, dict) else None
+    return storable_json(value) if isinstance(value, dict) else None
 
 
 def _prepared(family: _Family, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
@@ -551,7 +529,7 @@ def _tool_calls(export: MemoryExport) -> tuple[list[dict[str, Any]], int]:
         place = _coerced(row.get("turn_index"), _INT)
         by_key[(conversation, tool, place, stamp)] = {
             "conversation_id": conversation, "tool_name": tool, "turn_index": place, "timestamp": stamp,
-            "tool_input": _json_safe(row.get("tool_input")), "tool_output": _json_safe(row.get("tool_output")),
+            "tool_input": storable_json(row.get("tool_input")), "tool_output": storable_json(row.get("tool_output")),
             "success": _coerced(row.get("success"), _BOOL), "latency_ms": _coerced(row.get("latency_ms"), _INT),
             "error_message": _coerced(row.get("error_message"), _TEXT), "channel": _coerced(row.get("channel"), _TEXT),
         }
@@ -578,10 +556,10 @@ def _relationships(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], in
         if meaning is not None and not isinstance(meaning, str):
             meaning = json.dumps(meaning, default=str, sort_keys=True)
         by_key[(source, target, rel, meaning or "")] = {
-            "source_id": source, "target_id": target, "rel": rel, "predicate": _text(meaning or ""),
+            "source_id": source, "target_id": target, "rel": rel, "predicate": storable_text(meaning or ""),
             "confidence": _coerced(row.get("confidence"), _REAL), "channel": _coerced(row.get("channel"), _TEXT),
             "created_at": _coerced(row.get("created_at"), _TS),
-            "props": _json_safe({key: value for key, value in row.items() if key not in _EDGE_COLUMNS}),
+            "props": storable_json({key: value for key, value in row.items() if key not in _EDGE_COLUMNS}),
         }
     return list(by_key.values()), left_out
 
