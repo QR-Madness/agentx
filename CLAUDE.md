@@ -74,10 +74,9 @@ The global prompt has no agent name — agent names are injected from the profil
 Tauri Client (React 19 + Vite)          Django API (port 12319)
   TopBar → Start, Dashboard, AgentX       Agent Core (planner, session, context)
   ConversationTabs (browser-style)        ├── MCP Client (consume external tool servers)
-  Drawers: Settings, Memory, Connectors   ├── Reasoning (CoT, ToT, ReAct, Reflection)
-  Modals: Translation, Prompt Library     ├── Drafting (speculative, pipeline, candidate)
-     ↕ HTTP                               ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
-                                          ├── Context Gating (compression, chunking, retrieval)
+  Drawers: Settings, Memory, Connectors   ├── Thinking Patterns (compiled into the chat turn)
+  Modals: Translation, Prompt Library     ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
+     ↕ HTTP                               ├── Context Gating (compression, chunking, retrieval)
                                           ├── Translation Kit (NLLB-200, 200+ languages)
                                           └── Agent Memory (episodic, semantic, procedural, working)
                                                 ↕
@@ -98,9 +97,8 @@ One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Dev
 - `providers/` — `ModelProvider` over the five built-ins **+ user-registered OpenAI-compatible endpoints** (`catalog.py`; `egress.py` guards caller-supplied URLs). `models.yaml`, `pricing.py`. Resolution/fallback + the catalog ★ · ADR-15
 - `config.py` — `ConfigManager` singleton; persists `data/config.json`, dot-notation access + env-var fallback
 - `settings_registry.py` — **the one declaration** behind the config write surface; `config_update`, the settings manifest, and the generated docs reference all derive from it. ★ · ADR-17
-- `drafting/` — speculative decoding, multi-stage pipelines, N-best candidates; `drafting_strategies.yaml`
-- `reasoning/` — **Thinking Patterns**: chat patterns compiled into the streaming turn (`chat_patterns.py` + `streaming/thinking_exec.py`; `selection.py` = the shared auto brain) + the offline reasoning kit for `/agent/run`. ★
-- `agent/` — `Agent` orchestrates reasoning + drafting + tools; `TaskPlanner` decomposes (chat path composes plans with the main agent model ★); `SessionManager` for conversations.
+- `reasoning/` — **Thinking Patterns**: chat patterns compiled into the streaming turn (`chat_patterns.py` + `streaming/thinking_exec.py`; `selection.py` = the auto brain). ★
+- `agent/` — `Agent` carries model + tools + memory; `TaskPlanner` decomposes (chat path composes plans with the main agent model ★); `SessionManager` for conversations.
 - `agent/profiles.py` — `ProfileManager` CRUD (`data/agent_profiles.yaml`); Docker-style `agent_id` + `self_channel`; seeded default profiles (one-time markers, deletions stick ★). **Rule:** `kind` ∈ `agent`|`ambassador`; ambassadors are **excluded from chat** (default/routing/`delegate_to` filter `kind=='agent'`). ★
 - `agent/skills.py` — **Agent Skills**: named instruction packs, progressively disclosed — compact index in the chat prompt, bodies load via `use_skill`; `data/skills.yaml`; per-agent access. UI: Connectors & Tools → Skills. ★
 - `alloy/` — **Agent Teams** (user-facing name; internals/routes/config keep `alloy`): Team (workflow) CRUD (`data/workflows.yaml`), `delegate_to` (per-dispatch `effort` tiers → round budgets, `alloy.effort_tiers`) + `AlloyExecutor`; supervisor prompt in workflows, **soft ad-hoc roster block** in normal chats (opt-in `available_for_delegation`; per-conversation `disable_delegation`). ★

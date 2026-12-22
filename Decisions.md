@@ -215,8 +215,8 @@ overwritten — fixes the original lost-on-restart durability bug. **Source:** T
 `resolve_with_fallback` / `complete_with_fallback` so a missing/unhealthy provider never hard-fails the
 turn — including the main chat path, which now falls back **but emits a `model_fallback` status notice**
 so the swap is visible rather than silent. Strict-by-design exceptions (a generic chat fallback would be
-*wrong*): speculative-decoding draft/target, ambassador TTS/STT, and explicit availability probes
-(`validate()`, cost estimation). Kill-switch: `models.fallback_enabled`. *(Supersedes the original
+*wrong*): ambassador TTS/STT and explicit availability probes (`validate()`, cost estimation); the
+speculative-decoding draft/target pair left with `drafting/` (removed 2026-12-22). Kill-switch: `models.fallback_enabled`. *(Supersedes the original
 "chat stays strict" decision — surfacing the swap resolved the "silent swap is worse" concern.)*
 **Boundary (v0.21.297):** the chain only ever reaches models someone chose. When nothing chose one and
 the LM Studio floor can't run, the turn stops with `NoModelChosenError` (where to choose) rather than
@@ -569,8 +569,8 @@ bucket b below); the **ambassador aide is a member** (`fast_utility`).
 **Coverage invariant (v0.21.176):** every general-purpose LLM feature-model setting must resolve
 through a family — a `ROLE_MEMBERS` source, OR one of two documented lists in `model_roles.py`:
 `INHERITS_AGENT_MODEL` (bucket b — falls through to the calling agent's own model) or
-`EXEMPT_SPECIALIZED` (bucket c — embeddings/reranker/image-gen/TTS-STT + the speculative
-draft↔target matched pair). A `*_model` with no bucket fails the guard. Consolidation stage defaults
+`EXEMPT_SPECIALIZED` (bucket c — embeddings/reranker/image-gen/TTS-STT; the speculative
+draft↔target pair left with `drafting/`, removed 2026-12-22). A `*_model` with no bucket fails the guard. Consolidation stage defaults
 flipped `lmstudio:…` → `"inherit"` (they were shadowing a set role); an **explicit, user-initiated**
 `POST /api/models/roles/adopt` clears an existing install's concrete stage overrides so they follow
 the role — distinct from role-setting (user-triggered, clears-to-inherit, never writes a role's value

@@ -2384,64 +2384,20 @@ async def openrouter_model_endpoints(request, author: str, slug: str):
 
 @lazy_singleton
 def get_agent():
-    """Get or create Agent instance lazily."""
+    """The shared Agent whose status ``GET /api/agent/status`` reports."""
     import os
     from .agent import Agent, AgentConfig, resolve_agent_model
-    from .config import get_config_manager
 
     # Model: the shared agent chain, with the DEFAULT_MODEL env var in the request
     # slot (this singleton serves no request model or agent profile): DEFAULT_MODEL
     # env > configured global default (Settings) > the floor (LM Studio, offline-first
     # last resort). Empty when neither is set: AgentConfig then applies the floor and
-    # marks it, so a task on an install without LM Studio fails with NoModelChosenError.
+    # marks it (``model_is_floor``).
     agent = Agent(AgentConfig(
         default_model=resolve_agent_model(os.environ.get("DEFAULT_MODEL")) or "",
-        enable_planning=True,
-        enable_reasoning=True,
-        # The global default strategy (Settings) was previously dead config —
-        # wire it so /agent/run without an explicit strategy honors it.
-        default_reasoning_strategy=(
-            get_config_manager().get("preferences.default_reasoning_strategy", "auto")
-            or "auto"
-        ),
     ))
     logger.info(f"Agent initialized with model: {agent.config.default_model}")
     return agent
-
-
-@csrf_exempt
-@require_methods("POST")
-def agent_run(request):
-    """Execute a task using the agent."""
-    data, error = parse_json_body(request)
-    if error:
-        return error
-    assert data is not None  # Type narrowing for pyright
-
-    task = data.get("task")
-    if not task:
-        return json_error("Missing required field: task")
-
-    reasoning_strategy = data.get("reasoning_strategy")
-
-    agent = get_agent()
-
-    kwargs = {}
-    if reasoning_strategy:
-        kwargs["reasoning_strategy"] = reasoning_strategy
-    result = agent.run(task, **kwargs)
-
-    return json_success({
-        "task_id": result.task_id,
-        "status": result.status.value,
-        "answer": result.answer,
-        "plan_steps": result.plan_steps,
-        "reasoning_steps": result.reasoning_steps,
-        "tools_used": result.tools_used,
-        "models_used": result.models_used,
-        "total_tokens": result.total_tokens,
-        "total_time_ms": result.total_time_ms,
-    })
 
 
 @csrf_exempt

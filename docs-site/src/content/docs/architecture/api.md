@@ -15,16 +15,9 @@ agentx_ai/
 │   ├── session.py        #   SessionManager, Session
 │   ├── context.py        #   ContextManager, memory injection
 │   └── output_parser.py  #   <think> tag extraction
-├── reasoning/            # Reasoning strategies
-│   ├── orchestrator.py   #   Strategy selection by task type
-│   ├── chain_of_thought.py
-│   ├── tree_of_thought.py
-│   ├── react.py
-│   └── reflection.py
-├── drafting/             # Drafting strategies
-│   ├── speculative.py    #   Draft + verify decoding
-│   ├── pipeline.py       #   Multi-stage generation
-│   └── candidate.py      #   N-best candidate voting
+├── reasoning/            # Thinking patterns
+│   ├── chat_patterns.py  #   Per-turn ThinkingPlan resolution
+│   └── selection.py      #   Auto pattern selection
 ├── providers/            # Model provider abstraction
 │   ├── base.py           #   ModelProvider ABC, Message, CompletionResult
 │   ├── registry.py       #   ProviderRegistry, model→provider resolution
@@ -61,16 +54,14 @@ graph LR
     V --> MM[memory/]
     V --> TK[translation]
     V --> CF[config]
+    V --> R[reasoning/]
 
     AG --> PR
     AG --> MC
     AG --> PM
     AG --> MM
-    AG --> R[reasoning/]
-    AG -.-> D[drafting/]
 
     R --> PR
-    D --> PR
     MC --> SR[server_registry]
 
     MM --> Neo4j & PG & Redis

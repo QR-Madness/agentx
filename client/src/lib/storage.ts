@@ -36,7 +36,6 @@ export interface ServerApiKeys {
 export interface ServerPreferences {
   defaultModel?: string;
   defaultReasoningStrategy?: string;
-  defaultDraftingStrategy?: string;
   theme?: 'dark' | 'light' | 'system';
 }
 

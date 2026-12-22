@@ -373,22 +373,6 @@ export interface MCPTool {
   inputSchema?: Record<string, unknown>;
 }
 
-export interface AgentRunRequest {
-  task: string;
-  reasoning_strategy?: string;
-  drafting_strategy?: string;
-  model?: string;
-  tools?: string[];
-}
-
-export interface AgentRunResponse {
-  result: string;
-  reasoning_trace?: ReasoningStep[];
-  tools_used?: ToolUsage[];
-  tokens_used?: number;
-  duration_ms?: number;
-}
-
 export interface ReasoningStep {
   type: 'thought' | 'action' | 'observation' | 'reflection';
   content: string;

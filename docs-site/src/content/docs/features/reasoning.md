@@ -37,7 +37,7 @@ turned off in Settings drop out of the menu. Each message carries a badge showin
 with, and the multi-pass patterns show their progress as they go: "Drafting…", "Critiquing the
 draft…", "Sampling 3 independent solutions…".
 
-Two older pattern names still work, mapped to their nearest equivalent in chat:
+Two older pattern names still work, mapped to their nearest equivalent:
 **Tree-of-Thought** runs as step-by-step, and **ReAct** runs as native thinking with the tools
 narrated (chat's tool loop already reasons and acts with real tools). A one-line status says when
 this happens.
@@ -67,78 +67,3 @@ pattern is its profile's `reasoning_strategy`. The server-wide default is
 `preferences.default_reasoning_strategy` (shipped as `auto`); no settings screen shows it, so set
 it through `/api/config/update` or `data/config.json`. Each turn reports its mode on the stream's
 `done` event (`thinking_pattern` and `research`) and on the stored turn.
-
-### The offline reasoning kit (`/api/agent/run`)
-
-Besides the chat patterns, AgentX keeps the classic strategy classes for blocking,
-non-streaming task execution. `ReasoningOrchestrator` classifies the task (with the same
-heuristics as chat's Auto, in `reasoning/selection.py`) and runs the full strategies:
-Chain-of-Thought (zero-shot/few-shot), Tree-of-Thought (BFS/DFS/beam over branching thoughts),
-ReAct (reason+act with registered tools), and Reflection (iterative critique/revision cycles,
-prompts in `system_prompts.yaml`). Strategy execution is wall-clock bounded
-(`OrchestratorConfig.timeout_seconds`), falls back to Chain-of-Thought on failure, and resolves
-models through the provider fallback chain like every other feature.
-
-```
-POST /api/agent/run
-{"task": "…", "reasoning_strategy": "tot"}
-```
-
-The chat-first values (`native`, `step_back`, `deep_reflection`, `self_consistency`) alias to
-their nearest kit strategy on this endpoint, and full Tree-of-Thought is available only here.
-
-### Multi-model drafting
-
-Thinking patterns shape how *one* model reasons. **Drafting** goes wider, orchestrating
-**several models** on a single generation to trade speed, quality and cost. It's an opt-in agent
-option, **off by default** (`enable_drafting = false` on the agent config), with strategies
-defined in `drafting/drafting_strategies.yaml` and picked per task type. Three families:
-
-#### Speculative decoding
-
-A fast **draft** model generates tokens that a stronger **target** model verifies, accepting or
-rejecting each batch, so tokens are cheaper whenever the two agree. See the
-[speculative-decoding flow](../architecture/system-design.md#speculative-decoding) on the System
-Design page.
-
-| Config | Description |
-|--------|-------------|
-| `draft_model` | The fast proposer |
-| `target_model` | The strong verifier |
-| `draft_tokens` | Tokens per draft batch (20–30) |
-| `acceptance_threshold` | Minimum score to accept (0.7–0.8) |
-| `max_iterations` | Maximum draft-verify cycles |
-
-Pre-configured: `fast_accurate`, `local_cloud`, `claude_fast`.
-
-#### Pipeline
-
-Multi-stage generation where each stage uses a different model, prompt and temperature for a
-specific role: analyze, critique/review, refine, summarize. Pre-configured: `code_review`
-(generate → review → refine), `writing_pipeline` (outline → draft → edit → polish),
-`analysis_pipeline` (decompose → research → synthesize).
-
-#### Candidate generation
-
-Generate several candidates and pick the best with a scoring method: `majority_vote` (the most
-common answer wins), `verifier` (a separate model scores each), or `length_preference`.
-Pre-configured: `consensus` (multi-model vote), `best_of_n` (N candidates + verifier),
-`diverse_ensemble` (varied models), `self_consistency` (same model, multiple samples).
-
-A run returns a **`DraftResult`**:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `content` | string | Final output |
-| `strategy` | string | Strategy name |
-| `status` | DraftStatus | `"complete"` or `"failed"` |
-| `draft_tokens` / `accepted_tokens` | int | Tokens drafted / accepted (speculative) |
-| `models_used` | list[string] | Every model involved |
-| `stages_completed` / `candidates_generated` | int | Pipeline stages · candidates produced |
-| `estimated_cost` | float | Estimated USD cost |
-| `total_time_ms` | float | Elapsed time |
-
-Task types map to a default strategy via the `defaults` block: `general → fast_accurate`,
-`code → code_review`, `writing → writing_pipeline`, `analysis → analysis_pipeline`,
-`consensus → consensus`. Full config lives in `api/agentx_ai/drafting/drafting_strategies.yaml`;
-the result schema is in [API Models](../api/models.md).
