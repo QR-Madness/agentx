@@ -6094,7 +6094,8 @@ class RecallCorpusIntegrityTest(TestCase):
 
 @skipUnless(docker_services_running(), "Docker services not running")
 class EvalRecallSeedAndArmTest(MemoryTestBase):
-    """eval_recall internals: seed → arm loop → score → cleanup, per-test user.
+    """eval_recall internals: seed → arm loop → score → cleanup, per-test user; and
+    both eval commands' cleanup of the rows their runs leave outside the memory store.
 
     Never touches the global wipe; all data lives under a unique test user and
     channel (cf. EvalSnapshotRestoreTest rationale).
@@ -6158,6 +6159,82 @@ class EvalRecallSeedAndArmTest(MemoryTestBase):
             rec = s.run("MATCH (n) WHERE n.user_id = $uid RETURN count(n) AS c",
                         uid=uid).single()
         self.assertEqual(rec["c"], 0, "cleanup left eval nodes behind")
+
+    def test_cleanup_clears_the_runs_rows_from_the_transcript_and_the_audit_log(self) -> None:
+        er, patcher, uid = self._patched()
+        # One character apart wherever the prefix has an underscore: in a LIKE pattern each of
+        # those matches any character, and this channel would go with the run's.
+        lookalike = uid.replace("_", "X") + "_main"
+        counts = text(
+            "SELECT (SELECT count(*) FROM conversation_logs WHERE channel = :channel), "
+            "(SELECT count(*) FROM memory_audit_log WHERE source_channel = :channel)"
+        )
+
+        def left(channel: str) -> tuple[int, int]:
+            with get_postgres_session() as ses:
+                return tuple(ses.execute(counts, {"channel": channel}).one())
+
+        def forget() -> None:
+            with get_postgres_session() as ses:
+                for channel in (f"{uid}_main", lookalike):
+                    ses.execute(text("DELETE FROM conversation_logs WHERE channel = :c"), {"c": channel})
+                    ses.execute(text("DELETE FROM memory_audit_log WHERE source_channel = :c"), {"c": channel})
+
+        self.addCleanup(forget)
+        with get_postgres_session() as ses:
+            for channel in (f"{uid}_main", lookalike):
+                ses.execute(text(
+                    "INSERT INTO conversation_logs (conversation_id, turn_index, role, content, channel) "
+                    "VALUES (CAST(:conversation AS uuid), 0, 'user', 'Turn 0', :channel)"
+                ), {"conversation": str(uuid4()), "channel": channel})
+                ses.execute(text(
+                    "INSERT INTO memory_audit_log (operation, memory_type, source_channel) "
+                    "VALUES ('retrieve', 'semantic', :channel)"
+                ), {"channel": channel})
+        self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((1, 1), (1, 1)))
+
+        with patcher:
+            er.Command()._cleanup()
+        self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((0, 0), (1, 1)))
+
+    def test_cleanup_clears_the_consolidation_runs_rows_from_the_transcript_and_the_tool_log(self) -> None:
+        from unittest.mock import patch as _patch
+        from uuid import uuid4 as _uuid4
+        from agentx_ai.management.commands import eval_consolidation as ec
+        uid = f"_eval_test_{_uuid4().hex[:6]}"
+        lookalike = uid.replace("_", "X") + "_main"  # as above: what a LIKE pattern would take too
+        counts = text(
+            "SELECT (SELECT count(*) FROM conversation_logs WHERE channel = :channel), "
+            "(SELECT count(*) FROM tool_invocations WHERE channel = :channel)"
+        )
+
+        def left(channel: str) -> tuple[int, int]:
+            with get_postgres_session() as ses:
+                return tuple(ses.execute(counts, {"channel": channel}).one())
+
+        def forget() -> None:
+            with get_postgres_session() as ses:
+                for channel in (f"{uid}_main", lookalike):
+                    ses.execute(text("DELETE FROM conversation_logs WHERE channel = :c"), {"c": channel})
+                    ses.execute(text("DELETE FROM tool_invocations WHERE channel = :c"), {"c": channel})
+
+        self.addCleanup(forget)
+        with get_postgres_session() as ses:
+            for channel in (f"{uid}_main", lookalike):
+                conversation = str(uuid4())
+                ses.execute(text(
+                    "INSERT INTO conversation_logs (conversation_id, turn_index, role, content, channel) "
+                    "VALUES (CAST(:conversation AS uuid), 0, 'user', 'Turn 0', :channel)"
+                ), {"conversation": conversation, "channel": channel})
+                ses.execute(text(
+                    "INSERT INTO tool_invocations (conversation_id, turn_index, tool_name, tool_input, channel) "
+                    "VALUES (CAST(:conversation AS uuid), 0, 'lookup', CAST('{}' AS jsonb), :channel)"
+                ), {"conversation": conversation, "channel": channel})
+        self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((1, 1), (1, 1)))
+
+        with _patch.multiple(ec, EVAL_USER=uid, CHANNEL_PREFIX=uid):
+            ec.Command()._cleanup([])
+        self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((0, 0), (1, 1)))
 
     def test_settings_unpinned_after_arm_exception(self) -> None:
         if not embeddings_compatible():
@@ -6237,6 +6314,7 @@ class EntityMergeUtilTest(TestCase):
         store.collapse_parallel_relationships.return_value = 1
         result = em.merge_entity_group(
             store,
+            user_id="ada",
             ids=["surv", "dup1", "dup2"],
             names=["RAG", "Retrieval-Augmented Generation", "rag"],
             alias_lists=[[], [], []],
@@ -6256,8 +6334,24 @@ class EntityMergeUtilTest(TestCase):
         survivor_id, aliases, description, access_count = store.apply_survivor_fields.call_args.args
         self.assertEqual((survivor_id, description, access_count), ("surv", "a retrieval pattern", 6))
         self.assertIn("Retrieval-Augmented Generation", aliases)
+        # The group's owner goes to every call: on PostgreSQL an id belongs to its user.
+        self.assertEqual(store.apply_survivor_fields.call_args.kwargs, {"user_id": "ada"})
         self.assertEqual(store.rewrite_and_delete_duplicate.call_args_list,
-                         [call("surv", "dup1"), call("surv", "dup2")])
+                         [call("surv", "dup1", user_id="ada"), call("surv", "dup2", user_id="ada")])
+        store.collapse_parallel_relationships.assert_called_once_with("surv", user_id="ada")
+
+    def test_a_group_with_no_owner_is_merged_without_one(self) -> None:
+        # The graph holds promoted entities that belong to nobody.
+        from agentx_ai.kit.agent_memory.maintenance import entity_merge as em
+        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
+        store = MagicMock(spec=EntityMaintenance)
+        store.rewrite_and_delete_duplicate.return_value = 0
+        store.collapse_parallel_relationships.return_value = 0
+        em.merge_entity_group(
+            store, ids=["surv", "dup"], names=["A", "a"], alias_lists=[[], []],
+            descriptions=[None, None], access_counts=[0, 0],
+        )
+        store.rewrite_and_delete_duplicate.assert_called_once_with("surv", "dup", user_id=None)
 
     def test_command_delegates(self) -> None:
         from agentx_ai.management.commands.dedupe_entities import Command
@@ -6270,12 +6364,13 @@ class EntityMergeUtilTest(TestCase):
                 return_value={"duplicates": 1, "rewritten": 0, "collapsed": 0},
             ) as mock_cmd_merge:
                 out = cmd._merge_one_group(
-                    MagicMock(),
+                    MagicMock(), user_id="ada",
                     ids=["a", "b"], names=["X", "x"], alias_lists=[[], []],
                     descriptions=[None, None], access_counts=[0, 0],
                 )
         self.assertEqual(out["duplicates"], 1)
         mock_cmd_merge.assert_called_once()
+        self.assertEqual(mock_cmd_merge.call_args.kwargs["user_id"], "ada")  # the group's owner goes with it
         mock_merge.assert_not_called()
 
 
@@ -6822,7 +6917,7 @@ class SemanticDedupePairingTest(TestCase):
         store.count_unembedded.return_value = 7
         store.embedded_entities.return_value = ents
         store.semantic_neighbors.side_effect = (
-            lambda entity_id, embedding, k: neighbors_e1 if entity_id == "e1" else neighbors_e2
+            lambda entity_id, embedding, k, user_id=None: neighbors_e1 if entity_id == "e1" else neighbors_e2
         )
         store.group_fields.return_value = group_fields
         with patch.object(cmd, "_merge_one_group",
@@ -6831,12 +6926,68 @@ class SemanticDedupePairingTest(TestCase):
             summary = cmd._run_semantic_pass(
                 store, user_id="u", channel=None, threshold=0.90, verbose=False)
         store.embedded_entities.assert_called_once_with("u", None)
+        # Each entity's neighbors are asked for with its owner, and so is the group.
         self.assertEqual(store.semantic_neighbors.call_args_list[0].args, ("e1", [0.1], 6))
+        self.assertEqual(store.semantic_neighbors.call_args_list[0].kwargs, {"user_id": "u"})
+        store.group_fields.assert_called_once_with(["e1", "e2"], user_id="u")
         self.assertEqual(summary["groups"], 1)
         self.assertEqual(summary["duplicates"], 1)
         self.assertEqual(summary["unembedded"], 7)
         mock_merge.assert_called_once()
         self.assertEqual(mock_merge.call_args.kwargs["ids"], ["e2", "e1"])
+        self.assertEqual(mock_merge.call_args.kwargs["user_id"], "u")
+
+    def test_two_users_holding_the_same_ids_are_two_groups(self) -> None:
+        # On PostgreSQL an id belongs to its user: keyed by id alone, the second
+        # user's pair would be taken for the first's and never merged.
+        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
+        from agentx_ai.management.commands import dedupe_entities as de
+
+        ents = [
+            {"id": entity_id, "name": name, "type": "Concept", "user_id": owner, "embedding": [0.1]}
+            for owner in ("ada", "grace")
+            for entity_id, name in (("e1", "RAG"), ("e2", "Retrieval-Augmented Generation"))
+        ]
+        store = MagicMock(spec=EntityMaintenance)
+        store.count_unembedded.return_value = 0
+        store.embedded_entities.return_value = ents
+        store.semantic_neighbors.side_effect = lambda entity_id, embedding, k, user_id=None: [{
+            "id": "e2" if entity_id == "e1" else "e1", "name": "the other", "type": "Concept",
+            "user_id": user_id, "score": 0.97,
+        }]
+        store.group_fields.side_effect = lambda ids, user_id=None: {
+            "ids": ids, "names": ["RAG", "Retrieval-Augmented Generation"], "alias_lists": [[], []],
+            "descriptions": [None, None], "access_counts": [0, 0],
+        }
+        cmd = de.Command()
+        with patch.object(cmd, "_merge_one_group",
+                          return_value={"duplicates": 1, "rewritten": 0, "collapsed": 0}) as merge:
+            summary = cmd._run_semantic_pass(store, user_id=None, channel=None, threshold=0.9, verbose=False)
+        self.assertEqual(summary["groups"], 2)
+        self.assertEqual(sorted(call.kwargs["user_id"] for call in merge.call_args_list), ["ada", "grace"])
+        self.assertEqual(
+            sorted((call.kwargs["user_id"], call.args[0]) for call in store.group_fields.call_args_list),
+            [("ada", ["e1", "e2"]), ("grace", ["e1", "e2"])],
+        )
+
+    def test_the_name_passes_merge_each_group_for_its_owner(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
+        from agentx_ai.management.commands import dedupe_entities as de
+
+        group = {
+            "user_id": "ada", "channel": "minutes", "key": "rag", "ids": ["e1", "e2"], "names": ["RAG", "rag"],
+            "channels": ["_global", "minutes"], "alias_lists": [[], []], "descriptions": [None, None],
+            "access_counts": [1, 0],
+        }
+        store = MagicMock(spec=EntityMaintenance)
+        store.in_channel_groups.return_value = [group]
+        store.cross_channel_groups.return_value = [group]
+        cmd = de.Command()
+        with patch.object(cmd, "_merge_one_group",
+                          return_value={"duplicates": 1, "rewritten": 0, "collapsed": 0}) as merge:
+            cmd._run_in_channel_pass(store, user_id=None, channel=None, verbose=False)
+            cmd._run_cross_channel_pass(store, user_id=None, verbose=False)
+        self.assertEqual([call.kwargs["user_id"] for call in merge.call_args_list], ["ada", "ada"])
 
 
 class WindowTruncationRetryTest(TestCase):
@@ -8548,6 +8699,19 @@ class EntityMaintenanceTest(TestCase):
         )
         tx.run.return_value.consume.assert_called()
 
+    def test_a_collapse_groups_by_what_a_relationship_says(self):
+        """Two relationships of one kind between one pair are parallel only when they
+        say the same thing, and the most confident is kept. The live contract runs
+        the merge on both stores; this pins the grouping where no database is up."""
+        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
+        tx = MagicMock()
+        tx.run.return_value.single.return_value = {"collapsed_groups": 1}
+        self.assertEqual(EntityMaintenance(tx).collapse_parallel_relationships("s"), 1)
+        query = tx.run.call_args.args[0]
+        for end in ("src", "tgt"):  # relationships in, and relationships out
+            self.assertIn(f"WITH {end}, type(r) AS rtype, r.type AS predicate, collect(r) AS rels", query)
+            self.assertIn(f"WITH {end}, r ORDER BY coalesce(r.confidence, 0.0) DESC", query)
+
     def test_scans_pass_their_filters(self):
         from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
         tx = MagicMock()
@@ -8631,6 +8795,23 @@ class EvalHarnessStoreTest(TestCase):
             session.run.reset_mock()
             harness.wipe_eval_run("_evalc_", "eval-user", [])
             self.assertEqual(session.run.call_count, 4)  # no tool wipe without names
+
+    def test_a_prefix_that_is_not_of_eval_channels_is_refused(self):
+        """Every channel starts with nothing, and the built-in ones with an underscore: a
+        wipe by either would take every user's memory."""
+        harness = self._harness()
+        cm, session = self._session()
+        prefixes: list[Any] = ["", None, "_", "_global", "_self_", "minutes", "eval_"]
+        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
+                   return_value=cm) as opener:
+            for prefix in prefixes:
+                with self.subTest(prefix=prefix):
+                    with self.assertRaises(ValueError):
+                        harness.wipe_channel_prefix(prefix)
+                    with self.assertRaises(ValueError):
+                        harness.wipe_eval_run(prefix, "eval-user", ["search"])
+        opener.assert_not_called()
+        session.run.assert_not_called()
 
     def test_channel_contents_reads_three_families_in_one_session(self):
         harness = self._harness()
@@ -8756,6 +8937,8 @@ class MemoryBackendTest(TestCase):
         from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
         from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
         from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
+        from agentx_ai.kit.agent_memory.memory.postgres.entity_maintenance import PgEntityMaintenance
+        from agentx_ai.kit.agent_memory.memory.postgres.eval_harness import PgEvalHarness
         from agentx_ai.kit.agent_memory.memory.postgres.overview import PgMemoryOverview
 
         graph_session = MagicMock()
@@ -8773,11 +8956,17 @@ class MemoryBackendTest(TestCase):
                 self.assertIs(type(store), PgConsolidationStore)
             cross_user = self.backend.cross_user_store()
             self.assertIs(type(cross_user), PgCrossUserStore)
-            # Its two doors open onto nothing yet, and say so (Slice 3d-3).
-            with self.assertRaises(NotImplementedError), cross_user.entity_maintenance():
-                pass
-            with self.assertRaises(NotImplementedError):
-                cross_user.eval_harness()
+            # Its two doors open onto the twins of what the graph's open onto.
+            self.assertIs(type(cross_user.eval_harness()), PgEvalHarness)
+            session = MagicMock()
+            with patch("agentx_ai.kit.agent_memory.memory.postgres.cross_user.system_scope") as scope:
+                scope.return_value.__enter__.return_value = session
+                with cross_user.entity_maintenance() as maintenance:
+                    self.assertIs(type(maintenance), PgEntityMaintenance)
+                    self.assertIs(maintenance._session, session)
+                # Left without a commit: rolled back, so the scope's own commit keeps nothing.
+                session.rollback.assert_called_once_with()
+                session.commit.assert_not_called()
 
     def test_the_interface_holds_no_query_of_its_own(self):
         source = inspect.getsource(inspect.getmodule(AgentMemory))
@@ -8838,6 +9027,8 @@ class MemoryTwinBoundaryTest(TestCase):
         "ConsolidationStore": set(),
         "MemoryOverview": set(),
         "CrossUserStore": set(),
+        "EntityMaintenance": set(),
+        "EvalHarness": set(),
     }
 
     def test_no_twin_module_holds_a_graph_query_or_opens_a_graph_session(self):
@@ -8857,12 +9048,16 @@ class MemoryTwinBoundaryTest(TestCase):
         self.assertEqual(offenders, {}, "(graph queries, Neo4jConnection references) per module")
 
     def test_a_twin_overrides_every_method_that_ran_on_the_graph(self):
+        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
+        from agentx_ai.kit.agent_memory.memory.eval_harness import EvalHarness
         from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
         from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
         from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
         from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
         from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
+        from agentx_ai.kit.agent_memory.memory.postgres.entity_maintenance import PgEntityMaintenance
         from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.eval_harness import PgEvalHarness
         from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
         from agentx_ai.kit.agent_memory.memory.postgres.overview import PgMemoryOverview
         from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
@@ -8873,6 +9068,7 @@ class MemoryTwinBoundaryTest(TestCase):
             (ProceduralMemory, PgProceduralMemory), (GoalMemory, PgGoalMemory),
             (ConsolidationStore, PgConsolidationStore), (MemoryOverview, PgMemoryOverview),
             (CrossUserStore, PgCrossUserStore),
+            (EntityMaintenance, PgEntityMaintenance), (EvalHarness, PgEvalHarness),
         )
         for graph_class, twin in pairs:
             public = {
@@ -11911,6 +12107,16 @@ class CrossUserContract:
         """An id for a promoted copy, remembered where cleanup has to find it by id."""
         raise NotImplementedError
 
+    def _related(self, user_id: str) -> list[tuple]:
+        """The user's relationships between entities, in order: (source id,
+        predicate, target id, confidence)."""
+        raise NotImplementedError
+
+    # One where owning an entity is itself a relationship, which a merge then has
+    # to move like any other; none where it is a column.
+    owning_is_a_relationship: int
+    tools_come_in_name_order: bool
+
     def _contract_setup(self) -> None:
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
@@ -12210,7 +12416,10 @@ class CrossUserContract:
                 user_id=self.ada,
             )
         self.assertEqual(waiting(), {})
-        self.assertEqual(self._strategy_successes(self.ada, task), [2])  # one strategy, seen twice
+        seen = self._strategy_successes(self.ada, task)
+        self.assertEqual(sum(seen), 2)  # both successes are counted
+        if self.tools_come_in_name_order:
+            self.assertEqual(seen, [2])  # and they are one strategy's
         self.assertEqual(self.store.owner_of_conversation(first), self.ada)
         self.assertIsNone(self.store.owner_of_conversation(str(uuid4())))
 
@@ -12320,6 +12529,379 @@ class CrossUserContract:
                          (claim, compute_claim_hash(claim), [hazel.id]))
         self.assertEqual({row["id"] for row in self.store.generic_agent_fact_candidates(own)}, {also.id})
 
+    # -- behind the first door: entity upkeep ------------------------------------------
+
+    def _placed(self, name: str, *axes: int, type_: str = "Concept", user: str | None = None) -> Entity:
+        """An entity whose vector points along every one of `axes`."""
+        vector = [0.0] * get_settings().embedding_dimensions
+        for axis in axes:
+            vector[axis] = 1.0
+        entity = Entity(name=name, type=type_, embedding=vector)
+        self.semantic.upsert_entity(entity, user_id=user or self.ada, channel=self.channel)
+        return entity
+
+    @staticmethod
+    def _merge(upkeep: Any, group: Any) -> dict[str, int]:
+        """Merge one scanned group, as the dedupe command does."""
+        from agentx_ai.kit.agent_memory.maintenance.entity_merge import merge_entity_group
+
+        return merge_entity_group(
+            upkeep, ids=list(group["ids"]), names=list(group["names"]),
+            alias_lists=[list(aliases) for aliases in group["alias_lists"]],
+            descriptions=list(group["descriptions"]), access_counts=list(group["access_counts"]),
+            user_id=group["user_id"],
+        )
+
+    def test_duplicates_are_grouped_under_the_one_that_survives(self):
+        name = f"Ada {self.tag}"
+        strong = self._entity(name, "Person", salience=0.9, aliases=["Countess"])
+        weak = self._entity(name.lower(), "Person", salience=0.5, description="Wrote the first program")
+        self._entity(name, "Agent", salience=1.0)  # never a candidate
+        shared = self._entity(name.upper(), "Person", salience=0.1, channel="_global")
+        self._entity(name, "Person", user=self.grace)  # one of a name is no group
+
+        with self.store.entity_maintenance() as upkeep:
+            here = [dict(row) for row in upkeep.in_channel_groups(self.ada, self.channel)]
+            self.assertEqual(
+                [(row["user_id"], row["channel"], row["key"], list(row["ids"])) for row in here],
+                [(self.ada, self.channel, name.lower(), [strong.id, weak.id])],
+            )
+            self.assertEqual(
+                (list(here[0]["names"]), [list(aliases) for aliases in here[0]["alias_lists"]],
+                 list(here[0]["descriptions"]), list(here[0]["access_counts"])),
+                ([name, name.lower()], [["Countess"], []], [None, "Wrote the first program"], [1, 1]),
+            )
+            everyones = [
+                list(row["ids"]) for row in upkeep.in_channel_groups(None, None) if row["key"] == name.lower()
+            ]
+            self.assertEqual(everyones, [[strong.id, weak.id]])
+            self.assertEqual(list(upkeep.in_channel_groups(self.grace, self.channel)), [])
+            self.assertEqual(list(upkeep.in_channel_groups(self.ada, "_global")), [])  # one of the name there
+
+            across = [dict(row) for row in upkeep.cross_channel_groups(self.ada)]
+            self.assertEqual(
+                [(row["user_id"], row["key"], list(row["ids"]), list(row["channels"])) for row in across],
+                [(self.ada, name.lower(), [shared.id, strong.id, weak.id],
+                  ["_global", self.channel, self.channel])],
+            )
+            self.assertEqual(list(upkeep.cross_channel_groups(self.grace)), [])
+
+            fields = upkeep.group_fields([weak.id, strong.id, f"nobody-{self.tag}"], user_id=self.ada)
+            self.assertEqual(
+                (list(fields["ids"]), list(fields["names"]), list(fields["access_counts"])),
+                ([strong.id, weak.id], [name, name.lower()], [1, 1]),
+            )
+
+    def test_of_equals_the_most_recalled_survives_and_then_the_oldest(self):
+        name = f"Loom {self.tag}"
+        newer = self._entity(name)
+        older = self._entity(name.lower())  # stored second, and made the older
+        recalled = self._entity(name.upper())
+        self._age(self.ada, "entity", older.id, "first_seen", 9)
+        self._put(self.ada, "entity", recalled.id, access_count=5)
+        order = [recalled.id, older.id, newer.id]
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            self.assertEqual(list(group["ids"]), order)
+            (across,) = upkeep.cross_channel_groups(self.ada)
+            self.assertEqual(list(across["ids"]), order)
+            fields = upkeep.group_fields([newer.id, older.id, recalled.id], user_id=self.ada)
+            self.assertEqual(list(fields["ids"]), order)
+
+    def test_a_merge_gives_the_survivor_what_its_duplicate_had(self):
+        name = f"Ada {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9, aliases=["Countess"])
+        gone = self._entity(
+            name.lower(), "Person", salience=0.5, aliases=["Lovelace"], description="Wrote the first program",
+        )
+        other = self._entity(f"Babbage {self.tag}", "Person")
+        only_gone = self._fact(f"Ada annotated the engine {self.tag}", axis=0, about=(gone,))
+        both = self._fact(f"Ada corresponded with Babbage {self.tag}", axis=1, about=(kept, gone))
+        with self.open_sweep() as sweep:
+            sweep.store_relationships([
+                {"source_id": kept.id, "target_id": other.id, "rel_type": "knows", "confidence": 0.3},
+                {"source_id": kept.id, "target_id": other.id, "rel_type": "mentors", "confidence": 0.2},
+                {"source_id": gone.id, "target_id": other.id, "rel_type": "knows", "confidence": 0.8},
+                {"source_id": gone.id, "target_id": other.id, "rel_type": "worked with", "confidence": 0.6},
+                {"source_id": other.id, "target_id": gone.id, "rel_type": "admires", "confidence": 0.4},
+            ], self.ada)
+
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            self._merge(upkeep, group)  # a dry run: the block is left without a commit
+        self.assertEqual(self._get(self.ada, "entity", gone.id, "name"), (name.lower(),))
+        self.assertEqual(self._get(self.ada, "entity", kept.id, "description", "access_count"), (None, 1))
+        self.assertEqual(len(self._related(self.ada)), 5)
+
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            counted = self._merge(upkeep, group)
+            # The description it has by now is its own, and another is not put over it.
+            upkeep.apply_survivor_fields(kept.id, ["Countess", "Lovelace"], "Something else", 2, user_id=self.ada)
+            upkeep.commit()
+        # Two facts and three relationships were the duplicate's; one fact and one
+        # relationship of those the survivor had already.
+        owning = self.owning_is_a_relationship
+        self.assertEqual(counted, {"duplicates": 1, "rewritten": 5 + owning, "collapsed": 2 + owning})
+        self.assertEqual(self._get(self.ada, "entity", gone.id, "name"), (None,))
+        aliases, description, accesses = self._get(self.ada, "entity", kept.id, "aliases", "description", "access_count")
+        self.assertEqual((list(aliases), description, accesses), (["Countess", "Lovelace"], "Wrote the first program", 2))
+        about = self.semantic.get_entity_facts_and_relationships(kept.id, self.ada)["facts"]
+        self.assertEqual(sorted(fact["id"] for fact in about), sorted([only_gone.id, both.id]))  # each once
+        self.assertEqual(self._related(self.ada), sorted([
+            (kept.id, "knows", other.id, 0.8),  # had by both: one is left, the more confident
+            (kept.id, "mentors", other.id, 0.2),  # the survivor's alone: nothing of the duplicate's touches it
+            (kept.id, "worked with", other.id, 0.6),  # says something else of the same two, so it stays
+            (other.id, "admires", kept.id, 0.4),
+        ]))
+
+    def test_of_a_relationship_both_had_the_more_confident_stays(self):
+        name = f"Ada {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9)
+        gone = self._entity(name.lower(), "Person", salience=0.5)
+        other = self._entity(f"Babbage {self.tag}", "Person")
+        with self.open_sweep() as sweep:
+            sweep.store_relationships([
+                # The survivor's own is the stronger, outward and inward ...
+                {"source_id": kept.id, "target_id": other.id, "rel_type": "funds", "confidence": 0.8},
+                {"source_id": gone.id, "target_id": other.id, "rel_type": "funds", "confidence": 0.3},
+                {"source_id": other.id, "target_id": kept.id, "rel_type": "cites", "confidence": 0.7},
+                {"source_id": other.id, "target_id": gone.id, "rel_type": "cites", "confidence": 0.1},
+                # ... and the duplicate's is.
+                {"source_id": kept.id, "target_id": other.id, "rel_type": "knows", "confidence": 0.2},
+                {"source_id": gone.id, "target_id": other.id, "rel_type": "knows", "confidence": 0.9},
+                {"source_id": other.id, "target_id": kept.id, "rel_type": "admires", "confidence": 0.4},
+                {"source_id": other.id, "target_id": gone.id, "rel_type": "admires", "confidence": 0.6},
+            ], self.ada)
+
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            counted = self._merge(upkeep, group)
+            upkeep.commit()
+        owning = self.owning_is_a_relationship
+        self.assertEqual(counted, {"duplicates": 1, "rewritten": 4 + owning, "collapsed": 4 + owning})
+        self.assertEqual(self._related(self.ada), sorted([
+            (kept.id, "funds", other.id, 0.8), (other.id, "cites", kept.id, 0.7),
+            (kept.id, "knows", other.id, 0.9), (other.id, "admires", kept.id, 0.6),
+        ]))
+
+    def test_a_relationship_that_went_with_a_later_duplicate_is_not_counted(self):
+        name = f"Ada {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9)
+        first = self._entity(name.lower(), "Person", salience=0.5)
+        second = self._entity(name.upper(), "Person", salience=0.3)
+        with self.open_sweep() as sweep:
+            sweep.store_relationships([
+                {"source_id": first.id, "target_id": second.id, "rel_type": "knows", "confidence": 0.4},
+                {"source_id": kept.id, "target_id": second.id, "rel_type": "knows", "confidence": 0.6},
+            ], self.ada)
+
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            self.assertEqual(list(group["ids"]), [kept.id, first.id, second.id])
+            counted = self._merge(upkeep, group)
+            upkeep.commit()
+        # The first duplicate's relationship met the survivor's own. Both pointed at the second
+        # duplicate and went with it, so nothing that took one in is left to count.
+        owning = self.owning_is_a_relationship
+        self.assertEqual(counted, {"duplicates": 2, "rewritten": 1 + 2 * owning, "collapsed": owning})
+        self.assertEqual(self._related(self.ada), [])
+        self.assertEqual(self._get(self.ada, "entity", kept.id, "name"), (name,))
+
+    def test_a_promoted_copy_takes_no_part_in_its_users_dedupe(self):
+        placed = self._placed(f"Kyoto {self.tag}", 60)
+        bare = self._entity(f"Nara {self.tag}")  # no vector, and promoted as it is
+        twice = self._entity(f"Osaka {self.tag}", salience=0.4)
+        shared = self._entity(f"OSAKA {self.tag}", channel="_global", salience=0.2)  # the user's own: no copy
+        promoted = (placed, bare, twice)
+        copies = {source.id: self._mint() for source in promoted}
+        for source in promoted:
+            self.store.create_global_entity(
+                copies[source.id], source.name, "Concept", None, 0.9, self.channel,
+                user_id=self.ada, source_id=source.id,
+            )
+        vector = [0.0] * get_settings().embedding_dimensions
+        vector[60] = 1.0
+
+        # On PostgreSQL a copy has its source's owner, name, type and vector: every scan would
+        # pair the two, one pass folding the source into the copy and another the copy into the
+        # source. On the graph the copy has no owner and no vector. On neither is it a candidate.
+        with self.store.entity_maintenance() as upkeep:
+            # One name is in two channels as the user's own. Its copy is a third of the name, and
+            # a second of it in `_global`: it joins neither group.
+            across = [list(row["ids"]) for row in upkeep.cross_channel_groups(self.ada)]
+            self.assertEqual(across, [[shared.id, twice.id]])
+            self.assertEqual(list(upkeep.in_channel_groups(self.ada, None)), [])
+            self.assertEqual([row["id"] for row in upkeep.embedded_entities(self.ada, None)], [placed.id])
+            self.assertEqual(upkeep.count_unembedded(self.ada), 3)  # the three without a vector, and no copy
+            found = upkeep.semantic_neighbors(placed.id, vector, 6, user_id=self.ada)
+            self.assertNotIn(copies[placed.id], [row["id"] for row in found])
+        for source in promoted:  # both rows of each are still there
+            self.assertEqual(self._get(self.ada, "entity", source.id, "name"), (source.name,))
+            self.assertEqual(self._get(None, "entity", copies[source.id], "channel"), ("_global",))
+
+    def test_neighbors_come_nearest_first_and_what_has_no_vector_is_counted(self):
+        near = self._placed(f"Engine {self.tag}", 40)
+        nearer = self._placed(f"Analytical Engine {self.tag}", 40, 41)
+        farther = self._placed(f"Difference Engine {self.tag}", 40, 41, 42)
+        self._placed(f"Ash {self.tag}", 40, type_="Agent")
+        self._entity(f"Loom {self.tag}")  # no vector yet
+        theirs = self._placed(f"Engine {self.tag}", 40, user=self.grace)  # the same channel, another user
+
+        with self.store.entity_maintenance() as upkeep:
+            self.assertEqual(upkeep.count_unembedded(self.ada), 1)
+            self.assertEqual(upkeep.count_unembedded(self.grace), 0)
+            embedded = {row["id"]: row for row in upkeep.embedded_entities(self.ada, self.channel)}
+            self.assertEqual(set(embedded), {near.id, nearer.id, farther.id})  # no Agent, and nothing unplaced
+            self.assertEqual([row["id"] for row in upkeep.embedded_entities(self.grace, self.channel)], [theirs.id])
+            everyones = {row["id"] for row in upkeep.embedded_entities(None, self.channel)}
+            self.assertEqual(everyones & {near.id, theirs.id}, {near.id, theirs.id})  # no user: every user's
+            self.assertEqual(embedded[near.id]["user_id"], self.ada)
+            vector = list(embedded[near.id]["embedding"])
+            self.assertEqual(
+                (len(vector), vector[40], vector[41]), (get_settings().embedding_dimensions, 1.0, 0.0),
+            )
+            self.assertEqual(list(upkeep.embedded_entities(self.ada, f"elsewhere-{self.tag}")), [])
+
+            def neighbors() -> list[Any]:
+                return list(upkeep.semantic_neighbors(near.id, vector, 6, user_id=self.ada))
+
+            def the_two(rows: list[Any]) -> list[Any]:
+                return [row for row in rows if row["id"] in (nearer.id, farther.id)]
+
+            found = self._eventually(neighbors, lambda rows: len(the_two(rows)) == 2)
+            self.assertNotIn(near.id, [row["id"] for row in found])  # never its own neighbor
+            self.assertEqual([row["id"] for row in the_two(found)], [nearer.id, farther.id])
+            self.assertEqual({row["user_id"] for row in the_two(found)}, {self.ada})
+            scores = [row["score"] for row in the_two(found)]
+            self.assertAlmostEqual(scores[0], (1 + 2 ** -0.5) / 2, places=3)
+            self.assertAlmostEqual(scores[1], (1 + 3 ** -0.5) / 2, places=3)
+
+    # -- behind the second door: the eval harness --------------------------------------
+
+    @staticmethod
+    def _forget_tool_log(channel: str) -> None:
+        """The transcript's own log of tool calls, which no memory wipe owns."""
+        with get_postgres_session() as session:
+            session.execute(text("DELETE FROM tool_invocations WHERE channel = :channel"), {"channel": channel})
+
+    def test_one_users_access_counts_are_reset_and_its_memory_wiped(self):
+        harness = self.store.eval_harness()
+        mine = self._entity(f"East Room {self.tag}", "Location", axis=0)
+        claim = self._fact(f"The committee meets in the East Room {self.tag}", axis=1, about=(mine,))
+        theirs = self._entity(f"West Room {self.tag}", "Location", axis=0, user=self.grace)
+        for user, row in ((self.ada, mine), (self.grace, theirs)):
+            self._put(user, "entity", row.id, access_count=7)
+        self._put(self.ada, "fact", claim.id, access_count=4)
+
+        harness.reset_access_stats(self.ada)
+        self.assertEqual(self._get(self.ada, "entity", mine.id, "access_count"), (0,))
+        self.assertEqual(self._get(self.ada, "fact", claim.id, "access_count"), (0,))
+        self.assertEqual(self._get(self.grace, "entity", theirs.id, "access_count"), (7,))
+
+        harness.wipe_user(self.ada)
+        self.assertEqual(self._get(self.ada, "entity", mine.id, "name"), (None,))
+        self.assertEqual(self._get(self.ada, "fact", claim.id, "claim"), (None,))
+        self.assertEqual(self._get(self.grace, "entity", theirs.id, "name"), (theirs.name,))
+
+    def test_live_facts_are_listed_by_claim_with_what_each_is_about(self):
+        harness = self.store.eval_harness()
+        room = self._entity(f"East Room {self.tag}", "Location")
+        chair = self._entity(f"The chair {self.tag}", "Person")
+        first = self._fact(f"A: the chair opens in the East Room {self.tag}", axis=0, about=(room, chair))
+        second = self._fact(f"B: the minutes are read first {self.tag}", axis=1)
+        replaced = self._fact(f"C: the committee met weekly {self.tag}", axis=2, about=(room,))
+        self._age(self.ada, "fact", replaced.id, "superseded_at", 1)
+        self._fact(f"D: somebody else said this {self.tag}", axis=3, user=self.grace)
+        self._fact(f"E: said in another channel {self.tag}", axis=4, channel=f"elsewhere-{self.tag}")
+
+        found = [(row["claim"], sorted(row["about"])) for row in harness.live_facts_about(self.ada, self.channel)]
+        self.assertEqual(found, [(first.claim, sorted([room.name, chair.name])), (second.claim, [])])
+
+    def test_a_prefix_wipe_takes_the_channels_that_begin_with_it_and_no_others(self):
+        harness = self.store.eval_harness()
+        prefix = f"_eval{self.tag}_"
+        self.addCleanup(harness.wipe_channel_prefix, prefix)
+        rows = (
+            (self.ada, self._entity(f"Inside {self.tag}", channel=prefix + "one")),
+            (self.grace, self._entity(f"Theirs {self.tag}", channel=prefix + "two", user=self.grace)),
+            # The same length and all but one character: "_" stands for itself, not for any character.
+            (self.ada, self._entity(f"Lookalike {self.tag}", channel=f"_eval{self.tag}Xone")),
+            (self.ada, self._entity(f"Outside {self.tag}")),
+        )
+
+        def left() -> list[bool]:
+            return [self._get(user, "entity", row.id, "name") != (None,) for user, row in rows]
+
+        # Every channel begins with nothing and the built-in ones with "_"; "Outside" is in a
+        # channel of the last name. None is a prefix of eval channels, and none is taken.
+        for refused in ("", "_", "_global", self.channel):
+            with self.assertRaises(ValueError):
+                harness.wipe_channel_prefix(refused)
+        self.assertEqual(left(), [True, True, True, True])
+        harness.wipe_channel_prefix(prefix)
+        self.assertEqual(left(), [False, False, True, True])
+
+    def test_a_seeded_conversation_teaches_a_strategy_and_the_run_is_wiped_whole(self):
+        harness = self.store.eval_harness()
+        prefix = f"_eval{self.tag}_"
+        channel, conversation = prefix + "case", str(uuid4())
+        task, tool = f"research-{self.tag}", f"notes-{self.tag}"
+        self.addCleanup(self._forget_tool_log, channel)
+        self.addCleanup(harness.wipe_channel_prefix, prefix)
+
+        failed = str(uuid4())
+        harness.seed_conversation(conversation, prefix + "first", user_id=self.ada)
+        harness.seed_conversation(conversation, channel, user_id=self.ada)  # the same one, in another channel now
+        harness.seed_conversation(failed, channel, user_id=self.ada)
+        for seeded in (conversation, failed):
+            self.procedural.record_invocation(
+                seeded, None, tool, {}, None, True, 5, channel=channel, user_id=self.ada,
+            )
+        harness.seed_outcome(conversation, True, task, channel, user_id=self.ada)
+        harness.seed_outcome(failed, False, task, channel, user_id=self.ada)
+        (waiting,) = [
+            row for row in self.store.successful_conversations_without_patterns()
+            if row["conversation_id"] in (conversation, failed)
+        ]
+        self.assertEqual(
+            (waiting["conversation_id"], list(waiting["tools"]), waiting["task_type"]), (conversation, [tool], task),
+        )
+        self.assertIsNone(harness.learned_strategy(channel))
+        self.store.record_pattern_success(
+            task, list(waiting["tools"]), f"Take notes for {task}", self._direction(9), conversation,
+            user_id=waiting["user_id"],
+        )
+        learned = harness.learned_strategy(channel)
+        self.assertEqual((list(learned["tools"]), learned["d"]), ([tool], f"Take notes for {task}"))
+        self.assertIsNone(harness.learned_strategy(prefix + "first"))  # where the conversation no longer is
+
+        room = self._entity(f"East Room {self.tag}", "Location", channel=channel, aliases=["The East Room"])
+        chair = self._entity(f"The chair {self.tag}", "Person", channel=channel)
+        annex = self._entity(f"Annex {self.tag}", "Location")  # in another channel
+        claim = self._fact(f"The chair opens in the East Room {self.tag}", axis=0, about=(room,), channel=channel)
+        self._fact(f"The annex is unheated {self.tag}", axis=1, about=(annex,))  # in another channel too
+        for target, meaning in ((room, "presides in"), (annex, "avoids")):
+            self.semantic.create_relationship(
+                chair.id, target.id, "RELATES_TO", {"type": meaning}, user_id=self.ada, channel=channel,
+            )
+        facts, entities, relationships = harness.channel_contents(channel)
+        self.assertEqual([(row["c"], row["st"]) for row in facts], [(claim.claim, None)])
+        self.assertEqual(
+            sorted((row["id"], row["n"], list(row["a"])) for row in entities),
+            sorted([(room.id, room.name, ["The East Room"]), (chair.id, chair.name, [])]),
+        )
+        self.assertEqual(
+            [(row["src"], row["t"], row["tgt"]) for row in relationships], [(chair.name, "presides in", room.name)],
+        )
+
+        for refused in ("", "_", self.channel):  # a run is named by the prefix of its eval channels
+            with self.assertRaises(ValueError):
+                harness.wipe_eval_run(refused, self.ada, [tool])
+        harness.wipe_eval_run(prefix, self.ada, [tool])
+        self.assertEqual(harness.channel_contents(channel), ([], [], []))
+        self.assertIsNone(harness.learned_strategy(channel))
+
 
 def _graph(query: str, **params: Any) -> list[Any]:
     """Run one statement on the graph and return its records (tests only)."""
@@ -12389,6 +12971,24 @@ class CrossUserNeo4jContractTest(CrossUserContract, TestCase):
     def _strategy_successes(self, user_id: str, task_type: str) -> list[int]:
         rows = _graph("MATCH (s:Strategy {context_pattern: $task}) RETURN s.success_count AS seen", task=task_type)
         return [row["seen"] for row in rows]
+
+    # (:User)-[:HAS_ENTITY]->(:Entity) is moved with the duplicate's other
+    # relationships, and then makes one more pair to collapse.
+    owning_is_a_relationship = 1
+    # The graph hands a conversation's tools back in the order it met them, and a strategy is
+    # its task and that list: two conversations that used the same tools are nearly always one
+    # strategy and now and then two (seen once, on a store that had been restarted).
+    tools_come_in_name_order = False
+
+    def _related(self, user_id: str) -> list[tuple]:
+        rows = _graph(
+            "MATCH (a:Entity {user_id: $user})-[r:RELATES_TO]->(b:Entity) "
+            "RETURN a.id AS source, r.type AS predicate, b.id AS target, r.confidence AS confidence",
+            user=user_id,
+        )
+        return sorted(
+            (row["source"], row["predicate"], row["target"], round(row["confidence"], 3)) for row in rows
+        )
 
     def test_a_conversation_two_users_wrote_to_is_one_source_of_a_pattern(self):
         # The graph keys a conversation by its id alone, so turns stored under two
@@ -12491,6 +13091,19 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         return [seen for (seen,) in self._rows(
             user_id, "SELECT success_count FROM memory_strategies WHERE context_pattern = :task", task=task_type,
         )]
+
+    owning_is_a_relationship = 0  # it is a column
+    tools_come_in_name_order = True
+
+    def _related(self, user_id: str) -> list[tuple]:
+        return sorted(
+            (source, predicate, target, round(confidence, 3))
+            for source, predicate, target, confidence in self._rows(
+                user_id,
+                "SELECT src_id, predicate, dst_id, confidence FROM memory_edges "
+                "WHERE rel = 'RELATES_TO' AND src_type = 'entity' AND dst_type = 'entity'",
+            )
+        )
 
     def _everyone(self, sql: str, **params) -> list[tuple]:
         """Rows as the superuser sees them: every user's, whatever the policies say."""
@@ -12735,3 +13348,324 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self.assertEqual(self.store.list_user_ids(), [])
         self.assertEqual(self._everyone("SELECT count(*) FROM memory_edges"), [(0,)])
         self.assertEqual(self.store.wipe_all().graph_nodes, 0)
+
+    # -- behind the two doors: what the twins do differently on purpose ----------------
+
+    def _edge(
+        self, user_id: str, source: str, predicate: str, target: str, confidence: float | None = None, *,
+        channel: str | None = None, props: dict[str, Any] | None = None, created: str | None = None,
+        kind: str = "RELATES_TO",
+    ) -> None:
+        """A relationship between two entities, put straight into the table."""
+        with self.scope.user_scope(user_id) as session:
+            session.execute(
+                text(
+                    "INSERT INTO memory_edges (user_id, src_type, src_id, rel, predicate, dst_type, dst_id, "
+                    "channel, confidence, props, created_at) VALUES (:user_id, 'entity', :source, "
+                    ":kind, :predicate, 'entity', :target, :channel, :confidence, "
+                    "CAST(:props AS jsonb), COALESCE(CAST(:created AS timestamptz), NOW()))"
+                ),
+                {"user_id": user_id, "source": source, "kind": kind, "predicate": predicate, "target": target,
+                 "channel": channel or self.channel, "confidence": confidence,
+                 "props": json.dumps(props or {}), "created": created},
+            )
+
+    def test_upkeep_of_one_entity_and_a_seed_name_the_owner(self):
+        vector = self._direction(0)
+        harness = self.store.eval_harness()
+        with self.store.entity_maintenance() as upkeep:
+            calls = (
+                lambda: upkeep.semantic_neighbors("e", vector, 5),
+                lambda: upkeep.group_fields(["e"]),
+                lambda: upkeep.apply_survivor_fields("e", [], None, 0),
+                lambda: upkeep.rewrite_and_delete_duplicate("e", "d"),
+                lambda: upkeep.collapse_parallel_relationships("e"),
+                lambda: harness.seed_conversation("c", self.channel),
+                lambda: harness.seed_outcome("c", True, "research", self.channel),
+            )
+            for call in calls:
+                with self.assertRaises(ValueError):
+                    call()
+
+    def test_a_merge_reaches_one_users_entities_of_ids_two_users_hold(self):
+        first, second, friend = (f"{held}-{self.tag}" for held in ("first", "second", "friend"))
+        name, elsewhere = f"Ada {self.tag}", f"elsewhere-{self.tag}"
+        self._entity(name, "Person", salience=0.9, id=first)
+        self._entity(name.lower(), "Person", salience=0.5, id=second, aliases=["Lovelace"])
+        self._entity(f"Babbage {self.tag}", "Person", id=friend)
+        self._edge(self.ada, second, "knows", friend, 0.7, channel=elsewhere)
+        # The other user holds all three ids, with relationships that would fold if hers were reached.
+        hers = {held: self._entity(f"Hers, {held}", "Person", user=self.grace, id=held) for held in (first, second, friend)}
+        about_hers = self._fact(f"Ada chaired the committee {self.tag}", axis=0, about=(hers[second],), user=self.grace)
+        self._edge(self.grace, first, "knows", friend, 0.2)
+        self._edge(self.grace, second, "knows", friend, 0.7)
+        entities = "SELECT id, name, aliases, description, access_count FROM memory_entities ORDER BY id"
+        edges = (
+            "SELECT src_type, src_id, rel, predicate, dst_id, round(confidence::numeric, 3) "
+            "FROM memory_edges ORDER BY 1, 2, 3, 4, 5"
+        )
+        before = (self._rows(self.grace, entities), self._rows(self.grace, edges))
+        self.assertEqual((len(before[0]), len(before[1])), (3, 3))
+
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            self.assertEqual(list(group["ids"]), [first, second])
+            theirs = upkeep.group_fields([first, second], user_id=self.grace)
+            self.assertEqual(sorted(theirs["names"]), sorted([hers[first].name, hers[second].name]))
+            self._merge(upkeep, group)
+            upkeep.commit()
+
+        self.assertEqual((self._rows(self.grace, entities), self._rows(self.grace, edges)), before)
+        about = self.semantic.get_entity_facts_and_relationships(second, self.grace)["facts"]
+        self.assertEqual([fact["id"] for fact in about], [about_hers.id])
+        # Hers apart, the merge happened: the duplicate is gone and what it had is the survivor's,
+        # the relationship in the channel it was asserted in.
+        self.assertEqual(self._get(self.ada, "entity", second, "name"), (None,))
+        self.assertEqual(self._get(self.ada, "entity", first, "aliases", "access_count"), (["Lovelace"], 2))
+        self.assertEqual(
+            self._rows(self.ada, "SELECT src_id, predicate, dst_id, channel FROM memory_edges"),
+            [(first, "knows", friend, elsewhere)],
+        )
+
+    def test_neighbors_are_the_owners_own(self):
+        mine = self._placed(f"Engine {self.tag}", 50)
+        near = self._placed(f"Analytical Engine {self.tag}", 50, 51)
+        self._placed(f"Engine {self.tag}", 50, user=self.grace)  # the nearest there is, and not hers to see
+        vector = [0.0] * get_settings().embedding_dimensions
+        vector[50] = 1.0
+        with self.store.entity_maintenance() as upkeep:
+            found = upkeep.semantic_neighbors(mine.id, vector, 6, user_id=self.ada)
+            self.assertEqual([(row["id"], row["user_id"]) for row in found], [(near.id, self.ada)])
+            theirs = upkeep.semantic_neighbors(mine.id, vector, 6, user_id=self.grace)
+            self.assertEqual([row["user_id"] for row in theirs], [self.grace])
+            self.assertAlmostEqual(theirs[0]["score"], 1.0, places=3)
+
+    def test_an_agent_is_never_merged_and_a_pair_is_two_of_the_owners(self):
+        name = f"Hazel {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9)
+        agent = self._entity(name, "Agent", channel="_global", id=f"agent:{self.ada}:{self.tag}")
+        theirs = self._entity(name, "Person", user=self.grace)
+        with self.store.entity_maintenance() as upkeep:
+            for survivor, duplicate in ((kept.id, agent.id), (agent.id, kept.id)):
+                with self.assertRaises(ValueError):
+                    upkeep.rewrite_and_delete_duplicate(survivor, duplicate, user_id=self.ada)
+            pairs = ((kept.id, kept.id), (kept.id, theirs.id), (kept.id, f"nobody-{self.tag}"))
+            for survivor, duplicate in pairs:  # itself, another user's, nobody's
+                self.assertEqual(upkeep.rewrite_and_delete_duplicate(survivor, duplicate, user_id=self.ada), 0)
+            upkeep.commit()
+        self.assertEqual(self._get(self.ada, "entity", kept.id, "name"), (name,))
+        self.assertEqual(self._get(self.ada, "entity", agent.id, "type"), ("Agent",))
+        self.assertEqual(self._get(self.grace, "entity", theirs.id, "name"), (name,))
+
+    def test_what_joined_the_two_goes_with_the_duplicate_and_a_fold_is_counted_once(self):
+        name = f"Ada {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9)
+        gone = self._entity(name.lower(), "Person", salience=0.5)
+        other = self._entity(f"Babbage {self.tag}", "Person")
+        self._edge(self.ada, gone.id, "same as", kept.id)
+        self._edge(self.ada, kept.id, "also known as", gone.id)
+        self._edge(self.ada, gone.id, "is", gone.id)
+        self._edge(self.ada, kept.id, "knows", other.id, 0.3)
+        self._edge(self.ada, gone.id, "knows", other.id, 0.8)
+        self._edge(self.ada, other.id, "knows", kept.id)  # no confidence on either
+        self._edge(self.ada, other.id, "knows", gone.id)
+
+        with self.store.entity_maintenance() as upkeep:
+            self.assertEqual(upkeep.rewrite_and_delete_duplicate(kept.id, gone.id, user_id=self.ada), 2)
+            upkeep.rollback()  # the fold is forgotten with the merge it belonged to
+            self.assertEqual(upkeep.collapse_parallel_relationships(kept.id, user_id=self.ada), 0)
+            self.assertEqual(len(upkeep.in_channel_groups(self.ada, self.channel)), 1)  # the duplicate is back
+
+            self.assertEqual(upkeep.rewrite_and_delete_duplicate(kept.id, gone.id, user_id=self.ada), 2)
+            counted = [upkeep.collapse_parallel_relationships(kept.id, user_id=self.ada) for _ in range(2)]
+            self.assertEqual(counted, [2, 0])
+            upkeep.commit()
+
+        left = [
+            (source, predicate, target, confidence if confidence is None else round(confidence, 3))
+            for source, predicate, target, confidence in self._rows(
+                self.ada, "SELECT src_id, predicate, dst_id, confidence FROM memory_edges",
+            )
+        ]
+        # The stronger of two confidences, and none where neither end had one.
+        self.assertCountEqual(left, [(kept.id, "knows", other.id, 0.8), (other.id, "knows", kept.id, None)])
+
+    def test_a_relationship_is_moved_whole_and_of_two_the_stronger_is_kept_whole(self):
+        name = f"Ada {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9)
+        gone = self._entity(name.lower(), "Person", salience=0.5)
+        other = self._entity(f"Babbage {self.tag}", "Person")
+        early, late = "2026-01-01 00:00:00+00", "2026-06-01 00:00:00+00"
+        mine: dict[str, Any] = {"channel": f"mine-{self.tag}", "props": {"note": "the survivor's"}, "created": early}
+        theirs: dict[str, Any] = {"channel": f"theirs-{self.tag}", "props": {"note": "the duplicate's"}, "created": late}
+        self._edge(self.ada, gone.id, "moved", other.id, 0.6, **theirs)
+        self._edge(self.ada, kept.id, "weaker here", other.id, 0.3, **mine)
+        self._edge(self.ada, gone.id, "weaker here", other.id, 0.8, **theirs)
+        self._edge(self.ada, other.id, "stronger here", kept.id, 0.8, **mine)
+        self._edge(self.ada, other.id, "stronger here", gone.id, 0.3, **theirs)
+        self._edge(self.ada, kept.id, "level", other.id, 0.5, **mine)
+        self._edge(self.ada, gone.id, "level", other.id, 0.5, **theirs)
+        self._edge(self.ada, kept.id, "unsaid", other.id, None, **mine)
+        self._edge(self.ada, gone.id, "unsaid", other.id, 0.0, **theirs)
+        self._edge(self.ada, kept.id, "said by one", other.id, None, **mine)
+        self._edge(self.ada, gone.id, "said by one", other.id, 0.4, **theirs)
+
+        with self.store.entity_maintenance() as upkeep:
+            self.assertEqual(upkeep.rewrite_and_delete_duplicate(kept.id, gone.id, user_id=self.ada), 6)
+            self.assertEqual(upkeep.collapse_parallel_relationships(kept.id, user_id=self.ada), 5)
+            upkeep.commit()
+
+        left = {
+            predicate: (channel, confidence, props, made_late)
+            for predicate, channel, confidence, props, made_late in self._rows(
+                self.ada,
+                "SELECT predicate, channel, confidence, props, created_at = CAST(:late AS timestamptz) "
+                "FROM memory_edges",
+                late=late,
+            )
+        }
+        the_duplicates = (theirs["channel"], theirs["props"], True)
+        the_survivors = (mine["channel"], mine["props"], False)
+        self.assertEqual(
+            {predicate: (channel, props, made_late) for predicate, (channel, _, props, made_late) in left.items()},
+            {
+                "moved": the_duplicates,  # as the duplicate had it
+                "weaker here": the_duplicates,  # the duplicate's was the stronger: all of it is kept
+                "stronger here": the_survivors,  # the survivor's was: nothing of the duplicate's is
+                "level": the_survivors,  # neither is the stronger: the survivor's own stays
+                "unsaid": the_survivors,  # no confidence is none at all, and 0 is no more than that
+                "said by one": the_duplicates,  # and any confidence is more than none
+            },
+        )
+        self.assertEqual(
+            {predicate: confidence for predicate, (_, confidence, _, _) in left.items()},
+            {"moved": 0.6, "weaker here": 0.8, "stronger here": 0.8, "level": 0.5, "unsaid": None,
+             "said by one": 0.4},
+        )
+
+    def test_relationships_of_two_kinds_between_the_same_two_are_not_folded(self):
+        name = f"Ada {self.tag}"
+        kept = self._entity(name, "Person", salience=0.9)
+        gone = self._entity(name.lower(), "Person", salience=0.5)
+        other = self._entity(f"Babbage {self.tag}", "Person")
+        # The same two ends and the same predicate, in relationships of two kinds. The kind is
+        # part of what a relationship is (the key has it), so the duplicate's is not the
+        # survivor's own, however much the stronger: it is moved, and the survivor's stays.
+        self._edge(self.ada, kept.id, "after", other.id, 0.2, kind="ANOTHER_KIND")
+        self._edge(self.ada, gone.id, "after", other.id, 0.9)
+
+        with self.store.entity_maintenance() as upkeep:
+            self.assertEqual(upkeep.rewrite_and_delete_duplicate(kept.id, gone.id, user_id=self.ada), 1)
+            self.assertEqual(upkeep.collapse_parallel_relationships(kept.id, user_id=self.ada), 0)
+            upkeep.commit()
+        self.assertEqual(
+            sorted(self._rows(self.ada, "SELECT rel, src_id, dst_id, confidence FROM memory_edges")),
+            [("ANOTHER_KIND", kept.id, other.id, 0.2), ("RELATES_TO", kept.id, other.id, 0.9)],
+        )
+
+    def test_the_count_of_what_took_one_in_is_of_the_owners_relationships(self):
+        kept, first, second = (f"{held}-{self.tag}" for held in ("kept", "first", "second"))
+        name = f"Ada {self.tag}"
+        for salience, held, spelled in ((0.9, kept, name), (0.5, first, name.lower()), (0.3, second, name.upper())):
+            self._entity(spelled, "Person", salience=salience, id=held)
+        self._edge(self.ada, first, "knows", second, 0.4)
+        self._edge(self.ada, kept, "knows", second, 0.6)
+        # The other user holds the same ids, and the relationship that here goes with the second duplicate.
+        for held in (kept, second):
+            self._entity(f"Hers, {held}", "Person", user=self.grace, id=held)
+        self._edge(self.grace, kept, "knows", second, 0.5)
+
+        with self.store.entity_maintenance() as upkeep:
+            (group,) = upkeep.in_channel_groups(self.ada, self.channel)
+            self.assertEqual(self._merge(upkeep, group), {"duplicates": 2, "rewritten": 1, "collapsed": 0})
+            upkeep.commit()
+        self.assertEqual(self._rows(self.grace, "SELECT src_id, dst_id FROM memory_edges"), [(kept, second)])
+
+    def test_groups_and_their_members_come_in_a_fixed_order(self):
+        name = f"Ada {self.tag}"
+        for user in (self.grace, self.ada):
+            for _ in range(3):
+                self._entity(name, "Person", user=user)
+            with self.scope.user_scope(user) as session:  # nothing left to tell them apart but the id
+                session.execute(text(
+                    "UPDATE memory_entities SET first_seen = TIMESTAMPTZ '2026-01-01 00:00:00+00', "
+                    "salience = 0.5, access_count = 1"
+                ))
+        with self.store.entity_maintenance() as upkeep:
+            mine = [
+                row for row in upkeep.in_channel_groups(None, None) if row["user_id"] in (self.ada, self.grace)
+            ]
+            self.assertEqual([row["user_id"] for row in mine], [self.ada, self.grace])
+            for row in mine:
+                self.assertEqual(list(row["ids"]), sorted(row["ids"]))
+            across = [row for row in upkeep.cross_channel_groups(None) if row["user_id"] in (self.ada, self.grace)]
+            self.assertEqual([list(row["ids"]) for row in across], [list(row["ids"]) for row in mine])
+
+    def test_a_reset_returns_to_the_beginning_and_a_forgotten_fact_is_not_live(self):
+        harness = self.store.eval_harness()
+        room = self._entity(f"East Room {self.tag}", "Location")
+        chair = self._entity(f"The chair {self.tag}", "Person")
+        kept = self._fact(f"A: the chair opens in the East Room {self.tag}", axis=0, about=(chair, room))
+        forgotten = self._fact(f"B: the annex is probably unheated {self.tag}", axis=1)
+        self._age(self.ada, "entity", room.id, "first_seen", 9)
+        self._age(self.ada, "fact", kept.id, "created_at", 9)
+        self._put(self.ada, "entity", room.id, access_count=7)
+        self._put(self.ada, "fact", kept.id, access_count=4)
+        began = ("access_count", "last_accessed = first_seen")
+        self.assertEqual(self._get(self.ada, "entity", room.id, *began), (7, False))
+
+        harness.reset_access_stats(self.ada)
+        self.assertEqual(self._get(self.ada, "entity", room.id, *began), (0, True))
+        self.assertEqual(self._get(self.ada, "fact", kept.id, "access_count", "last_accessed = created_at"), (0, True))
+
+        self.semantic.forget_fact(forgotten.id, self.ada, channel=self.channel)
+        self.assertEqual(
+            [(row["claim"], row["about"]) for row in harness.live_facts_about(self.ada, self.channel)],
+            [(kept.claim, [room.name, chair.name])],  # by name
+        )
+
+    def test_a_run_wipe_takes_every_row_of_the_eval_user_and_no_tool_of_anothers(self):
+        harness = self.store.eval_harness()
+        prefix = f"_eval{self.tag}_"
+        channel, tool = prefix + "case", f"notes-{self.tag}"
+        self.addCleanup(self._forget_tool_log, channel)
+        self.addCleanup(harness.wipe_channel_prefix, prefix)
+        for user in (self.ada, self.grace):
+            conversation, _turns = self._conversation("user", user=user, channel=channel)
+            self.procedural.record_invocation(
+                conversation, None, tool, {}, None, True, 5, channel=channel, user_id=user,
+            )
+        # A call recorded in the run's channel, in a conversation of the other user's that is not in it.
+        apart, its_turns = self._conversation("user", user=self.grace)
+        self.procedural.record_invocation(apart, None, tool, {}, None, True, 5, channel=channel, user_id=self.grace)
+        promoted = self._entity(f"Promoted {self.tag}", channel="_global")  # the run's, outside its prefix
+        elsewhere = self._entity(f"Elsewhere {self.tag}")
+        outside = self._entity(f"Outside {self.tag}", user=self.grace)
+        beside = self._entity(f"Beside {self.tag}", user=self.grace)
+        self._edge(self.grace, outside.id, "said in the run", beside.id, channel=channel)
+
+        harness.wipe_eval_run(prefix, self.ada, [tool])
+
+        left = {}
+        for table in self.scope.MEMORY_TABLES:
+            ((count,),) = self._rows(self.ada, f"SELECT count(*) FROM {table}")  # noqa: S608 — constants
+            if count:
+                left[table] = count
+        self.assertEqual(left, {})  # whatever the channel: the promoted copy and the tool's statistics too
+        for entity in (promoted, elsewhere):
+            self.assertEqual(self._get(self.ada, "entity", entity.id, "name"), (None,))
+        # The other user: out of the run's channels, with the rest and the tool's statistics kept.
+        for entity in (outside, beside):
+            self.assertEqual(self._get(self.grace, "entity", entity.id, "name"), (entity.name,))
+        self.assertEqual(
+            self._everyone("SELECT user_id, usage_count FROM memory_tools WHERE name = :tool", tool=tool),
+            [(self.grace, 2)],
+        )
+        # A row goes with the channel it carries. The conversation in the run went with its turns and
+        # its call; the one elsewhere stays with its turns, and loses the call recorded in the run.
+        self.assertEqual(
+            self._rows(self.grace, "SELECT id, channel FROM memory_conversations"), [(apart, self.channel)],
+        )
+        self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_turns"), [(len(its_turns),)])
+        self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_tool_invocations"), [(0,)])
+        self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_edges"), [(0,)])  # asserted in the run
