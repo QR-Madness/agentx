@@ -951,11 +951,14 @@ It has a test now.
 
 **Found by the reviews, or on the way to these fixes, and left, each where it belongs:**
 
-- *`debug_attribution --user-id` wipes the user it is given.* The command seeds under a
+- *`debug_attribution --user-id` wiped the user it was given.* The command seeds under a
   throwaway user and wipes that user when it is done. Given a real user's id and no `--keep`,
-  the wipe at the end takes that user's whole memory, as it did before this slice, in a command
-  whose docstring calls it non-destructive. It wants a change of its own: an id the command did
-  not mint is never wiped.
+  the wipe at the end took that user's whole memory, as it did before this slice, in a command
+  whose docstring called it non-destructive. *Done since (v0.21.320):* the command wipes only
+  an id of the shape it mints (`debug-` and eight hex digits), so a kept run can still be
+  named and wiped; any other id is seeded and read, never wiped, and the run says so. *Left:*
+  whether it should refuse to run under such an id at all. The scenario stays in that user's
+  memory, and consolidating it can supersede one of the user's own facts.
 - *Two of a user's promoted copies whose names differ only in case stay two.* Promotion finds a
   copy by its exact name, so "Kyoto" in one channel and "KYOTO" in another each get one, and
   with copies out of dedupe nothing folds them. On the graph a scan of every user's entities
