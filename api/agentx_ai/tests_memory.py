@@ -9362,11 +9362,17 @@ class MemoryBackendTest(TestCase):
         with pin_memory_settings(self._settings("sqlite")), self.assertRaises(ValueError):
             self.backend.memory_store()
 
-    def test_postgres_is_refused_until_every_class_has_its_twin(self):
-        self.assertTrue(self.backend.TWINS_MISSING, "delete this test with the last twin's pull request")
-        with pin_memory_settings(self._settings("postgres")), self.assertRaises(RuntimeError) as refused:
+    def test_postgres_is_selected_now_that_every_class_has_its_twin(self):
+        self.assertEqual(self.backend.TWINS_MISSING, ())
+        with pin_memory_settings(self._settings(" Postgres ")):
+            self.assertEqual(self.backend.memory_store(), "postgres")
+
+    def test_postgres_is_refused_while_a_class_has_no_twin(self):
+        # A half-moved store would keep one class's rows in the other database.
+        with patch.object(self.backend, "TWINS_MISSING", ("LedgerMemory", "TallyStore")), \
+                pin_memory_settings(self._settings("postgres")), self.assertRaises(RuntimeError) as refused:
             self.backend.memory_store()
-        for missing in self.backend.TWINS_MISSING:
+        for missing in ("LedgerMemory", "TallyStore"):
             self.assertIn(missing, str(refused.exception))
 
     def test_the_factory_builds_the_class_of_the_selected_store(self):
@@ -9387,7 +9393,7 @@ class MemoryBackendTest(TestCase):
             for build, graph_class, _twin in factories:
                 self.assertIs(type(build()), graph_class)
         self.backend.memory_store.cache_clear()
-        with pin_memory_settings(self._settings(" Postgres ")), patch.object(self.backend, "TWINS_MISSING", ()):
+        with pin_memory_settings(self._settings(" Postgres ")):
             for build, _graph_class, twin in factories:
                 built = build(audit_logger=audit)
                 self.assertIs(type(built), twin)
@@ -9401,18 +9407,22 @@ class MemoryBackendTest(TestCase):
         from agentx_ai.kit.agent_memory.memory.postgres.entity_maintenance import PgEntityMaintenance
         from agentx_ai.kit.agent_memory.memory.postgres.eval_harness import PgEvalHarness
         from agentx_ai.kit.agent_memory.memory.postgres.overview import PgMemoryOverview
+        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
 
         graph_session = MagicMock()
         with pin_memory_settings(self._settings("neo4j")):
             self.assertIs(type(self.backend.memory_overview()), MemoryOverview)
+            self.assertIs(type(self.backend.portability_store()), PortabilityStore)
             with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session", return_value=graph_session):
                 with self.backend.consolidation_store() as store:
                     self.assertIs(type(store), ConsolidationStore)
                     self.assertIs(store._session, graph_session.__enter__.return_value)
             self.assertIs(type(self.backend.cross_user_store()), CrossUserStore)
         self.backend.memory_store.cache_clear()
-        with pin_memory_settings(self._settings("postgres")), patch.object(self.backend, "TWINS_MISSING", ()):
+        with pin_memory_settings(self._settings("postgres")):
             self.assertIs(type(self.backend.memory_overview()), PgMemoryOverview)
+            self.assertIs(type(self.backend.portability_store()), PgPortabilityStore)
             with self.backend.consolidation_store() as store:
                 self.assertIs(type(store), PgConsolidationStore)
             cross_user = self.backend.cross_user_store()
@@ -9438,8 +9448,8 @@ class MemoryBackendTest(TestCase):
         # Naming the graph class would keep that caller on the graph after the switch.
         root = Path(__file__).resolve().parent
         built = re.compile(
-            r"\b(EpisodicMemory|SemanticMemory|ProceduralMemory|GoalMemory|MemoryOverview|CrossUserStore)\("
-            r"|\bConsolidationStore\.open\("
+            r"\b(EpisodicMemory|SemanticMemory|ProceduralMemory|GoalMemory|MemoryOverview|CrossUserStore"
+            r"|PortabilityStore)\(|\bConsolidationStore\.open\("
         )
         offenders = sorted(
             str(path.relative_to(root)) for path in root.rglob("*.py")
@@ -14520,3 +14530,532 @@ class PortabilityNeo4jContractTest(PortabilityContract, TestCase):
                 a=self.committee.id, b=self.room.id,
             ).single()
         self.assertEqual(both["c"], [0.8, 0.8])
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class PortabilityPostgresContractTest(PortabilityContract, TestCase):
+    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
+        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
+        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
+
+        self.scope = scope
+        self.portability = PgPortabilityStore()
+        self.semantic = PgSemanticMemory()
+        self.episodic = PgEpisodicMemory()
+        self.open_store = PgConsolidationStore.open
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
+            for table in self.scope.MEMORY_TABLES:
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _file(self, **collections: list[dict[str, Any]]) -> MemoryExport:
+        """A file as an import receives it: times as text, vectors on the rows."""
+        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
+
+        return MemoryExport(
+            user_id=self.ada,
+            embedder=EmbedderInfo(provider_model="contract:placed", dimensions=1024),
+            **{family: [convert_all_datetimes(dict(row)) for row in rows] for family, rows in collections.items()},
+        )
+
+    def _held(self, user_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Everything the user holds, as the export reads it, with the two columns
+        that travel as JSON text read back into what they hold."""
+        held = self.portability.read_collections(user_id or self.ada, None)
+        for family, column in (("entities", "properties"), ("procedures", "trigger_features")):
+            for row in held[family]:
+                row[column] = json.loads(row[column])
+        return held
+
+    def _name(self, kind: str) -> str:
+        return f"{kind}-{self.tag}"
+
+    def _whole(self) -> dict[str, list[dict[str, Any]]]:
+        """A file with every column of every table said, in order of id as an export
+        gives it. Times are instants here; `_file` writes them as text."""
+        day = [datetime(2026, 3, n, 9, 30, tzinfo=UTC) for n in range(1, 10)]
+        one, two = sorted((self.conversation, self.audit))
+        vector, name = self._direction(130), self._name
+        return {
+            "conversations": [
+                {"id": one, "channel": self.channel, "agent_id": "clerk", "started_at": day[0],
+                 "consolidated": day[1], "self_consolidated": day[2], "archived": True,
+                 "patterns_extracted": True, "outcome_success": True, "outcome_task_type": "minutes"},
+                {"id": two, "channel": self.elsewhere, "started_at": day[0]},
+            ],
+            "turns": [
+                {"id": name("a-asked"), "conversation_id": one, "index": 0, "timestamp": day[0], "role": "user",
+                 "content": "Where does the committee meet?", "token_count": 7, "channel": self.channel,
+                 "agent_id": "clerk", "consolidated": day[1], "embedding": vector},
+                {"id": name("b-answered"), "conversation_id": one, "index": 1, "timestamp": day[1],
+                 "role": "assistant", "content": "In the East Room.", "token_count": 5, "channel": self.channel,
+                 "agent_id": "clerk", "agent_name": "Clerk", "archived": True, "self_consolidated": day[2],
+                 "embedding": vector},
+            ],
+            "entities": [
+                {"id": name("a-room"), "name": "East Room", "type": "Reliquary", "aliases": ["the east room"],
+                 "description": "Where the committee meets.", "salience": 0.7, "properties": {"floor": 2},
+                 "channel": self.channel, "first_seen": day[0], "last_accessed": day[3], "access_count": 4,
+                 "embedding": vector},
+                {"id": name("b-archive"), "name": "Archive", "type": "Organization", "aliases": [], "salience": 0.5,
+                 "properties": {}, "channel": "_global", "first_seen": day[0], "last_accessed": day[0],
+                 "access_count": 0, "promoted_from": [self.channel], "promoted_at": day[4],
+                 "last_promoted": day[5], "embedding": vector},
+            ],
+            "facts": [
+                {"id": name("a-old"), "claim": "The committee meets on Mondays.", "claim_hash": "0123456789abcdef",
+                 "confidence": 0.6, "source": "user_stated", "source_turn_id": name("a-asked"),
+                 "channel": self.channel, "created_at": day[0], "last_accessed": day[3], "access_count": 2,
+                 "salience": 0.4, "temporal_context": "past", "superseded_at": day[4],
+                 "superseded_by_id": name("b-new"), "flagged_for_review": True, "forgotten_at": day[5],
+                 "embedding": vector, "entity_ids": [name("a-room")], "conversation_ids": [one]},
+                {"id": name("b-new"), "claim": "The committee meets on Tuesdays.", "claim_hash": "fedcba9876543210",
+                 "confidence": 0.9, "source": "extraction", "channel": self.channel, "created_at": day[4],
+                 "last_accessed": day[4], "access_count": 0, "salience": 0.5, "supersedes_id": name("a-old"),
+                 "flagged_for_review": False, "promoted_from": [self.elsewhere], "promoted_at": day[5],
+                 "last_promoted": day[6], "embedding": vector, "entity_ids": [], "conversation_ids": []},
+            ],
+            "goals": [
+                # The child stands before its parent, as an order by id can have it.
+                {"id": name("a-child"), "description": "Book the room.", "status": "completed", "priority": 2,
+                 "parent_goal_id": name("b-parent"), "channel": self.channel, "conversation_id": one,
+                 "created_at": day[0], "deadline": day[7], "completed_at": day[6], "result": "Booked.",
+                 "embedding": vector},
+                {"id": name("b-parent"), "description": "Hold the meeting.", "status": "active", "priority": 1,
+                 "channel": self.channel, "created_at": day[0], "embedding": vector},
+            ],
+            "strategies": [
+                {"id": name("strategy"), "description": "Look in the minutes first.", "context_pattern": "meetings",
+                 "tool_sequence": ["search_minutes", "read_minutes"], "success_count": 3, "failure_count": 1,
+                 "channel": self.channel, "created_at": day[0], "last_used": day[5], "embedding": vector,
+                 "succeeded_in": [one], "failed_in": [two]},
+            ],
+            "procedures": [
+                {"id": name("procedure"), "trigger": "When asked where a body meets",
+                 "trigger_features": {"about": "place"}, "body": "Read the latest minutes.",
+                 "rationale": "Rooms change.", "channel": self.channel, "scope": self.channel, "agent_id": "clerk",
+                 "strength": 3, "evidence_refs": [name("a-asked")], "signal_kinds": ["correction"],
+                 "created_at": day[0], "last_reinforced": day[5], "embedding": vector, "conversation_ids": [one]},
+            ],
+            "tool_invocations": [
+                {"conversation_id": one, "turn_index": 1, "timestamp": day[1], "tool_name": "search_minutes",
+                 "tool_input": {"query": "committee"}, "tool_output": {"hits": 2}, "success": False,
+                 "latency_ms": 40, "error_message": "timed out", "channel": self.channel},
+            ],
+        }
+
+    def test_every_column_of_a_table_has_a_rule(self):
+        # A column added to a table by a later revision is a column an import has to
+        # decide about: the family's list is held to the table itself.
+        from agentx_ai.kit.agent_memory.memory.postgres import portability_store as twin
+
+        apart = {
+            "user_id", "id", "embedding", "embedder",   # written for every family by the statements themselves
+            "claim_tsv",                                # generated from the claim
+            "parent_goal_id",                           # set once every goal of the file exists
+        }
+        families = (twin._CONVERSATIONS, twin._TURNS, twin._ENTITIES, twin._FACTS, twin._GOALS,
+                    twin._STRATEGIES, twin._PROCEDURES)
+        with get_postgres_session() as session:
+            for family in families:
+                columns = {row[0] for row in session.execute(text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = :name"
+                ), {"name": family.table})}
+                self.assertEqual(columns - apart, {column.name for column in family.columns}, family.table)
+
+    def test_every_column_of_a_row_crosses_as_the_file_has_it(self):
+        rows = self._whole()
+        written = self.portability.write_collections(self.ada, self._file(**rows))
+        self.assertEqual(
+            {family: written[family] for family in rows},
+            {family: (len(held), len(held)) for family, held in rows.items()},
+        )
+        held = self._held()
+        for family, expected in rows.items():
+            self.assertEqual(held[family], expected, family)
+        # Said again, nothing is made and nothing changes.
+        again = self.portability.write_collections(self.ada, self._file(**rows))
+        self.assertEqual(
+            {family: again[family] for family in rows},
+            {family: (0, len(held)) for family, held in rows.items()},
+        )
+        self.assertEqual({family: self._held()[family] for family in rows}, rows)
+        # And what was read is a file too: across a wipe it writes the same rows.
+        exported = self._envelope(self.ada)
+        self.portability.wipe_channels(self.ada, None)
+        self.assertEqual({family: len(kept) for family, kept in self._held().items() if kept}, {})
+        self.portability.write_collections(self.ada, exported)
+        self.assertEqual({family: self._held()[family] for family in rows}, rows)
+
+    def test_what_a_file_leaves_out_keeps_a_rows_times_and_clears_its_state(self):
+        rows = self._whole()
+        self.portability.write_collections(self.ada, self._file(**rows))
+        one = rows["conversations"][0]
+        old, asked, room, child = rows["facts"][0], rows["turns"][0], rows["entities"][0], rows["goals"][0]
+        strategy, procedure = rows["strategies"][0], rows["procedures"][0]
+        thin = self._file(
+            conversations=[{"id": one["id"], "channel": self.channel}],
+            turns=[{"id": asked["id"], "conversation_id": one["id"], "index": 0, "role": "user",
+                    "content": "Where does the committee meet today?"}],
+            entities=[{"id": room["id"], "name": room["name"], "type": room["type"]}],
+            facts=[{"id": old["id"], "claim": old["claim"]}],
+            goals=[{"id": child["id"], "description": child["description"]}],
+            strategies=[{"id": strategy["id"], "description": strategy["description"]}],
+            procedures=[{"id": procedure["id"], "trigger": procedure["trigger"], "body": procedure["body"]}],
+        )
+        written = self.portability.write_collections(self.ada, thin)
+        self.assertEqual({family: count for family, count in written.items() if count != (0, 0)},
+                         dict.fromkeys(("conversations", "turns", "entities", "facts", "goals", "strategies",
+                                        "procedures"), (0, 1)))
+        held = self._held()
+        by_id = {row["id"]: row for family in ("entities", "goals", "strategies", "procedures")
+                 for row in held[family]}
+        entity, goal = by_id[room["id"]], by_id[child["id"]]
+        self.assertEqual((entity["first_seen"], entity["last_accessed"]), (room["first_seen"], room["last_accessed"]))
+        self.assertEqual((entity["access_count"], entity["salience"], entity["aliases"], entity["channel"]),
+                         (0, 0.5, [], "_global"))
+        self.assertEqual((goal["created_at"], goal["status"], goal["priority"]), (child["created_at"], "active", 3))
+        for key in ("parent_goal_id", "completed_at", "result", "deadline", "conversation_id"):
+            self.assertNotIn(key, goal)
+        kept = by_id[strategy["id"]]
+        self.assertEqual((kept["created_at"], kept["success_count"], kept["tool_sequence"]),
+                         (strategy["created_at"], 0, []))
+        self.assertNotIn("last_used", kept)
+        self.assertEqual(kept["succeeded_in"], strategy["succeeded_in"])   # a link is added, never taken away
+        kept = by_id[procedure["id"]]
+        self.assertEqual((kept["created_at"], kept["last_reinforced"], kept["strength"]),
+                         (procedure["created_at"], procedure["last_reinforced"], 1))
+        # A vector is stored with the name of the model that made it, and only then.
+        with self.scope.user_scope(self.ada) as session:
+            made_by = dict(session.execute(text("SELECT id, embedder FROM memory_turns")).all())  # pyright: ignore[reportArgumentType, reportCallIssue]
+        self.assertEqual(set(made_by.values()), {None, current_embedder_info().provider_model})
+        self.assertIsNone(made_by[asked["id"]])
+        # A time the file does not say, and a mark of a sweep, stay as the row has them.
+        conversation = held["conversations"][0]
+        self.assertEqual(
+            {key: conversation.get(key) for key in ("started_at", "consolidated", "archived", "outcome_task_type")},
+            {key: one[key] for key in ("started_at", "consolidated", "archived", "outcome_task_type")},
+        )
+        self.assertNotIn("agent_id", conversation)   # what the file decides, it decides by leaving out too
+        turn = held["turns"][0]
+        self.assertEqual((turn["timestamp"], turn["consolidated"]), (asked["timestamp"], asked["consolidated"]))
+        self.assertEqual((turn["content"], turn["channel"]), ("Where does the committee meet today?", "_global"))
+        self.assertNotIn("embedding", turn)          # the text changed and the file brought no vector
+        # A fact's state is the file's: no longer superseded or forgotten, and at the defaults.
+        fact = held["facts"][0]
+        self.assertEqual((fact["created_at"], fact["last_accessed"]), (old["created_at"], old["last_accessed"]))
+        for key in ("superseded_at", "superseded_by_id", "forgotten_at", "temporal_context", "source_turn_id"):
+            self.assertNotIn(key, fact)
+        self.assertEqual((fact["confidence"], fact["source"], fact["flagged_for_review"]), (0.8, "extraction", False))
+        self.assertEqual(fact["claim_hash"], compute_claim_hash(old["claim"]))   # made from the claim
+        # The links a row's keys carry are added to, never taken away by a file that says less.
+        self.assertEqual((fact["entity_ids"], fact["conversation_ids"]), (old["entity_ids"], old["conversation_ids"]))
+
+    def test_an_id_another_user_holds_is_written_as_the_users_own(self):
+        self._seed()
+        theirs_before = self._held(self.grace)
+        file = self._file(
+            entities=[{"id": self.vault.id, "name": "Strongroom", "type": "Location", "channel": self.elsewhere,
+                       "embedding": self._direction(131)}],
+            conversations=[{"id": self.theirs, "channel": self.elsewhere}],
+            turns=[{"id": self._name("mine"), "conversation_id": self.theirs, "index": 0, "role": "user",
+                    "content": "Is the strongroom locked?", "channel": self.elsewhere}],
+            entity_mentions=[{"conversation_id": self.theirs, "entity_id": self.vault.id}],
+        )
+        written = self.portability.write_collections(self.ada, file)
+        self.assertEqual(
+            (written["entities"], written["conversations"], written["turns"], written["entity_mentions"]),
+            ((1, 1), (1, 1), (1, 1), (1, 1)),
+        )
+        self.assertEqual(self.semantic.get_entity_by_id(self.vault.id, self.ada)["name"], "Strongroom")
+        self.assertIn((self.theirs, self.vault.id), self._edges(self.ada)[1])
+        # Grace's records of those ids are as they were, every column of them.
+        self.assertEqual(self._held(self.grace), theirs_before)
+
+    def test_a_wipe_takes_what_the_count_counted_whatever_conversation_a_turn_sits_in(self):
+        # A conversation is of the channel it began in; each turn carries its own.
+        self._seed()
+        self.episodic.store_turn(
+            Turn(conversation_id=self.conversation, index=1, role="assistant", content="In the East Room.",
+                 embedding=self._direction(128)),
+            user_id=self.ada, channel=self.elsewhere,
+        )
+        counted = self.portability.count_channels(self.ada, [self.channel])
+        self.assertEqual((counted["conversations"], counted["turns"]), (1, 1))
+        self.assertEqual(self.portability.wipe_channels(self.ada, [self.channel]), counted)
+        # The conversation still holds a turn of another channel: it is that channel's now,
+        # and what mentioned the channel's entities from it went with the channel.
+        held = self._held()
+        self.assertEqual(
+            sorted((row["id"], row["channel"]) for row in held["conversations"]),
+            sorted([(self.conversation, self.elsewhere), (self.audit, self.elsewhere)]),
+        )
+        self.assertEqual(sorted((row["conversation_id"], row["index"]) for row in held["turns"]),
+                         sorted([(self.conversation, 1), (self.audit, 0)]))
+        self.assertEqual(self._edges(self.ada), ({self.indexes}, {self.there}))
+        # Then that channel: nothing is left in the conversation, and it goes.
+        counted = self.portability.count_channels(self.ada, [self.elsewhere])
+        self.assertEqual((counted["conversations"], counted["turns"]), (2, 2))
+        self.assertEqual(self.portability.wipe_channels(self.ada, [self.elsewhere]), counted)
+        self.assertEqual((self._held()["conversations"], self._held()["turns"]), ([], []))
+
+    def test_a_file_made_on_the_graph_gives_a_tool_call_its_input_and_output(self):
+        # The graph kept a call twice: thin in the graph, whole in the audit table, each
+        # stamped by its own clock. One row is made of the two.
+        early = datetime(2026, 3, 1, 9, 20, tzinfo=UTC)
+        before = datetime(2026, 3, 1, 9, 29, 20, tzinfo=UTC)
+
+        def s(second: int) -> datetime:
+            return datetime(2026, 3, 1, 9, 30, second, tzinfo=UTC)
+
+        def call(tool: str, place: int, when: datetime, ok: bool, took: int, **more: Any) -> dict[str, Any]:
+            return {"conversation_id": self.conversation, "turn_index": place, "timestamp": when, "tool_name": tool,
+                    "success": ok, "latency_ms": took, "channel": self.channel, **more}
+
+        thin = [
+            call("search_minutes", 1, s(0), True, 40),
+            call("search_minutes", 1, s(2), True, 40),
+            call("search_minutes", 3, s(30), False, 90),
+            call("read_minutes", 3, s(30), True, 12),
+        ]
+        whole = [
+            # The calls of a conversation's first exchange are in the audit table alone: its row
+            # is written first, and the graph's only once the conversation exists. So the two
+            # lists are not paired by counting. These have a later call's outcome and latency.
+            call("search_minutes", 0, before, True, 40, tool_input={"query": "agenda"}, tool_output={"hits": 5}),
+            call("read_minutes", 0, early, True, 12, tool_input={"page": 1}),
+            call("file_minutes", 0, early, True, 7, tool_input={"under": "March"}),
+            call("search_minutes", 1, s(1), True, 40, tool_input={"query": "committee"}, tool_output={"hits": 2}),
+            call("search_minutes", 1, s(3), True, 40, tool_input={"query": "quorum"}, tool_output={"hits": 1}),
+            call("search_minutes", 3, s(31), False, 90, tool_input={"query": "room"}, error_message="timed out"),
+            # Near in time and not the same call: one took longer, one failed.
+            call("read_minutes", 3, s(31), True, 13, tool_input={"page": 2}),
+            call("read_minutes", 3, s(29), False, 12, tool_input={"page": 3}, error_message="no such page"),
+        ]
+        file = self._file(
+            conversations=[{"id": self.conversation, "channel": self.channel}],
+            tool_invocations=thin, pg_tool_invocations=whole,
+        )
+        self.assertEqual(self.portability.write_collections(self.ada, file)["tool_invocations"], (9, 9))
+        self.assertEqual(
+            {(row["tool_name"], row["timestamp"]): (row["turn_index"], row.get("tool_input"), row.get("tool_output"),
+                                                     row.get("error_message"), row["latency_ms"])
+             for row in self._held()["tool_invocations"]},
+            {("search_minutes", before): (0, {"query": "agenda"}, {"hits": 5}, None, 40),
+             ("read_minutes", early): (0, {"page": 1}, None, None, 12),
+             ("file_minutes", early): (0, {"under": "March"}, None, None, 7),
+             ("search_minutes", s(0)): (1, {"query": "committee"}, {"hits": 2}, None, 40),
+             ("search_minutes", s(2)): (1, {"query": "quorum"}, {"hits": 1}, None, 40),
+             ("search_minutes", s(30)): (3, {"query": "room"}, None, "timed out", 90),
+             ("read_minutes", s(30)): (3, None, None, None, 12),
+             ("read_minutes", s(31)): (3, {"page": 2}, None, None, 13),
+             ("read_minutes", s(29)): (3, {"page": 3}, None, "no such page", 12)},
+        )
+        # The same file again makes no second row of any call.
+        self.assertEqual(self.portability.write_collections(self.ada, file)["tool_invocations"], (0, 9))
+        self.assertEqual(len(self._held()["tool_invocations"]), 9)
+
+    def test_a_procedure_from_a_file_made_on_the_graph_keeps_its_channel(self):
+        # The graph calls a procedure's channel its scope, and its file says so.
+        file = self._file(procedures=[
+            {"id": self._name("older"), "trigger": "A motion is tabled.", "body": "Ask who seconds it.",
+             "scope": self.channel},
+        ])
+        self.assertEqual(self.portability.write_collections(self.ada, file)["procedures"], (1, 1))
+        (kept,) = self._held()["procedures"]
+        self.assertEqual((kept["channel"], kept["scope"]), (self.channel, self.channel))
+
+    def test_two_turns_in_one_place_are_both_kept(self):
+        # The graph could hold two turns under one index. The table holds one turn per place,
+        # so that conversation is numbered again, and a tool call follows its turn.
+        at = [datetime(2026, 3, 1, 9, 30, second, tzinfo=UTC) for second in range(4)]
+
+        def turn(key: str, index: int | None, when: datetime) -> dict[str, Any]:
+            return {"id": self._name(key), "conversation_id": self.conversation, "index": index, "timestamp": when,
+                    "role": "user", "content": f"Turn {key}.", "channel": self.channel}
+
+        # No conversation in the file or the store: one is made, of its earliest turn's channel.
+        file = self._file(
+            turns=[turn("c", 6, at[2]), turn("a", 5, at[1]), turn("b", 5, at[0]), turn("d", None, at[3])],
+            tool_invocations=[
+                {"conversation_id": self.conversation, "turn_index": 6, "timestamp": at[2], "tool_name": "read_minutes"},
+            ],
+        )
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING"):
+            written = self.portability.write_collections(self.ada, file)
+        self.assertEqual((written["turns"], written["tool_invocations"]), ((4, 4), (1, 1)))
+        held = self._held()
+        # In order of index, then time, from the lowest index the file gave; a turn with none goes last.
+        self.assertEqual(
+            [(row["index"], row["id"]) for row in sorted(held["turns"], key=lambda row: row["index"])],
+            [(5, self._name("b")), (6, self._name("a")), (7, self._name("c")), (8, self._name("d"))],
+        )
+        self.assertEqual(held["tool_invocations"][0]["turn_index"], 7)
+        self.assertEqual([(row["id"], row["channel"]) for row in held["conversations"]],
+                         [(self.conversation, self.channel)])
+        # The file again finds every turn where it put it.
+        self.assertEqual(self.portability.write_collections(self.ada, file)["turns"], (0, 4))
+
+    def test_a_place_another_turn_holds_is_refused_and_nothing_is_written(self):
+        self._seed()
+        file = self._file(
+            entities=[{"id": self._name("late"), "name": "Annex", "type": "Location", "channel": self.channel}],
+            turns=[{"id": self._name("other"), "conversation_id": self.conversation, "index": 0, "role": "user",
+                    "content": "A second first turn.", "channel": self.channel}],
+        )
+        before = self._held()
+        with self.assertRaises(ValueError):
+            self.portability.write_collections(self.ada, file)
+        self.assertEqual(self._held(), before)
+
+    def test_a_replacing_import_that_fails_wipes_nothing(self):
+        self._seed()
+        before = self._held()
+        broken = self._file(facts=[{"id": self._name("fact"), "claim": "A claim.", "created_at": "not a time"}])
+        with self.assertRaises(Exception):  # noqa: B017 — the database's own error, whatever its class
+            self.portability.write_collections(self.ada, broken, replace=True, channel=None)
+        self.assertEqual(self._held(), before)
+        # One that holds, replaces: the channel's rows go and the file's stand in their place.
+        fine = self._file(facts=[{"id": self._name("fact"), "claim": "A claim.", "channel": self.channel}])
+        self.portability.write_collections(self.ada, fine, replace=True, channel=[self.channel])
+        held = self._held()
+        self.assertEqual([row["id"] for row in held["facts"]], [self._name("fact")])
+        self.assertEqual({row["channel"] for row in held["entities"]}, {"_global", self.elsewhere})
+
+    def test_a_row_the_table_cannot_hold_is_left_out_and_a_value_of_the_wrong_kind_is_not_taken(self):
+        file = self._file(
+            entities=[
+                {"id": self._name("fine"), "name": "Annex", "type": "Location", "channel": self.channel,
+                 "salience": "high", "access_count": "often", "aliases": "the annex", "properties": "not json",
+                 "embedding": ["a", "b"]},
+                {"id": self._name("nameless"), "type": "Location"},
+                {"name": "No id", "type": "Location"},
+                {"id": 7, "name": "A number for an id", "type": "Location"},
+            ],
+            entity_relationships=[
+                {"source_id": self._name("fine"), "target_id": self._name("fine"), "rel": "HAS_ENTITY"},
+                {"source_id": self._name("fine"), "target_id": self._name("fine"), "rel": "not a name"},
+                {"source_id": self._name("fine"), "target_id": self._name("fine"), "rel": "ECHOES",
+                 "type": {"of": "itself"}, "confidence": "certain", "note": "kept"},
+            ],
+        )
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING"):
+            written = self.portability.write_collections(self.ada, file)
+        self.assertEqual((written["entities"], written["entity_relationships"]), ((1, 1), (1, 1)))
+        entity = self._held()["entities"][0]
+        self.assertEqual(
+            (entity["salience"], entity["access_count"], entity["aliases"], entity["properties"]),
+            (0.5, 0, [], {}),
+        )
+        self.assertNotIn("embedding", entity)
+        (loop,) = self._held()["entity_relationships"]
+        self.assertEqual((loop["rel"], loop["type"], loop["note"]), ("ECHOES", '{"of": "itself"}', "kept"))
+        self.assertNotIn("confidence", loop)
+
+    def test_a_relationship_said_again_is_as_the_later_file_has_it(self):
+        self._seed()
+        envelope = self._envelope(self.ada)
+        row = next(r for r in envelope.entity_relationships if r["type"] == "meets in")
+        row.update(confidence=0.2, created_at="2026-03-01T09:30:00+00:00", note="from the minutes")
+        self.assertEqual(self.portability.write_collections(self.ada, envelope)["entity_relationships"], (0, 4))
+        (said,) = (r for r in self._held()["entity_relationships"] if r["type"] == "meets in")
+        self.assertEqual((said["confidence"], said["note"], said["created_at"]),
+                         (0.2, "from the minutes", datetime(2026, 3, 1, 9, 30, tzinfo=UTC)))
+
+    def test_a_file_made_on_the_graph_is_imported_without_the_audit_table(self):
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+
+        self._on_postgres()
+        self.addCleanup(self._audit_rows, delete=True)
+        at = datetime(2026, 3, 1, 9, 30, tzinfo=UTC)
+        call = {"conversation_id": self.conversation, "turn_index": 0, "tool_name": "search_minutes",
+                "success": True, "latency_ms": 40, "channel": self.channel}
+        file = self._file(
+            conversations=[{"id": self.conversation, "channel": self.channel}],
+            tool_invocations=[{**call, "timestamp": at}],
+            pg_tool_invocations=[{**call, "timestamp": at + timedelta(seconds=1), "tool_input": {"query": "room"}}],
+        )
+        summary = MemoryImporter(self.ada).import_export(json.loads(file.model_dump_json()))
+        self.assertEqual((summary["imported"]["tool_invocations"], summary["pg_tool_invocations"]),
+                         ({"created": 1, "total": 1}, 0))
+        self.assertEqual(self._audit_rows(), 0)
+        self.assertEqual(self._held()["tool_invocations"][0]["tool_input"], {"query": "room"})
+
+    def _on_postgres(self) -> None:
+        """Run the rest of the test as a process whose store is PostgreSQL: export,
+        import and Extract ask the backend which store that is."""
+        from agentx_ai.kit.agent_memory.memory import backend
+
+        backend.memory_store.cache_clear()
+        self.addCleanup(backend.memory_store.cache_clear)
+        self.enterContext(pin_memory_settings(get_settings().model_copy(update={"memory_store": "postgres"})))
+        self.assertEqual(backend.memory_store(), "postgres")
+
+    def _audit_rows(self, delete: bool = False) -> int:
+        statement = "DELETE FROM tool_invocations" if delete else "SELECT count(*) FROM tool_invocations"
+        with get_postgres_session() as session:
+            result = session.execute(
+                text(f"{statement} WHERE conversation_id = CAST(:conversation AS UUID)"),  # noqa: S608 — constants
+                {"conversation": self.conversation},
+            )
+            return 0 if delete else int(result.scalar_one())
+
+    def test_export_extract_and_import_run_on_this_store_from_end_to_end(self):
+        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter, extract_memory
+
+        self._on_postgres()
+        self._seed()
+        PgProceduralMemory().record_invocation(
+            self.conversation, None, "search_minutes", {"query": "committee"}, {"hits": 2}, True, 40,
+            channel=self.channel, turn_index=0, user_id=self.ada,
+        )
+        # A row left in the audit table from before the move: no part of this store's memory.
+        with get_postgres_session() as session:
+            session.execute(text(
+                "INSERT INTO tool_invocations (conversation_id, turn_index, tool_name, tool_input, success, "
+                "latency_ms, channel) VALUES (CAST(:conversation AS UUID), 0, 'stale_call', '{}', TRUE, 1, :channel)"
+            ), {"conversation": self.conversation, "channel": self.channel})
+        self.addCleanup(self._audit_rows, delete=True)
+
+        def without_vectors(held: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+            return {family: [{key: value for key, value in row.items() if key != "embedding"} for row in rows]
+                    for family, rows in held.items()}
+
+        before = self._held()
+        with tempfile.TemporaryDirectory() as vault, \
+                patch("agentx_ai.kit.agent_memory.portability.extract.freeze_channels"), \
+                patch("agentx_ai.kit.agent_memory.portability.extract.thaw_channels"):
+            receipt = extract_memory(self.ada, [self.channel], vault_dir=vault)
+            payload = json.loads(Path(receipt.file or "").read_text(encoding="utf-8"))
+        self.assertEqual((receipt.verified, receipt.wiped, receipt.error), (True, True, None))
+        # What Extract verified is what it wiped, family by family.
+        self.assertEqual(receipt.wiped_counts, {family: receipt.counts[family] for family in receipt.wiped_counts})
+        self.assertEqual(
+            (receipt.counts["entities"], receipt.counts["tool_invocations"], receipt.counts["entity_mentions"]),
+            (2, 1, 4),
+        )
+        self.assertEqual(set(self.portability.count_channels(self.ada, [self.channel]).values()), {0})
+        # The call travels whole, and the audit table is neither read, counted nor wiped.
+        self.assertEqual(payload["tool_invocations"][0]["tool_output"], {"hits": 2})
+        self.assertEqual(payload["pg_tool_invocations"], [])
+        self.assertNotIn("pg_tool_invocations", receipt.wiped_counts)
+        self.assertEqual(self._audit_rows(), 1)
+
+        # The file, as JSON, puts back what was taken: every column but the vectors,
+        # which an import makes again from the text.
+        with patch.object(MemoryImporter, "_embed_batch",
+                          lambda _self, texts: [self._direction(131)] * len(texts)):
+            summary = MemoryImporter(self.ada).import_export(payload)
+        self.assertEqual(summary["imported"]["tool_invocations"], {"created": 1, "total": 1})
+        self.assertEqual((summary["pg_tool_invocations"], self._audit_rows()), (0, 1))
+        self.assertEqual(without_vectors(self._held()), without_vectors(before))
+        self.assertTrue(all("embedding" in row for row in self._held()["entities"]))
