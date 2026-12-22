@@ -1,9 +1,8 @@
 """
 Chat thinking patterns — reasoning compiled INTO the streaming chat turn.
 
-The offline kit (CoT/ToT/ReAct/Reflection classes) is blocking and lives on
-``/api/agent/run``; chat instead treats a pattern as a *plan* applied to the
-one execution engine every turn already uses (the streaming tool loop):
+A pattern is a *plan* applied to the one execution engine every turn
+already uses (the streaming tool loop):
 
 - a system-layer :class:`LedgerBlock` directive (``cot``, ``reflection``),
 - an optional hidden pre-call (``step_back`` — principles extracted first),

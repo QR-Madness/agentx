@@ -33,18 +33,9 @@ graph TB
         OP[OutputParser]
     end
 
-    subgraph Reasoning["Reasoning Framework"]
-        RO[Orchestrator]
-        CoT[Chain-of-Thought]
-        ToT[Tree-of-Thought]
-        ReAct[ReAct]
-        Ref[Reflection]
-    end
-
-    subgraph Drafting["Drafting Framework"]
-        Spec[Speculative]
-        Pipe[Pipeline]
-        Cand[Candidate]
+    subgraph Reasoning["Thinking Patterns"]
+        TPL[ThinkingPlan]
+        SEL[Auto selection]
     end
 
     subgraph Providers["Model Providers"]
@@ -99,18 +90,15 @@ graph TB
     V --> PR
     V --> PM
     V --> MI
+    V --> TPL
 
-    AC --> RO
     AC --> TE
     AC --> PM
     AC --> CM
     AC --> MI
 
-    RO --> CoT & ToT & ReAct & Ref
-    RO --> PR
-
-    AC -.-> Spec & Pipe & Cand
-    Spec & Pipe & Cand --> PR
+    TPL --> SEL
+    TPL --> PR
 
     PR --> LMS & ANT & OAI & ORT & VRC
     MCM --> SR --> Transports
@@ -174,13 +162,12 @@ sequenceDiagram
 
 | Module | Path | Purpose | Init |
 |--------|------|---------|------|
-| Agent | `agent/core.py` | Orchestrates reasoning, tools, memory, prompts | Per-request |
+| Agent | `agent/core.py` | Carries a turn's model, tools, memory and prompts | Per-request |
 | TaskPlanner | `agent/planner.py` | Decomposes tasks into subtasks with goal tracking | Per-request |
 | SessionManager | `agent/session.py` | Maintains conversation context across messages | Lazy singleton |
 | ContextManager | `agent/context.py` | Token budgeting, memory injection, summarization | Per-request |
 | OutputParser | `agent/output_parser.py` | Extracts `<think>` tags from model output | Stateless |
-| Reasoning | `reasoning/orchestrator.py` | Selects and executes reasoning strategy | Per-request |
-| Drafting | `drafting/` | Speculative decoding, pipelines, candidates | Per-request |
+| Thinking patterns | `reasoning/chat_patterns.py` | Resolves the turn's thinking pattern (directives, pre-call, output floor) | Per-turn |
 | Providers | `providers/registry.py` | Model-to-provider resolution, model registry | Lazy singleton |
 | MCP | `mcp/client.py` | External tool server connections and execution | Lazy singleton |
 | Prompts | `prompts/manager.py` | System prompt composition from profiles + sections | Lazy singleton |

@@ -69,12 +69,12 @@ Defined in `agent/core.py`.
 | Field | Type | Description |
 |-------|------|-------------|
 | `task_id` | string | Short UUID for the task |
-| `status` | AgentStatus | `"idle"`, `"planning"`, `"reasoning"`, `"executing"`, `"complete"`, `"failed"`, `"cancelled"` |
+| `status` | AgentStatus | `"idle"`, `"complete"`, `"failed"` |
 | `answer` | string | Final response text |
 | `thinking` | string | Extracted `<think>` tag content |
 | `has_thinking` | bool | Whether thinking was extracted |
 | `plan_steps` | int | Number of plan steps executed |
-| `reasoning_steps` | int | Number of reasoning steps |
+| `reasoning_steps` | int | Always `0`; kept for response compatibility |
 | `tools_used` | list[string] | Names of tools invoked |
 | `models_used` | list[string] | Model IDs used |
 | `total_tokens` | int | Total token count |
@@ -88,16 +88,10 @@ Defined in `agent/core.py`.
 | `name` | string | `"agentx"` | Agent name |
 | `user_id` | string | `null` | User identifier |
 | `default_model` | string | `"lmstudio:llama3.2"` | Default model (`provider:model` format) |
-| `reasoning_model` | string | `null` | Override for reasoning |
-| `drafting_model` | string | `null` | Override for drafting |
 | `max_iterations` | int | `20` | Max task iterations |
 | `timeout_seconds` | float | `300.0` | Task timeout |
-| `enable_planning` | bool | `true` | Enable task planning |
-| `enable_reasoning` | bool | `true` | Enable reasoning strategies |
-| `enable_drafting` | bool | `false` | Enable drafting |
 | `enable_memory` | bool | `true` | Enable memory system |
 | `enable_tools` | bool | `true` | Enable MCP tools |
-| `default_reasoning_strategy` | string | `"auto"` | Strategy: `"auto"`, `"cot"`, `"tot"`, `"react"`, `"reflection"` |
 | `allowed_tools` | list[string] | `null` | Whitelist tools (null = all) |
 | `blocked_tools` | list[string] | `null` | Blacklist tools |
 | `max_tool_rounds` | int | `10` | Max tool round-trips |

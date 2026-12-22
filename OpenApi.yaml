@@ -1429,32 +1429,6 @@ paths:
                     items:
                       type: string
 
-  /agent/run:
-    post:
-      tags: [Agent]
-      operationId: agentRun
-      summary: Execute a task (planning + reasoning)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [task]
-              properties:
-                task:
-                  type: string
-                reasoning_strategy:
-                  type: string
-                  enum: [auto, cot, tot, react, reflection]
-      responses:
-        '200':
-          description: Task result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentRunResult'
-
   /agent/chat:
     post:
       tags: [Agent]
@@ -2685,9 +2659,14 @@ paths:
               schema:
                 type: object
                 properties:
+                  name:
+                    type: string
                   status:
                     type: string
-                    enum: [idle, planning, reasoning, executing, complete, failed, cancelled]
+                    description: Always `idle`; the shared agent runs no task of its own.
+                  config:
+                    type: object
+                    additionalProperties: true
 
   /agent/plans/cancel:
     post:
@@ -6761,33 +6740,6 @@ components:
           type: number
           format: float
           nullable: true
-
-    AgentRunResult:
-      type: object
-      properties:
-        task_id:
-          type: string
-        status:
-          type: string
-        answer:
-          type: string
-        plan_steps:
-          type: integer
-        reasoning_steps:
-          type: integer
-        tools_used:
-          type: array
-          items:
-            type: string
-        models_used:
-          type: array
-          items:
-            type: string
-        total_tokens:
-          type: integer
-        total_time_ms:
-          type: number
-          format: float
 
     ChatRequest:
       type: object

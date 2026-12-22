@@ -91,7 +91,6 @@ urlpatterns = [
     # Settings Manifest v1 (settings-agent substrate)
     path("settings/manifest", views.settings_manifest, name="settings-manifest"),
     # Agent endpoints
-    path("agent/run", views.agent_run, name="agent-run"),
     path("agent/chat", views.agent_chat, name="agent-chat"),
     path("agent/chat/stream", views.agent_chat_stream, name="agent-chat-stream"),
     path("agent/chat/stream/attach", views.agent_chat_attach, name="agent-chat-attach"),

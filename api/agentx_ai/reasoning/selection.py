@@ -1,10 +1,8 @@
 """
 Shared strategy/pattern selection — ONE brain for "how should the agent think?".
 
-Both consumers delegate here so their heuristics can't drift apart:
-- the chat path (``reasoning/chat_patterns.py``) selecting a **thinking pattern**
-  compiled into the streaming tool loop, and
-- the offline kit's ``ReasoningOrchestrator._classify_task`` (``/api/agent/run``).
+The chat path (``reasoning/chat_patterns.py``) delegates here to select a
+**thinking pattern** compiled into the streaming tool loop.
 
 Selection is deliberately layered for latency: pure keyword heuristics first
 (0ms, always), then an optional LLM tiebreak (``llm_tiebreak``, fast_utility
@@ -14,8 +12,7 @@ default is cheap on purpose — patterns are progressive enhancements, so a wron
 "none" is invisible while a wrong scaffold wastes budget.
 
 Import discipline: this module stays pure at import time (no provider/registry
-imports at module scope) — ``reasoning/__init__`` already eagerly imports the
-five strategy modules; selection must not deepen that graph.
+imports at module scope); ``chat_patterns`` imports it on every turn.
 """
 
 from __future__ import annotations
@@ -27,8 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 class TaskType(str, Enum):
-    """Types of tasks for strategy selection (moved from orchestrator.py —
-    the orchestrator re-exports it for backward compatibility)."""
+    """Types of tasks for pattern selection."""
     SIMPLE = "simple"
     ANALYTICAL = "analytical"
     CREATIVE = "creative"
@@ -39,7 +35,7 @@ class TaskType(str, Enum):
     UNKNOWN = "unknown"
 
 
-# Chat-side thinking patterns. `tot`/`react` are offline-kit strategies that
+# Chat-side thinking patterns. `tot`/`react` are legacy profile values that
 # DEGRADE honestly in chat (the tool loop already IS ReAct with real function
 # calling; ToT is too costly for a chat default) — the map below is applied to
 # every requested value so legacy profile enums keep working.
@@ -47,7 +43,7 @@ CHAT_PATTERNS: tuple[str, ...] = (
     "native", "cot", "step_back", "reflection", "deep_reflection", "self_consistency",
 )
 
-# Legacy/offline strategy value → chat pattern. Values not in this map and not
+# Legacy strategy value → chat pattern. Values not in this map and not
 # in CHAT_PATTERNS resolve to None (no scaffold).
 CHAT_DEGRADATIONS: dict[str, str] = {
     "tot": "cot",
@@ -57,7 +53,7 @@ CHAT_DEGRADATIONS: dict[str, str] = {
 # Human-readable notes surfaced (once, as a status line) when a degradation is
 # applied, so the user isn't silently given something else than they picked.
 DEGRADATION_NOTES: dict[str, str] = {
-    "tot": "Tree-of-thought runs in offline tasks — using step-by-step thinking here",
+    "tot": "Tree-of-thought is not available — using step-by-step thinking here",
     "react": "Tool use is built into chat turns — thinking natively",
 }
 
@@ -83,11 +79,7 @@ def normalize_chat_pattern(value: str | None) -> tuple[str | None, str | None]:
 
 
 def classify_task_type(task: str) -> TaskType:
-    """Classify the task type based on keywords and patterns.
-
-    Moved verbatim from ``ReasoningOrchestrator._classify_task`` so the chat
-    selector and the offline orchestrator share one definition.
-    """
+    """Classify the task type based on keywords and patterns."""
     task_lower = task.lower()
 
     # Math indicators

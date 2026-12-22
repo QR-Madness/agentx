@@ -14,7 +14,7 @@ const REPRESENTATIVE_METHODS = [
   'authStatus',             // auth.ts
   'listProviders',          // providers.ts
   'listMCPServers',         // mcp.ts
-  'runAgent',               // agent.ts
+  'chat',                   // agent.ts
   'enqueueBackgroundChat',  // relay.ts
   'listToolOutputs',        // toolOutput.ts
   'translate',              // translation.ts
@@ -195,7 +195,6 @@ describe('api facade', () => {
         "resetPromptLayer",
         "resetPromptTemplate",
         "resumePlan",
-        "runAgent",
         "runJob",
         "saveCustomProvider",
         "scanOpenRouterAliases",

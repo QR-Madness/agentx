@@ -3,7 +3,7 @@
 // Ported from the design handoff (landing.jsx / common.jsx / system-map.jsx).
 
 /** Product version — keep in sync with ../../../versions.yaml (api.version). */
-export const version = '0.21.324';
+export const version = '0.21.325';
 
 export type Feature = {
   key: string;
@@ -14,7 +14,7 @@ export type Feature = {
   href: string; // where the rail card / chip links in the docs
 };
 
-// The eight runtime subsystems. Used by the subsystems rail, the system-map copy
+// The seven runtime subsystems. Used by the subsystems rail, the system-map copy
 // chips, and the constellation. `key` drives the constellation node order.
 export const FEATURES: Feature[] = [
   {
@@ -28,18 +28,10 @@ export const FEATURES: Feature[] = [
   {
     key: 'reasoning',
     label: 'Reasoning',
-    desc: 'Six thinking patterns — native, step-by-step, step-back, reflection, deep reflection, and consensus — auto-selected per task, with a Tree-of-Thought / ReAct kit for offline runs.',
+    desc: 'Six thinking patterns — native, step-by-step, step-back, reflection, deep reflection, and consensus — auto-selected per task.',
     color: 'var(--c-reasoning)',
     tag: '6 patterns',
     href: '/docs/features/reasoning',
-  },
-  {
-    key: 'drafting',
-    label: 'Drafting',
-    desc: 'Speculative decoding, multi-stage pipelines, N-best candidates.',
-    color: 'var(--c-drafting)',
-    tag: 'spec · pipe · cand',
-    href: '/docs/features/reasoning#multi-model-drafting',
   },
   {
     key: 'mcp',
@@ -102,11 +94,10 @@ export const LIFECYCLE: LifecycleStep[] = [
   { c: 'var(--c-agent)', k: '01', l: 'views.py', t: 'dispatch · session bind' },
   { c: 'var(--c-prompts)', k: '02', l: 'PromptManager', t: 'compose profile + sections (extends)' },
   { c: 'var(--c-memory)', k: '03', l: 'MemoryBundle', t: 'recall · _self_{agent} + _global · hybrid + HyDE' },
-  { c: 'var(--c-reasoning)', k: '04', l: 'Reasoning', t: 'select strategy (CoT/ToT/ReAct/Reflection)' },
+  { c: 'var(--c-reasoning)', k: '04', l: 'Reasoning', t: 'pick a thinking pattern (auto · step-by-step · reflection)' },
   { c: 'var(--c-agent)', k: '05', l: 'Team.delegate', t: 'the lead hands subtasks to specialist teammates' },
   { c: 'var(--c-mcp)', k: '06', l: 'ToolExecutor', t: 'stdio · sse · http  →  external MCP' },
-  { c: 'var(--c-drafting)', k: '07', l: 'Drafting', t: 'candidate / pipeline / speculative' },
-  { c: 'var(--color-ok)', k: '08', l: 'AgentResult', t: 'merge sub-results · parse · persist · respond' },
+  { c: 'var(--color-ok)', k: '07', l: 'AgentResult', t: 'merge sub-results · parse · persist · respond' },
 ];
 
 // ── Data layer ────────────────────────────────────────────────────────────

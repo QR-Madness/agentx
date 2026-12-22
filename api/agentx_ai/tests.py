@@ -27,10 +27,6 @@ from agentx_ai.agent.tool_output_compressor import (
     ToolOutputCompressor,
     get_compressor,
 )
-from agentx_ai.drafting.base import DraftingConfig, DraftResult, DraftStatus
-from agentx_ai.drafting.candidate import Candidate, CandidateConfig, ScoringMethod
-from agentx_ai.drafting.pipeline import PipelineConfig, PipelineStage, StageRole
-from agentx_ai.drafting.speculative import SpeculativeConfig
 from agentx_ai.kit.agent_memory.audit import (
     AuditLogLevel,
     MemoryAuditLogger,
@@ -66,17 +62,6 @@ from agentx_ai.mcp.internal_tools import execute_internal_tool, get_internal_too
 from agentx_ai.mcp.server_registry import TransportType
 from agentx_ai.providers.base import CompletionResult, Message, MessageRole
 from agentx_ai.providers.registry import get_registry
-from agentx_ai.reasoning.base import (
-    ReasoningConfig,
-    ReasoningResult,
-    ReasoningStatus,
-    ThoughtStep,
-    ThoughtType,
-)
-from agentx_ai.reasoning.chain_of_thought import CoTConfig
-from agentx_ai.reasoning.react import ReActConfig, Tool
-from agentx_ai.reasoning.reflection import ReflectionConfig, Revision
-from agentx_ai.reasoning.tree_of_thought import ToTConfig, TreeNode
 from agentx_ai.streaming.trajectory_compression import (
     compress_trajectory,
     identify_tool_rounds,
@@ -1552,309 +1537,6 @@ class TranslationLongTextTest(APITestBase):
         data = response.json()  # type: ignore[union-attr]
         self.assertIn('translatedText', data)
         self.assertTrue(len(data['translatedText']) > 20)
-
-
-# =============================================================================
-# Phase 10: Reasoning Framework Tests
-# =============================================================================
-
-class ReasoningBaseTest(TestCase):
-    """Test reasoning framework base classes."""
-
-    def test_reasoning_status_enum(self) -> None:
-        """Test ReasoningStatus enum values."""
-        self.assertEqual(ReasoningStatus.PENDING, "pending")
-        self.assertEqual(ReasoningStatus.THINKING, "thinking")
-        self.assertEqual(ReasoningStatus.COMPLETE, "complete")
-        self.assertEqual(ReasoningStatus.FAILED, "failed")
-
-    def test_thought_type_enum(self) -> None:
-        """Test ThoughtType enum values."""
-        self.assertEqual(ThoughtType.OBSERVATION, "observation")
-        self.assertEqual(ThoughtType.REASONING, "reasoning")
-        self.assertEqual(ThoughtType.ACTION, "action")
-        self.assertEqual(ThoughtType.CONCLUSION, "conclusion")
-
-    def test_thought_step_creation(self) -> None:
-        """Test ThoughtStep model creation."""
-        step = ThoughtStep(
-            step_number=1,
-            thought_type=ThoughtType.REASONING,
-            content="First, let's analyze the problem.",
-            confidence=0.9
-        )
-        
-        self.assertEqual(step.step_number, 1)
-        self.assertEqual(step.thought_type, ThoughtType.REASONING)
-        self.assertEqual(step.content, "First, let's analyze the problem.")
-        self.assertEqual(step.confidence, 0.9)
-    
-    def test_reasoning_result_creation(self) -> None:
-        """Test ReasoningResult model creation."""
-        result = ReasoningResult(
-            answer="The answer is 42.",
-            strategy="cot",
-            status=ReasoningStatus.COMPLETE,
-            total_steps=3,
-            total_tokens=150,
-        )
-        
-        self.assertEqual(result.answer, "The answer is 42.")
-        self.assertEqual(result.strategy, "cot")
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-    
-    def test_reasoning_config_creation(self) -> None:
-        """Test ReasoningConfig creation (max_steps was removed — never read)."""
-        config = ReasoningConfig(
-            name="test-cot",
-            strategy_type="cot",
-            model="llama3.2",
-            temperature=0.7,
-            timeout_seconds=60.0,
-        )
-
-        self.assertEqual(config.name, "test-cot")
-        self.assertEqual(config.strategy_type, "cot")
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.timeout_seconds, 60.0)
-
-
-class ChainOfThoughtTest(TestCase):
-    """Test Chain-of-Thought reasoning components."""
-    
-    def test_cot_config_creation(self) -> None:
-        """Test CoTConfig creation with defaults."""
-        config = CoTConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.mode, "zero_shot")
-        self.assertEqual(config.thinking_prompt, "Let's think step by step.")
-        self.assertTrue(config.extract_steps)
-    
-    def test_cot_config_few_shot_mode(self) -> None:
-        """Test CoTConfig with few-shot mode."""
-        examples = [
-            {"question": "2+2?", "reasoning": "Add 2 and 2", "answer": "4"}
-        ]
-        config = CoTConfig(
-            model="llama3.2",
-            mode="few_shot",
-            examples=examples
-        )
-        
-        self.assertEqual(config.mode, "few_shot")
-        self.assertEqual(len(config.examples), 1)  # type: ignore[arg-type]
-    
-    def test_step_extraction_pattern(self) -> None:
-        """Test that step extraction regex works correctly."""
-        # Simulate the step extraction pattern
-        step_prefix = "Step"
-        response = """Step 1: First, identify the numbers.
-Step 2: Add them together: 2 + 2 = 4.
-Step 3: Verify the result.
-Answer: The answer is 4."""
-        
-        step_pattern = rf"{step_prefix}\s*(\d+)[:\.]?\s*(.+?)(?=(?:{step_prefix}\s*\d+|Answer:|Final|$))"
-        matches = re.findall(step_pattern, response, re.IGNORECASE | re.DOTALL)
-        
-        self.assertEqual(len(matches), 3)
-        self.assertEqual(matches[0][0], "1")
-        self.assertIn("identify", matches[0][1])
-
-
-class TreeOfThoughtTest(TestCase):
-    """Test Tree-of-Thought reasoning components."""
-    
-    def test_tree_node_creation(self) -> None:
-        """Test TreeNode creation."""
-        root = TreeNode(
-            id="root",
-            content="Initial problem state",
-            depth=0,
-            score=1.0,
-        )
-        
-        self.assertEqual(root.id, "root")
-        self.assertEqual(root.depth, 0)
-        self.assertEqual(root.score, 1.0)
-        self.assertEqual(len(root.children), 0)
-    
-    def test_tot_config_defaults(self) -> None:
-        """Test ToT configuration defaults."""
-        config = ToTConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.search_method, "bfs")
-        self.assertEqual(config.max_depth, 4)
-        self.assertEqual(config.branching_factor, 3)
-
-
-class ReActTest(TestCase):
-    """Test ReAct reasoning components."""
-    
-    def test_tool_creation(self) -> None:
-        """Test Tool creation."""
-        tool = Tool(
-            name="search",
-            description="Search for information",
-            parameters={"query": "string"},
-            execute=lambda x: "result"
-        )
-        
-        self.assertEqual(tool.name, "search")
-        self.assertEqual(tool.description, "Search for information")
-    
-    def test_react_config_defaults(self) -> None:
-        """Test ReAct configuration defaults."""
-        config = ReActConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.max_iterations, 10)
-        self.assertEqual(config.thought_prefix, "Thought:")
-        self.assertEqual(config.action_prefix, "Action:")
-
-
-class ReflectionTest(TestCase):
-    """Test Reflection reasoning components."""
-    
-    def test_revision_creation(self) -> None:
-        """Test Revision model creation."""
-        revision = Revision(
-            version=1,
-            content="Improved response",
-            critique="The original lacked examples.",
-            score=0.85,
-            improvements=["Added examples"]
-        )
-        
-        self.assertEqual(revision.version, 1)
-        self.assertEqual(revision.score, 0.85)
-        self.assertIn("Added examples", revision.improvements)
-    
-    def test_reflection_config_defaults(self) -> None:
-        """Test ReflectionConfig defaults."""
-        config = ReflectionConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.max_revisions, 3)
-
-
-# =============================================================================
-# Phase 10: Drafting Framework Tests
-# =============================================================================
-
-class DraftingBaseTest(TestCase):
-    """Test drafting framework base classes."""
-    
-    def test_draft_status_enum(self) -> None:
-        """Test DraftStatus enum values."""
-        self.assertEqual(DraftStatus.PENDING, "pending")
-        self.assertEqual(DraftStatus.DRAFTING, "drafting")
-        self.assertEqual(DraftStatus.COMPLETE, "complete")
-        self.assertEqual(DraftStatus.FAILED, "failed")
-    
-    def test_draft_result_creation(self) -> None:
-        """Test DraftResult model creation."""
-        result = DraftResult(
-            content="Generated draft content",
-            strategy="speculative",
-            total_tokens=50,
-        )
-        
-        self.assertEqual(result.content, "Generated draft content")
-        self.assertEqual(result.strategy, "speculative")
-        self.assertEqual(result.total_tokens, 50)
-    
-    def test_drafting_config_creation(self) -> None:
-        """Test DraftingConfig creation."""
-        config = DraftingConfig(
-            name="test-speculative",
-            strategy_type="speculative",
-        )
-        
-        self.assertEqual(config.name, "test-speculative")
-        self.assertEqual(config.strategy_type, "speculative")
-        self.assertEqual(config.temperature, 0.7)
-
-
-class SpeculativeDecodingTest(TestCase):
-    """Test speculative decoding components."""
-    
-    def test_speculative_config_defaults(self) -> None:
-        """Test SpeculativeConfig defaults."""
-        config = SpeculativeConfig(
-            draft_model="llama3.2:1b",
-            target_model="llama3.2"
-        )
-        
-        self.assertEqual(config.draft_model, "llama3.2:1b")
-        self.assertEqual(config.target_model, "llama3.2")
-        self.assertEqual(config.draft_tokens, 20)
-        self.assertEqual(config.acceptance_threshold, 0.8)
-
-
-class PipelineTest(TestCase):
-    """Test multi-model pipeline components."""
-    
-    def test_stage_role_enum(self) -> None:
-        """Test StageRole enum values."""
-        self.assertEqual(StageRole.ANALYZE, "analyze")
-        self.assertEqual(StageRole.DRAFT, "draft")
-        self.assertEqual(StageRole.REVIEW, "review")
-        self.assertEqual(StageRole.REFINE, "refine")
-    
-    def test_pipeline_stage_creation(self) -> None:
-        """Test PipelineStage creation."""
-        stage = PipelineStage(
-            name="draft-stage",
-            model="llama3.2",
-            role=StageRole.DRAFT,
-        )
-        
-        self.assertEqual(stage.name, "draft-stage")
-        self.assertEqual(stage.model, "llama3.2")
-        self.assertEqual(stage.role, StageRole.DRAFT)
-    
-    def test_pipeline_config_creation(self) -> None:
-        """Test PipelineConfig creation."""
-        stages = [
-            PipelineStage(name="analyze", model="llama3.2", role=StageRole.ANALYZE),
-            PipelineStage(name="draft", model="llama3.2", role=StageRole.DRAFT),
-        ]
-        config = PipelineConfig(name="test-pipeline", stages=stages)
-        
-        self.assertEqual(config.name, "test-pipeline")
-        self.assertEqual(len(config.stages), 2)
-
-
-class CandidateGenerationTest(TestCase):
-    """Test candidate generation components."""
-    
-    def test_scoring_method_enum(self) -> None:
-        """Test ScoringMethod enum values."""
-        self.assertEqual(ScoringMethod.MAJORITY_VOTE, "majority_vote")
-        self.assertEqual(ScoringMethod.VERIFIER, "verifier")
-        self.assertEqual(ScoringMethod.LENGTH_PREFERENCE, "length_preference")
-    
-    def test_candidate_creation(self) -> None:
-        """Test Candidate model creation."""
-        candidate = Candidate(
-            content="This is a candidate response.",
-            score=0.85,
-            model="llama3.2",
-            index=0,
-        )
-        
-        self.assertEqual(candidate.content, "This is a candidate response.")
-        self.assertEqual(candidate.score, 0.85)
-        self.assertEqual(candidate.index, 0)
-    
-    def test_candidate_config_defaults(self) -> None:
-        """Test CandidateConfig defaults."""
-        config = CandidateConfig(name="test-gen", models=["llama3.2"])
-        
-        self.assertEqual(config.candidates_per_model, 1)
-        self.assertEqual(config.scoring_method, ScoringMethod.MAJORITY_VOTE)
 
 
 # =============================================================================
@@ -6678,105 +6360,6 @@ class MemorySettingsEndpointTest(TestCase):
 # Phase 11.8+ tests moved to tests_memory.py
 
 
-class ReasoningAsyncRegressionTest(TestCase):
-    """Regression: the reasoning strategies and orchestrator were sync methods
-    that called the async ``provider.complete()`` without awaiting it, then read
-    ``.content``/``.usage`` on the resulting coroutine. The orchestrator's broad
-    ``except`` swallowed the ``AttributeError``, so CoT/ToT/ReAct/Reflection
-    silently always returned ``status=FAILED``.
-
-    These tests use an ``AsyncMock`` provider so the coroutine path is real: if a
-    strategy fails to await, ``complete`` is never awaited (await_count 0) and
-    the result is FAILED. Asserting it was awaited + not-FAILED locks the fix."""
-
-    def _fake_registry(self):
-        from agentx_ai.providers.base import CompletionResult
-
-        provider = MagicMock()
-        provider.complete = AsyncMock(return_value=CompletionResult(
-            content="1. First approach\n2. Second approach\nThe answer is 42. Score: 0.8",
-            finish_reason="stop",
-            usage={"total_tokens": 10},
-            model="model-x",
-        ))
-        registry = MagicMock()
-        # Reasoning strategies resolve via resolve_with_fallback -> (provider,
-        # model_id, notice); a bare MagicMock fails 3-unpacking and the strategy
-        # lands in its FAILED path — stub the production call shape.
-        registry.resolve_with_fallback.return_value = (provider, "model-x", None)
-        registry.get_provider_for_model.return_value = (provider, "model-x")
-        return registry, provider
-
-    def test_chain_of_thought_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.chain_of_thought import ChainOfThought, CoTConfig
-
-        strategy = ChainOfThought(CoTConfig(model="model-x"))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("What is 6 times 7?"))
-
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_reflection_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner, ReflectionConfig
-
-        strategy = ReflectiveReasoner(ReflectionConfig(model="model-x", max_revisions=1))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("Write an intro."))
-
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_tree_of_thought_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.tree_of_thought import TreeOfThought, ToTConfig
-
-        strategy = TreeOfThought(ToTConfig(model="model-x", max_depth=1, branching_factor=2))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("Plan a launch."))
-
-        # ToT always returns COMPLETE absent an exception; the regression is that
-        # the provider is actually awaited rather than the coroutine path failing.
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_react_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.react import ReActAgent, ReActConfig
-
-        strategy = ReActAgent(ReActConfig(model="model-x", max_iterations=1))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("Capital of France?"))
-
-        self.assertNotEqual(result.status, ReasoningStatus.FAILED)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_orchestrator_awaits_strategy(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.orchestrator import ReasoningOrchestrator, OrchestratorConfig
-
-        registry, provider = self._fake_registry()
-        orchestrator = ReasoningOrchestrator(OrchestratorConfig())
-
-        # The orchestrator builds the strategy internally; patch the module-level
-        # get_registry the ChainOfThought strategy resolves at call time.
-        with patch("agentx_ai.reasoning.chain_of_thought.get_registry", return_value=registry):
-            result = asyncio.run(orchestrator.reason("What is 6 times 7?", strategy="cot"))
-
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-
 @override_settings(AGENTX_AUTH_ENABLED=False)
 class PlanStatusEndpointTest(MockRedisTestBase):
     """GET /api/agent/plans/<id>/status — Redis-backed plan state read."""
@@ -7761,18 +7344,6 @@ class NoModelChosenTest(StubModelConfigMixin, TestCase):
         provider, model_id, note = agent.resolve_model()
         self.assertEqual((provider, model_id), ("<provider:openrouter>", "acme/model"))
         self.assertIsNotNone(note)
-
-    def test_task_on_an_unrunnable_floor_fails_before_planning(self):
-        """/agent/run checks the floor first: the planner and reasoning would
-        otherwise each raise their own provider error from deep inside a step."""
-        from unittest.mock import patch
-        from agentx_ai.agent.core import AgentStatus
-        agent = self._agent(configured=["openrouter"])
-        with patch("agentx_ai.agent.planner.TaskPlanner") as planner:
-            result = agent.run("Weigh two readings of the same evidence.")
-        planner.assert_not_called()
-        self.assertEqual(result.status, AgentStatus.FAILED)
-        self.assertIn(self.NO_MODEL, result.answer)
 
     def test_chat_stream_error_event_says_where_to_choose(self):
         """The walkthrough turn end to end: no model on the request, no agent
@@ -11485,7 +11056,7 @@ class CapabilitySeamBoundaryTest(TestCase):
 
     # Packages that must stay ambassador-free (capability + infrastructure layers).
     CORE_PACKAGES = (
-        "streaming", "providers", "kit", "mcp", "alloy", "drafting",
+        "streaming", "providers", "kit", "mcp", "alloy",
         "reasoning", "prompts", "logging_kit",
     )
     # The ambassador family itself (surface-side; free to import its own modules).
@@ -13043,8 +12614,8 @@ class ModelFallbackTest(TestCase):
     A feature whose configured model is unavailable (provider unconfigured or
     unreachable) must fall back to the active/default model instead of crashing
     the turn. Foundation #4 extends this from the Ambassador to every feature
-    site (chat path, reasoning, drafting, planner, alloy); specialized model
-    roles (speculative draft/target pair, TTS/STT) and the explicit availability
+    site (chat path, planner, alloy); specialized model
+    roles (TTS/STT) and the explicit availability
     probes (`validate()`, cost estimation) intentionally stay strict.
     """
 
@@ -13176,32 +12747,6 @@ class ModelFallbackTest(TestCase):
         ))
         self.assertEqual(result, "OK")
         self.assertEqual(calls, ["openai"])
-
-    def test_reasoning_site_routes_through_fallback(self):
-        """A reasoning strategy (representative feature site) resolves via
-        resolve_with_fallback, so an unavailable sub-model degrades to the
-        fallback model rather than hard-failing the turn."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock
-        from agentx_ai.reasoning.chain_of_thought import ChainOfThought, CoTConfig
-
-        reasoner = ChainOfThought(CoTConfig(model="lmstudio:gemma", extract_steps=False))
-
-        completion = MagicMock(content="Answer: 42", usage={"total_tokens": 7})
-        fake_provider = MagicMock(complete=AsyncMock(return_value=completion))
-        reg = MagicMock()
-        # The configured sub-model is "unavailable" → resolver substitutes the default.
-        reg.resolve_with_fallback.return_value = (fake_provider, "claude-haiku-4-5", "substituted")
-        reasoner._registry = reg
-
-        result = asyncio.run(reasoner.reason("what is 6 * 7?"))
-
-        # Routed through the fallback resolver with the configured model...
-        reg.resolve_with_fallback.assert_called_once_with("lmstudio:gemma")
-        reg.get_provider_for_model.assert_not_called()
-        # ...and ran against the substituted model, not the unavailable one.
-        self.assertEqual(fake_provider.complete.await_args.args[1], "claude-haiku-4-5")
-        self.assertEqual(result.answer, "42")
 
     def test_stage_model_inheritance(self):
         from unittest.mock import MagicMock, patch
@@ -13399,8 +12944,8 @@ class ModelFamilyCoverageTest(TestCase):
             f"model_roles.py): {sorted(unclassified)}")
 
     def test_config_kind_and_agent_settings_are_classified(self):
-        """Non-memory model settings (ConfigManager dot-paths + AgentConfig/
-        SpeculativeConfig fields) are enumerated here — kept in sync by hand
+        """Non-memory model settings (ConfigManager dot-paths) are
+        enumerated here — kept in sync by hand
         since there's no single registry to introspect."""
         family, inherits, exempt = self._buckets()
         classified = family | inherits | exempt
@@ -13410,7 +12955,6 @@ class ModelFamilyCoverageTest(TestCase):
             "trajectory_compression.model", "prompt_enhancement.model",
             "ambassador.aide.model", "ambassador.model", "planner.model",
             "preferences.default_model", "images.default_model",
-            "reasoning_model", "drafting_model", "draft_model", "target_model",
         }
         unclassified = known - classified
         self.assertEqual(
@@ -21329,50 +20873,6 @@ class ThinkTagSanitizerTest(TestCase):
         )
         self.assertEqual(strip_thinking("plain answer"), "plain answer")
         self.assertEqual(strip_thinking(""), "")
-
-
-class OrchestratorSelectionDelegationTest(TestCase):
-    """The offline orchestrator delegates classification + aliases chat values."""
-
-    def test_classification_parity(self):
-        from agentx_ai.reasoning.orchestrator import ReasoningOrchestrator, OrchestratorConfig
-        from agentx_ai.reasoning.selection import classify_task_type
-
-        orch = ReasoningOrchestrator(OrchestratorConfig())
-        for msg in ("calculate 3+4", "write a poem", "plan my week",
-                    "analyze this dataset", "hello there"):
-            self.assertEqual(orch._classify_task(msg), classify_task_type(msg), msg)
-
-    def test_chat_values_alias_to_kit_strategies(self):
-        from agentx_ai.reasoning.chain_of_thought import ChainOfThought
-        from agentx_ai.reasoning.orchestrator import ReasoningOrchestrator, OrchestratorConfig
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner
-
-        orch = ReasoningOrchestrator(OrchestratorConfig())
-        self.assertIsInstance(orch._get_strategy("native", "prov:m"), ChainOfThought)
-        self.assertIsInstance(orch._get_strategy("deep_reflection", "prov:m"),
-                              ReflectiveReasoner)
-
-
-class ReflectionTemplateTest(TestCase):
-    """The kit's reflection stages consume the YAML templates (were dead)."""
-
-    def test_yaml_templates_used_when_config_empty(self):
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner, ReflectionConfig
-
-        r = ReflectiveReasoner(ReflectionConfig(model="prov:m"))
-        critique = r._prompt("critique", r.ref_config.critique_prompt)
-        revision = r._prompt("revision", r.ref_config.revision_prompt)
-        self.assertIn("critically", critique)
-        self.assertIn("revise", revision.lower())
-
-    def test_explicit_override_wins(self):
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner, ReflectionConfig
-
-        r = ReflectiveReasoner(ReflectionConfig(model="prov:m",
-                                                critique_prompt="MY CRITIQUE"))
-        self.assertEqual(r._prompt("critique", r.ref_config.critique_prompt),
-                         "MY CRITIQUE")
 
 
 @override_settings(AGENTX_AUTH_ENABLED=False)

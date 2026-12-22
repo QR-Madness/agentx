@@ -12,7 +12,7 @@
 
 ---
 
-*Multi-model orchestration • MCP tool integration • Reasoning frameworks • Memory systems*
+*Multi-model orchestration • MCP tool integration • Thinking patterns • Memory systems*
 
 ### **[📚 Read the Docs →](https://agentx.thejpnet.net/docs)**
 

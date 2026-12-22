@@ -79,11 +79,13 @@ Django is synchronous. MCP and provider streaming use asyncio. Bridge with `call
 3. Register in `providers/registry.py` loader
 4. Add env vars to `.env.example`
 
-### Adding a Reasoning Strategy
+### Adding a Thinking Pattern
 
-1. Create `reasoning/my_strategy.py` implementing `ReasoningStrategy` ABC
-2. Add to orchestrator's strategy map in `orchestrator.py`
-3. Add task type classification keywords if needed
+1. Add the pattern's name to `CHAT_PATTERNS` in `reasoning/selection.py` and to the `ReasoningStrategy` enum in `agent/models.py`
+2. Compile it in `reasoning/chat_patterns.py`: a prompt-only pattern gets a directive template under `reasoning.chat.*` in `prompts/system_prompts.yaml`; a multi-pass pattern gets its stream in `streaming/thinking_exec.py`
+3. Give it an on/off setting: an entry in `_ENABLE_KEYS` (`reasoning/chat_patterns.py`) for a `reasoning.<name>_enabled` key, declared in `settings_registry.py` with its help in `settings_help.yaml` (then `task docs:gen:settings`)
+4. Teach the auto brain when to pick it (`select_pattern` in `reasoning/selection.py`), if it should be selectable automatically
+5. Offer it in the client: the `ReasoningStrategy` union in `client/src/lib/api/types.ts`, the composer's modes in `client/src/lib/thinkingModes.ts` and the profile editor's `REASONING_SEGMENTS` (`ProfileContent.tsx`)
 
 ### Adding a Memory Subsystem
 

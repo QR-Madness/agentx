@@ -608,42 +608,6 @@ Resets the memory **consolidation** stage models (extraction, relevance, contrad
 
 ## Agent
 
-### Run Task
-
-```
-POST /api/agent/run
-```
-
-Execute a task using the full agent pipeline (planning + reasoning).
-
-**Request:**
-```json
-{
-  "task": "Analyze the sentiment of this text: I love this product!",
-  "reasoning_strategy": "chain_of_thought"
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `task` | string | yes | Task description |
-| `reasoning_strategy` | string | no | `"auto"`, `"cot"`, `"tot"`, `"react"`, `"reflection"` |
-
-**Response:**
-```json
-{
-  "task_id": "a1b2c3d4",
-  "status": "complete",
-  "answer": "The sentiment is positive...",
-  "plan_steps": 2,
-  "reasoning_steps": 3,
-  "tools_used": [],
-  "models_used": ["llama3.2"],
-  "total_tokens": 450,
-  "total_time_ms": 1234.5
-}
-```
-
 ### Chat
 
 ```
@@ -811,7 +775,7 @@ The **Ambassador** (Phase 16.6/16.7, v3) is a dedicated agent that runs *paralle
 GET /api/agent/status
 ```
 
-Returns current agent status (`idle`, `planning`, `reasoning`, `executing`, `complete`, `failed`, `cancelled`).
+Returns the shared agent's `name`, `status` and `config` (default model, memory and tools flags). `status` is always `idle`: the shared agent runs no task of its own.
 
 ### Cancel Plan
 
