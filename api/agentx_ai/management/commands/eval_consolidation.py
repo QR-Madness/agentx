@@ -408,28 +408,30 @@ class Command(BaseCommand):
         MERGE it directly, record the tool invocations, then seed the Outcome
         that detect_patterns() gates on.
         """
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from agentx_ai.kit.agent_memory.memory.backend import procedural_memory
         channel = CHANNEL_PREFIX + case.name
         conv_id = str(uuid4())
-        harness = CrossUserStore().eval_harness()
-        harness.seed_conversation(conv_id, channel)
+        harness = cross_user_store().eval_harness()
+        # The eval user owns what is seeded. The graph ignores the owner here (its
+        # seeded conversation has none); on PostgreSQL every row has one.
+        harness.seed_conversation(conv_id, channel, user_id=EVAL_USER)
         proc = procedural_memory()
         for i, tool in enumerate(case.tool_sequence):
             proc.record_invocation(
                 conversation_id=conv_id, turn_id=None, tool_name=tool,
                 tool_input={}, tool_output="ok", success=True, latency_ms=10,
-                channel=channel, turn_index=i,
+                channel=channel, turn_index=i, user_id=EVAL_USER,
             )
-        harness.seed_outcome(conv_id, case.outcome_success, case.task_type, channel)
+        harness.seed_outcome(conv_id, case.outcome_success, case.task_type, channel, user_id=EVAL_USER)
 
     # -- scoring -------------------------------------------------------------
     @staticmethod
     def _stored(channel):
         """Structured channel contents: entities carry aliases (dedup-quality
         assertions need them), facts carry provenance, plus RELATES_TO pairs."""
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        fact_rows, entity_rows, rel_rows = CrossUserStore().eval_harness().channel_contents(channel)
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+        fact_rows, entity_rows, rel_rows = cross_user_store().eval_harness().channel_contents(channel)
         facts = [{"claim": r["c"], "source_turn_id": r["st"]} for r in fact_rows]
         ents = [{"id": r["id"], "name": r["n"], "aliases": r["a"] or []} for r in entity_rows]
         rels = [(r["src"], r["t"], r["tgt"]) for r in rel_rows]
@@ -547,8 +549,8 @@ class Command(BaseCommand):
         through the edge back to the eval Conversation (which IS channel-tagged)
         rather than by channel/context_pattern.
         """
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        rec = CrossUserStore().eval_harness().learned_strategy(channel)
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+        rec = cross_user_store().eval_harness().learned_strategy(channel)
         if not rec:
             return None
         return {"tools": rec["tools"] or [], "description": rec["d"] or ""}
@@ -586,19 +588,22 @@ class Command(BaseCommand):
     # -- cleanup -------------------------------------------------------------
     def _cleanup(self, cases):
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from sqlalchemy import text
-        # Tools created by procedural cases are global (no channel) — collect
-        # their names so we can delete them explicitly. Strategies aren't
-        # channel-tagged; the store deletes them through the SUCCEEDED_IN edge
-        # back to the eval conversations BEFORE those conversations are gone.
+        # On the graph, tools created by procedural cases are global (no channel) —
+        # collect their names so we can delete them explicitly — and strategies
+        # aren't channel-tagged; the store deletes them through the SUCCEEDED_IN
+        # edge back to the eval conversations BEFORE those conversations are gone.
+        # On PostgreSQL every row the eval user owns goes, tool statistics included.
         eval_tools = sorted({t for c in cases if c.is_procedural for t in c.tool_sequence})
-        CrossUserStore().eval_harness().wipe_eval_run(CHANNEL_PREFIX, EVAL_USER, eval_tools)
+        cross_user_store().eval_harness().wipe_eval_run(CHANNEL_PREFIX, EVAL_USER, eval_tools)
         try:
             with get_postgres_session() as ses:
+                # starts_with, not LIKE: in a LIKE pattern each "_" of the prefix
+                # matches any character, and "_eval_%" takes eval_recall's rows too.
                 for tbl in ("conversation_logs", "tool_invocations"):
-                    ses.execute(text(f"DELETE FROM {tbl} WHERE channel LIKE :p"),
-                                {"p": CHANNEL_PREFIX + "%"})
+                    ses.execute(text(f"DELETE FROM {tbl} WHERE starts_with(channel, :p)"),
+                                {"p": CHANNEL_PREFIX})
         except Exception:
             pass
 

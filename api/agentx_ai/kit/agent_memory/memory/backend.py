@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from ..config import get_settings
 from .consolidation_store import ConsolidationStore
+from .cross_user import CrossUserStore
 from .episodic import EpisodicMemory
 from .goal import GoalMemory
 from .overview import MemoryOverview
@@ -40,7 +41,6 @@ POSTGRES = "postgres"
 # removes its line; the store can be selected once this is empty. A test holds
 # the list to the factories below, so it cannot be emptied by hand.
 TWINS_MISSING: tuple[str, ...] = (
-    "CrossUserStore",
     "PortabilityStore",
 )
 
@@ -113,3 +113,13 @@ def memory_overview() -> MemoryOverview:
 
         return PgMemoryOverview()
     return MemoryOverview()
+
+
+def cross_user_store() -> CrossUserStore:
+    """The cross-user store for this process's store: the one way into work that
+    spans users."""
+    if memory_store() == POSTGRES:
+        from .postgres.cross_user import PgCrossUserStore
+
+        return PgCrossUserStore()
+    return CrossUserStore()

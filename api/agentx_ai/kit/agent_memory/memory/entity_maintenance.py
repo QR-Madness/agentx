@@ -116,10 +116,13 @@ RETURN e.id AS id, e.name AS name, coalesce(e.type, '') AS type,
        e.user_id AS user_id, e.embedding AS embedding
 """, user_id=user_id, channel=channel))
 
-    def semantic_neighbors(self, entity_id: str, embedding: list[float], k: int) -> list[Any]:
+    def semantic_neighbors(
+        self, entity_id: str, embedding: list[float], k: int, user_id: str | None = None,
+    ) -> list[Any]:
         """The `k` nearest entities to `embedding` across every user, excluding the
         entity itself: ``id``, ``name``, ``type``, ``user_id``, ``score``. The caller
-        filters by user, type and score."""
+        filters by user, type and score. `user_id`, the entity's owner, is unused on
+        the graph; the PostgreSQL twin searches among that owner's entities."""
         return list(self._tx.run("""
 CALL db.index.vector.queryNodes('entity_embeddings', $k, $embedding)
 YIELD node AS n, score
@@ -128,9 +131,10 @@ RETURN n.id AS id, n.name AS name, coalesce(n.type, '') AS type,
        n.user_id AS user_id, score
 """, k=k, embedding=embedding, id=entity_id))
 
-    def group_fields(self, ids: list[str]) -> Any | None:
+    def group_fields(self, ids: list[str], user_id: str | None = None) -> Any | None:
         """One merge group's fields, survivor first (as for in-channel groups):
-        ``ids``, ``names``, ``alias_lists``, ``descriptions``, ``access_counts``."""
+        ``ids``, ``names``, ``alias_lists``, ``descriptions``, ``access_counts``.
+        `user_id`, the group's owner, is unused on the graph."""
         return self._tx.run("""
 MATCH (e:Entity) WHERE e.id IN $ids
 WITH e
@@ -148,10 +152,10 @@ RETURN collect(e.id) AS ids,
 
     def apply_survivor_fields(
         self, survivor_id: str, merged_aliases: list[str], merged_description: Any,
-        merged_access_count: int,
+        merged_access_count: int, user_id: str | None = None,
     ) -> None:
         """Fold the group's aliases, description (kept if the survivor has one) and
-        access count into the survivor."""
+        access count into the survivor. `user_id` is unused on the graph."""
         self._tx.run(
             """
 MATCH (s:Entity {id: $survivor_id})
@@ -167,10 +171,13 @@ RETURN s.id AS id
             merged_access_count=merged_access_count,
         ).consume()
 
-    def rewrite_and_delete_duplicate(self, survivor_id: str, dup_id: str) -> int:
+    def rewrite_and_delete_duplicate(
+        self, survivor_id: str, dup_id: str, user_id: str | None = None,
+    ) -> int:
         """Re-home every relationship of the duplicate onto the survivor, then delete
         the duplicate. Returns how many relationships were rewritten. Uses APOC, a hard
-        dependency of the Neo4j memory store (see init_memory_schema)."""
+        dependency of the Neo4j memory store (see init_memory_schema). `user_id` is
+        unused on the graph."""
         record = self._tx.run(
             """
 MATCH (s:Entity {id: $survivor_id})
@@ -203,15 +210,19 @@ RETURN in_count + out_count AS rewritten
         ).single()
         return int(record["rewritten"] or 0) if record is not None else 0
 
-    def collapse_parallel_relationships(self, survivor_id: str) -> int:
-        """Keep one of each set of parallel relationships on the survivor (same type,
-        same other end). Returns how many such sets were collapsed."""
+    def collapse_parallel_relationships(self, survivor_id: str, user_id: str | None = None) -> int:
+        """Keep one of each set of parallel relationships on the survivor: the same
+        kind, the same predicate (``r.type``, "works for") and the same other end,
+        the most confident of them. Two relationships that say different things
+        about the same pair both stay. Returns how many such sets were collapsed.
+        `user_id` is unused on the graph."""
         record = self._tx.run("""
 MATCH (s:Entity {id: $survivor_id})
 CALL {
     WITH s
     MATCH (src)-[r]->(s)
-    WITH src, type(r) AS rtype, collect(r) AS rels
+    WITH src, r ORDER BY coalesce(r.confidence, 0.0) DESC
+    WITH src, type(r) AS rtype, r.type AS predicate, collect(r) AS rels
     WHERE size(rels) > 1
     FOREACH (rr IN rels[1..] | DELETE rr)
     RETURN count(*) AS in_groups
@@ -219,7 +230,8 @@ CALL {
 CALL {
     WITH s
     MATCH (s)-[r]->(tgt)
-    WITH tgt, type(r) AS rtype, collect(r) AS rels
+    WITH tgt, r ORDER BY coalesce(r.confidence, 0.0) DESC
+    WITH tgt, type(r) AS rtype, r.type AS predicate, collect(r) AS rels
     WHERE size(rels) > 1
     FOREACH (rr IN rels[1..] | DELETE rr)
     RETURN count(*) AS out_groups

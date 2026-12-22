@@ -64,6 +64,73 @@ def neo4j_running() -> bool:
     return _reachable(7687)
 
 
+# What a throwaway database carries to say it is one: PostgreSQL as the comment
+# on the database, the graph as a constraint of this name (on a label nothing
+# uses). Neither is removed by deleting what the database holds.
+STERILE_MARK = "agentx:sterile-test-store"
+STERILE_GRAPH_MARK = "agentx_sterile_test_store"
+
+
+def sterile_store() -> bool:
+    """Whether the run says the databases under test are throwaway ones, so that
+    a test may run something that reaches every user or destroys data: a decay of
+    every entity, a reset of every mark, a wipe.
+
+    True only when ``AGENTX_TEST_STERILE_STORE=1`` says so. CI's live job sets it
+    for its service containers. ``task test:live`` on a developer's own stack does
+    not, and those tests skip there, although it requires everything else to run.
+
+    This is the run's word, and half of the gate: it can be left set in a shell,
+    or in a file the settings load, after the databases behind the ports have
+    changed. A test class gated on it calls `require_sterile_stores` before it
+    touches anything, and that asks the databases themselves.
+    """
+    return os.environ.get("AGENTX_TEST_STERILE_STORE") == "1"
+
+
+def _postgres_says_sterile() -> bool:
+    from sqlalchemy import text
+
+    from agentx_ai.kit.agent_memory.connections import get_postgres_session
+
+    with get_postgres_session() as session:
+        comment = session.execute(text(
+            "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = current_database()"
+        )).scalar()
+    return comment == STERILE_MARK
+
+
+def _graph_says_sterile() -> bool:
+    from agentx_ai.kit.agent_memory.connections import Neo4jConnection
+
+    with Neo4jConnection.session() as session:
+        names = [record["name"] for record in session.run("SHOW CONSTRAINTS YIELD name RETURN name")]
+    return STERILE_GRAPH_MARK in names
+
+
+def require_sterile_stores(*, graph: bool) -> None:
+    """Refuse to go on unless each database the tests are about to change says
+    itself that it is a throwaway one: PostgreSQL always, the graph when `graph`.
+
+    Call it first in ``setUpClass`` of every class gated on `sterile_store`. A
+    database is marked by a deliberate act on that database (Development-Notes,
+    "A sterile store"), which CI's live job performs on its service containers.
+    """
+    unmarked = [
+        name for name, wanted, says_so in (
+            ("PostgreSQL", True, _postgres_says_sterile),
+            ("the graph", graph, _graph_says_sterile),
+        ) if wanted and not says_so()
+    ]
+    if unmarked:
+        raise RuntimeError(
+            "AGENTX_TEST_STERILE_STORE=1 says the databases under test are throwaway ones, but "
+            f"{' and '.join(unmarked)} did not say so. These tests decay, reset and delete what "
+            "every user holds, so they will not run. If this is your own stack, unset the flag. "
+            "A throwaway database is marked as Development-Notes describes under 'A sterile store'."
+        )
+
+
 def has_configured_provider() -> bool:
     """Check if any model provider is configured."""
     return bool(

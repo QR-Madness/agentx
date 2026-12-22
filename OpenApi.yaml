@@ -4710,6 +4710,10 @@ paths:
       tags: [Memory]
       operationId: memoryChannelDelete
       summary: Delete a channel and its data
+      description: >-
+        Removes the channel's turns, entities, facts, strategies, goals, procedures
+        and conversations, then its transcript rows and cached keys. `deleted` in
+        the response counts each. The `_global` channel cannot be deleted.
       parameters:
         - $ref: '#/components/parameters/ChannelName'
       responses:

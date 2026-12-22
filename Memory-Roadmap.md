@@ -162,9 +162,11 @@ without a `user_id`, with forced row-level security entered only through `memory
 does not read them until every memory class has its twin. The conversion is a hard cut (ADR-22),
 so 1.1's log-first write path and 1.3's embedder provenance are built into the twins rather than
 retrofitted onto the graph.
-**Twins under way** (Slice 3): episodic (2026-11-28), semantic, procedural and goal memory
-(2026-11-29) run on those tables behind `memory/backend.py`, each held to one contract that runs
-on both stores. In a twin a method cannot run without a user: the salient core, the reflex core
+**Twins under way** (Slice 3): episodic (2026-11-28), semantic, procedural and goal memory, the
+sweep's store and the overview (2026-11-29), the cross-user store (2026-12-21) and the two classes
+behind its doors, entity maintenance and the eval harness (2026-12-22), run on those tables
+behind `memory/backend.py`, each held to one contract that runs on both stores. Portability is
+the one class left. In a twin a method cannot run without a user: the salient core, the reflex core
 and the searches were readable by channel alone on the graph.
 **Still open:** raw SQL outside the kit (the eval harnesses' PostgreSQL cleanup, parts of
 `views.py`), and methods that cannot exist without `(user_id, ChannelRef)`; the channel and

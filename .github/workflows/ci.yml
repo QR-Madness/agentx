@@ -176,10 +176,28 @@ jobs:
       - name: Schemas — Alembic (PostgreSQL) + Neo4j/Redis init, on fresh databases
         run: task db:schemas:apply
 
+      # The tests that reach every user's memory, or wipe it, take the run's word
+      # (the flag on the next step) and then ask each database whether it is a
+      # throwaway one (test_utils.require_sterile_stores). These two are, so say
+      # it where the tests read it: the comment on the PostgreSQL database, and a
+      # constraint of this name in the graph.
+      - name: Mark the service containers as throwaway test stores
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          NEO4J_CONTAINER: ${{ job.services.neo4j.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U agent -d agent_memory \
+            -c "COMMENT ON DATABASE agent_memory IS 'agentx:sterile-test-store'"
+          docker exec "$NEO4J_CONTAINER" cypher-shell -u neo4j -p changeme \
+            "CREATE CONSTRAINT agentx_sterile_test_store IF NOT EXISTS FOR (n:SterileTestStore) REQUIRE n.id IS UNIQUE"
+
       - name: Full suite against real databases (a missing database or model fails, never skips)
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
+          # The run's word that the databases are thrown away with the job
+          # (test_utils.sterile_store): half of the gate, the step above is the other.
+          AGENTX_TEST_STERILE_STORE: "1"
         run: task test:live
 
   client-tests:
