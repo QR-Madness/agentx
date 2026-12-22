@@ -963,14 +963,20 @@ It has a test now.
   about promotion above.
 - *The eval commands' cleanup outside the memory store still passes over any error*, which is
   how the fault in `eval_recall`'s stood. It should say what failed.
-- *The live integration tests leave what they store.* `MemoryLifecycleIntegrationTest` and
-  `PostgresAuditLogTest` mint a user for each test and wipe nothing: six turns, their
-  conversations and their rows in the transcript and the audit log stay after every run. On a
-  store used for a second run that is enough to fail a test of the graph. Its turn search asks
-  the index for twice what it was asked for, across every user, and then keeps the owner's, so
-  `EpisodicNeo4jContractTest` finds one turn where two are the owner's. A store that is new
-  for each run, as CI's is, does not show it, and the twin's search is the owner's own. The
-  two classes want a teardown that wipes the user they minted.
+- *The live integration tests left what they stored.* `MemoryLifecycleIntegrationTest` and
+  `PostgresAuditLogTest` minted a user for each test and wiped nothing: six turns, their
+  conversations and their rows in the transcript and the audit log stayed after every run. On
+  a store used for a second run that was enough to fail a test of the graph. Its turn search
+  asks the index for twice what it was asked for, across every user, and then keeps the
+  owner's, so `EpisodicNeo4jContractTest` found one turn where two are the owner's. A store
+  that is new for each run, as CI's is, does not show it, and the twin's search is the owner's
+  own. *Done since:* both classes extend `LiveMemoryTestBase`, which removes the user a test
+  minted from the graph, the transcript, the audit log and Redis when the test ends
+  (`test_utils.forget_test_user`, with a test of its own), and two runs over one store pass.
+  *Still left after a run, by other live classes:* a `User` node with nothing attached for
+  each user they minted (their wipes delete what carries the user's id, which the user's own
+  node does not), their audit rows, and working-memory keys that expire within the hour. No
+  search ranks any of it.
 - *The contract asked the graph for what it does not promise.* The graph hands a
   conversation's tools back in the order it met them (3d-2, above), and a strategy is its task
   and that list, so two conversations that used the same tools are nearly always one strategy

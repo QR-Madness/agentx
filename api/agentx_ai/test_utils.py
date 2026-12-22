@@ -3,7 +3,7 @@ Shared test utilities, base classes, and helper functions.
 
 This module provides common infrastructure for tests.py and tests_memory.py:
 - Skip-condition helpers (Docker, providers, models, embeddings)
-- Base test classes (APITestBase, MemoryTestBase, MockRedisTestBase)
+- Base test classes (APITestBase, MemoryTestBase, LiveMemoryTestBase, MockRedisTestBase)
 - Mock factory functions (Neo4j, PostgreSQL, Redis)
 - Shared mock constants (compressor config)
 """
@@ -250,6 +250,51 @@ class MemoryTestBase(TestCase):
     def setUp(self) -> None:
         self.test_user_id: str = str(uuid4())
         self.test_conversation_id: str = str(uuid4())
+
+
+def forget_test_user(user_id: str, conversation_id: str) -> None:
+    """Remove what a live test stored under the user and the conversation it minted.
+
+    ``AgentMemory`` writes in four places: the graph (the user, the conversation and
+    what hangs from them), the transcript, the audit log and Redis. A test that mints
+    a user and leaves it leaves all four behind, on whatever stores the run reaches.
+    CI's are new each run; a developer's own are not. And what is left is not inert:
+    the graph's turn search ranks every user's turns and only then keeps the asker's,
+    so six leftover turns were enough to push a later test's own turn out of its
+    answer.
+
+    Everything that carries either id is deleted, so both must be ids the test minted.
+    """
+    from sqlalchemy import text
+
+    from agentx_ai.kit.agent_memory.config import get_settings
+    from agentx_ai.kit.agent_memory.connections import (
+        Neo4jConnection,
+        RedisConnection,
+        get_postgres_session,
+    )
+
+    with Neo4jConnection.session() as session:
+        session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
+        session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
+    with get_postgres_session() as session:
+        session.execute(
+            text("DELETE FROM conversation_logs WHERE conversation_id = :c"), {"c": conversation_id}
+        )
+        session.execute(text("DELETE FROM memory_audit_log WHERE user_id = :u"), {"u": user_id})
+    client = RedisConnection.get_client()
+    for stem in ("working", get_settings().retrieval_cache_key_prefix):
+        keys = list(client.scan_iter(match=f"{stem}:{user_id}:*"))
+        if keys:
+            client.delete(*keys)
+
+
+class LiveMemoryTestBase(MemoryTestBase):
+    """Base for memory tests that write to the real stores, and remove what they wrote."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(forget_test_user, self.test_user_id, self.test_conversation_id)
 
 
 class MockRedisTestBase(TestCase):
