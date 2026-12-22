@@ -154,6 +154,12 @@ def _count_queries() -> list[tuple[str, str]]:
 class PortabilityStore:
     """One user's memory in bulk, scoped to a channel set."""
 
+    # Whether a tool call's row carries its input, output and error. The graph does
+    # not: those are in the audit table (``tool_invocations``), so export, import and
+    # Extract read, write, count and wipe that table beside the graph. The PostgreSQL
+    # twin keeps a call whole, and that table is no part of its memory.
+    keeps_tool_calls_whole = False
+
     # -- export ----------------------------------------------------------
 
     def read_collections(

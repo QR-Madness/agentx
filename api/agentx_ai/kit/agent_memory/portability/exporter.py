@@ -1,4 +1,4 @@
-"""Serialize a user's memory graph + PostgreSQL audit mirror into a MemoryExport.
+"""Serialize a user's memory and its transcript into a MemoryExport.
 
 Nodes are dumped as opaque property dicts (datetimes → ISO) sorted by ``id`` for
 deterministic, diffable output. Relationships that aren't already encoded as
@@ -6,8 +6,10 @@ foreign-key-like props are captured as helper keys on the owning node (e.g. a
 fact's ``entity_ids`` from its ABOUT edges, a goal's ``parent_goal_id`` from
 SUBGOAL_OF). Two relationships join records that each stand alone, and are carried
 as collections of their own: what relates two entities, and which conversations
-mention an entity. The graph reads are ``memory.portability_store.PortabilityStore``'s;
-this module shapes the envelope and reads the PostgreSQL mirror.
+mention an entity. The reads are the portability store's (``memory.backend``), on
+whichever store the process runs; this module shapes the envelope and reads the
+transcript and, where the store keeps a tool call apart from its input and output
+(the graph), the audit table that holds those.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import Any, cast
 from sqlalchemy import bindparam, text
 
 from ..connections import get_postgres_session
-from ..memory.portability_store import PortabilityStore
+from ..memory.backend import portability_store
 from ..query_utils import convert_all_datetimes
 from .schema import MemoryExport, current_embedder_info
 
@@ -77,7 +79,8 @@ class MemoryExporter:
             channels=self.channels if self.channels and len(self.channels) > 1 else None,
             embedder=current_embedder_info(),
         )
-        collections = PortabilityStore().read_collections(
+        store = portability_store()
+        collections = store.read_collections(
             self.user_id, self.channels, include_global=self.include_global
         )
         export.conversations = [self._node(n) for n in collections["conversations"]]
@@ -92,11 +95,13 @@ class MemoryExporter:
         export.entity_relationships = [self._node(n) for n in collections["entity_relationships"]]
         export.entity_mentions = [self._node(n) for n in collections["entity_mentions"]]
 
-        # -- PostgreSQL audit mirror, scoped to the exported conversations ---
+        # -- The transcript, scoped to the exported conversations, and on a store
+        #    whose tool calls are not whole, the audit table that completes them.
         conv_ids = [c["id"] for c in export.conversations]
         if conv_ids:
             export.pg_conversation_logs = self._export_pg_logs(conv_ids)
-            export.pg_tool_invocations = self._export_pg_tools(conv_ids)
+            if not store.keeps_tool_calls_whole:
+                export.pg_tool_invocations = self._export_pg_tools(conv_ids)
 
         logger.info("Memory export for user=%s channels=%s: %s",
                     self.user_id, self.channels or "_all", export.counts())

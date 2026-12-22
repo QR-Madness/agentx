@@ -723,13 +723,15 @@ already are one.
 revisions; the Neo4j runner lives until the cut).
 **Status:** in progress. Slices 0 (live-database tests in CI), 1 (one door: every Cypher query
 behind the memory classes) and 2 (the schema: ten tables with forced row-level security, Alembic
-`0009` and `0010`) have shipped, and Slice 3 has begun: `memory/backend.py` picks the store once
-per process from `MEMORY_STORE` and refuses `postgres` until every class has a twin
-(`TWINS_MISSING`); episodic, semantic, procedural and goal memory, the consolidation sweep's
-store, the memory overview, the cross-user store and the two classes behind its doors (entity
-maintenance, the eval harness) have theirs; portability remains (its envelope gained what
-relates entities, version 3, on the graph first, since the file made before the cut is the one
-that crosses it). The cut happens only after the recall-parity
+`0009` and `0010`) have shipped, and Slice 3 is down to its last step: `memory/backend.py` picks
+the store once per process from `MEMORY_STORE`, and every memory class has its PostgreSQL twin:
+episodic, semantic, procedural and goal memory, the consolidation sweep's store, the memory
+overview, the cross-user store and the two classes behind its doors (entity maintenance, the
+eval harness), and the store of export, import and Extract (whose envelope gained what relates
+entities, version 3, on the graph first, since the file made before the cut is the one that
+crosses it). `postgres` can therefore be selected, as a development seam and no more: the
+application runs on Neo4j until the transcript and the turn are written together (3f), and a
+class added without a twin is refused again (`TWINS_MISSING`). The cut happens only after the recall-parity
 gate (`eval_recall` on both backends); if parity cannot be reached, the work stops before it with
 Neo4j in place and nothing lost.
 **Row-level security, as built (Slice 2):** memory queries run as one of two roles that cannot log

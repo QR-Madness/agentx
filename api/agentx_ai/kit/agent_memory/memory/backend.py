@@ -9,11 +9,11 @@ naming one, so the choice is made in one place:
     episodic = episodic_memory(audit_logger=logger)
 
 ``MEMORY_STORE`` picks the store and is read once per process. It is a
-development seam, not a supported setting (ADR-22): ``postgres`` is refused
-until every class has its twin, because a half-moved store would keep turns in
-one database and the facts drawn from them in another. The twins are exercised
-on their own until then, by the contract tests that run each class's
-behaviour against both stores.
+development seam, not a supported setting (ADR-22). Every class has its twin, so
+``postgres`` can be selected; it would be refused again for a class added without
+one (``TWINS_MISSING``), because a half-moved store would keep turns in one
+database and the facts drawn from them in another. The contract tests run each
+class's behaviour against both stores.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from .cross_user import CrossUserStore
 from .episodic import EpisodicMemory
 from .goal import GoalMemory
 from .overview import MemoryOverview
+from .portability_store import PortabilityStore
 from .procedural import ProceduralMemory
 from .semantic import SemanticMemory
 
@@ -37,12 +38,10 @@ if TYPE_CHECKING:
 NEO4J = "neo4j"
 POSTGRES = "postgres"
 
-# The memory classes that still have no PostgreSQL twin. Each twin's pull request
-# removes its line; the store can be selected once this is empty. A test holds
-# the list to the factories below, so it cannot be emptied by hand.
-TWINS_MISSING: tuple[str, ...] = (
-    "PortabilityStore",
-)
+# The memory classes that have no PostgreSQL twin: none. The store can be selected
+# while this is empty. A test holds the list to the twins that exist, so a class
+# added without one is named here, and `postgres` is refused until it has one.
+TWINS_MISSING: tuple[str, ...] = ()
 
 
 @cache
@@ -113,6 +112,16 @@ def memory_overview() -> MemoryOverview:
 
         return PgMemoryOverview()
     return MemoryOverview()
+
+
+def portability_store() -> PortabilityStore:
+    """The store of export, import and Extract for this process's store: one
+    user's memory, read and written in bulk."""
+    if memory_store() == POSTGRES:
+        from .postgres.portability_store import PgPortabilityStore
+
+        return PgPortabilityStore()
+    return PortabilityStore()
 
 
 def cross_user_store() -> CrossUserStore:

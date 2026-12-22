@@ -317,9 +317,14 @@ runs the suite against both backends.
           same edges (ADR-14). A forgotten fact's time crosses, where the import had
           dropped it. An older build refuses the file. `PortabilityContract` holds all of it on
           the graph, for the twin to join.
-    - [ ] **3e-2 — the twin**: `PgPortabilityStore` under the same contract, with import
-          statements of its own (question 13), tool calls read from `memory_tool_invocations`
-          in place of the retired audit table, and `TWINS_MISSING` emptied.
+    - [x] **3e-2 — the twin** (2026-12-22): `PgPortabilityStore` under the same contract, with
+          import statements of its own (note 13): a rule per column, held to the tables' real
+          columns by a test. A tool call is read from and written to `memory_tool_invocations`
+          whole, so on this store export, import and Extract leave the audit table alone, and a
+          file made on the graph has its calls joined with their audit rows on the way in.
+          `portability/` asks `portability_store()`, and `TWINS_MISSING` is empty: `postgres`
+          can be selected, as a development seam. What the twin does differently on purpose is
+          note 15.
   - [ ] **3f — the log-first turn write and switching on**: `conversation_logs` gains `turn_id`
         and `user_id`, the transcript and the projection are written in one transaction, the
         fallback in `views.py` goes, and CI's live job runs the whole suite on both stores.
@@ -482,8 +487,11 @@ cross-user store for what is one user's business.
 `MEMORY_STORE` (`neo4j` by default). Callers build a memory class through its factory
 (`episodic_memory()`), never by name. `postgres` is refused while `TWINS_MISSING` lists a class:
 a half-moved store would keep turns in one database and the facts drawn from them in another, so
-consolidation would find nothing to read. Until the list is empty the twins are exercised on their
-own. A test holds the list to the twins that exist, so it cannot be shortened by hand.
+consolidation would find nothing to read. The list has been empty since 3e-2 (2026-12-22): every
+class has its twin, `postgres` can be selected, and the refusal stays for a class added without
+one. A test holds the list to the twins that exist, so it cannot be shortened by hand. Selecting
+`postgres` is still for development only: the transcript and the turn are not yet written
+together (3f), and the parity gate has not run (Slice 4).
 
 **A twin** is a subclass in `memory/postgres/` with the same public methods, built on
 `user_scope()`. Two guards (`tests_memory.MemoryTwinBoundaryTest`): no twin module holds a graph
@@ -1076,7 +1084,7 @@ confirm when its class is built.
     turn; and it starts from the user, so a promoted `_global` fact that nobody owns on the
     graph is not in it. **Decided 2026-12-22, done in 3e-1:** the envelope gains both and
     becomes version 3, on the graph's export too, and an import writes each row as exported, so
-    an entity type the setting does not list is kept. **Left for 3e-2:** the twin's own import
+    an entity type the setting does not list is kept. **Done in 3e-2:** the twin's own import
     statements, and a promoted copy, which has an owner on the twin and so travels like any
     other row. **Carried by neither version, on either store** (noted, not decided): tool usage
     statistics; which conversation a fact was drawn from (its turn survives as
@@ -1089,6 +1097,57 @@ confirm when its class is built.
     with what it verified, so an edge written from outside the frozen channels onto one of
     their records, between the verify and the wipe, would go without being in the artifact
     (not shown to happen; the receipt has both counts, and comparing them would say so).
+15. **What the portability twin does differently, and why** (3e-2, 2026-12-22). Each is a
+    place where repeating the graph would have repeated a loss.
+    - *A row is written as the file has it.* The graph's import sets a fixed list of properties
+      and drops the rest: a goal's completion and result, a conversation's flags and outcome,
+      what a record was promoted from. The twin has a rule for every column of every table.
+      What a file leaves out keeps the row's own times and marks, and clears what the file
+      decides (superseded, forgotten, flagged, promoted).
+    - *An id is the user's own.* A row's key is its user and its id together, so an import
+      writes every row in the importing user's scope, whatever id the file gives it.
+    - *Nothing is created to carry a link.* The graph mints a stub conversation or entity for a
+      link whose other end is not in the file. The twin writes a link only between two of the
+      user's rows, and makes a conversation only for a turn, which cannot be stored without one.
+    - *A tool call is one row.* The graph keeps the call thin and its input and output in the
+      audit table; the twin's row has all of it. A file made on the graph is paired on the way
+      in, call by call in order of time, and an audit row with no partner is a call too.
+    - *A wipe takes what the count counted.* The graph's wipe deletes a conversation with
+      every turn in it, whatever channel a turn is in. On the twin a turn and a tool call go
+      by their own channel, and a conversation that still holds another channel's is handed to
+      that channel, so Extract's count and its wipe are of the same rows by construction.
+    - *A place in a conversation holds one turn, and the place is the transcript's.* The graph
+      has conversations with two turns at one position (open question 6). The next turn of a
+      conversation is numbered from the transcript and stored over what holds its place, so
+      an import moves no turn: of two in one place it keeps the one the file's transcript
+      holds there, else the later, and the log says how many were left out (the file keeps
+      both). An import is refused whole when the store already holds a different turn at a
+      place the file names, or one of the file's turns at another place, since a turn would
+      otherwise be lost or moved. **Ruled 2026-12-22:** the fold stands, and the store keeps
+      no copy of the turn it leaves out. What an import carries is the memory of the
+      experimental era, and a turn held outside the transcript's range would be a second kind
+      of turn that every reader of a conversation, the export and the search would have to
+      know about.
+    - *Known limits.* A file made on PostgreSQL and imported on the graph keeps a tool call's
+      outcome and latency only: the graph's import fills the audit table from
+      `pg_tool_invocations`, which such a file leaves empty. The export reads each row's
+      vector and the envelope then drops it; not reading it is a saving left for Slice 4's
+      measurements. The audit table's rows of the graph era are no part of this store's
+      memory, so Extract on PostgreSQL neither exports nor wipes them: the cut (3f) must
+      empty that table or drop it. A later file of a conversation that folds differently (the
+      store holds the turn the later file leaves out) is refused in merge mode, and replace
+      mode takes it (kept so, 2026-12-22). A graph-made call takes the nearest audit row of its
+      conversation and tool with the same outcome and latency, within a minute: two calls of
+      one fast tool made at once with the same latency can take each other's input, and an
+      audit row with no partner keeps the audit table's turn index, which is 0 where the
+      graph had none.
+    **Left as found, on both stores:** Extract refuses a channel one of whose conversations
+    also holds rows of another channel (the file's transcript rows are read by conversation,
+    the live count by each row's channel, so the two disagree and nothing is wiped). It is
+    safe, and it is what keeps the graph's wipe from taking the other channel's turns, so it
+    is corrected with the wipe or not at all (open question 7). And a fact's conversation is
+    restored from `conversation_ids`, which only a file made on the twin has: a file made on
+    the graph still gives a fact its turn (`source_turn_id`) and no conversation.
 
 ### Provider notes
 
@@ -1144,3 +1203,8 @@ Each names the slice that has to settle it.
    every store and rewrites none: the original turn and the result sit at one position of one
    conversation. A one-off repair can put the original text back and give the result a position
    of its own, but only while the graph exists. Repair before the cut, or accept the loss?
+7. **Conversations that hold more than one channel** (before 3f). A conversation begun in one
+   channel and continued in a project has turns in both. Extract refuses such a channel today
+   (note 15). On PostgreSQL the wipe is exact, so the refusal could be lifted there by reading
+   the transcript by each row's channel as well; on the graph it cannot without changing the
+   wipe. Lift it on PostgreSQL, or leave Extract refusing until the cut?
