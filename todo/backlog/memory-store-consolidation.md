@@ -5,8 +5,9 @@
 > **Status: IN PROGRESS.** Ratified 2026-11-12 (decisions D1–D5, recorded as ADR-21 in
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
-> Built so far: Slices 0, 1 and 2, and nine of the ten twins of Slice 3 (3a to 3d). Next:
-> portability (3e), then the log-first turn write and switching on (3f).
+> Built so far: Slices 0, 1 and 2, nine of the ten twins of Slice 3 (3a to 3d), and the export
+> envelope's version 3 on the graph (3e-1). Next: the portability twin (3e-2), then the
+> log-first turn write and switching on (3f).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -305,7 +306,20 @@ runs the suite against both backends.
           scans and the merge behind `dedupe_entities`) and `PgEvalHarness` (the seeding, readouts
           and wipes of the eval commands), opened through the cross-user twin's two doors. Every
           class but `PortabilityStore` has a twin.
-  - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract).
+  - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract), in two parts. The
+        format changes first and on the graph, because the file made before the cut is the one
+        that crosses it.
+    - [x] **3e-1 — the envelope, version 3** (2026-12-22): an export carries what relates two
+          entities and which conversations mention one, as two edge collections of their own
+          (`entity_relationships`, `entity_mentions`). An edge is exported when either end is in
+          the channels the export names (where `_global` rides along, also when both ends are in
+          the file) and written when both ends are the user's; Extract counts and wipes those
+          same edges (ADR-14). A forgotten fact's time crosses, where the import had
+          dropped it. An older build refuses the file. `PortabilityContract` holds all of it on
+          the graph, for the twin to join.
+    - [ ] **3e-2 — the twin**: `PgPortabilityStore` under the same contract, with import
+          statements of its own (question 13), tool calls read from `memory_tool_invocations`
+          in place of the retired audit table, and `TWINS_MISSING` emptied.
   - [ ] **3f — the log-first turn write and switching on**: `conversation_logs` gains `turn_id`
         and `user_id`, the transcript and the projection are written in one transaction, the
         fallback in `views.py` goes, and CI's live job runs the whole suite on both stores.
@@ -652,7 +666,7 @@ at the default fill factor. That is not the per-search cost the fill factor of `
   the lookup itself fails they stay pending.
 - The consolidation eval harness records tool calls without a user (3d, with `EvalHarness`).
   **Done in 3d-3:** it seeds its conversations and records their tool calls as the eval user.
-- The exporter reads `tool_invocations` directly (3e).
+- The exporter reads `tool_invocations` directly (3e-2).
 
 ### Slice 3d — the sweep and the cross-user store
 
@@ -1046,7 +1060,11 @@ confirm when its class is built.
     twin's searches leave such a fact out. The sweep's duplicate check must still find it, so the
     same claim extracted again is not stored afresh; decay and promotion pass it by; and an export
     carries the time, so an import does not bring the fact back to life. **The sweep's part is
-    done in 3d-1, decay and promotion in 3d-2;** the export is 3e's.
+    done in 3d-1, decay and promotion in 3d-2. The graph's import restores the time since 3e-1**
+    (it had dropped it, so a forgotten fact came back with its low salience and no record of
+    why); the twin's import is 3e-2's. The time is written as the file has it, like
+    `superseded_at`: a merge import of a file made *before* the fact was forgotten restores the
+    fact (raised with the user 2026-12-22).
 13. **An import writes rows as they were exported** (3e). Loading a copy of a real graph into
     the twins through their public write methods (2026-12-22) showed what those methods and the
     v2 envelope leave behind, none of which mattered while export and import were one store.
@@ -1056,9 +1074,21 @@ confirm when its class is built.
     statements of its own, as the graph's import has. The envelope carries a fact's entities
     and a goal's parent, but no relationship between entities and no mention of an entity in a
     turn; and it starts from the user, so a promoted `_global` fact that nobody owns on the
-    graph is not in it. **To decide in 3e:** whether the envelope gains relationships and
-    mentions (a change of format), and what an import does with a promoted copy now that a
-    copy has an owner.
+    graph is not in it. **Decided 2026-12-22, done in 3e-1:** the envelope gains both and
+    becomes version 3, on the graph's export too, and an import writes each row as exported, so
+    an entity type the setting does not list is kept. **Left for 3e-2:** the twin's own import
+    statements, and a promoted copy, which has an owner on the twin and so travels like any
+    other row. **Carried by neither version, on either store** (noted, not decided): tool usage
+    statistics; which conversation a fact was drawn from (its turn survives as
+    `source_turn_id`); and a link that travels as one record's helper key (a fact's entities,
+    a strategy's and a procedure's conversations) when only the *other* end's channel is
+    extracted, since the record that carries the key is not in that artifact.
+14. **What the review of 3e-1 noted and left** (2026-12-22). The graph's sweep can relate two
+    users' entities, and that edge goes with either end while being in nobody's export or count
+    (ADR-14); the PostgreSQL store cannot hold one. And Extract does not compare what it wiped
+    with what it verified, so an edge written from outside the frozen channels onto one of
+    their records, between the verify and the wipe, would go without being in the artifact
+    (not shown to happen; the receipt has both counts, and comparing them would say so).
 
 ### Provider notes
 

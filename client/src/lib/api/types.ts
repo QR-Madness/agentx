@@ -1423,6 +1423,9 @@ export interface MemoryExport {
   strategies: unknown[];
   procedures?: unknown[];
   tool_invocations: unknown[];
+  /** Schema 3: what relates two entities, and which conversations mention one. */
+  entity_relationships?: unknown[];
+  entity_mentions?: unknown[];
   pg_conversation_logs: unknown[];
   pg_tool_invocations: unknown[];
 }

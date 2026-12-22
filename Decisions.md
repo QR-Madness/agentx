@@ -390,6 +390,14 @@ reconcile against the live stores; any mismatch keeps the artifact and deletes *
 (`verified: false` on the receipt). Three invariants make the verify meaningful:
 1. **Artifact ≡ wiped set.** The export runs exact-channel (`include_global=False`) — the plain
    export's inclusive default would make the artifact a superset the counts could never reconcile.
+   The edge collections (envelope v3) keep the rule from the wipe's side: deleting a node takes
+   every edge that touches it, so an edge is in a scope when **either** end is, and the export,
+   the count Extract verifies and the count the wipe reports are of those same edges
+   (`PortabilityContract`). *Those* are the edges between the user's own records: the graph's
+   sweep finds entities by id alone, so it can relate two users' entities, and such an edge
+   goes with either end while being in nobody's artifact or count (the PostgreSQL store cannot
+   hold one). A plain export, where `_global` rides along, adds the edges between two records
+   that both ride, and nothing that relates `_global` to a channel it did not name.
 2. **Cross-store together.** The wipe covers Neo4j **and** the PostgreSQL mirror
    (`wipe_pg_mirror`); replace-mode import adopts the same PG wipe (its Neo4j-only wipe was a
    latent asymmetry).
@@ -719,7 +727,9 @@ behind the memory classes) and 2 (the schema: ten tables with forced row-level s
 per process from `MEMORY_STORE` and refuses `postgres` until every class has a twin
 (`TWINS_MISSING`); episodic, semantic, procedural and goal memory, the consolidation sweep's
 store, the memory overview, the cross-user store and the two classes behind its doors (entity
-maintenance, the eval harness) have theirs; portability remains. The cut happens only after the recall-parity
+maintenance, the eval harness) have theirs; portability remains (its envelope gained what
+relates entities, version 3, on the graph first, since the file made before the cut is the one
+that crosses it). The cut happens only after the recall-parity
 gate (`eval_recall` on both backends); if parity cannot be reached, the work stops before it with
 Neo4j in place and nothing lost.
 **Row-level security, as built (Slice 2):** memory queries run as one of two roles that cannot log

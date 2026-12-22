@@ -4,7 +4,9 @@ Nodes are dumped as opaque property dicts (datetimes → ISO) sorted by ``id`` f
 deterministic, diffable output. Relationships that aren't already encoded as
 foreign-key-like props are captured as helper keys on the owning node (e.g. a
 fact's ``entity_ids`` from its ABOUT edges, a goal's ``parent_goal_id`` from
-SUBGOAL_OF). The graph reads are ``memory.portability_store.PortabilityStore``'s;
+SUBGOAL_OF). Two relationships join records that each stand alone, and are carried
+as collections of their own: what relates two entities, and which conversations
+mention an entity. The graph reads are ``memory.portability_store.PortabilityStore``'s;
 this module shapes the envelope and reads the PostgreSQL mirror.
 """
 
@@ -86,6 +88,9 @@ class MemoryExporter:
         export.strategies = [self._node(n) for n in collections["strategies"]]
         export.procedures = [self._node(n) for n in collections["procedures"]]
         export.tool_invocations = [self._node(n) for n in collections["tool_invocations"]]
+        # Edges (envelope v3): what relates two entities, and which conversations mention one.
+        export.entity_relationships = [self._node(n) for n in collections["entity_relationships"]]
+        export.entity_mentions = [self._node(n) for n in collections["entity_mentions"]]
 
         # -- PostgreSQL audit mirror, scoped to the exported conversations ---
         conv_ids = [c["id"] for c in export.conversations]

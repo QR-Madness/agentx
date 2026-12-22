@@ -98,6 +98,9 @@ elsewhere — for backups, moving between instances, or hand-editing and pushing
 
 - **Stable IDs** on every node mean import *merges* rather than duplicates — re-importing the
   same file twice is a no-op.
+- **Relationships travel too.** What relates two entities, and which conversations mention
+  one, are part of the file (format version 3). A build refuses a file of a newer format
+  rather than drop what it cannot read.
 - **Text-only.** Exports never carry embedding vectors; they're regenerated on import with the
   target instance's model, so files stay small, git-diffable, and portable across embedding
   models.

@@ -11,6 +11,10 @@ writes the same envelope.
 
 from __future__ import annotations
 
+import json
+import logging
+import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from typing import LiteralString
@@ -20,6 +24,8 @@ from ..query_utils import CypherFilterBuilder
 
 if TYPE_CHECKING:
     from ..portability.schema import MemoryExport
+
+logger = logging.getLogger(__name__)
 
 
 def _exact_channel_clause(alias: str) -> str:
@@ -33,11 +39,81 @@ def _exact_channel_clause(alias: str) -> str:
     ).build_inline()
 
 
+def _edge_matches(
+    named: Callable[[str], str], carried: Callable[[str], str] | None = None,
+) -> dict[str, str]:
+    """The ``MATCH … WHERE`` of each edge family (envelope v3), with the relationship
+    bound to ``r``. `named` and `carried` are inline channel clauses for a node alias:
+    the channels the caller names, and, for an export that lets ``_global`` ride
+    along, everything the file carries.
+
+    An edge is in a scope when either of its ends is in the named channels. Deleting a
+    channel's entities takes every edge that touches one, so the export that precedes
+    a wipe has to hold them all, and the count Extract verifies has to count the same
+    ones. Where more rides along than was named, an edge between two records that both
+    ride is in the file too. What relates a ``_global`` record to a third channel is
+    not: it would tell of a channel nobody asked for.
+
+    Both ends are always the user's own. An edge to a record that is not (the graph's
+    sweep finds entities by id alone, so it can make one) is in no scope: no export
+    carries it and no count includes it, though deleting either end deletes it. The
+    second end is tested, not matched in the same pattern, so that an entity related
+    to itself is found.
+    """
+    def scope(one: str, other: str) -> str:
+        either = f"(true {named(one)}) OR (true {named(other)})"
+        if carried is None:
+            return f"({either})"
+        return f"({either} OR ((true {carried(one)}) AND (true {carried(other)})))"
+
+    return {
+        "entity_relationships": f"""
+            MATCH (u:User {{id: $user_id}})-[:HAS_ENTITY]->(s:Entity)-[r]->(t:Entity)
+            WHERE EXISTS {{ (u)-[:HAS_ENTITY]->(t) }}
+              AND {scope('s', 't')}""",
+        "entity_mentions": f"""
+            MATCH (u:User {{id: $user_id}})-[:HAS_CONVERSATION]->(c:Conversation)-[r:MENTIONS]->(e:Entity)
+            WHERE EXISTS {{ (u)-[:HAS_ENTITY]->(e) }}
+              AND {scope('c', 'e')}""",
+    }
+
+
+# The kinds of relationship an import will create between two entities. The kind is
+# part of the statement, so it is never taken as given: it has to be a name the graph
+# can spell, and not one of the relationships the graph is built from (an entity that
+# "has" an entity, or is "about" one, would be read as structure).
+_RELATIONSHIP_KIND = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STRUCTURAL_KINDS = frozenset({
+    "ABOUT", "DERIVED_FROM", "DISTILLED_FROM", "FAILED_IN", "FOLLOWED_BY", "HAS_CONVERSATION",
+    "HAS_ENTITY", "HAS_EXPERTISE", "HAS_FACT", "HAS_GOAL", "HAS_PREFERENCE", "HAS_PROCEDURE",
+    "HAS_STRATEGY", "HAS_TURN", "INTERESTED_IN", "INVOKED", "MENTIONS", "PARTICIPATED_IN",
+    "RESULTED_IN", "SUBGOAL_OF", "SUCCEEDED_IN", "SUPERSEDES", "USED_TOOL", "USES_TOOL",
+})
+# The keys of an exported relationship that are not its own properties, or are written
+# apart from them.
+_RELATIONSHIP_KEYS = frozenset({"source_id", "target_id", "rel", "type", "created_at"})
+
+
+def _storable(value: Any) -> Any:
+    """`value` as the graph can hold it in a property: a scalar, or a list of scalars of
+    one type. Anything else (a nested map in another store's export) is kept as JSON text."""
+    scalar = (str, int, float, bool)
+    if value is None or isinstance(value, scalar):
+        return value
+    if isinstance(value, list) and all(isinstance(v, scalar) for v in value) and len({type(v) for v in value}) <= 1:
+        return value
+    return json.dumps(value, default=str, sort_keys=True)
+
+
 # Envelope-agnostic count table: (family, live-count Cypher). Every query takes
 # $user_id + $channels and counts with the exact-channel scope that export and wipe
 # use (include_global=False) — Extract's verify step reconciles against these.
 def _count_queries() -> list[tuple[str, str]]:
     return [
+        *(
+            (family, f"{match}\n            RETURN count(r) AS c")
+            for family, match in _edge_matches(_exact_channel_clause).items()
+        ),
         ("conversations", f"""
             MATCH (u:User {{id: $user_id}})-[:HAS_CONVERSATION]->(c:Conversation)
             WHERE true {_exact_channel_clause('c')}
@@ -93,6 +169,12 @@ class PortabilityStore:
         else the stored property), ``succeeded_in`` and ``failed_in``, and a
         procedure's ``conversation_ids``. ``include_global=False`` makes the scope
         exact: no ``_global`` nodes ride along.
+
+        Two families are edges (envelope v3), each the edge's own properties plus
+        the ids of its ends: ``entity_relationships`` (``source_id``, ``target_id``
+        and ``rel``, the kind of relationship) and ``entity_mentions``
+        (``conversation_id``, ``entity_id``). An edge is read when either end is in
+        `channels`, or both ends are in what is read (`_edge_matches`).
         """
         def chan(alias: str) -> str:
             return CypherFilterBuilder(alias).add_channel_filter(
@@ -197,6 +279,27 @@ class PortabilityStore:
                 ORDER BY c.id, inv.turn_index, inv.tool_name
             """), **params)
             ]
+
+            def named(alias: str) -> str:
+                return CypherFilterBuilder(alias).add_channel_filter(
+                    channels, include_global=False
+                ).build_inline()
+
+            edges = _edge_matches(named, chan if include_global else None)
+            out["entity_relationships"] = [
+                {**dict(r["props"]), "source_id": r["source_id"], "target_id": r["target_id"], "rel": r["rel"]}
+                for r in session.run(cast(LiteralString, edges["entity_relationships"] + """
+                RETURN s.id AS source_id, t.id AS target_id, type(r) AS rel, properties(r) AS props
+                ORDER BY source_id, target_id, rel, coalesce(r.type, '')
+            """), **params)
+            ]
+            out["entity_mentions"] = [
+                {**dict(r["props"]), "conversation_id": r["conversation_id"], "entity_id": r["entity_id"]}
+                for r in session.run(cast(LiteralString, edges["entity_mentions"] + """
+                RETURN c.id AS conversation_id, e.id AS entity_id, properties(r) AS props
+                ORDER BY conversation_id, entity_id
+            """), **params)
+            ]
         return out
 
     # -- import ----------------------------------------------------------
@@ -212,7 +315,9 @@ class PortabilityStore:
         """Write an envelope's nodes under `user_id` in one transaction: all of it or,
         on any error, none of it. With `replace`, first deletes the user's nodes in
         `channel` (None or "_all" = every channel) inside the same transaction.
-        Embeddings must already be on the rows. Returns per-family (created, total).
+        Embeddings must already be on the rows. Returns per-family (created, total);
+        for the two edge families, total is the edges written, which is fewer than
+        the envelope holds when an end of one is not the user's.
         """
         results: dict[str, tuple[int, int]] = {}
         with Neo4jConnection.session() as session:
@@ -230,6 +335,13 @@ class PortabilityStore:
                 results["tool_invocations"] = self._write_tool_invocations(
                     tx, user_id, export.tool_invocations
                 )
+                # Edges last: both ends of each are written by now.
+                results["entity_relationships"] = self._write_entity_relationships(
+                    tx, user_id, export.entity_relationships
+                )
+                results["entity_mentions"] = self._write_entity_mentions(
+                    tx, user_id, export.entity_mentions
+                )
                 self._rebuild_turn_chains(tx, user_id, [c["id"] for c in export.conversations])
                 tx.commit()
             except Exception:
@@ -240,7 +352,8 @@ class PortabilityStore:
     # -- Extract ---------------------------------------------------------
 
     def count_channels(self, user_id: str, channels: list[str]) -> dict[str, int]:
-        """Per-family node counts under the exact channel scope Extract exports and wipes."""
+        """Per-family counts, of nodes and of the two edge families, under the exact
+        channel scope Extract exports and wipes."""
         counts: dict[str, int] = {}
         params = {"user_id": user_id, "channels": channels}
         with Neo4jConnection.session() as session:
@@ -267,7 +380,8 @@ class PortabilityStore:
     def _wipe(self, tx, user_id: str, channel: str | list[str] | None) -> dict[str, int]:
         """Scoped DETACH DELETE of `user_id`'s nodes in `channel` (exact match, no
         _global spill). Accepts a single channel or a channel set; None / "_all"
-        wipes every channel for the user. Returns per-family deleted counts.
+        wipes every channel for the user. Returns per-family deleted counts, the
+        two edge families among them: the edges the deleted nodes take with them.
 
         Shared by replace-mode import and Extract (which reconciles these counts
         against the artifact it just verified).
@@ -286,6 +400,11 @@ class PortabilityStore:
             "channels": list(chan) if isinstance(chan, (list, tuple)) else None,
         }
         wiped: dict[str, int] = {}
+        # The edges go with the nodes they touch (DETACH DELETE), so they are counted
+        # before any node is deleted: the same edges the export and the verify count.
+        for family, match in _edge_matches(f).items():
+            rec = tx.run(cast(LiteralString, f"{match}\n            RETURN count(r) AS c"), **params).single()
+            wiped[family] = (rec["c"] if rec else 0) or 0
         for family, label, rel in (
             ("facts", "Fact", "HAS_FACT"),
             ("entities", "Entity", "HAS_ENTITY"),
@@ -441,7 +560,12 @@ class PortabilityStore:
                 f.last_accessed = CASE WHEN row.last_accessed IS NULL
                     THEN coalesce(f.last_accessed, datetime()) ELSE datetime(row.last_accessed) END,
                 f.superseded_at = CASE WHEN row.superseded_at IS NULL
-                    THEN null ELSE datetime(row.superseded_at) END
+                    THEN null ELSE datetime(row.superseded_at) END,
+                // A forgotten fact stays forgotten: its time crosses with the rest of
+                // the row (an import had dropped it). As exported, like every column,
+                // so a file made before the fact was forgotten restores the fact.
+                f.forgotten_at = CASE WHEN row.forgotten_at IS NULL
+                    THEN null ELSE datetime(row.forgotten_at) END
             MERGE (u:User {id: $user_id})
             MERGE (u)-[:HAS_FACT]->(f)
             FOREACH (eid IN row.entity_ids |
@@ -593,6 +717,88 @@ class PortabilityStore:
             MERGE (inv)-[:INVOKED]->(tool)
         """, rows=rows)
         return (0, len(rows))
+
+    def _write_entity_relationships(self, tx, user_id: str, rows: list[dict[str, Any]]) -> tuple[int, int]:
+        """Relate the user's entities as the envelope has them. A relationship is one
+        (source, target, kind, meaning): ``rel`` is the kind, ``type`` the meaning. It
+        is written where both entities are the user's, with the properties it was
+        exported with. A row whose kind an import may not write (`_RELATIONSHIP_KIND`,
+        `_STRUCTURAL_KINDS`) is left out, and said. Returns (created, written): the
+        relationships made, and the rows of the file that are now in the graph."""
+        by_kind: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+        left_out = 0
+        for row in rows:
+            source, target, rel = row.get("source_id"), row.get("target_id"), row.get("rel") or "RELATES_TO"
+            if not (isinstance(source, str) and isinstance(target, str) and isinstance(rel, str)
+                    and _RELATIONSHIP_KIND.fullmatch(rel) and rel not in _STRUCTURAL_KINDS):
+                left_out += 1
+                continue
+            meaning = row.get("type")
+            if meaning is not None and not isinstance(meaning, str):
+                # A meaning is text. One that is not is kept as text, not dropped.
+                meaning = json.dumps(meaning, default=str, sort_keys=True)
+            by_kind.setdefault(rel, {})[(source, target, meaning or "")] = {
+                "source_id": source,
+                "target_id": target,
+                "type": meaning,
+                "meaning": meaning or "",
+                "created_at": row.get("created_at"),
+                "props": {k: _storable(v) for k, v in row.items() if k not in _RELATIONSHIP_KEYS},
+            }
+        if left_out:
+            # Said, not dropped in silence: the summary's total is lower by this many.
+            logger.warning(
+                "Import left out %d entity relationship(s): no ends, or a kind an import may not write",
+                left_out,
+            )
+        created = written = 0
+        for rel, edges in sorted(by_kind.items()):
+            batch = list(edges.values())
+            # Two steps, because MERGE cannot tell a relationship with no meaning from
+            # one that has any: first the ones that are missing, then each as exported.
+            made = tx.run(cast(LiteralString, f"""
+                UNWIND $rows AS row
+                MATCH (u:User {{id: $user_id}})-[:HAS_ENTITY]->(s:Entity {{id: row.source_id}})
+                MATCH (u)-[:HAS_ENTITY]->(t:Entity {{id: row.target_id}})
+                WHERE NOT EXISTS {{ MATCH (s)-[ex:{rel}]->(t) WHERE coalesce(ex.type, '') = row.meaning }}
+                CREATE (s)-[r:{rel}]->(t)
+                SET r.type = row.type
+                RETURN count(r) AS c
+            """), rows=batch, user_id=user_id).single()
+            kept = tx.run(cast(LiteralString, f"""
+                UNWIND $rows AS row
+                MATCH (u:User {{id: $user_id}})-[:HAS_ENTITY]->(s:Entity {{id: row.source_id}})
+                MATCH (s)-[r:{rel}]->(t:Entity {{id: row.target_id}})
+                WHERE EXISTS {{ (u)-[:HAS_ENTITY]->(t) }} AND coalesce(r.type, '') = row.meaning
+                SET r += row.props,
+                    r.created_at = CASE WHEN row.created_at IS NULL
+                        THEN coalesce(r.created_at, datetime()) ELSE datetime(row.created_at) END
+                // Rows, not relationships: a graph can hold the same one twice until
+                // the sweep that collapses parallel relationships has run.
+                RETURN count(DISTINCT [row.source_id, row.target_id, row.meaning]) AS c
+            """), rows=batch, user_id=user_id).single()
+            created += (made["c"] if made else 0) or 0
+            written += (kept["c"] if kept else 0) or 0
+        return (created, written)
+
+    def _write_entity_mentions(self, tx, user_id: str, rows: list[dict[str, Any]]) -> tuple[int, int]:
+        """Have the user's conversations mention the user's entities as the envelope
+        has them, where both exist. Returns (created, written)."""
+        pairs = sorted({
+            (row["conversation_id"], row["entity_id"]) for row in rows
+            if isinstance(row.get("conversation_id"), str) and isinstance(row.get("entity_id"), str)
+        })
+        if not pairs:
+            return (0, 0)
+        return self._counts(tx.run("""
+            UNWIND $rows AS row
+            MATCH (u:User {id: $user_id})-[:HAS_CONVERSATION]->(c:Conversation {id: row.conversation_id})
+            MATCH (u)-[:HAS_ENTITY]->(e:Entity {id: row.entity_id})
+            OPTIONAL MATCH (c)-[ex:MENTIONS]->(e)
+            WITH c, e, count(ex) > 0 AS existed
+            MERGE (c)-[:MENTIONS]->(e)
+            RETURN sum(CASE WHEN existed THEN 0 ELSE 1 END) AS created, count(*) AS total
+        """, rows=[{"conversation_id": c, "entity_id": e} for c, e in pairs], user_id=user_id))
 
     def _rebuild_turn_chains(self, tx, user_id: str, conv_ids: list[str]) -> None:
         """Re-derive FOLLOWED_BY (from turn index) and AgentParticipant for imported convos."""

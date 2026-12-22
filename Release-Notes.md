@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.321 -->
+<!-- release-version: 0.21.322 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -36,5 +36,5 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **No false "100% context" after a settings change.**
 - **Delegating no longer overwrites earlier turns.**
 - **Settings that claimed to save now do** — audio input, speech generation, Ambassador's voice and Web Search source-policy lists.
-- **Memory moves are complete** — exports carry procedures, Replace import resets the PostgreSQL mirror; Consolidate reports dropped relationships.
+- **Memory moves are complete** — v3 exports add procedures and entity links, Replace import resets the mirror; Consolidate reports dropped relationships.
 - **Security updates** — a critical DOMPurify bypass, Tauri's origin check and URL handling, torch loading, Django, PyJWT, MCP OAuth; manager image lockfile-pinned, CLI on PATH.
