@@ -27,15 +27,18 @@ edge. What it does differently, it does on purpose (Decisions.md ADR-22):
   (``tool_invocations``, ``pg_tool_invocations``) and `_tool_calls` joins them.
 - **A fact carries the conversations it was drawn from** (``conversation_ids``),
   as a procedure and a strategy carry theirs. The graph's export has no such key.
-- **A place in a conversation holds one turn.** A graph-made file can hold two
-  turns under one index; both are kept and that conversation is numbered again
-  (`_placed`), and it is said in the log.
+- **A place in a conversation holds one turn, and the place is the transcript's.**
+  The next turn of a conversation is numbered from the transcript and stored over
+  what holds its place, so an import moves no turn. A graph-made file can hold two
+  turns under one index: one is kept, the turn the file's transcript holds at that
+  place, else the later (`_placed`), and the log says how many were left out.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -352,6 +355,31 @@ def _vector(value: Any) -> str | None:
     return vector_literal(value)
 
 
+# What an integer column and a double precision column take.
+_INT_LIMIT, _REAL_LIMIT = 2**31, 1e308
+
+
+def _text(value: str) -> str:
+    """A text as the database holds it: without the NUL character, which the graph
+    held and the database has no place for, in a column or in JSON."""
+    return value.replace("\x00", "")
+
+
+def _json_safe(value: Any) -> Any:
+    """A JSON value as the database takes it. Python reads NaN and the infinities
+    from a file, and JSON has no word for them: each is null here. A text loses
+    its NUL characters (`_text`)."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return _text(value)
+    if isinstance(value, dict):
+        return {_text(key) if isinstance(key, str) else key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 def _coerced(value: Any, sql_type: str) -> Any:
     """A file's value as its column can take it, or None where it cannot. A file is
     not this build's own output only: a value of the wrong kind (a word where a
@@ -362,25 +390,29 @@ def _coerced(value: Any, sql_type: str) -> Any:
         return None
     if sql_type == _TEXT:
         if isinstance(value, str):
-            return value
+            return _text(value)
         return json.dumps(value, default=str, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
     if sql_type in (_INT, _REAL):
+        # A number its column cannot hold is no number here: a count past what the
+        # column takes, an infinity, or NaN (which is under no limit).
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        return int(value) if sql_type == _INT else float(value)
+        if sql_type == _INT:
+            return int(value) if abs(value) < _INT_LIMIT else None
+        return float(value) if abs(value) < _REAL_LIMIT else None
     if sql_type == _BOOL:
         return value if isinstance(value, bool) else None
     if sql_type == _TS:
         return value if isinstance(value, str) else (value.isoformat() if hasattr(value, "isoformat") else None)
     if sql_type == _LIST:
-        return [item for item in value if isinstance(item, str)] if isinstance(value, list) else None
+        return [_text(item) for item in value if isinstance(item, str)] if isinstance(value, list) else None
     # A JSON column holds an object. The graph kept one as JSON text.
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
             return None
-    return value if isinstance(value, dict) else None
+    return _json_safe(value) if isinstance(value, dict) else None
 
 
 def _prepared(family: _Family, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
@@ -406,45 +438,48 @@ def _batches(rows: list[dict[str, Any]]) -> list[str]:
     return [json.dumps(rows[start:start + _BATCH], default=str) for start in range(0, len(rows), _BATCH)]
 
 
-def _placed(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[tuple[str, int], int]]:
-    """The file's turns, each with its one mark and a place of its own.
+def _placed(rows: list[dict[str, Any]], transcript: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """The file's turns, each with its one mark and one to a place, and how many
+    were left out for want of a place.
 
     A turn's mark is the sweep's for its role (``self_consolidated`` for an
     assistant's turn, ``consolidated`` for any other). The table holds one turn per
-    place in a conversation; the graph did not. Where a file holds two turns under
-    one index, or a turn with none, the conversation's turns are numbered again
-    from its lowest index, in order of index (a turn without one last), then time,
-    then id, and every turn is kept. Returns the rows and, for those conversations,
-    where each old place went."""
-    def place_of(turn: dict[str, Any]) -> int | None:
-        index = turn.get("index")
-        return index if isinstance(index, int) and not isinstance(index, bool) else None
+    place in a conversation; the graph did not. The place is the transcript's: the
+    next turn of a conversation is numbered from the transcript and stored over
+    what holds its place, so a turn is never moved to make room for another. Where
+    a file holds more than one turn under an index, one is kept: the turn that says
+    what the file's transcript says at that place, else the latest, by time and
+    then id. Only a turn the table can hold is one of them: a turn without a role
+    or a content is left to `_prepared`, and never takes a place from one that has
+    them. A turn with no index, or one past what the column takes, has no place."""
+    said = {(row.get("conversation_id"), row.get("turn_index")): row.get("content") for row in transcript}
 
-    turns = []
+    def rank(turn: dict[str, Any]) -> tuple[bool, float, str]:
+        wanted = said.get((turn["conversation_id"], turn["index"]))
+        return (wanted is not None and turn.get("content") == wanted,
+                _seconds(turn.get("timestamp")) or 0.0, turn["id"])
+
+    turns: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
     for row in rows:
         mark = row.get("self_consolidated") if row.get("role") == "assistant" else row.get("consolidated")
-        turns.append({**row, "consolidated_at": mark})
-    by_conversation: dict[str, list[dict[str, Any]]] = {}
-    for turn in turns:
-        if isinstance(turn.get("id"), str) and isinstance(turn.get("conversation_id"), str):
-            by_conversation.setdefault(turn["conversation_id"], []).append(turn)
-    moved: dict[tuple[str, int], int] = {}
-    for conversation, held in by_conversation.items():
-        # The later row of an id stands, as in `_prepared`: one turn, one place.
-        held = list({turn["id"]: turn for turn in held}.values())
-        places = [place_of(turn) for turn in held]
-        given = [place for place in places if place is not None]
-        if len(given) == len(places) and len(set(given)) == len(given):
+        turn = {**row, "consolidated_at": mark}
+        if isinstance(turn.get("id"), str) and all(isinstance(turn.get(key), str) for key in _TURNS.needs):
+            by_id[turn["id"]] = turn  # the later row of an id stands, as in `_prepared`
+        else:
+            turns.append(turn)  # `_prepared` leaves it out, and says so
+    held: dict[tuple[str, int], dict[str, Any]] = {}
+    left_out = 0
+    for turn in by_id.values():
+        index = turn.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or abs(index) >= _INT_LIMIT:
+            left_out += 1
             continue
-        held.sort(key=lambda turn: (
-            place_of(turn) is None, place_of(turn) or 0, str(turn.get("timestamp") or ""), turn["id"],
-        ))
-        for place, turn in enumerate(held, start=min(given, default=0)):
-            old = place_of(turn)
-            if old is not None:
-                moved.setdefault((conversation, old), place)
-            turn["index"] = place
-    return turns, moved
+        other = held.setdefault((turn["conversation_id"], index), turn)
+        if other is not turn:
+            left_out += 1
+            held[(turn["conversation_id"], index)] = max(other, turn, key=rank)
+    return turns + list(held.values()), left_out
 
 
 # How far apart the two records of one call may be stamped: the graph's is written
@@ -463,8 +498,8 @@ def _seconds(value: Any) -> float | None:
     return (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp()
 
 
-def _tool_calls(export: MemoryExport, moved: dict[tuple[str, int], int]) -> list[dict[str, Any]]:
-    """One row per tool call, as the table takes it.
+def _tool_calls(export: MemoryExport) -> tuple[list[dict[str, Any]], int]:
+    """One row per tool call, as the table takes it, and how many were left out.
 
     A file made on this store holds a call whole. A file made on the graph holds it
     twice: thin in ``tool_invocations``, and with its input, output and error in
@@ -474,7 +509,8 @@ def _tool_calls(export: MemoryExport, moved: dict[tuple[str, int], int]) -> list
     two lists cannot be paired by counting. A call's audit row is the one of its
     conversation and tool with the same outcome and latency that is nearest in
     time, within a minute. A record with no partner is a call as it is, from either
-    list."""
+    list. A call with no conversation, tool or time is left out: a second import
+    could not tell it from itself."""
     audit: dict[tuple[Any, Any], list[tuple[float, dict[str, Any]]]] = {}
     unstamped = []
     for row in export.pg_tool_invocations:
@@ -506,19 +542,20 @@ def _tool_calls(export: MemoryExport, moved: dict[tuple[str, int], int]) -> list
     calls += [row for stamped in audit.values() for _, row in stamped if id(row) not in paired] + unstamped
 
     by_key: dict[tuple[str, str, int | None, str], dict[str, Any]] = {}
+    left_out = 0
     for row in calls:
         conversation, tool, stamp = row.get("conversation_id"), row.get("tool_name"), row.get("timestamp")
         if not (isinstance(conversation, str) and isinstance(tool, str) and isinstance(stamp, str)):
+            left_out += 1
             continue
         place = _coerced(row.get("turn_index"), _INT)
-        place = moved.get((conversation, place), place) if place is not None else None
         by_key[(conversation, tool, place, stamp)] = {
             "conversation_id": conversation, "tool_name": tool, "turn_index": place, "timestamp": stamp,
-            "tool_input": row.get("tool_input"), "tool_output": row.get("tool_output"),
+            "tool_input": _json_safe(row.get("tool_input")), "tool_output": _json_safe(row.get("tool_output")),
             "success": _coerced(row.get("success"), _BOOL), "latency_ms": _coerced(row.get("latency_ms"), _INT),
             "error_message": _coerced(row.get("error_message"), _TEXT), "channel": _coerced(row.get("channel"), _TEXT),
         }
-    return list(by_key.values())
+    return list(by_key.values()), left_out
 
 
 # The keys of an exported relationship that are columns here, not properties.
@@ -541,10 +578,10 @@ def _relationships(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], in
         if meaning is not None and not isinstance(meaning, str):
             meaning = json.dumps(meaning, default=str, sort_keys=True)
         by_key[(source, target, rel, meaning or "")] = {
-            "source_id": source, "target_id": target, "rel": rel, "predicate": meaning or "",
+            "source_id": source, "target_id": target, "rel": rel, "predicate": _text(meaning or ""),
             "confidence": _coerced(row.get("confidence"), _REAL), "channel": _coerced(row.get("channel"), _TEXT),
             "created_at": _coerced(row.get("created_at"), _TS),
-            "props": {key: value for key, value in row.items() if key not in _EDGE_COLUMNS},
+            "props": _json_safe({key: value for key, value in row.items() if key not in _EDGE_COLUMNS}),
         }
     return list(by_key.values()), left_out
 
@@ -559,13 +596,22 @@ _MINT_CONVERSATIONS = text("""
     ON CONFLICT (user_id, id) DO NOTHING
 """)
 
-# A place the store already holds under another id. Asked before the turns are
-# written, so that it is said as what it is and not as a broken constraint.
+# A place the store already holds under another id, or a turn of the file that
+# it holds at another place. Asked before the turns are written, so that it is
+# said as what it is and not as a broken constraint. Each row is asked about on
+# its own: an import moves no turn, so what one statement writes cannot change the
+# answer for the next.
 _PLACE_TAKEN = text("""
-    SELECT r.conversation_id, r.turn_index
-      FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(id text, conversation_id text, turn_index integer)
+    WITH named AS (
+        SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(id text, conversation_id text, turn_index integer)
+    )
+    SELECT r.conversation_id, r.turn_index, FALSE AS moved
+      FROM named r
       JOIN memory_turns t ON t.conversation_id = r.conversation_id AND t.turn_index = r.turn_index AND t.id <> r.id
-     WHERE NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS own(id text) WHERE own.id = t.id)
+    UNION ALL
+    SELECT r.conversation_id, r.turn_index, TRUE
+      FROM named r
+      JOIN memory_turns t ON t.id = r.id AND (t.conversation_id <> r.conversation_id OR t.turn_index <> r.turn_index)
      LIMIT 1
 """)
 
@@ -614,6 +660,11 @@ _INSERT_TOOL_CALLS = text(f"""
             WHERE i.user_id = c.user_id AND i.conversation_id = c.id AND i.tool_name = r.tool_name
               AND i.turn_index IS NOT DISTINCT FROM r.turn_index AND i.timestamp = r.timestamp)
     RETURNING 1
+""")  # noqa: S608 — constants
+
+# The calls of a file that the store can hold: those of a conversation the user has.
+_COUNT_TOOL_CALLS = text(f"""
+    SELECT count(*) FROM {_TOOL_CALL_ROWS} JOIN memory_conversations c ON c.id = r.conversation_id
 """)  # noqa: S608 — constants
 
 _RELATIONSHIP_ROWS = """
@@ -859,11 +910,12 @@ class PgPortabilityStore(PortabilityStore):
         edge is not the user's."""
         user = require_user(user_id)
         embedder = embedder_name()
-        turns, moved = _placed(export.turns)
-        if moved:
+        turns, folded = _placed(export.turns, export.pg_conversation_logs)
+        if folded:
             logger.warning(
-                "Import numbered %d conversation(s) again: the file held two turns in one place",
-                len({conversation for conversation, _ in moved}),
+                "Import left out %d of the file's turns: a place in a conversation holds one turn, and the "
+                "file held more than one there, or a turn with no place",
+                folded,
             )
         results: dict[str, tuple[int, int]] = {}
         with user_scope(user) as session:
@@ -901,8 +953,19 @@ class PgPortabilityStore(PortabilityStore):
                 taken = session.execute(_PLACE_TAKEN, {"rows": batch}).first()
                 if taken:
                     raise ValueError(
+                        f"the store holds a turn of the file at another place than {taken[1]} of conversation "
+                        f"{taken[0]}" if taken[2] else
                         f"the store already holds another turn at place {taken[1]} of conversation {taken[0]}"
                     )
+            # A conversation neither the file nor the store has is made for its turns, of the
+            # channel of the earliest of them all, not of one statement's.
+            earliest: dict[str, dict[str, Any]] = {}
+            for turn in sorted(placed, key=lambda turn: turn.get("turn_index") or 0):
+                earliest.setdefault(turn["conversation_id"], turn)
+            for batch in _batches([
+                {"conversation_id": conversation, "channel": turn.get("channel"), "turn_index": turn.get("turn_index")}
+                for conversation, turn in earliest.items()
+            ]):
                 session.execute(_MINT_CONVERSATIONS, {"rows": batch, "user_id": user})
             family("turns", _TURNS, turns)
             # The hash is the claim's own: where a file has none, it is made here, or
@@ -925,10 +988,14 @@ class PgPortabilityStore(PortabilityStore):
             ])
             links(_PROCEDURE_LINKS, "procedure", "memory_procedures", export.procedures)
 
-            calls = _tool_calls(export, moved)
-            results["tool_invocations"] = (sum(
-                len(session.execute(_INSERT_TOOL_CALLS, {"rows": batch}).all()) for batch in _batches(calls)
-            ), len(calls))
+            calls, left_out = _tool_calls(export)
+            if left_out:
+                logger.warning("Import left out %d tool call(s): no conversation, tool or time", left_out)
+            created = written = 0
+            for batch in _batches(calls):
+                created += len(session.execute(_INSERT_TOOL_CALLS, {"rows": batch}).all())
+                written += int(session.execute(_COUNT_TOOL_CALLS, {"rows": batch}).scalar_one())
+            results["tool_invocations"] = (created, written)
 
             # Edges last: both ends of each are written by now.
             related, left_out = _relationships(export.entity_relationships)

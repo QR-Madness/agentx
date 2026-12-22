@@ -14873,36 +14873,147 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         (kept,) = self._held()["procedures"]
         self.assertEqual((kept["channel"], kept["scope"]), (self.channel, self.channel))
 
-    def test_two_turns_in_one_place_are_both_kept(self):
-        # The graph could hold two turns under one index. The table holds one turn per place,
-        # so that conversation is numbered again, and a tool call follows its turn.
-        at = [datetime(2026, 3, 1, 9, 30, second, tzinfo=UTC) for second in range(4)]
+    def test_two_turns_in_one_place_fold_to_the_one_the_transcript_holds(self):
+        # The graph could hold two turns under one index. The table holds one turn per place, and
+        # the place is the transcript's: the next turn of a conversation is numbered from the
+        # transcript and stored over what holds its place. So no turn is moved to keep both.
+        at = [datetime(2026, 3, 1, 9, 30, second, tzinfo=UTC) for second in range(6)]
 
         def turn(key: str, index: int | None, when: datetime) -> dict[str, Any]:
             return {"id": self._name(key), "conversation_id": self.conversation, "index": index, "timestamp": when,
                     "role": "user", "content": f"Turn {key}.", "channel": self.channel}
 
+        def said(index: int, key: str) -> dict[str, Any]:
+            return {"conversation_id": self.conversation, "turn_index": index, "role": "user",
+                    "content": f"Turn {key}.", "channel": self.channel}
+
+        def call(conversation: str, when: datetime | None) -> dict[str, Any]:
+            return {"conversation_id": conversation, "turn_index": 7, "timestamp": when, "tool_name": "read_minutes"}
+
         # No conversation in the file or the store: one is made, of its earliest turn's channel.
         file = self._file(
-            turns=[turn("c", 6, at[2]), turn("a", 5, at[1]), turn("b", 5, at[0]), turn("d", None, at[3])],
-            tool_invocations=[
-                {"conversation_id": self.conversation, "turn_index": 6, "timestamp": at[2], "tool_name": "read_minutes"},
+            turns=[
+                turn("g", 7, at[5]),
+                # The transcript holds the earlier of these two, so the earlier is kept, though the
+                # file has it second.
+                turn("b", 5, at[1]), turn("a", 5, at[0]),
+                # It holds neither of these: the later is kept, though the file has it first.
+                turn("c", 6, at[3]), turn("d", 6, at[2]),
+                # A turn with no index has no place, nor has one past what the column takes.
+                turn("e", None, at[4]), turn("k", 3_000_000_000, at[4]),
+                # A turn the table cannot hold takes no place from one it can, later or not.
+                turn("i", 8, at[4]), {**turn("j", 8, at[5]), "content": None},
             ],
+            pg_conversation_logs=[said(5, "a"), said(6, "neither"), said(7, "g")],
+            # A call is counted where the store can hold it: not one of a conversation the user
+            # does not have. One with no time is left out, and said.
+            tool_invocations=[call(self.conversation, at[5]), call(self._name("nowhere"), at[5]),
+                              call(self.conversation, None)],
         )
-        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING"):
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING") as logs:
             written = self.portability.write_collections(self.ada, file)
+        said_in_log = "\n".join(logs.output)
+        self.assertIn("left out 4 of the file's turns: a place", said_in_log)
+        self.assertIn("left out 1 of the file's turns: no id, or no text", said_in_log)
+        self.assertIn("left out 1 tool call", said_in_log)
         self.assertEqual((written["turns"], written["tool_invocations"]), ((4, 4), (1, 1)))
         held = self._held()
-        # In order of index, then time, from the lowest index the file gave; a turn with none goes last.
         self.assertEqual(
             [(row["index"], row["id"]) for row in sorted(held["turns"], key=lambda row: row["index"])],
-            [(5, self._name("b")), (6, self._name("a")), (7, self._name("c")), (8, self._name("d"))],
+            [(5, self._name("a")), (6, self._name("c")), (7, self._name("g")), (8, self._name("i"))],
         )
-        self.assertEqual(held["tool_invocations"][0]["turn_index"], 7)
+        # Nothing moved: a tool call is at the place the file gave it.
+        self.assertEqual([row["turn_index"] for row in held["tool_invocations"]], [7])
         self.assertEqual([(row["id"], row["channel"]) for row in held["conversations"]],
                          [(self.conversation, self.channel)])
-        # The file again finds every turn where it put it.
-        self.assertEqual(self.portability.write_collections(self.ada, file)["turns"], (0, 4))
+        # The file again keeps the same turns where it put them.
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING"):
+            self.assertEqual(self.portability.write_collections(self.ada, file)["turns"], (0, 4))
+
+    def test_a_conversation_made_for_its_turns_is_of_the_channel_of_the_earliest_of_them_all(self):
+        # More turns than one statement carries, and the earliest of them last in the file.
+        def turn(place: int, channel: str) -> dict[str, Any]:
+            return {"id": self._name(f"turn{place:03}"), "conversation_id": self.conversation, "index": place,
+                    "role": "user", "content": f"Turn {place}.", "channel": channel}
+
+        turns = [turn(place, self.elsewhere) for place in range(1, 202)] + [turn(0, self.channel)]
+        self.assertEqual(self.portability.write_collections(self.ada, self._file(turns=turns))["turns"], (202, 202))
+        self.assertEqual([(row["id"], row["channel"]) for row in self._held()["conversations"]],
+                         [(self.conversation, self.channel)])
+
+    def test_a_turn_the_store_holds_at_another_place_is_refused_and_nothing_is_written(self):
+        def turn(place: int) -> dict[str, Any]:
+            return {"id": self._name("one"), "conversation_id": self.conversation, "index": place, "role": "user",
+                    "content": "A turn.", "channel": self.channel}
+
+        self.portability.write_collections(self.ada, self._file(turns=[turn(3)]))
+        before = self._held()
+        # An import moves no turn: a turn's place is the transcript's.
+        with self.assertRaisesRegex(ValueError, "at another place than 9"):
+            self.portability.write_collections(self.ada, self._file(turns=[turn(9)]))
+        self.assertEqual(self._held(), before)
+
+    def test_a_text_with_a_nul_character_is_stored_without_it(self):
+        # The graph held any text. The database has no NUL character in one, in a column or in
+        # JSON, and one such text is no reason to refuse a whole file.
+        at = datetime(2026, 3, 1, 9, 30, tzinfo=UTC)
+        one, two = self._name("annex"), self._name("hall")
+        file = self._file(
+            conversations=[{"id": self.conversation, "channel": self.channel}],
+            turns=[{"id": self._name("nul"), "conversation_id": self.conversation, "index": 0, "role": "tool",
+                    "content": "Before\x00after.", "channel": self.channel}],
+            entities=[
+                {"id": one, "name": "Annex", "type": "Location", "channel": self.channel,
+                 "aliases": ["the\x00annex"], "properties": {"no\x00te": "up\x00stairs"}},
+                {"id": two, "name": "Hall", "type": "Location", "channel": self.channel},
+            ],
+            entity_relationships=[{"source_id": one, "target_id": two, "rel": "RELATES_TO", "type": "be\x00side",
+                                   "channel": self.channel, "note": "a\x00door", "weight": float("nan")}],
+            tool_invocations=[{"conversation_id": self.conversation, "turn_index": 0, "timestamp": at,
+                               "tool_name": "read_minutes", "tool_output": {"text": "page\x00one"},
+                               "error_message": "cut\x00short"}],
+        )
+        written = self.portability.write_collections(self.ada, file)
+        self.assertEqual((written["turns"], written["entity_relationships"]), ((1, 1), (1, 1)))
+        held = self._held()
+        (turn,), (call,), (related,) = held["turns"], held["tool_invocations"], held["entity_relationships"]
+        annex = next(row for row in held["entities"] if row["id"] == one)
+        self.assertEqual(
+            (turn["content"], annex["aliases"], annex["properties"], call["tool_output"], call["error_message"]),
+            ("Beforeafter.", ["theannex"], {"note": "upstairs"}, {"text": "pageone"}, "cutshort"),
+        )
+        self.assertEqual((related["type"], related["note"], related.get("weight")), ("beside", "adoor", None))
+
+    def test_a_number_its_column_cannot_hold_is_not_taken(self):
+        # Python reads NaN and the infinities from a file, and a count of any size. The database
+        # takes none of them, and one such number is no reason to refuse a whole file.
+        at = datetime(2026, 3, 1, 9, 30, tzinfo=UTC)
+        file = self._file(
+            entities=[
+                {"id": self._name("odd"), "name": "Annex", "type": "Location", "channel": self.channel,
+                 "salience": float("nan"), "access_count": 2**40,
+                 "properties": {"area": float("inf"), "floors": [1, float("nan")]}},
+                {"id": self._name("plain"), "name": "Hall", "type": "Location", "channel": self.channel},
+            ],
+            conversations=[{"id": self.conversation, "channel": self.channel}],
+            tool_invocations=[{"conversation_id": self.conversation, "turn_index": 2**40, "timestamp": at,
+                               "tool_name": "measure", "latency_ms": 2**40, "tool_input": {"side": float("inf")},
+                               "tool_output": {"area": float("nan")}}],
+        )
+        written = self.portability.write_collections(self.ada, file)
+        self.assertEqual((written["entities"], written["tool_invocations"]), ((2, 2), (1, 1)))
+        held = self._held()
+        (call,) = held["tool_invocations"]
+        entity, plain = (next(row for row in held["entities"] if row["id"] == self._name(key))
+                         for key in ("odd", "plain"))
+        self.assertEqual(entity["properties"], {"area": None, "floors": [1, None]})
+        # Such a number is as if the file had left it out.
+        self.assertEqual((entity.get("salience"), entity.get("access_count")),
+                         (plain.get("salience"), plain.get("access_count")))
+        self.assertEqual(
+            (call.get("turn_index"), call.get("latency_ms"), call["tool_input"], call["tool_output"]),
+            (None, None, {"side": None}, {"area": None}),
+        )
 
     def test_a_place_another_turn_holds_is_refused_and_nothing_is_written(self):
         self._seed()
@@ -14912,7 +15023,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
                     "content": "A second first turn.", "channel": self.channel}],
         )
         before = self._held()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "already holds another turn at place 0"):
             self.portability.write_collections(self.ada, file)
         self.assertEqual(self._held(), before)
 

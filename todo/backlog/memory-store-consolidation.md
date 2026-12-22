@@ -1116,10 +1116,27 @@ confirm when its class is built.
       every turn in it, whatever channel a turn is in. On the twin a turn and a tool call go
       by their own channel, and a conversation that still holds another channel's is handed to
       that channel, so Extract's count and its wipe are of the same rows by construction.
-    - *A place in a conversation holds one turn.* The graph has conversations with two turns
-      at one position (open question 6). Both are kept: the conversation is numbered again in
-      order of position, then time. An import is refused whole when the store already holds a
-      different turn at a place the file names, since either turn would otherwise be lost.
+    - *A place in a conversation holds one turn, and the place is the transcript's.* The graph
+      has conversations with two turns at one position (open question 6). The next turn of a
+      conversation is numbered from the transcript and stored over what holds its place, so
+      an import moves no turn: of two in one place it keeps the one the file's transcript
+      holds there, else the later, and the log says how many were left out (the file keeps
+      both). An import is refused whole when the store already holds a different turn at a
+      place the file names, or one of the file's turns at another place, since a turn would
+      otherwise be lost or moved.
+    - *Known limits.* A file made on PostgreSQL and imported on the graph keeps a tool call's
+      outcome and latency only: the graph's import fills the audit table from
+      `pg_tool_invocations`, which such a file leaves empty. The export reads each row's
+      vector and the envelope then drops it; not reading it is a saving left for Slice 4's
+      measurements. The audit table's rows of the graph era are no part of this store's
+      memory, so Extract on PostgreSQL neither exports nor wipes them: the cut (3f) must
+      empty that table or drop it. A later file of a conversation that folds differently (the
+      store holds the turn the later file leaves out) is refused in merge mode, and replace
+      mode takes it (open question 8). A graph-made call takes the nearest audit row of its
+      conversation and tool with the same outcome and latency, within a minute: two calls of
+      one fast tool made at once with the same latency can take each other's input, and an
+      audit row with no partner keeps the audit table's turn index, which is 0 where the
+      graph had none.
     **Left as found, on both stores:** Extract refuses a channel one of whose conversations
     also holds rows of another channel (the file's transcript rows are read by conversation,
     the live count by each row's channel, so the two disagree and nothing is wiped). It is
@@ -1187,12 +1204,16 @@ Each names the slice that has to settle it.
    (note 15). On PostgreSQL the wipe is exact, so the refusal could be lifted there by reading
    the transcript by each row's channel as well; on the graph it cannot without changing the
    wipe. Lift it on PostgreSQL, or leave Extract refusing until the cut?
-8. **Two turns in one place** (before 3e-2 merges). The twin's import keeps both and numbers
-   the conversation again (note 15). That puts the conversation's later turns one place past
+8. **Two turns in one place** (before 3e-2 merges). The twin's import first kept both and
+   numbered the conversation again. That put the conversation's later turns one place past
    the transcript's, and a new turn is numbered from the transcript, so continuing such a
-   conversation would store the next turn over one the import put there. Folding the two as
-   the transcript did (the later wins, as the twin's own `store_turn` does) keeps memory and
-   transcript in step and loses the earlier text from memory; it stays in the file, and
-   question 6 is where it can be saved. Keeping it at a position of its own outside the
-   transcript's range loses nothing, and leaves a turn with no transcript row. Fold, keep
-   both, or keep the earlier one apart?
+   conversation would have stored the next turn over one the import put there (found in
+   review, before anything merged). The import now folds the two (note 15): one turn per
+   place, the one the file's transcript holds there, else the later. That keeps memory and
+   transcript in step and leaves the other turn's text out of memory; it stays in the file,
+   and question 6 is where it can be saved. Keeping it at a position of its own outside the
+   transcript's range would lose nothing, would leave a turn with no transcript row, and
+   needs a place for it in the schema. Fold (as built), or keep the other turn apart? With
+   the fold, a later file of the same conversation that keeps a different turn is refused in
+   merge mode today; letting the turn that file leaves out give up its place in the store
+   would let such a merge through, at the price of a merge that deletes a row.
