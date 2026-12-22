@@ -413,15 +413,17 @@ class Command(BaseCommand):
         channel = CHANNEL_PREFIX + case.name
         conv_id = str(uuid4())
         harness = cross_user_store().eval_harness()
-        harness.seed_conversation(conv_id, channel)
+        # The eval user owns what is seeded. The graph ignores the owner here (its
+        # seeded conversation has none); on PostgreSQL every row has one.
+        harness.seed_conversation(conv_id, channel, user_id=EVAL_USER)
         proc = procedural_memory()
         for i, tool in enumerate(case.tool_sequence):
             proc.record_invocation(
                 conversation_id=conv_id, turn_id=None, tool_name=tool,
                 tool_input={}, tool_output="ok", success=True, latency_ms=10,
-                channel=channel, turn_index=i,
+                channel=channel, turn_index=i, user_id=EVAL_USER,
             )
-        harness.seed_outcome(conv_id, case.outcome_success, case.task_type, channel)
+        harness.seed_outcome(conv_id, case.outcome_success, case.task_type, channel, user_id=EVAL_USER)
 
     # -- scoring -------------------------------------------------------------
     @staticmethod
@@ -588,17 +590,20 @@ class Command(BaseCommand):
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
         from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from sqlalchemy import text
-        # Tools created by procedural cases are global (no channel) — collect
-        # their names so we can delete them explicitly. Strategies aren't
-        # channel-tagged; the store deletes them through the SUCCEEDED_IN edge
-        # back to the eval conversations BEFORE those conversations are gone.
+        # On the graph, tools created by procedural cases are global (no channel) —
+        # collect their names so we can delete them explicitly — and strategies
+        # aren't channel-tagged; the store deletes them through the SUCCEEDED_IN
+        # edge back to the eval conversations BEFORE those conversations are gone.
+        # On PostgreSQL every row the eval user owns goes, tool statistics included.
         eval_tools = sorted({t for c in cases if c.is_procedural for t in c.tool_sequence})
         cross_user_store().eval_harness().wipe_eval_run(CHANNEL_PREFIX, EVAL_USER, eval_tools)
         try:
             with get_postgres_session() as ses:
+                # starts_with, not LIKE: in a LIKE pattern each "_" of the prefix
+                # matches any character, and "_eval_%" takes eval_recall's rows too.
                 for tbl in ("conversation_logs", "tool_invocations"):
-                    ses.execute(text(f"DELETE FROM {tbl} WHERE channel LIKE :p"),
-                                {"p": CHANNEL_PREFIX + "%"})
+                    ses.execute(text(f"DELETE FROM {tbl} WHERE starts_with(channel, :p)"),
+                                {"p": CHANNEL_PREFIX})
         except Exception:
             pass
 

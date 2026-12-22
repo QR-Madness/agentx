@@ -207,9 +207,14 @@ class Command(BaseCommand):
         harness.wipe_channel_prefix(CHANNEL_PREFIX)
         try:
             with get_postgres_session() as ses:
-                for tbl in ("conversation_logs", "memory_audit_log"):
-                    ses.execute(text(f"DELETE FROM {tbl} WHERE channel LIKE :p"),
-                                {"p": CHANNEL_PREFIX + "%"})
+                # starts_with, not LIKE: in a LIKE pattern each "_" of the prefix
+                # matches any character. The audit log names its channel
+                # `source_channel`; asked for `channel`, the statement failed, the
+                # session rolled back and neither table was ever cleaned.
+                for tbl, column in (("conversation_logs", "channel"),
+                                    ("memory_audit_log", "source_channel")):
+                    ses.execute(text(f"DELETE FROM {tbl} WHERE starts_with({column}, :p)"),
+                                {"p": CHANNEL_PREFIX})
         except Exception:
             pass
 

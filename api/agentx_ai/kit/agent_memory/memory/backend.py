@@ -42,9 +42,6 @@ POSTGRES = "postgres"
 # the list to the factories below, so it cannot be emptied by hand.
 TWINS_MISSING: tuple[str, ...] = (
     "PortabilityStore",
-    # Reached only through the cross-user store, whose twin does not open them yet.
-    "EntityMaintenance",
-    "EvalHarness",
 )
 
 

@@ -239,7 +239,9 @@ double-compress the same content).
 
 ### Lifecycle & operations
 - **Promotion** raises high-value facts to `_global`; **decay** ages salience; **dedupe**
-  collapses duplicate entities (never agents — keyed by `agent_id`); **link backfill** repairs
+  collapses duplicate entities (never agents — keyed by `agent_id` — and never a promoted
+  `_global` copy, which stays promotion's), and the survivor keeps every distinct relationship
+  its duplicates had; **link backfill** repairs
   orphaned fact→entity edges; **agent-attribution backfill** renames legacy generic "Agent …"
   facts to the agent's name. **Portability** round-trips a user's memory as JSON — the v2
   envelope carries every node family *including distilled procedures*, and exports/wipes

@@ -35,9 +35,10 @@ back; what it does differently, it does on purpose (Decisions.md ADR-22):
   new version on its own page: under a tenth of a second, and nothing for the
   vector index to clean up.
 
-The two doors, ``entity_maintenance()`` and ``eval_harness()``, are not built
-here yet (Slice 3d-3); ``memory/backend.py`` keeps the store unselectable until
-they are.
+The two doors, ``entity_maintenance()`` and ``eval_harness()``, open onto
+``PgEntityMaintenance`` and ``PgEvalHarness``. Neither of those modules names the
+system scope: maintenance is handed the one session it works in, and the harness
+the way across users for the few things that span them.
 """
 
 from __future__ import annotations
@@ -750,11 +751,18 @@ class PgCrossUserStore(CrossUserStore):
 
     @contextmanager
     def entity_maintenance(self) -> Iterator[EntityMaintenance]:
-        """Not built on PostgreSQL yet (Slice 3d-3)."""
-        raise NotImplementedError(
-            "Entity maintenance has no PostgreSQL twin yet (ADR-21, Slice 3d-3)."
-        )
-        yield  # pragma: no cover — keeps this a generator, as the base method is
+        """One transaction for entity dedupe and merge (`PgEntityMaintenance`),
+        across every user. Nothing persists unless the caller calls ``commit()``;
+        leaving the block any other way, including by an exception, rolls the
+        transaction back."""
+        from .entity_maintenance import PgEntityMaintenance
+
+        with system_scope() as session:
+            try:
+                yield PgEntityMaintenance(session)
+            finally:
+                # The scope commits on a clean exit: leave it nothing to commit.
+                session.rollback()
 
     def generic_agent_fact_candidates(self, channel: str) -> list[Any]:
         """Facts in `channel`, from every user, whose claim starts with a generic
@@ -775,5 +783,9 @@ class PgCrossUserStore(CrossUserStore):
             session.execute(_LINK_AGENT, {"fact_id": fact_id, "entity_id": agent_entity_id})
 
     def eval_harness(self) -> EvalHarness:
-        """Not built on PostgreSQL yet (Slice 3d-3)."""
-        raise NotImplementedError("The eval harness has no PostgreSQL twin yet (ADR-21, Slice 3d-3).")
+        """Seeding, readouts and wipes for ``eval_consolidation``, ``eval_recall`` and
+        ``debug_attribution`` (`PgEvalHarness`). What it does for one user runs in
+        that user's scope; the way across users, for the rest, is handed to it here."""
+        from .eval_harness import PgEvalHarness
+
+        return PgEvalHarness(system_scope)

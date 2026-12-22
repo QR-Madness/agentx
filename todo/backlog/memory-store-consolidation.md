@@ -5,8 +5,8 @@
 > **Status: IN PROGRESS.** Ratified 2026-11-12 (decisions D1–D5, recorded as ADR-21 in
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
-> Built so far: Slices 0, 1 and 2, and the first twin of Slice 3 (episodic). Next: the semantic
-> twin (3b).
+> Built so far: Slices 0, 1 and 2, and nine of the ten twins of Slice 3 (3a to 3d). Next:
+> portability (3e), then the log-first turn write and switching on (3f).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -301,9 +301,10 @@ runs the suite against both backends.
           contract that runs on both stores wherever the store is sterile (the run says so
           and each database says so itself), and the channel endpoints scoped to their user.
           Seven classes have a twin.
-    - [ ] **3d-3 — behind its doors**: `EntityMaintenance` (one transaction) and `EvalHarness`.
-          Both are in `TWINS_MISSING` by name now, so the switch waits for them too; the
-          cross-user twin's two doors raise until then.
+    - [x] **3d-3 — behind its doors** (2026-12-22): `PgEntityMaintenance` (one transaction, the
+          scans and the merge behind `dedupe_entities`) and `PgEvalHarness` (the seeding, readouts
+          and wipes of the eval commands), opened through the cross-user twin's two doors. Every
+          class but `PortabilityStore` has a twin.
   - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract).
   - [ ] **3f — the log-first turn write and switching on**: `conversation_logs` gains `turn_id`
         and `user_id`, the transcript and the projection are written in one transaction, the
@@ -650,6 +651,7 @@ at the default fill factor. That is not the per-search cost the fill factor of `
   nothing would ever name their owner and they would be read, and reported, on every run. Where
   the lookup itself fails they stay pending.
 - The consolidation eval harness records tool calls without a user (3d, with `EvalHarness`).
+  **Done in 3d-3:** it seeds its conversations and records their tool calls as the eval user.
 - The exporter reads `tool_invocations` directly (3e).
 
 ### Slice 3d — the sweep and the cross-user store
@@ -831,6 +833,158 @@ sweep and by `lower()` in the database, as in the semantic twin. In a database w
 `C` only ASCII letters fold there, so a name with other letters would not match. The bundled
 image is `en_US.utf8`; a check at startup belongs with the cut.
 
+**3d-3, behind the doors.** `memory/postgres/entity_maintenance.py::PgEntityMaintenance`, opened
+through `cross_user_store().entity_maintenance()`, and
+`memory/postgres/eval_harness.py::PgEvalHarness`, handed out by
+`cross_user_store().eval_harness()`. Twenty methods: the scans and the merge behind
+`dedupe_entities`, and the seeding, readouts and wipes behind `eval_consolidation`,
+`eval_recall` and `debug_attribution`.
+
+**What the twins do differently, on purpose.** Each module's docstring is the full list.
+
+- **The doors keep the system scope in one module.** The maintenance twin is given the session
+  of a system scope the cross-user store opened, and the door rolls back whatever was not
+  committed: a dry run over every user leaves nothing, and neither does a block left by an
+  exception. The harness twin does one user's work in that user's scope and is handed its way
+  across users for the rest (a prefix wipe, a channel readout, the run wipe); it cannot name
+  the system scope itself (`MemoryScopeBoundaryTest`).
+- **An entity is named by its owner and its id.** Every scan returns the owner, and every read
+  or write of one entity or one group takes it (five methods of the graph class gained an
+  optional `user_id`, and so did the harness's two seeds; unused there). `dedupe_entities`
+  passes it through all three passes, and its semantic pass pairs and groups by owner and id:
+  two users holding the same ids are two groups, where an id alone would have joined them.
+- **Neighbors are the owner's own**, exact when the owner's entities are few (`nearest_rows`).
+  The graph asks the index for the nearest of every user and leaves the caller to drop the
+  others, so a user with few entities can find its real neighbors crowded out.
+- **A relationship is moved, or folded.** One row holds a relationship (its two ends, its kind
+  and what it says), so one the survivor already has is folded into that row as the
+  duplicate's is moved. Of the two, the more confident is kept whole: its confidence, the
+  channel it was asserted in, what else it carries and when it was made; the survivor's own
+  stays when the duplicate's is no stronger. What joined the two entities goes with the
+  duplicate. The graph moves every one and collapses the doubles afterwards, to the same end
+  (between two equally confident it keeps either).
+- **The counts differ by the ownership edge.** On the graph the owner's `HAS_ENTITY` edge moves
+  with the duplicate's relationships and makes one more double: one more relationship
+  rewritten for each duplicate, one more set collapsed for each survivor. Owning is a column
+  here. The contract runs the same merges on both stores and asserts the same numbers with
+  that one term apart, a merge of three included, where a relationship that took one in then
+  goes with a later duplicate and is counted by neither store. (A relationship of a duplicate
+  with itself is the one other difference: the graph moves and counts it before deleting it.)
+- **A promoted copy takes no part in dedupe.** On PostgreSQL a user's `_global` copy has its
+  source's owner, name, type and vector, so every scan would pair the two: the cross-channel
+  pass would fold the source into its copy, and the semantic pass the copy into its source,
+  which the next promotion would make again. The scans, the count of entities without a vector
+  and the neighbor search leave promoted copies out (`promoted_at` is set); what becomes of a
+  copy stays with promotion. On the graph a copy has no owner and no vector, so no scan of one
+  user's entities returns it there either. Whether a channel's entity *should* one day be
+  folded into its promoted copy is a decision about promotion, and is open.
+- **An Agent is never merged, and the store says so** (INV-3). The graph trusts its caller.
+- **Groups and their members come in a fixed order** (ties by id); the graph leaves both to
+  chance.
+- **A seeded conversation has an owner**, the eval user. The graph seeds it with none.
+- **An access reset is a return to the beginning**: a count of zero and `last_accessed` back at
+  first sight, because the column is never empty here. The graph clears it.
+- **A live fact is neither superseded nor forgotten** (item 12); the graph's readout tests only
+  the first.
+- **A prefix is matched as it is written** (`starts_with`, as the graph's `STARTS WITH`). In a
+  `LIKE` pattern the underscores of `_eval_` would each match any character, and a wipe would
+  reach channels that only look alike.
+- **A conversation has one outcome**, two columns of its row, so seeding one again replaces it.
+  The graph adds an `Outcome` node at every call.
+- **The eval user is its rows.** The run wipe removes every row the eval user owns, tool
+  statistics included, and every row in the run's channels, relationships asserted there
+  included. The graph deletes the user node and the named tools, which belong to nobody, and
+  leaves what the run promoted to `_global`, ownerless.
+
+**Faults found in the graph class on the way, fixed there.** Both are in code the live store
+runs.
+
+- *The collapse after a merge dropped relationships that said something else.* It grouped a
+  survivor's relationships by kind and other end. Every extracted relationship has the kind
+  `RELATES_TO`, with what it says in `type`. So when a survivor and its duplicate were related
+  to the same entity in two ways ("knows", "worked with"), `dedupe_entities --apply` kept one
+  and deleted the other, and which one was chance. It groups by what the relationship says as
+  well now, and of a true double it keeps the more confident, as the twin does.
+- *A wipe by prefix took any prefix.* `wipe_channel_prefix("")` would have deleted every node
+  that has a channel, `"_"` or `"_global"` every user's built-in channels, and `wipe_eval_run`
+  begins with that wipe. Both commands pass a constant, so this never happened. Both methods now
+  refuse, on both stores, a prefix that does not begin with `_eval` (`eval_prefix`), which is
+  what every channel the eval commands make begins with.
+- *`eval_recall` never cleaned the transcript or the audit log.* Its cleanup asked the audit log
+  for a `channel` column the table does not have (it is `source_channel`), in one session with
+  the transcript's delete and under an `except` that passes: the statement failed, the session
+  rolled back, and nothing said so. It names the column now. Both eval commands also matched
+  their prefix with `LIKE` there, where `eval_consolidation`'s `_eval_%` takes `eval_recall`'s
+  `_evalr_…` rows as well; both use `starts_with` now. A live test seeds a row in each table
+  beside a channel that only looks alike, for each command.
+
+**The contract** gains eleven tests for the two doors (`CrossUserContract` is now 25 on both
+stores, 20 more on the twin, one on the graph alone): the groups and who survives, the order
+among equals, a merge end to end with its counts, which of two relationships stays, a
+relationship that goes with a later duplicate, a promoted copy left out of every scan, neighbors
+nearest first, a user's reset and wipe, the fact readout, the prefix wipe beside a channel that
+only looks alike, and a seeded conversation from its tool call to a learned strategy and the
+run's wipe. It is the first time the graph's merge runs against a database in a test: until now
+it was tested against mocks, which is how the collapse above stood.
+
+**Checked twice more.** A mutation pass over the two twins, the statements this slice changed in
+the graph classes, the merge helper, the command and the two eval commands' cleanup (109
+changes): all are caught. Then an independent review of the whole change, which found these,
+all fixed here:
+
+- *A promoted copy was a dedupe candidate on the twin.* It has its source's owner, name, type
+  and vector there, so the cross-channel pass would have folded the source into its copy and
+  the semantic pass the copy into its source (above).
+- *A fold kept the stronger confidence and the survivor's everything else.* The graph keeps the
+  stronger relationship whole, and now the twin does.
+- *The count of collapsed sets included a relationship that was no longer there*: one that took
+  a double in from the first of two duplicates and then joined the survivor to the second,
+  with which it went.
+- *The wipes' guard stopped only the empty prefix* (above).
+- *Three clauses no test held*: which of two relationships stays on the graph, the scans when
+  no user is given, and what a moved relationship carries besides its confidence. Checking the
+  commands' own cleanup against a database is how `eval_recall`'s fault was found.
+
+A second independent read, of the fixes alone, confirmed each of them and found one more clause
+no test held: that a fold takes two relationships for one only when they are of the same kind.
+It has a test now.
+
+**Found by the reviews, or on the way to these fixes, and left, each where it belongs:**
+
+- *`debug_attribution --user-id` wipes the user it is given.* The command seeds under a
+  throwaway user and wipes that user when it is done. Given a real user's id and no `--keep`,
+  the wipe at the end takes that user's whole memory, as it did before this slice, in a command
+  whose docstring calls it non-destructive. It wants a change of its own: an id the command did
+  not mint is never wiped.
+- *Two of a user's promoted copies whose names differ only in case stay two.* Promotion finds a
+  copy by its exact name, so "Kyoto" in one channel and "KYOTO" in another each get one, and
+  with copies out of dedupe nothing folds them. On the graph a scan of every user's entities
+  does: its copies have no owner and group among themselves. It belongs with the decision
+  about promotion above.
+- *The eval commands' cleanup outside the memory store still passes over any error*, which is
+  how the fault in `eval_recall`'s stood. It should say what failed.
+- *The live integration tests leave what they store.* `MemoryLifecycleIntegrationTest` and
+  `PostgresAuditLogTest` mint a user for each test and wipe nothing: six turns, their
+  conversations and their rows in the transcript and the audit log stay after every run. On a
+  store used for a second run that is enough to fail a test of the graph. Its turn search asks
+  the index for twice what it was asked for, across every user, and then keeps the owner's, so
+  `EpisodicNeo4jContractTest` finds one turn where two are the owner's. A store that is new
+  for each run, as CI's is, does not show it, and the twin's search is the owner's own. The
+  two classes want a teardown that wipes the user they minted.
+- *The contract asked the graph for what it does not promise.* The graph hands a
+  conversation's tools back in the order it met them (3d-2, above), and a strategy is its task
+  and that list, so two conversations that used the same tools are nearly always one strategy
+  and now and then two. 3d-2's test asked both stores for one, and failed once in several runs
+  here, on a store that had been restarted; twelve runs of the test alone then passed, and why
+  the order differed that once was not traced. It asks both stores now that both successes
+  are counted, and the twin alone that they are one strategy's. The graph is left as it is.
+- *The wipes' stem lets `_eval` alone through*, and with it any channel whose name begins that
+  way. The commands pass `_eval_` and `_evalr_`. Whether a channel a user names may begin with
+  an underscore at all is the rule that would close it, and it is not this slice's to make.
+- *Not checked:* `dedupe_entities` over every user at once on a store that holds many, two
+  dedupe runs at the same time, the index path of the neighbor search (the contract's rows are
+  few, so the exact ranking runs), and the eval commands end to end, which need a model.
+
 ### What Slice 3 inherits
 
 Things the twins should do on purpose, not reproduce from the graph. Each is a decision to
@@ -876,6 +1030,18 @@ confirm when its class is built.
     same claim extracted again is not stored afresh; decay and promotion pass it by; and an export
     carries the time, so an import does not bring the fact back to life. **The sweep's part is
     done in 3d-1, decay and promotion in 3d-2;** the export is 3e's.
+13. **An import writes rows as they were exported** (3e). Loading a copy of a real graph into
+    the twins through their public write methods (2026-12-22) showed what those methods and the
+    v2 envelope leave behind, none of which mattered while export and import were one store.
+    The public writes fold an entity type outside the `entity_types` setting into `Entity`,
+    mint a procedure's id, and take none of the history columns (access counts, first seen,
+    created, superseded and forgotten times, the sweep's marks), so the import twin needs
+    statements of its own, as the graph's import has. The envelope carries a fact's entities
+    and a goal's parent, but no relationship between entities and no mention of an entity in a
+    turn; and it starts from the user, so a promoted `_global` fact that nobody owns on the
+    graph is not in it. **To decide in 3e:** whether the envelope gains relationships and
+    mentions (a change of format), and what an import does with a promoted copy now that a
+    copy has an owner.
 
 ### Provider notes
 
