@@ -29,6 +29,9 @@ names its license in the pull request that adds it.
 
 ### The verdicts
 
+Each verdict is the three rules applied to what was measured. The two cuts were approved and are
+done; every other verdict is a recommendation until the work under it is picked up.
+
 Measured on `master` at v0.21.323. Lines are Python without tests; commits are the six months to
 2026-12-22.
 
@@ -107,9 +110,9 @@ provider in front of `auth/`, a sandbox service behind `Sandbox`, and OpenTeleme
   Ambassador sidecar or re-attaching to a run; those would travel as its custom events.
   Recommended: an adapter endpoint beside the native stream, and only when an outside consumer
   exists.
-- **The Redis image.** `redis:7-alpine` now resolves to a source-available release, which the license
-  rule above does not pass for a stack that ships it. Recommended: Valkey, once the path for
-  existing Redis data is tested. Not decided.
+- **The Redis image.** `redis:7-alpine` now resolves to a source-available release, which the
+  license rule above does not pass for a stack that ships it. Recommended: Valkey, once the path
+  for existing Redis data is tested. Not decided.
 - **MCP's 2026-07-28 revision** is reported to change the transport (sessions, the `initialize`
   handshake and SSE resumability). Check it against `mcp/` before planning anything on it.
 
