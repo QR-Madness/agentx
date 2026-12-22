@@ -5492,8 +5492,15 @@ paths:
       description: >
         Serializes conversations/turns, facts/entities, strategies, procedures,
         goals and tool-invocations (plus the PostgreSQL audit mirror) keyed by
-        stable ids. Exports are text-only — embeddings are regenerated from
-        text on import, so files are small, deterministic and diffable.
+        stable ids, with two edge collections: `entity_relationships` (what
+        relates two entities) and `entity_mentions` (which conversations
+        mention one). An edge is exported when either of its ends is in the
+        channels the export names, and where `_global` rides along, when both
+        of its ends are in the file. The envelope is `schema_version` 3; a
+        build refuses
+        to import a version newer than its own. Exports are text-only —
+        embeddings are regenerated from text on import, so files are small,
+        deterministic and diffable.
       requestBody:
         required: false
         content:
@@ -5527,10 +5534,15 @@ paths:
       operationId: memoryImport
       summary: Import a memory export (idempotent MERGE-on-id)
       description: >
-        Restores an envelope produced by /memory/export. mode "merge" upserts
-        and leaves other data untouched; "replace" wipes the target channel for
-        the user first. Embeddings are restored verbatim when present and
-        dimension-compatible, else recomputed.
+        Restores an envelope produced by /memory/export, of this build's
+        `schema_version` or an older one. mode "merge" upserts and leaves
+        other data untouched; "replace" wipes the target channel for the user
+        first. Rows are written as exported (an entity keeps its type, and a
+        fact is forgotten or not as the file has it), and an edge is written
+        when both of its ends are the user's and its kind is a plain name
+        that is not one of the graph's own structural relationships.
+        Embeddings are recomputed from each row's text with this instance's
+        model.
       requestBody:
         required: true
         content:
@@ -5569,7 +5581,7 @@ paths:
                     type: object
                     additionalProperties: true
         '400':
-          description: Missing envelope, bad mode, or unsupported schema_version
+          description: Missing envelope, bad mode, or a schema_version newer than this build's
 
   /memory/extract:
     post:
@@ -5581,7 +5593,9 @@ paths:
         verifies the written artifact against the live stores, and only then
         wipes those channels (Neo4j + the PostgreSQL mirror), in the strict
         order export → write → verify → wipe → receipt. The export is
-        exact-channel (never includes _global). On any verify mismatch the
+        exact-channel (never includes _global), and holds every edge between
+        the user's own records that touches a node of those channels, since
+        the wipe takes them. On any verify mismatch the
         artifact is kept and nothing is deleted. Channels are
         consolidation-frozen for the duration.
       requestBody:

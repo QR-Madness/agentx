@@ -79,7 +79,8 @@ def make_snapshot(path: Path | str, log: Log = _noop_log) -> Path:
 def restore_snapshot(path: Path | str, log: Log = _noop_log, err: Log = _noop_log) -> int:
     """Wipe the cluster (removes eval residue) and re-import a snapshot bundle.
 
-    Returns the number of restored nodes.
+    Returns the number of restored records: nodes, and since envelope v3 the
+    edges between them.
     """
     from agentx_ai.kit.agent_memory.portability import MemoryImporter
 
@@ -90,5 +91,5 @@ def restore_snapshot(path: Path | str, log: Log = _noop_log, err: Log = _noop_lo
     for env in users:
         summary = MemoryImporter(env["user_id"]).import_export(env, mode="merge")
         restored += sum(c["total"] for c in summary["imported"].values())
-    log(f"  restored {len(users)} user(s), {restored} node(s) from {path}")
+    log(f"  restored {len(users)} user(s), {restored} record(s) from {path}")
     return restored

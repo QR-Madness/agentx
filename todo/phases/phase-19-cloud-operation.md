@@ -232,7 +232,7 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
       (it's synchronous today): progress reporting, size limits, and validation of the
       envelope's `embedder_info` against the target cluster's embedding config
       (dimension mismatch = known pgvector failure mode).
-- [ ] **19.2.3 Envelope v2** — fold in agent profiles, prompt layers, config,
+- [ ] **19.2.3 A wider envelope** (memory's own is at version 3) — fold in agent profiles, prompt layers, config,
       conversation meta; optional sidecar tarball for workspace blobs + document
       re-ingest. (Profiles/config are trivial YAML/JSON; blobs are the bulky part.)
 - [ ] **19.2.4 SSE heartbeat** — periodic comment frame on `/agent/chat/stream` so idle

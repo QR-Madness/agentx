@@ -170,7 +170,8 @@ You will be prompted for confirmation.
 ### Export / Import Memory
 
 Round-trippable, ID-stable snapshots of the agent memory graph (conversations,
-facts, entities, strategies, goals + the PostgreSQL audit mirror). Exports are
+facts, entities and what relates them, strategies, procedures, goals + the PostgreSQL
+audit mirror). Exports are
 text-only — embeddings are regenerated on import, so files stay small and
 git-diffable.
 

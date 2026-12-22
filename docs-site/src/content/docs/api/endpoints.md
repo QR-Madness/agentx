@@ -1670,7 +1670,7 @@ When `delete_memories` is true, also deletes all entities, facts, and strategies
 POST /api/memory/export
 ```
 
-Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
+Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
 
 **Request (optional):**
 ```json
@@ -1679,7 +1679,9 @@ Serializes the user's memory graph (conversations/turns, facts/entities, strateg
 
 `channel` defaults to `"_all"` (every channel); pass `"channels": ["_self_x", "_project_y"]` instead to export a channel set (it wins over `channel`). Exports are **text-only** — embeddings are regenerated from text on import, so files are small, deterministic, git-diffable, and portable across embedding models.
 
-**Response:** `{"export": { ...envelope... }}` — `schema_version`, `embedder` (provenance), and per-type node collections.
+**Response:** `{"export": { ...envelope... }}` — `schema_version` (`3`), `embedder` (provenance), the per-type node collections, and two edge collections: `entity_relationships` (`source_id`, `target_id`, `rel`, plus the relationship's own properties such as `type` and `confidence`) and `entity_mentions` (`conversation_id`, `entity_id`). An edge is exported when either of its ends is in the channels the export names (both ends being the user's own), so the export of one channel also holds the edges that leave it. Where `_global` rides along with a named channel, what relates two `_global` records is exported too; what relates a `_global` record to a channel the export did not name is not.
+
+The version says what an envelope can hold: version 2 added procedures, version 3 the two edge collections. A build imports its own version and every older one, and refuses a newer one rather than drop what it does not know.
 
 Scriptable equivalent: `task memory:export -- --channel _global`.
 
@@ -1701,6 +1703,8 @@ Restores an export idempotently by `MERGE`-ing each node on its stable id. Embed
 
 **Response:** `{"imported": {"mode", "channel", "recomputed_embeddings", "imported": {<type>: {"created", "total"}}, ...}}`. Returns `400` for a missing envelope, bad `mode`, or an unsupported (newer) `schema_version`. Replace mode also resets the PostgreSQL audit mirror for the wiped channel(s) (`pg_wiped` in the summary).
 
+Rows are written as exported: an entity keeps its type even when the `entity_types` setting does not list it, and a fact is forgotten or not as the file has it (a forgotten fact stays forgotten; a file made before a fact was forgotten restores that fact). An edge is written when both of its ends are the user's after the import, and a relationship whose `rel` is not a plain name, or is one of the graph's own structural relationships (`HAS_ENTITY`, `MENTIONS`, `ABOUT` and the like), is left out. So `total` for `entity_relationships` and `entity_mentions` counts the rows written, which can be fewer than the file holds.
+
 Scriptable equivalent: `task memory:import -- --input snapshot.json --mode replace --channel _global`.
 
 ### Extract Memory
@@ -1720,7 +1724,7 @@ POST /api/memory/extract
 - `confirm`: must be `true` for a real run (`400` otherwise).
 - `dry_run`: report counts + the prospective vault path; write and wipe nothing (no `confirm` needed).
 
-**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically).
+**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically). `counts` and `wiped_counts` include the two edge families: the artifact holds every edge between the user's own records that touches a wiped node, including the ones that cross into another channel, and the wipe counts those same edges.
 
 Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (preview with `--dry-run`). Client: Memory Workbench header → **Extract** (enabled when a specific channel is selected; shows the dry-run counts before confirming).
 

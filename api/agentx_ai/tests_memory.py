@@ -5264,9 +5264,10 @@ class MemoryPortabilityTest(MemoryTestBase):
         with self.assertRaises(ValueError):
             MemoryImporter(user_id=self.test_user_id).import_export(payload)
 
-    def test_older_build_rejects_v2_envelope(self):
-        """A schema-1 build must refuse a v2 envelope (it would silently drop
-        procedures) — the twin of the newer-schema test, from the old side."""
+    def test_older_build_rejects_a_newer_envelope(self):
+        """A schema-2 build must refuse a v3 envelope (it would silently drop what
+        relates entities and what mentions them) — the twin of the newer-schema
+        test, from the old side."""
         from unittest.mock import patch as _patch
 
         from agentx_ai.kit.agent_memory.portability import MemoryImporter
@@ -5275,13 +5276,62 @@ class MemoryPortabilityTest(MemoryTestBase):
             self.skipTest("Embedding dimensions mismatch")
         memory, _ = self._seed(self.test_user_id, self.test_conversation_id)
         export = memory.export_memory(channel="_all")
-        self.assertEqual(export.schema_version, 2)
+        self.assertEqual(export.schema_version, 3)
 
         with _patch(
-            "agentx_ai.kit.agent_memory.portability.importer.SCHEMA_VERSION", 1
+            "agentx_ai.kit.agent_memory.portability.importer.SCHEMA_VERSION", 2
         ):
             with self.assertRaises(ValueError):
                 MemoryImporter(user_id=self.test_user_id).import_export(export)
+
+    def test_round_trip_restores_relationships_and_mentions(self):
+        """Envelope v3: what relates two entities, and the conversation that mentions
+        one, cross an export, a wipe and an import, as JSON."""
+        if not embeddings_compatible():
+            self.skipTest("Embedding dimensions mismatch")
+        from agentx_ai.kit.agent_memory.memory.consolidation_store import ConsolidationStore
+        from agentx_ai.kit.agent_memory.portability import MemoryExport
+
+        memory, ids = self._seed(self.test_user_id, self.test_conversation_id)
+        tooling = Entity(name="Tooling", type="Concept", description="What the language is used for")
+        memory.upsert_entity(tooling)
+        SemanticMemory().create_relationship(
+            ids["entity"], tooling.id, "RELATES_TO", {"type": "is used for", "confidence": 0.7},
+            user_id=self.test_user_id, channel="_global",
+        )
+        with ConsolidationStore.open() as store:
+            store.store_entities([tooling], self.test_conversation_id, self.test_user_id, "_global")
+
+        export = memory.export_memory(channel="_all")
+        self.assertEqual(
+            [(r["source_id"], r["target_id"], r["rel"], r["type"], r["confidence"])
+             for r in export.entity_relationships],
+            [(ids["entity"], tooling.id, "RELATES_TO", "is used for", 0.7)],
+        )
+        self.assertEqual(
+            [(m["conversation_id"], m["entity_id"]) for m in export.entity_mentions],
+            [(self.test_conversation_id, tooling.id)],
+        )
+        self.assertEqual(export.counts()["entity_relationships"], 1)
+        payload = json.loads(export.model_dump_json())  # what a file holds
+
+        self._delete_user(self.test_user_id)
+        summary = memory.import_memory(MemoryExport.model_validate(payload), mode="merge")
+        self.assertEqual(summary["imported"]["entity_relationships"], {"created": 1, "total": 1})
+        self.assertEqual(summary["imported"]["entity_mentions"], {"created": 1, "total": 1})
+        with Neo4jConnection.session() as session:
+            rec = session.run(
+                """
+                MATCH (:Entity {id: $a})-[r:RELATES_TO]->(:Entity {id: $b})
+                MATCH (:Conversation {id: $c})-[:MENTIONS]->(:Entity {id: $b})
+                RETURN r.type AS type, r.confidence AS confidence, r.created_at IS NOT NULL AS dated
+                """,
+                a=ids["entity"], b=tooling.id, c=self.test_conversation_id,
+            ).single()
+        self.assertEqual((rec["type"], rec["confidence"], rec["dated"]), ("is used for", 0.7, True))
+        # Said again, nothing new.
+        again = memory.import_memory(MemoryExport.model_validate(payload), mode="merge")
+        self.assertEqual(again["imported"]["entity_relationships"], {"created": 0, "total": 1})
 
     def _seed_procedure(self, scope, trigger="when presenting a recommendation",
                         conversation_ids=None):
@@ -5556,6 +5606,58 @@ class MemoryExtractTest(MemoryTestBase):
         self.assertEqual(self._pg_log_count("chan_ext_a"), 0)
         self.assertEqual(self._pg_log_count("chan_ext_b"), 1)
         self.assertFalse(is_channel_frozen(self.test_user_id, "chan_ext_a"))
+
+    def test_extract_takes_the_edges_that_cross_out_of_the_channel(self):
+        """Envelope v3: a wipe takes every edge that touches a wiped node, so the artifact
+        holds the ones that cross into another channel, the verify passes on them, and
+        importing the artifact puts them back."""
+        import tempfile
+        from pathlib import Path
+
+        from agentx_ai.kit.agent_memory.portability import MemoryExport, extract_memory
+
+        if not embeddings_compatible():
+            self.skipTest("Embedding dimensions mismatch")
+        here, there = self._seed_channel("chan_ext_a"), self._seed_channel("chan_ext_b")
+        SemanticMemory().create_relationship(
+            here["entity"], there["entity"], "RELATES_TO", {"type": "feeds", "confidence": 0.6},
+            user_id=self.test_user_id, channel="chan_ext_a",
+        )
+        with Neo4jConnection.session() as session:
+            session.run(
+                "MATCH (c:Conversation {id: $c}), (e:Entity {id: $e}) MERGE (c)-[:MENTIONS]->(e)",
+                c=there["conversation"], e=here["entity"],
+            ).consume()
+
+        def crossing() -> tuple[int, int]:
+            with Neo4jConnection.session() as session:
+                rec = session.run(
+                    """
+                    OPTIONAL MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'feeds'}]->(:Entity {id: $b})
+                    WITH count(r) AS related
+                    OPTIONAL MATCH (:Conversation {id: $c})-[m:MENTIONS]->(:Entity {id: $a})
+                    RETURN related, count(m) AS mentioned
+                    """,
+                    a=here["entity"], b=there["entity"], c=there["conversation"],
+                ).single()
+            return rec["related"], rec["mentioned"]
+
+        self.assertEqual(crossing(), (1, 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = extract_memory(self.test_user_id, ["chan_ext_a"], vault_dir=tmp)
+            self.assertIsNone(receipt.error)
+            self.assertTrue(receipt.verified and receipt.wiped)
+            for counts in (receipt.counts, receipt.wiped_counts):
+                self.assertEqual((counts["entity_relationships"], counts["entity_mentions"]), (1, 1))
+            artifact = json.loads(Path(receipt.file).read_text(encoding="utf-8"))
+
+        self.assertEqual(artifact["schema_version"], 3)
+        self.assertEqual(crossing(), (0, 0))  # gone with the channel's entity
+        self.assertEqual(self._count_channel("Entity", "chan_ext_b"), 1)
+        summary = here["memory"].import_memory(MemoryExport.model_validate(artifact), mode="merge")
+        self.assertEqual(summary["imported"]["entity_relationships"], {"created": 1, "total": 1})
+        self.assertEqual(summary["imported"]["entity_mentions"], {"created": 1, "total": 1})
+        self.assertEqual(crossing(), (1, 1))
 
     def test_extract_verify_failure_wipes_nothing(self):
         """A corrupt write → verified=False, artifact kept, NOTHING deleted,
@@ -8105,7 +8207,8 @@ class PortabilityStoreTest(TestCase):
     def _export(**families):
         from types import SimpleNamespace
         names = ("entities", "conversations", "turns", "facts", "goals",
-                 "strategies", "procedures", "tool_invocations")
+                 "strategies", "procedures", "tool_invocations",
+                 "entity_relationships", "entity_mentions")
         return SimpleNamespace(**{n: families.get(n, []) for n in names})
 
     def test_write_collections_is_one_transaction_and_wipes_only_on_replace(self):
@@ -8119,7 +8222,8 @@ class PortabilityStoreTest(TestCase):
         tx.commit.assert_called_once()
         tx.rollback.assert_not_called()
         self.assertEqual(set(results), {"entities", "conversations", "turns", "facts", "goals",
-                                        "strategies", "procedures", "tool_invocations"})
+                                        "strategies", "procedures", "tool_invocations",
+                                        "entity_relationships", "entity_mentions"})
 
         cm, _, tx = self._session_with_tx()
         with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
@@ -8163,6 +8267,13 @@ class PortabilityStoreTest(TestCase):
             ],
             "RETURN p, conversation_ids": [{"p": {"id": "p1"}, "conversation_ids": [None, "c1"]}],
             "RETURN inv, c.id AS conversation_id": [{"inv": {"tool_name": "x"}, "conversation_id": "c1"}],
+            "RETURN s.id AS source_id": [
+                {"source_id": "e1", "target_id": "e2", "rel": "RELATES_TO",
+                 "props": {"type": "works for", "confidence": 0.8, "source_id": "a property of that name"}},
+            ],
+            "RETURN c.id AS conversation_id, e.id AS entity_id": [
+                {"conversation_id": "c1", "entity_id": "e1", "props": {}},
+            ],
         }
 
         def run(query, **params):
@@ -8186,9 +8297,148 @@ class PortabilityStoreTest(TestCase):
         self.assertEqual(out["strategies"][1]["tool_sequence"], ["web_search"])
         self.assertEqual(out["strategies"][0]["succeeded_in"], ["c1"])
         self.assertEqual(out["tool_invocations"], [{"tool_name": "x", "conversation_id": "c1"}])
+        # An edge is its own properties plus the ids of its ends, and the ids win.
+        self.assertEqual(out["entity_relationships"], [
+            {"type": "works for", "confidence": 0.8, "source_id": "e1", "target_id": "e2", "rel": "RELATES_TO"},
+        ])
+        self.assertEqual(out["entity_mentions"], [{"conversation_id": "c1", "entity_id": "e1"}])
         # Exact scope: no `_global` spill in any clause.
         for call in session.run.call_args_list:
             self.assertNotIn("'_global'", call.args[0])
+
+    def test_an_import_never_puts_a_relationship_kind_into_a_statement_unchecked(self):
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+        tx = MagicMock()
+        tx.run.return_value.single.return_value = {"c": 1}
+        rows = [
+            {"source_id": "a", "target_id": "b", "rel": "RELATES_TO", "type": "works for", "confidence": 0.8,
+             "created_at": "2026-01-01T00:00:00+00:00"},
+            # The same relationship again: one row is written, the later one.
+            {"source_id": "a", "target_id": "b", "rel": "RELATES_TO", "type": "works for", "confidence": 0.9},
+            {"source_id": "a", "target_id": "b"},  # no kind is RELATES_TO; no meaning is its own relationship
+            {"source_id": "a", "target_id": "c", "rel": "NEAR", "note": {"seen": [1, 2]}},
+            {"source_id": "a", "target_id": "d", "rel": "X]->(n) DETACH DELETE n //"},
+            {"source_id": "a", "target_id": "e", "rel": "works for"},
+            {"source_id": "a", "target_id": None, "rel": "NEAR"},
+            {"source_id": 7, "target_id": "b", "rel": "NEAR"},
+            # A name the graph can spell, but one of the relationships it is built from.
+            {"source_id": "a", "target_id": "f", "rel": "HAS_ENTITY"},
+            {"source_id": "a", "target_id": "g", "rel": "RELATES_TO", "type": 5},  # a meaning is text
+        ]
+        # Two kinds, and the double answers 1 to each statement. The five rows left out are said.
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.portability_store", level="WARNING") as logged:
+            self.assertEqual(PortabilityStore()._write_entity_relationships(tx, "u1", rows), (2, 2))
+        self.assertIn("left out 5 entity relationship(s)", logged.output[0])
+        calls = tx.run.call_args_list
+        statements = [call.args[0] for call in calls]
+        self.assertEqual(len(statements), 4)  # NEAR, then RELATES_TO: create what is missing, then write
+        for statement in statements:
+            self.assertNotIn("DETACH", statement)
+            self.assertNotIn("works for", statement)
+            self.assertNotIn("[r:HAS_ENTITY]", statement)
+        self.assertIn("[r:NEAR]", statements[0])
+        self.assertIn("[r:RELATES_TO]", statements[2])
+        self.assertEqual(calls[0].kwargs["rows"], calls[1].kwargs["rows"])
+        (near,) = calls[0].kwargs["rows"]
+        self.assertEqual((near["target_id"], near["props"]), ("c", {"note": '{"seen": [1, 2]}'}))
+        related = calls[2].kwargs["rows"]
+        self.assertEqual(
+            [(r["type"], r["meaning"]) for r in related], [("works for", "works for"), (None, ""), ("5", "5")],
+        )
+        self.assertEqual((related[0]["props"], related[0]["created_at"]), ({"confidence": 0.9}, None))
+        self.assertEqual({call.kwargs["user_id"] for call in calls}, {"u1"})
+        # Nothing to write, nothing run.
+        tx.reset_mock()
+        self.assertEqual(PortabilityStore()._write_entity_relationships(tx, "u1", [{"rel": "NEAR"}]), (0, 0))
+        self.assertEqual(PortabilityStore()._write_entity_mentions(tx, "u1", [{"conversation_id": "c1"}]), (0, 0))
+        tx.run.assert_not_called()
+
+    def test_an_import_writes_each_mention_once(self):
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+        tx = MagicMock()
+        tx.run.return_value.single.return_value = {"created": 1, "total": 2}
+        rows = [
+            {"conversation_id": "c1", "entity_id": "e2", "channel": "proj"},
+            {"conversation_id": "c1", "entity_id": "e1"},
+            {"conversation_id": "c1", "entity_id": "e2"},
+            {"conversation_id": "c1", "entity_id": None},
+        ]
+        self.assertEqual(PortabilityStore()._write_entity_mentions(tx, "u1", rows), (1, 2))
+        self.assertEqual(tx.run.call_args.kwargs["rows"], [
+            {"conversation_id": "c1", "entity_id": "e1"}, {"conversation_id": "c1", "entity_id": "e2"},
+        ])
+
+    def test_the_edge_families_are_counted_exactly_and_before_a_wipe_deletes(self):
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore, _count_queries
+        counted = dict(_count_queries())
+        for family in ("entity_relationships", "entity_mentions"):
+            self.assertIn("RETURN count(r) AS c", counted[family])
+            self.assertIn("$channels", counted[family])
+            self.assertNotIn("'_global'", counted[family])
+        tx = MagicMock()
+        tx.run.return_value.single.return_value = {"c": 2, "convs": 0, "turns": 0, "invs": 0}
+        wiped = PortabilityStore()._wipe(tx, "u1", ["proj"])
+        self.assertEqual((wiped["entity_relationships"], wiped["entity_mentions"]), (2, 2))
+        statements = [call.args[0] for call in tx.run.call_args_list]
+        # The nodes take their edges with them, so the edges are counted first.
+        self.assertEqual([i for i, s in enumerate(statements) if "count(r) AS c" in s], [0, 1])
+        self.assertGreater(min(i for i, s in enumerate(statements) if "DETACH DELETE" in s), 1)
+
+    def test_every_family_the_store_counts_is_one_the_envelope_counts(self):
+        # Extract's verify compares the families both sides name. One the store counted
+        # and the envelope did not would be wiped without being verified.
+        from agentx_ai.kit.agent_memory.memory.portability_store import _count_queries
+        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
+        envelope = MemoryExport(user_id="u1", embedder=EmbedderInfo(provider_model="local:test", dimensions=4))
+        counted = [family for family, _ in _count_queries()]
+        self.assertEqual(len(counted), len(set(counted)))
+        self.assertLessEqual(set(counted), set(envelope.counts()))
+        self.assertLessEqual({"entity_relationships", "entity_mentions"}, set(counted))
+
+    def test_every_relationship_the_graph_is_built_from_is_one_an_import_refuses(self):
+        # The list of refused kinds is written by hand. This reads the statements the
+        # package holds, so a relationship added to the graph is added to the list too.
+        from agentx_ai.kit.agent_memory.memory.portability_store import _STRUCTURAL_KINDS
+        spelled: set[str] = set()
+        for source in Path(__file__).resolve().parent.rglob("*.py"):
+            if source.name.startswith("tests"):
+                continue
+            for kinds in re.findall(
+                r"-\[[a-z_0-9]*:([A-Z][A-Z_]+(?:\|:?[A-Z][A-Z_]+)*)", source.read_text(encoding="utf-8"),
+            ):
+                spelled.update(kind.lstrip(":") for kind in kinds.split("|"))
+        self.assertIn("HAS_ENTITY", spelled)                 # the scan finds what it looks for
+        self.assertIn("RELATES_TO", spelled)
+        self.assertNotIn("RELATES_TO", _STRUCTURAL_KINDS)    # the kind extraction writes
+        self.assertLessEqual(spelled - {"RELATES_TO"}, _STRUCTURAL_KINDS)
+
+    def test_an_edge_is_in_a_scope_by_what_was_named_then_by_what_rides_along(self):
+        from agentx_ai.kit.agent_memory.memory.portability_store import _edge_matches
+        exact = _edge_matches(lambda alias: f" AND {alias}.channel IN $channels")
+        for family, (one, other) in (("entity_relationships", "st"), ("entity_mentions", "ce")):
+            self.assertIn(
+                f"AND ((true  AND {one}.channel IN $channels) OR (true  AND {other}.channel IN $channels))",
+                exact[family],
+            )
+        riding = _edge_matches(
+            lambda alias: f" AND {alias}.channel IN $channels", lambda alias: f" AND {alias}.rides",
+        )
+        self.assertIn(
+            "AND ((true  AND s.channel IN $channels) OR (true  AND t.channel IN $channels)"
+            " OR ((true  AND s.rides) AND (true  AND t.rides)))",
+            riding["entity_relationships"],
+        )
+        self.assertIn(" OR ((true  AND c.rides) AND (true  AND e.rides)))", riding["entity_mentions"])
+        # No channel named: every edge, in a clause that still parses.
+        self.assertIn("AND ((true ) OR (true ))", _edge_matches(lambda alias: "")["entity_relationships"])
+
+    def test_a_property_the_graph_cannot_hold_is_kept_as_text(self):
+        from agentx_ai.kit.agent_memory.memory.portability_store import _storable
+        for value in ("works for", 3, 0.5, True, None, ["a", "b"], [1, 2], []):
+            self.assertEqual(_storable(value), value)
+        self.assertEqual(_storable({"b": 1, "a": [2]}), '{"a": [2], "b": 1}')
+        self.assertEqual(_storable(["a", 1]), '["a", 1]')
+        self.assertEqual(_storable([["nested"]]), '[["nested"]]')
 
     def test_extract_counts_and_wipe_go_through_the_store(self):
         from agentx_ai.kit.agent_memory.portability import extract as extract_mod
@@ -13880,3 +14130,393 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_turns"), [(len(its_turns),)])
         self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_tool_invocations"), [(0,)])
         self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_edges"), [(0,)])  # asserted in the run
+
+
+class MemoryEnvelopeVersionTest(TestCase):
+    """portability/schema.py — what a version of the envelope promises. Version 3 carries
+    what relates entities and what mentions them; a build that cannot hold a collection
+    refuses the envelope instead of dropping it."""
+
+    @staticmethod
+    def _payload(**over):
+        return {
+            "schema_version": 3, "user_id": "u1",
+            "embedder": {"provider_model": "local:test", "dimensions": 4}, **over,
+        }
+
+    def test_version_3_counts_its_edge_collections(self):
+        from agentx_ai.kit.agent_memory.portability import SCHEMA_VERSION
+
+        self.assertEqual(SCHEMA_VERSION, 3)
+        export = MemoryExport.model_validate(self._payload(
+            entity_relationships=[{"source_id": "a", "target_id": "b", "rel": "RELATES_TO", "type": "works for"}],
+            entity_mentions=[{"conversation_id": "c", "entity_id": "a"}, {"conversation_id": "c", "entity_id": "b"}],
+        ))
+        counts = export.counts()
+        self.assertEqual((counts["entity_relationships"], counts["entity_mentions"]), (1, 2))
+        # An export made now says which version it is.
+        self.assertEqual(json.loads(export.model_dump_json())["schema_version"], 3)
+
+    def test_a_version_2_envelope_is_read_and_a_newer_one_refused(self):
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+
+        older = MemoryImporter._coerce(self._payload(schema_version=2, facts=[{"id": "f1"}]))
+        self.assertEqual((older.schema_version, len(older.facts)), (2, 1))
+        self.assertEqual((older.entity_relationships, older.entity_mentions), ([], []))
+        with self.assertRaisesRegex(ValueError, r"schema_version 4 is newer than this build supports \(3\)"):
+            MemoryImporter._coerce(self._payload(schema_version=4))
+
+
+class PortabilityContract:
+    """What export, import and Extract's counting and wiping do in a store, whichever
+    store it is: `PortabilityStore`, under the envelope of ``portability/schema.py``.
+    Each store's test class supplies the store and the memory classes to seed through.
+    Vectors are made up, so no embedding model is needed. The PostgreSQL twin joins
+    this contract in the slice that adds it.
+    """
+
+    portability: Any
+    semantic: Any
+    episodic: Any
+    open_store: Any
+    assertEqual: Any
+    assertIn: Any
+    assertNotIn: Any
+    assertIsNotNone: Any
+    addCleanup: Any
+
+    def _wipe(self, user_id: str) -> None:
+        raise NotImplementedError
+
+    def _contract_setup(self) -> None:
+        self.tag = uuid4().hex[:8]
+        self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
+        self.channel, self.elsewhere = f"minutes-{self.tag}", f"ledgers-{self.tag}"
+        self.conversation, self.audit, self.theirs = str(uuid4()), str(uuid4()), str(uuid4())
+        for user in (self.ada, self.grace):
+            self.addCleanup(self._wipe, user)
+
+    _direction = staticmethod(SemanticContract._direction)
+
+    def _turn(self, conversation: str, channel: str, user: str | None = None) -> None:
+        self.episodic.store_turn(
+            Turn(conversation_id=conversation, index=0, role="user", content="Where does the committee meet?",
+                 embedding=self._direction(120)),
+            user_id=user or self.ada, channel=channel,
+        )
+
+    def _entity(self, name: str, type_: str, axis: int) -> Entity:
+        return Entity(name=f"{name} {self.tag}", type=type_, embedding=self._direction(axis))
+
+    def _seed(self) -> None:
+        """Ada's memory: a conversation in each of two channels, four entities over three
+        channels, and the edges that cross between them. Grace holds a pair of her own,
+        which nothing of Ada's may reach."""
+        self._turn(self.conversation, self.channel)
+        self._turn(self.audit, self.elsewhere)
+        self._turn(self.theirs, self.channel, user=self.grace)
+        self.room = self._entity("East Room", "Location", 121)
+        self.committee = self._entity("Committee", "Organization", 122)
+        self.archive = self._entity("Archive", "Organization", 123)
+        self.ledger = self._entity("Ledger", "Concept", 124)
+        self.vault = self._entity("Vault", "Location", 125)
+        self.key = self._entity("Key", "Concept", 126)
+        with self.open_store() as store:
+            store.store_entities([self.room, self.committee], self.conversation, self.ada, self.channel)
+            store.store_entities([self.archive], self.conversation, self.ada, "_global")
+            # A conversation elsewhere mentions the ledger, and the room of another channel.
+            store.store_entities([self.ledger], self.audit, self.ada, self.elsewhere)
+            store.store_entities([self.room], self.audit, self.ada, self.channel)
+            store.store_relationships([
+                {"source_id": self.committee.id, "target_id": self.room.id, "rel_type": "meets in", "confidence": 0.8},
+                {"source_id": self.committee.id, "target_id": self.archive.id, "rel_type": "files with",
+                 "confidence": 0.6},
+                {"source_id": self.archive.id, "target_id": self.ledger.id, "rel_type": "indexes", "confidence": 0.7},
+            ], self.ada)
+            store.store_entities([self.vault, self.key], self.theirs, self.grace, self.channel)
+            store.store_relationships([
+                {"source_id": self.vault.id, "target_id": self.key.id, "rel_type": "opens with", "confidence": 0.9},
+            ], self.grace)
+        self.semantic.create_relationship(
+            self.room.id, self.archive.id, "NEAR", {"type": "is beside", "confidence": 0.5},
+            user_id=self.ada, channel=self.channel,
+        )
+        # (source, target, kind, meaning, confidence), by the channels of the two ends.
+        self.within = (self.committee.id, self.room.id, "RELATES_TO", "meets in", 0.8)  # channel, channel
+        self.files = (self.committee.id, self.archive.id, "RELATES_TO", "files with", 0.6)  # channel, _global
+        self.indexes = (self.archive.id, self.ledger.id, "RELATES_TO", "indexes", 0.7)  # _global, elsewhere
+        self.beside = (self.room.id, self.archive.id, "NEAR", "is beside", 0.5)  # channel, _global
+        self.here = {(self.conversation, self.room.id), (self.conversation, self.committee.id),
+                     (self.conversation, self.archive.id)}
+        self.there = (self.audit, self.ledger.id)
+        self.across = (self.audit, self.room.id)  # a conversation elsewhere, an entity of the channel
+
+    @staticmethod
+    def _related(rows: list[dict[str, Any]]) -> set[tuple]:
+        return {(r["source_id"], r["target_id"], r["rel"], r.get("type"), r.get("confidence")) for r in rows}
+
+    @staticmethod
+    def _mentioned(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+        return {(r["conversation_id"], r["entity_id"]) for r in rows}
+
+    def _edges(self, user_id: str, channels: list[str] | None = None, include_global: bool = True):
+        out = self.portability.read_collections(user_id, channels, include_global=include_global)
+        return self._related(out["entity_relationships"]), self._mentioned(out["entity_mentions"])
+
+    def _envelope(self, user_id: str, channels: list[str] | None = None, include_global: bool = True) -> MemoryExport:
+        """What the exporter makes of the store's rows, with the vectors left on so that
+        writing it back needs no embedding model."""
+        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
+
+        collections = self.portability.read_collections(user_id, channels, include_global=include_global)
+        return MemoryExport(
+            user_id=user_id,
+            embedder=EmbedderInfo(provider_model="contract:placed", dimensions=1024),
+            **{family: [convert_all_datetimes(dict(row)) for row in rows] for family, rows in collections.items()},
+        )
+
+    def test_an_export_carries_what_relates_entities_and_what_mentions_them(self):
+        self._seed()
+        self.assertEqual(
+            self._edges(self.ada),
+            ({self.within, self.files, self.indexes, self.beside}, {*self.here, self.there, self.across}),
+        )
+        # Each user's own, and only that.
+        self.assertEqual(
+            self._edges(self.grace),
+            ({(self.vault.id, self.key.id, "RELATES_TO", "opens with", 0.9)},
+             {(self.theirs, self.vault.id), (self.theirs, self.key.id)}),
+        )
+        self.assertEqual(self._edges(f"contract-{self.tag}-nobody"), (set(), set()))
+
+    def test_an_edge_belongs_to_a_scope_when_either_end_does(self):
+        self._seed()
+        # The channel alone: every edge that touches one of its two entities or its conversation.
+        self.assertEqual(
+            self._edges(self.ada, [self.channel], include_global=False),
+            ({self.within, self.files, self.beside}, {*self.here, self.across}),
+        )
+        self.assertEqual(
+            self._edges(self.ada, [self.elsewhere], include_global=False),
+            ({self.indexes}, {self.there, self.across}),
+        )
+        # With `_global` riding along, what relates two records that both ride is in the file.
+        # What relates a `_global` record to a third channel is not: it would tell of that channel.
+        registry = self._entity("Registry", "Organization", 127)
+        with self.open_store() as store:
+            store.store_entities([registry], self.audit, self.ada, "_global")
+        self.semantic.create_relationship(
+            self.archive.id, registry.id, "RELATES_TO", {"type": "is kept in", "confidence": 0.3},
+            user_id=self.ada, channel="_global",
+        )
+        kept = (self.archive.id, registry.id, "RELATES_TO", "is kept in", 0.3)  # _global, _global
+        logged = (self.audit, registry.id)  # a conversation elsewhere, an entity of `_global`
+        self.assertEqual(
+            self._edges(self.ada, [self.channel]),
+            ({self.within, self.files, self.beside, kept}, {*self.here, self.across}),
+        )
+        self.assertEqual(
+            self._edges(self.ada, [self.elsewhere]),
+            ({self.indexes, kept}, {self.there, self.across, logged}),
+        )
+        # The exact scope has neither: nothing of `_global` was named.
+        self.assertEqual(
+            self._edges(self.ada, [self.channel], include_global=False),
+            ({self.within, self.files, self.beside}, {*self.here, self.across}),
+        )
+        self.assertEqual(self._edges(self.ada, ["_global"])[0], {self.files, self.indexes, self.beside, kept})
+
+    def test_what_extract_counts_is_what_the_exact_export_holds(self):
+        self._seed()
+        for channels in ([self.channel], [self.elsewhere], [self.channel, self.elsewhere], ["_global"]):
+            out = self.portability.read_collections(self.ada, channels, include_global=False)
+            self.assertEqual(
+                self.portability.count_channels(self.ada, channels),
+                {family: len(rows) for family, rows in out.items()},
+                channels,
+            )
+        counts = self.portability.count_channels(self.ada, [self.channel])
+        self.assertEqual((counts["entity_relationships"], counts["entity_mentions"]), (3, 4))
+
+    def test_a_wipe_counts_the_edges_it_takes_and_an_import_puts_them_back(self):
+        self._seed()
+        before = self._envelope(self.ada, [self.channel], include_global=False)
+        wiped = self.portability.wipe_channels(self.ada, [self.channel])
+        self.assertEqual((wiped["entity_relationships"], wiped["entity_mentions"]), (3, 4))
+        self.assertEqual((wiped["entities"], wiped["conversations"], wiped["turns"]), (2, 1, 1))
+        # Left: the one edge between entities outside the channel, and the mention elsewhere.
+        self.assertEqual(self._edges(self.ada), ({self.indexes}, {self.there}))
+
+        results = self.portability.write_collections(self.ada, before)
+        self.assertEqual((results["entity_relationships"], results["entity_mentions"]), ((3, 3), (4, 4)))
+        self.assertEqual(
+            self._edges(self.ada),
+            ({self.within, self.files, self.indexes, self.beside}, {*self.here, self.there, self.across}),
+        )
+        # Each relationship is as it was exported, its time included.
+        after = self._envelope(self.ada, [self.channel], include_global=False)
+        self.assertEqual(after.entity_relationships, before.entity_relationships)
+        self.assertIsNotNone(before.entity_relationships[0]["created_at"])
+        # Said again, it adds nothing.
+        again = self.portability.write_collections(self.ada, before)
+        self.assertEqual((again["entity_relationships"], again["entity_mentions"]), ((0, 3), (0, 4)))
+        # Grace's are as they were.
+        self.assertEqual(len(self._edges(self.grace)[0]), 1)
+
+    def test_an_import_relates_nothing_to_what_is_not_the_users(self):
+        self._seed()
+        envelope = self._envelope(self.ada)
+        envelope.entity_relationships += [
+            {"source_id": self.room.id, "target_id": self.vault.id, "rel": "RELATES_TO", "type": "hides"},
+            {"source_id": self.vault.id, "target_id": self.room.id, "rel": "RELATES_TO", "type": "hides"},
+            {"source_id": self.room.id, "target_id": "no-such-entity", "rel": "RELATES_TO", "type": "hides"},
+        ]
+        envelope.entity_mentions += [
+            {"conversation_id": self.conversation, "entity_id": self.vault.id},
+            {"conversation_id": self.theirs, "entity_id": self.room.id},
+        ]
+        mine, theirs = self._edges(self.ada), self._edges(self.grace)
+        results = self.portability.write_collections(self.ada, envelope)
+        self.assertEqual((results["entity_relationships"], results["entity_mentions"]), ((0, 4), (0, 5)))
+        self.assertEqual((self._edges(self.ada), self._edges(self.grace)), (mine, theirs))
+
+    def test_two_meanings_between_the_same_entities_stay_two(self):
+        self._seed()
+        envelope = self._envelope(self.ada)
+        pair = {"source_id": self.room.id, "target_id": self.committee.id, "rel": "RELATES_TO"}
+        # One at a time: a relationship that is there does not stand for one that means something else.
+        envelope.entity_relationships.append(dict(pair))
+        self.assertEqual(self.portability.write_collections(self.ada, envelope)["entity_relationships"], (1, 5))
+        envelope.entity_relationships.append({**pair, "type": "faces", "confidence": 0.4})
+        self.assertEqual(self.portability.write_collections(self.ada, envelope)["entity_relationships"], (1, 6))
+        related, _ = self._edges(self.ada)
+        self.assertIn((self.room.id, self.committee.id, "RELATES_TO", None, None), related)
+        self.assertIn((self.room.id, self.committee.id, "RELATES_TO", "faces", 0.4), related)
+        self.assertEqual(len(related), 6)
+        self.assertEqual(self.portability.write_collections(self.ada, envelope)["entity_relationships"], (0, 6))
+
+    def test_an_entity_related_to_itself_crosses_too(self):
+        self._seed()
+        self.semantic.create_relationship(
+            self.room.id, self.room.id, "ECHOES", {"type": "repeats"}, user_id=self.ada, channel=self.channel,
+        )
+        loop = (self.room.id, self.room.id, "ECHOES", "repeats", None)
+        envelope = self._envelope(self.ada, [self.channel], include_global=False)
+        self.assertIn(loop, self._related(envelope.entity_relationships))
+        self.assertEqual(self.portability.count_channels(self.ada, [self.channel])["entity_relationships"], 4)
+        self.portability.wipe_channels(self.ada, [self.channel])
+        self.assertNotIn(loop, self._edges(self.ada)[0])
+        self.portability.write_collections(self.ada, envelope)
+        self.assertIn(loop, self._edges(self.ada)[0])
+
+    def test_an_import_keeps_an_entity_type_the_settings_do_not_list(self):
+        self._seed()
+        envelope = self._envelope(self.ada)
+        kind = f"Reliquary{self.tag}"
+        next(row for row in envelope.entities if row["id"] == self.ledger.id)["type"] = kind
+        self.portability.write_collections(self.ada, envelope)
+        self.assertEqual(self.semantic.get_entity_by_id(self.ledger.id, self.ada)["type"], kind)
+
+    def test_a_forgotten_fact_stays_forgotten(self):
+        self._seed()
+        fact = Fact(claim=f"The committee meets on Tuesdays {self.tag}", source="extraction",
+                    embedding=self._direction(127))
+        self.semantic.store_fact(fact, user_id=self.ada, channel=self.channel)
+
+        def state(envelope: MemoryExport) -> tuple:
+            """What forgetting changes in a store, whichever of these it is there."""
+            row = next(row for row in envelope.facts if row["id"] == fact.id)
+            return (row.get("forgotten_at"), row.get("confidence"), row.get("salience"), row.get("temporal_context"))
+
+        remembered = self._envelope(self.ada)  # taken before the fact was forgotten
+        self.assertEqual(state(remembered)[0], None)
+        self.assertIsNotNone(self.semantic.forget_fact(fact.id, self.ada, self.channel))
+        forgotten = self._envelope(self.ada)
+        self.assertIsNotNone(state(forgotten)[0])
+        self.assertNotEqual(state(forgotten), state(remembered))
+
+        # Across a wipe, the fact comes back as forgotten as it was, and when.
+        self.portability.wipe_channels(self.ada, None)
+        self.portability.write_collections(self.ada, forgotten)
+        self.assertEqual(state(self._envelope(self.ada)), state(forgotten))
+        self.assertIsNotNone(self.semantic.get_fact_by_id(fact.id, self.ada)["forgotten_at"])
+        # An import writes the row as exported: a file made before the forgetting restores
+        # the fact as that file has it, whole, with no half of the later state left behind.
+        self.portability.write_collections(self.ada, remembered)
+        self.assertEqual(state(self._envelope(self.ada)), state(remembered))
+
+
+@skipUnless(neo4j_running(), "Neo4j not running")
+class PortabilityNeo4jContractTest(PortabilityContract, TestCase):
+    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+
+        self.portability = PortabilityStore()
+        self.semantic = SemanticMemory()
+        self.episodic = EpisodicMemory()
+        self.open_store = ConsolidationStore.open
+        self._contract_setup()
+
+    def _wipe(self, user_id: str) -> None:
+        _delete_graph_user(user_id)
+
+    def test_a_relationship_to_another_users_entity_is_in_nobodys_export(self):
+        # The graph finds entities by id alone, so its sweep can relate two users' entities.
+        # Neither user's export carries such an edge, and Extract does not count it. The
+        # PostgreSQL store cannot hold one.
+        self._seed()
+        with self.open_store() as store:
+            store.store_relationships([
+                {"source_id": self.room.id, "target_id": self.vault.id, "rel_type": "hides", "confidence": 0.9},
+            ], self.ada)
+        with Neo4jConnection.session() as session:
+            held = session.run(
+                "MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'hides'}]->(:Entity {id: $b}) RETURN count(r) AS c",
+                a=self.room.id, b=self.vault.id,
+            ).single()
+        self.assertEqual(held["c"], 1)  # the graph holds it
+        # The same of a mention: Ada's conversation, made to mention an entity of Grace's.
+        with self.open_store() as store:
+            store.store_entities([self.key], self.conversation, self.grace, self.channel)
+        mine, theirs = self._edges(self.ada), self._edges(self.grace)
+        for related, mentioned in (mine, theirs):
+            self.assertNotIn("hides", {meaning for _, _, _, meaning, _ in related})
+            self.assertNotIn((self.conversation, self.key.id), mentioned)
+        counts = self.portability.count_channels(self.ada, [self.channel])
+        self.assertEqual((counts["entity_relationships"], counts["entity_mentions"]), (3, 4))
+
+        # And an import leaves such an edge as it is: it writes between the user's own entities.
+        envelope = self._envelope(self.ada)
+        envelope.entity_relationships.append({
+            "source_id": self.room.id, "target_id": self.vault.id, "rel": "RELATES_TO", "type": "hides",
+            "confidence": 0.1,
+        })
+        results = self.portability.write_collections(self.ada, envelope)
+        self.assertEqual(results["entity_relationships"], (0, 4))
+        with Neo4jConnection.session() as session:
+            kept = session.run(
+                "MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'hides'}]->(:Entity {id: $b}) RETURN r.confidence AS c",
+                a=self.room.id, b=self.vault.id,
+            ).single()
+        self.assertEqual(kept["c"], 0.9)
+
+    def test_a_relationship_the_graph_holds_twice_is_one_row_written(self):
+        # Until the sweep that collapses parallel relationships has run, the graph can hold
+        # one relationship twice. An import writes both as exported and counts the row once.
+        self._seed()
+        envelope = self._envelope(self.ada)
+        with Neo4jConnection.session() as session:
+            session.run(
+                "MATCH (s:Entity {id: $a}), (t:Entity {id: $b}) CREATE (s)-[:RELATES_TO {type: 'meets in'}]->(t)",
+                a=self.committee.id, b=self.room.id,
+            ).consume()
+        self.assertEqual(self.portability.write_collections(self.ada, envelope)["entity_relationships"], (0, 4))
+        with Neo4jConnection.session() as session:
+            both = session.run(
+                "MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'meets in'}]->(:Entity {id: $b}) "
+                "RETURN collect(r.confidence) AS c",
+                a=self.committee.id, b=self.room.id,
+            ).single()
+        self.assertEqual(both["c"], [0.8, 0.8])
