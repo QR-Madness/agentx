@@ -339,7 +339,8 @@ runs the suite against both backends.
       vector then lives once, in `memory_turns`), the `tool_invocations` audit table
       (`memory_tool_invocations` carries its columns), and the never-written `memory_timeline`.
       Docs, measured footprint, and a release note that says plainly that memory resets and how to
-      carry it over (export before, import after).
+      carry it over (export before, import after). The graph's data folder is left where it is
+      (open question 6).
 
 ~~Slice 5 — copy command~~ and ~~Slice 7 — removal after a deprecation window~~ are withdrawn
 (ADR-22): there is nothing to copy and no window to wait out.
@@ -1185,8 +1186,10 @@ Each names the slice that has to settle it.
 1. ~~**Turns** (before Slice 2). `Turn` nodes (with embeddings and consolidation flags) duplicate
    much of `conversation_logs`. One table or two?~~ **Settled 2026-11-28: two**, the transcript
    and a projection keyed to it ([the schema](#slice-2--the-schema)).
-2. **Parity tolerance** (Slice 4). What difference in recall@k counts as "the same"? Propose: within
-   the run-to-run noise of the current backend, measured first.
+2. ~~**Parity tolerance** (Slice 4). What difference in recall@k counts as "the same"? Propose: within
+   the run-to-run noise of the current backend, measured first.~~ **Settled 2026-12-22:** the twin is
+   no worse than the graph on recall@k and MRR beyond the graph's own run-to-run noise, which is
+   measured first, and p95 latency is no worse. A miss is tuned or explained before the cut.
 3. ~~**Deprecation window** (Slice 6). How many releases does the Neo4j backend stay
    selectable?~~ **Withdrawn 2026-11-28 (ADR-22): none.** Neo4j goes at the cut.
 4. **Managed target** (with phase-19 §19.4). Per-tenant instances that suspend, or one shared
@@ -1203,8 +1206,13 @@ Each names the slice that has to settle it.
    every store and rewrites none: the original turn and the result sit at one position of one
    conversation. A one-off repair can put the original text back and give the result a position
    of its own, but only while the graph exists. Repair before the cut, or accept the loss?
+   **Settled 2026-12-22: accept, and keep the graph's data.** Nothing is repaired now. The cut takes
+   Neo4j out of the stack and leaves the graph's data folder where it is, so a repair from that
+   folder stays possible; the release note says the folder is kept.
 7. **Conversations that hold more than one channel** (before 3f). A conversation begun in one
    channel and continued in a project has turns in both. Extract refuses such a channel today
    (note 15). On PostgreSQL the wipe is exact, so the refusal could be lifted there by reading
    the transcript by each row's channel as well; on the graph it cannot without changing the
    wipe. Lift it on PostgreSQL, or leave Extract refusing until the cut?
+   **Settled 2026-12-22: after the cut.** Extract keeps refusing until PostgreSQL is the only
+   store and the refusal is lifted then, so there is one behaviour to build and to test.

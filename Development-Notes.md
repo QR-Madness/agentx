@@ -789,7 +789,7 @@ The main streaming chat path. Runs **detached server-side** (survives client dis
 
 `AgentMemory` (`kit/agent_memory/memory/interface.py`) is the unified API.
 
-**Core**: `store_turn(turn)` (episodic + working), `recall(query, top_k)` (turns/facts/entities/strategies), `learn_fact(claim, source, confidence)`, `upsert_entity(entity)`, `record_tool_usage(...)`, `reflect(outcome)` (async consolidation).
+**Core**: `store_turn(turn)` (episodic + working), `recall(query, top_k)` (turns/facts/entities/strategies), `learn_fact(claim, source, confidence)`, `upsert_entity(entity)`, `record_tool_usage(...)`, `reflect(outcome)` (async consolidation). A turn's text and metadata, and a tool call's input and output, are stored without what PostgreSQL cannot hold: the NUL character (none in a text or in JSON, and its driver refuses a text that carries one, so such a turn was missing from the transcript), half of a surrogate pair standing alone (no encoding carries it; the replacement character takes its place) and, in JSON, NaN and the infinities, which become null (`models.storable_text` and `storable_json`, applied by the `Turn` model, by both `record_invocation`s and by the import to the rows it writes into PostgreSQL; what needed no change is handed back as the object it was). `recall` makes its query storable the same way, whose words are bound into the same database.
 
 **Goal tracking**: `add_goal`, `get_goal`, `complete_goal(goal_id, status, result)` (`completed`/`abandoned`/`blocked`), `get_active_goals`. `TaskPlanner.plan()` accepts an optional `memory` param: creates a `Goal` for the main task, stores it on `TaskPlan.goal_id`; `Agent.run()` calls `complete_goal()` on success/failure.
 

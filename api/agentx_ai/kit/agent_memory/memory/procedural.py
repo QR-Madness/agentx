@@ -9,7 +9,7 @@ import re
 from typing import LiteralString
 from sqlalchemy import text
 
-from ..models import Strategy, Procedure
+from ..models import Strategy, Procedure, storable_json
 from ..connections import Neo4jConnection, get_postgres_session
 from ..embeddings import get_embedder
 from ..query_utils import CypherFilterBuilder, convert_record_datetimes, convert_all_datetimes
@@ -97,6 +97,8 @@ class ProceduralMemory:
             channel: Memory channel
             turn_index: Turn index within conversation (optional)
         """
+        # What the call was given and gave back is JSON in PostgreSQL, which holds no NUL.
+        tool_input, tool_output = storable_json(tool_input), storable_json(tool_output)
         # PostgreSQL for audit log
         with get_postgres_session() as session:
             session.execute(

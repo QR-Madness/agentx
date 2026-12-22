@@ -28,6 +28,7 @@ from typing import Literal
 from ..connections import get_postgres_session
 from ..embeddings import get_embedder
 from ..memory.backend import portability_store
+from ..models import storable_json, storable_text
 from .schema import SCHEMA_VERSION, MemoryExport
 
 if TYPE_CHECKING:
@@ -231,12 +232,21 @@ class MemoryImporter:
                 """), self._pg_tool_params(row))
         return len(rows)
 
+    # The transcript's rows and the tool calls are written as they were read, without
+    # building a turn, so they are made storable here (`models.storable_text`).
+
+    @staticmethod
+    def _text_param(value: Any) -> Any:
+        return storable_text(value) if isinstance(value, str) else value
+
     @staticmethod
     def _json_param(value: Any) -> Any:
         import json
-        if value is None or isinstance(value, str):
-            return value
-        return json.dumps(value)
+        if value is None:
+            return None
+        if isinstance(value, str):  # JSON text already
+            return storable_text(value)
+        return json.dumps(storable_json(value))
 
     def _pg_log_params(self, row: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -244,7 +254,7 @@ class MemoryImporter:
             "turn_index": row["turn_index"],
             "timestamp": row.get("timestamp"),
             "role": row.get("role"),
-            "content": row.get("content"),
+            "content": self._text_param(row.get("content")),
             "content_hash": row.get("content_hash"),
             "token_count": row.get("token_count"),
             "model": row.get("model"),
@@ -263,7 +273,7 @@ class MemoryImporter:
             "tool_output": self._json_param(row.get("tool_output")),
             "success": row.get("success"),
             "latency_ms": row.get("latency_ms"),
-            "error_message": row.get("error_message"),
+            "error_message": self._text_param(row.get("error_message")),
             "channel": row.get("channel") or "_global",
         }
 
