@@ -1123,7 +1123,11 @@ confirm when its class is built.
       holds there, else the later, and the log says how many were left out (the file keeps
       both). An import is refused whole when the store already holds a different turn at a
       place the file names, or one of the file's turns at another place, since a turn would
-      otherwise be lost or moved.
+      otherwise be lost or moved. **Ruled 2026-12-22:** the fold stands, and the store keeps
+      no copy of the turn it leaves out. What an import carries is the memory of the
+      experimental era, and a turn held outside the transcript's range would be a second kind
+      of turn that every reader of a conversation, the export and the search would have to
+      know about.
     - *Known limits.* A file made on PostgreSQL and imported on the graph keeps a tool call's
       outcome and latency only: the graph's import fills the audit table from
       `pg_tool_invocations`, which such a file leaves empty. The export reads each row's
@@ -1132,7 +1136,7 @@ confirm when its class is built.
       memory, so Extract on PostgreSQL neither exports nor wipes them: the cut (3f) must
       empty that table or drop it. A later file of a conversation that folds differently (the
       store holds the turn the later file leaves out) is refused in merge mode, and replace
-      mode takes it (open question 8). A graph-made call takes the nearest audit row of its
+      mode takes it (kept so, 2026-12-22). A graph-made call takes the nearest audit row of its
       conversation and tool with the same outcome and latency, within a minute: two calls of
       one fast tool made at once with the same latency can take each other's input, and an
       audit row with no partner keeps the audit table's turn index, which is 0 where the
@@ -1204,16 +1208,3 @@ Each names the slice that has to settle it.
    (note 15). On PostgreSQL the wipe is exact, so the refusal could be lifted there by reading
    the transcript by each row's channel as well; on the graph it cannot without changing the
    wipe. Lift it on PostgreSQL, or leave Extract refusing until the cut?
-8. **Two turns in one place** (before 3e-2 merges). The twin's import first kept both and
-   numbered the conversation again. That put the conversation's later turns one place past
-   the transcript's, and a new turn is numbered from the transcript, so continuing such a
-   conversation would have stored the next turn over one the import put there (found in
-   review, before anything merged). The import now folds the two (note 15): one turn per
-   place, the one the file's transcript holds there, else the later. That keeps memory and
-   transcript in step and leaves the other turn's text out of memory; it stays in the file,
-   and question 6 is where it can be saved. Keeping it at a position of its own outside the
-   transcript's range would lose nothing, would leave a turn with no transcript row, and
-   needs a place for it in the schema. Fold (as built), or keep the other turn apart? With
-   the fold, a later file of the same conversation that keeps a different turn is refused in
-   merge mode today; letting the turn that file leaves out give up its place in the store
-   would let such a merge through, at the price of a merge that deletes a row.
