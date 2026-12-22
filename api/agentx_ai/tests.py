@@ -10411,16 +10411,16 @@ class AdhocDelegationTest(TestCase):
 
     # ---- multimodality: exhibits produced inside a delegation ----
 
-    def _delegate_with_stream(self, fake_stream, profile_extra: dict | None = None):
+    def _delegate_with_stream(self, fake_stream, profile_extra: dict | None = None, ex=None, times: int = 1):
         """Drive delegate() with a fake specialist stream; return (events, done)."""
         from types import SimpleNamespace
-        ex = self._make_executor()
+        ex = ex or self._make_executor()
         profile = SimpleNamespace(
             name="Beta", default_model="m", agent_id="beta-agent", prompt_profile_id=None,
             enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
             **(profile_extra or {}),
         )
-        fake_provider = SimpleNamespace(get_capabilities=lambda mid: object())
+        fake_provider = SimpleNamespace(get_capabilities=lambda mid: object(), name="fake")
         fake_specialist = SimpleNamespace(
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
@@ -10432,6 +10432,7 @@ class AdhocDelegationTest(TestCase):
             list_profiles=lambda: [profile],
         )
         captured_configs: list = []
+        events: list = []
 
         def record_agent(config):
             captured_configs.append(config)
@@ -10443,9 +10444,80 @@ class AdhocDelegationTest(TestCase):
              patch("agentx_ai.prompts.get_prompt_manager",
                    return_value=SimpleNamespace(get_system_prompt=lambda **k: "sys")), \
              patch("agentx_ai.providers.pricing.estimate_cost", return_value=None):
-            events = asyncio.run(self._drain(
-                ex.delegate("beta-agent", "draw it", tool_call_id="t")))
+            for _ in range(times):
+                events = asyncio.run(self._drain(
+                    ex.delegate("beta-agent", "draw it", tool_call_id="t")))
         return events, self._parse_complete(events), captured_configs
+
+    @staticmethod
+    async def _one_line_stream(*args, **kwargs):
+        kwargs["result"].content = "done"
+        yield 'event: chunk\ndata: {"content": "done"}\n\n'
+
+    def test_a_delegations_result_takes_the_conversations_next_free_position(self):
+        """The result turn goes after everything the conversation holds. It used to
+        go at the number of delegations this executor had run (0, 1, 2 …), where
+        the transcript replaced the conversation's opening turns with it."""
+        from agentx_ai.alloy import executor as executor_module
+
+        ex = self._make_executor()
+        ex.supervisor.memory = MagicMock()
+        recorded = []
+        with patch.object(executor_module, "_next_free_position", return_value=7) as free, \
+             patch("agentx_ai.agent.usage_ledger.record_usage", side_effect=lambda **kw: recorded.append(kw["ref"])):
+            _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex, times=2)
+        self.assertEqual(done["status"], "success")
+        stored = [call.args[0] for call in ex.supervisor.memory.store_turn.call_args_list]
+        self.assertEqual([(turn.index, turn.role, turn.agent_id) for turn in stored],
+                         [(7, "assistant", "beta-agent"), (8, "assistant", "beta-agent")])
+        free.assert_called_once_with("sess")  # read from the transcript once; the rest follow it
+        self.assertEqual(recorded, ["sess:7", "sess:8"])  # the cost is keyed to the same position
+        self.assertEqual(len(ex.history), 2)
+
+    def test_a_delegation_stores_no_turn_when_no_position_can_be_read(self):
+        from agentx_ai.alloy import executor as executor_module
+
+        ex = self._make_executor()
+        ex.supervisor.memory = MagicMock()
+        with patch.object(executor_module, "_next_free_position", return_value=None), \
+             patch("agentx_ai.agent.usage_ledger.record_usage") as record, \
+             self.assertLogs("agentx_ai.alloy.executor", level="WARNING"):
+            _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex)
+        ex.supervisor.memory.store_turn.assert_not_called()  # a guessed position would overwrite a turn
+        self.assertEqual(done["status"], "success")  # the supervisor still gets the result
+        self.assertIsNone(record.call_args.kwargs["ref"])  # and the spend is still recorded
+
+    def test_positions_are_read_once_and_shared_by_executors_running_at_once(self):
+        from agentx_ai.alloy import executor as executor_module
+
+        positions = executor_module._TurnPositions("sess")
+
+        async def take_three():
+            return await asyncio.gather(positions.take(), positions.take(), positions.take())
+
+        with patch.object(executor_module, "_next_free_position", return_value=4) as free:
+            self.assertEqual(sorted(asyncio.run(take_three())), [4, 5, 6])
+        free.assert_called_once_with("sess")
+        # Unreadable now, readable later: nothing is handed out until it is.
+        later = executor_module._TurnPositions("sess")
+        with patch.object(executor_module, "_next_free_position", side_effect=[None, 2]):
+            self.assertEqual([asyncio.run(later.take()), asyncio.run(later.take())], [None, 2])
+
+    def test_the_next_free_position_follows_the_transcript(self):
+        from agentx_ai.alloy import executor as executor_module
+
+        for highest, expected in ((None, 0), (0, 1), (11, 12)):
+            session = MagicMock()
+            session.execute.return_value.scalar.return_value = highest
+            cm = MagicMock()
+            cm.__enter__.return_value = session
+            with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session", return_value=cm):
+                self.assertEqual(executor_module._next_free_position("c1"), expected)
+            self.assertEqual(session.execute.call_args.args[1], {"cid": "c1"})
+        with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session",
+                   side_effect=RuntimeError("postgres down")), \
+             self.assertLogs("agentx_ai.alloy.executor", level="WARNING"):
+            self.assertIsNone(executor_module._next_free_position("c1"))
 
     def test_delegate_forwards_exhibit_top_level_and_reports_wires(self):
         """Specialist exhibit/workspace_attached events pass through TOP-LEVEL
@@ -11593,6 +11665,16 @@ class NestedLeadDelegationTest(TestCase):
             supervisor, SimpleNamespace(id="sess"),  # type: ignore[arg-type]
             channel="_global", delegator_agent_id=delegator, **kwargs,
         )
+
+    def test_a_nested_executor_draws_turn_positions_from_its_parents(self):
+        # Each branch reading the transcript for itself would hand two results one position.
+        from types import SimpleNamespace
+        ex = self._executor()
+        with self._patched_org():
+            _desc, nested = ex._chain_nesting_for(
+                SimpleNamespace(), "l1-aa", depth=0, path=("m-aa",), delegation_id="d1")
+        self.assertIsNotNone(nested)
+        self.assertIs(nested._turn_positions, ex._turn_positions)
 
     def test_nesting_for_lead_specialist(self):
         from types import SimpleNamespace

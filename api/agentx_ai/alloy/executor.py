@@ -32,6 +32,58 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+def _next_free_position(conversation_id: str) -> int | None:
+    """The first turn position the conversation's transcript has not used, or None
+    when the transcript cannot be read."""
+    try:
+        from sqlalchemy import text
+
+        from ..kit.agent_memory.connections import get_postgres_session
+
+        with get_postgres_session() as pg:
+            highest = pg.execute(
+                text("SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :cid"),
+                {"cid": conversation_id},
+            ).scalar()
+        return 0 if highest is None else int(highest) + 1
+    except Exception as e:  # noqa: BLE001 - the caller records nothing rather than guess a position
+        logger.warning(f"Could not read the next turn position of {conversation_id!r}: {e}")
+        return None
+
+
+class _TurnPositions:
+    """Hands the delegations of one chat turn their places in the conversation.
+
+    A delegation's result is stored as a turn of the supervisor's conversation, so
+    it needs a position nothing else holds. The transcript keeps one row per
+    position and a second write there replaces the first: a result stored at a
+    position counted from anything but the conversation (it used to be the number
+    of delegations this executor had run, so 0, 1, 2 …) overwrote the
+    conversation's opening turns.
+
+    The first position is read from the transcript once; the rest follow it. One
+    instance is shared by an executor and every executor nested under it, so
+    branches running at once never take the same place.
+    """
+
+    def __init__(self, conversation_id: str) -> None:
+        self._conversation_id = conversation_id
+        self._next: int | None = None
+        self._lock = asyncio.Lock()
+
+    async def take(self) -> int | None:
+        """The next free position, or None when it cannot be told (the caller then
+        stores no turn)."""
+        async with self._lock:
+            if self._next is None:
+                self._next = _next_free_position(self._conversation_id)
+                if self._next is None:
+                    return None
+            position = self._next
+            self._next += 1
+            return position
+
+
 def _effort_rounds(effort: str | None, fallback: int) -> int:
     """Resolve a dispatch's `effort` tier to a tool-round budget.
 
@@ -74,6 +126,7 @@ class AlloyExecutor:
         base_depth: int = 0,
         delegation_path: tuple[str, ...] | None = None,
         parent_delegation_id: str | None = None,
+        turn_positions: _TurnPositions | None = None,
     ):
         """Owns one delegating agent's in-flight delegations.
 
@@ -109,6 +162,9 @@ class AlloyExecutor:
         # guard slot allocation + append with a lock so Turn indices stay unique.
         self.history: list[dict] = []  # {target_agent_id, status, result_preview}
         self._history_lock = asyncio.Lock()
+        # Where each delegation's result goes in the conversation. A nested executor
+        # is handed its parent's, so every branch draws from one sequence.
+        self._turn_positions = turn_positions or _TurnPositions(session.id)
 
         if workflow is not None:
             self.channel: str = workflow.shared_channel
@@ -224,6 +280,7 @@ class AlloyExecutor:
             base_depth=depth + 1,
             delegation_path=(*path, target_agent_id),
             parent_delegation_id=delegation_id,
+            turn_positions=self._turn_positions,
         )
         return descriptor, nested
 
@@ -627,14 +684,16 @@ class AlloyExecutor:
             reset_context(ctx_token)
         duration_ms = (time.perf_counter() - t0) * 1000
 
-        # Reserve a unique history slot + Turn index up front (fan-out safe).
         async with self._history_lock:
-            turn_index = len(self.history)
             self.history.append({
                 "target_agent_id": target_agent_id,
                 "status": status,
                 "result_preview": accumulated[:200],
             })
+        # The result's place in the conversation: the next position nothing holds,
+        # not this delegation's place in `history` (see `_TurnPositions`). None when
+        # the transcript cannot be read; no turn is stored then.
+        turn_index = await self._turn_positions.take()
 
         # ------- cost estimate (reuses the supervisor done-event path) -------
         cost: CostEstimate | None = None
@@ -650,6 +709,8 @@ class AlloyExecutor:
         # recall is responsible for budgeting, not the storage layer.
         if memory_for_goal is not None:
             try:
+                if turn_index is None:
+                    raise LookupError("the conversation's next free position could not be read")
                 from ..kit.agent_memory.models import Turn
                 delegation_metadata = {
                     "delegation_id": delegation_id,
