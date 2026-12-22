@@ -112,15 +112,18 @@
   box-shadow: inset 3px 0 0 var(--cosmic-cyan, var(--accent-primary));
 }
 
+/* A quiet glyph on every row; the filled tile is kept for the row in use, so the
+   eye finds it without reading. */
 .history-item-icon {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
   border-radius: 6px;
-  background: var(--bg-tertiary);
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   flex-shrink: 0;
 }
 
@@ -154,9 +157,13 @@
   font-weight: 650;
 }
 
+/* One line: "4 messages · 3 days ago" used to break after "days". */
 .history-item-meta {
   font-size: 0.6875rem;
   color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Inline rename input (tabs + server conversations) */
@@ -358,19 +365,31 @@
   align-items: center;
   gap: 0.3rem;
   margin-top: 0.25rem;
+  padding: 0.55rem 0.6rem 0.3rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  /* Opaque, in the sidebar's own color: it reads as a plain label, and still
+     hides the rows that scroll under it while it is stuck. */
+  background: var(--surface-base, var(--bg-card));
+}
+
+/* The phone drawer keeps the label as the sunken bar it was. A drawer's surface
+   carries its theme's texture (styles/expression.css: a glass tint, scanlines, a
+   dot grid), which a flat strip cannot match, and the label has to stay opaque
+   to hide the rows that scroll under it. */
+.conversations-drawer .history-section-label {
   padding: 0.4rem 0.6rem 0.35rem;
   border-radius: 8px;
-  font-size: 0.7rem;
   font-weight: 700;
   color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.055em;
-  /* Opaque sunken chip so it reads as a rounded header bar and cleanly occludes
-     rows scrolling underneath while stuck. */
   background: var(--surface-sunken, var(--bg-tertiary, var(--bg-card)));
 }
 
-.history-item-server .history-item-icon,
+/* Only a conversation that is running right now is tinted. A stored one is the
+   ordinary case, and a tint on every row marked nothing. */
 .history-item-running .history-item-icon {
   background: var(--accent-tint-soft);
   color: var(--accent-color, var(--accent-primary));
@@ -393,13 +412,18 @@
   font-size: 0.6875rem;
   line-height: 1.35;
   color: var(--text-tertiary);
-  /* Two lines of preview for more context, then clamp. */
+  /* One line at rest; the row in use keeps two for context. */
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
   opacity: 0.85;
+}
+
+.history-item.active .history-item-preview {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .history-item-loading {

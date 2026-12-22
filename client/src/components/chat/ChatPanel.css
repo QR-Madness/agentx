@@ -899,9 +899,16 @@
   border-color: var(--cosmic-violet);
 }
 
+/* An icon takes its chip's own color; the accent is kept for a chip that is on. */
 .composer-chip svg {
   flex-shrink: 0;
+  color: currentColor;
+  opacity: 0.8;
+}
+
+.composer-chip.active svg {
   color: var(--cosmic-violet);
+  opacity: 1;
 }
 
 .composer-chip span {
