@@ -49,7 +49,7 @@ Measured on `master` at v0.21.323. Lines are Python without tests; commits are t
 | `kit/shell/` | 836 | 0 | **Freeze** | A sandbox service behind the `Sandbox` seam, when hosting. |
 | `auth/` | 885 | 5 | **Freeze** | An identity provider in front of it, when hosting. |
 | `manager/` | 1,791, and about 2,100 of interface | 31 | **Freeze** | Self-hosted clusters only (ADR-10). |
-| Service images | | | **Adopt** | A permissively licensed Redis drop-in. Neo4j leaves with the memory cut. |
+| Service images | | | **Adopt** | A permissively licensed Redis drop-in. Neo4j leaves with the memory store consolidation. |
 | Client surfaces | | | Not audited here | The interface track owns them. |
 
 ### The work, in order
@@ -67,14 +67,16 @@ proposed work in the recommended order: an item starts when it is picked up, and
       model translates.
 - [ ] **Finish the memory store consolidation** (its own plan). Neo4j, its image and its driver leave
       with it.
-- [ ] **Generate the client's API types from `OpenApi.yaml`** (two to four days). This keeps ADR-8:
-      the spec stays hand-written and the authority. `client/src/lib/api/types.ts` (1,892 lines)
-      becomes generated output, so a drift between spec and client is a compile error, and the
-      response-shape check ADR-8 already plans (schemathesis) covers the server's side. The parity
-      script today compares paths only.
+- [ ] **Generate the client's API types from `OpenApi.yaml`** (two to four days). ADR-8's decision
+      stands: the spec stays hand-written and the authority, and nothing generates it from code.
+      One sentence of ADR-8 reads wider than that ("code is checked against it, never generated
+      from it"), so this step amends that sentence to allow client types generated from the spec.
+      `client/src/lib/api/types.ts` (about 1,850 lines) becomes generated output, so a drift
+      between spec and client is a compile error, and the response-shape check ADR-8 already plans
+      (schemathesis) covers the server's side. The parity script today compares paths only.
 - [ ] **One typed module for chat-stream events** (three to five days). The stream's event types (28
-      in the contract test) are written through five copies of an `_sse()` helper and typed again by
-      hand in the client.
+      in the contract test) are written through several `_sse()` helpers and inline in `views.py`,
+      and typed again by hand in the client.
       One module of event models on the server, from which the client's event types are generated.
       The wire contract does not change.
 - [ ] **Provider capabilities and prices from the providers' own APIs** (two to three days), with a
@@ -84,9 +86,10 @@ proposed work in the recommended order: an item starts when it is picked up, and
       for `data/skills.yaml`. The design already matches its progressive disclosure.
 - [ ] **A document-conversion library behind `parse_to_text`** (one to two days), with OCR optional.
       The only parser today reads PDFs with a text layer.
-- [ ] **A permissively licensed Redis drop-in** (unsized). The `redis:7` tag now resolves to a
-      source-available release. Existing installs hold state in Redis, so the swap needs a tested
-      path for that data before it is sized.
+- [ ] **A permissively licensed Redis drop-in** (unsized; waits for the Redis image decision
+      below). The stack's `redis:7-alpine` tag now resolves to a source-available release. Existing
+      installs hold state in Redis, so the swap needs a tested path for that data before it is
+      sized.
 
 **When hosting begins** ([phase 19](../phases/phase-19-cloud-operation.md)), and not before: an identity
 provider in front of `auth/`, a sandbox service behind `Sandbox`, and OpenTelemetry export beside
@@ -94,16 +97,17 @@ provider in front of `auth/`, a sandbox service behind `Sandbox`, and OpenTeleme
 
 ### Decisions this needs
 
-- **ADR-8.** Step one above needs no decision. A code-first contract (one typed schema per route,
-  the spec generated from it) would remove the hand-listed response fields as well, at three to
-  five weeks for about 160 routes, and it reverses ADR-8, which says only a public or multi-tenant API
-  flips that call. Keep spec-first, or supersede the ADR when hosting makes the API public?
+- **ADR-8.** Generating the client's types (above) keeps the decision and amends one sentence of
+  it. A code-first contract (one typed schema per route, the spec generated from it) would remove
+  the hand-listed response fields as well, at three to five weeks for about 160 routes, and it
+  reverses ADR-8, which says only a public or multi-tenant API flips that call. Keep spec-first,
+  or supersede the ADR when hosting makes the API public?
 - **A standard agent-to-interface stream.** AG-UI maps well onto the run lifecycle, text, tool
   calls, reasoning and delegation. It has no word for steering, exhibits, work orders, the
   Ambassador sidecar or re-attaching to a run; those would travel as its custom events.
   Recommended: an adapter endpoint beside the native stream, and only when an outside consumer
   exists.
-- **The Redis image.** `redis:7` now resolves to a source-available release, which the license
+- **The Redis image.** `redis:7-alpine` now resolves to a source-available release, which the license
   rule above does not pass for a stack that ships it. Recommended: Valkey, once the path for
   existing Redis data is tested. Not decided.
 - **MCP's 2026-07-28 revision** is reported to change the transport (sessions, the `initialize`
@@ -112,7 +116,7 @@ provider in front of `auth/`, a sandbox service behind `Sandbox`, and OpenTeleme
 ### No framework
 
 The agent loop stays in this codebase. Pydantic AI, LangGraph and the OpenAI Agents SDK would each
-take over the tool loop, and that is where AgentX's own behaviour lives: steering a turn in flight,
+take over the tool loop, and that is where AgentX's own behavior lives: steering a turn in flight,
 recovering an interrupted turn, compressing a long trajectory, compiling a thinking pattern into the
 live turn, enforcing the chain of command, the Ambassador's proposal-only writes, the surfaced
 fallback of ADR-5. Each would have to be rebuilt as that framework's hooks, to save an estimated
