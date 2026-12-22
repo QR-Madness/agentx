@@ -186,7 +186,6 @@ export function SystemStatusStrip() {
           <div className="strip-detail-grid">
             <DetailGroup icon={<Activity size={14} />} title="System">
               <Row k="API" v={health?.api?.status ?? 'offline'} />
-              <Row k="Translation" v={health?.translation?.status ?? 'offline'} />
               {health?.version && <Row k="Version" v={health.version} />}
             </DetailGroup>
 

@@ -202,17 +202,3 @@ graph LR
     AC[Additional Context<br/>memory, overrides] --> C
     C --> SP[Final System Prompt]
 ```
-
-## Translation pipeline
-
-[Translation](../features/translation.md) runs in two stages: a fast detector identifies the
-source language, a lexicon bridges its code into the NLLB-200 code space, and the full model
-translates across 200+ languages.
-
-```mermaid
-graph LR
-    IN[Input Text] --> L1[Level I Detection<br/>~20 languages, fast]
-    L1 --> |ISO 639-1 code| LEX[LanguageLexicon<br/>Level I→II conversion]
-    LEX --> |NLLB-200 code| L2[Level II Translation<br/>200+ languages]
-    L2 --> OUT[Translated Text]
-```

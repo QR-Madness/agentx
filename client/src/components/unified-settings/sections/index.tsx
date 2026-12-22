@@ -12,8 +12,6 @@ import {
   BrainCircuit,
   Sparkles,
   Database,
-  Wrench,
-  Languages,
   Palette,
   Brain,
   ListTree,
@@ -210,20 +208,6 @@ export const SECTION_HIERARCHY: SectionHierarchy = {
         icon: <GitMerge size={18} />,
         component: lazy(() => import('./MemoryConsolidationSection')),
         keywords: ['consolidation', 'extraction', 'facts', 'entities', 'contradiction', 'correction', 'jobs', 'intervals', 'procedural']
-      },
-    ]
-  },
-  tools: {
-    label: 'Tools',
-    icon: <Wrench size={16} />,
-    sections: [
-      // 'tools-browser' removed — now lives in the immersive Toolkit (Phase 18.2).
-      {
-        id: 'translation',
-        label: 'Translation',
-        icon: <Languages size={18} />,
-        component: lazy(() => import('./TranslationSection')),
-        keywords: ['language', 'translate', 'nllb', 'multilingual']
       },
     ]
   },

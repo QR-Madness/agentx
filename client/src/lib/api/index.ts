@@ -15,7 +15,6 @@ import { mcpApi } from './mcp';
 import { agentApi } from './agent';
 import { relayApi } from './relay';
 import { toolOutputApi } from './toolOutput';
-import { translationApi } from './translation';
 import { promptsApi } from './prompts';
 import { promptTemplatesApi } from './promptTemplates';
 import { profilesApi } from './profiles';
@@ -44,7 +43,6 @@ export const api = {
   ...agentApi,
   ...relayApi,
   ...toolOutputApi,
-  ...translationApi,
   ...promptsApi,
   ...promptTemplatesApi,
   ...profilesApi,

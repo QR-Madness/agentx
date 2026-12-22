@@ -64,7 +64,7 @@ haven't installed the Rust/MSVC toolchain yet.
 ## GPU on Windows
 
 AgentX installs the **CPU build** of `torch` by default on every platform, so out of the box the
-embedding and translation models run on the CPU regardless of `AGENTX_DEVICE`. AgentX runs fine that
+embedding model runs on the CPU regardless of `AGENTX_DEVICE`. AgentX runs fine that
 way. To use an NVIDIA GPU, run the backend somewhere a CUDA build of torch can live:
 
 1. **Docker Desktop (recommended).** Install the NVIDIA driver on the **Windows host** (not inside
@@ -93,7 +93,7 @@ See [GPU Acceleration](../development/gpu.md) for the full device-selection refe
 - **Docker Desktop must be running** before `task db:up` / `task dev` — the database services are
   containers.
 - **Long paths / line endings:** keep the repo on an NTFS drive and let Git manage line endings
-  (`git config core.autocrlf input`). The translation models download ~600 MB on first run.
+  (`git config core.autocrlf input`). The embedding model downloads ~2.3 GB on first run.
 - **WSL2 file performance:** if you work inside WSL2, keep the repo on the Linux filesystem
   (`~/projects/...`), not `/mnt/c/...`, to avoid slow I/O.
 - **`task` not found:** ensure the install location is on your `PATH`, then restart the terminal.

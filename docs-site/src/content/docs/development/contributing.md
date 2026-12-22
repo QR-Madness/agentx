@@ -48,7 +48,7 @@ Prefix with scope when relevant: `fix(mcp): resolve env var expansion in headers
 
 ```bash
 task test:quick     # Fast — skips model loading (HealthCheck, MCP tests)
-task test           # Full — includes TranslationKit tests (slow first run)
+task test           # Full suite
 
 # Specific test class or method:
 uv run python api/manage.py test agentx_ai.tests.MCPClientTest -v2

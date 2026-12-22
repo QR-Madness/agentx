@@ -25,7 +25,7 @@ GET /api/health
 GET /api/health?include_memory=true
 ```
 
-Returns API, compute device, translation, embedding engine, and (optionally) memory system health.
+Returns API, compute device, embedding engine, and (optionally) memory system health.
 
 **Response:**
 ```json
@@ -33,13 +33,6 @@ Returns API, compute device, translation, embedding engine, and (optionally) mem
   "status": "healthy",
   "api": {"status": "healthy"},
   "compute": {"device": "cuda", "cuda_available": true},
-  "translation": {
-    "status": "healthy",
-    "models": {
-      "language_detection": "eleldar/language-detection",
-      "translation": "facebook/nllb-200-distilled-600M"
-    }
-  },
   "embeddings": {"provider": "local", "model": "BAAI/bge-m3", "dimensions": 1024},
   "memory": {
     "neo4j": {"status": "healthy"},
@@ -49,59 +42,11 @@ Returns API, compute device, translation, embedding engine, and (optionally) mem
 }
 ```
 
-Translation status is `"not_loaded"` if models haven't been initialized yet. `compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
+`compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
 
 ---
 
-## Translation
-
-### Language Detection
-
-```
-GET  /api/tools/language-detect-20
-POST /api/tools/language-detect-20
-```
-
-**Request (POST):**
-```json
-{"text": "Bonjour, comment allez-vous?"}
-```
-
-**Response:**
-```json
-{
-  "original": "Bonjour, comment allez-vous?",
-  "detected_language": "fr",
-  "confidence": 98.5
-}
-```
-
-GET accepts `?text=...` query parameter.
-
-### Translation
-
-```
-POST /api/tools/translate
-```
-
-**Request:**
-```json
-{
-  "text": "Hello, world!",
-  "targetLanguage": "fra_Latn"
-}
-```
-
-Uses NLLB-200 language codes (e.g., `eng_Latn`, `fra_Latn`, `deu_Latn`, `spa_Latn`).
-
-**Response:**
-```json
-{
-  "original": "Hello, world!",
-  "translatedText": "Bonjour, monde!",
-  "targetLanguage": "fra_Latn"
-}
-```
+## Tools
 
 ### Search-backend health
 

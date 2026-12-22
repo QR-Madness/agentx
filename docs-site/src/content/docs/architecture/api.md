@@ -35,7 +35,6 @@ agentx_ai/
 │   ├── loader.py         #   YAML persistence (system_prompts.yaml)
 │   └── defaults.py       #   Built-in default profiles and sections
 ├── kit/
-│   ├── translation.py    #   TranslationKit, LanguageLexicon
 │   ├── memory_utils.py   #   get_agent_memory(), check_memory_health()
 │   └── agent_memory/     #   Full memory system (see memory architecture)
 └── utils/
@@ -52,7 +51,6 @@ graph LR
     V --> MC[mcp/]
     V --> PM[prompts/]
     V --> MM[memory/]
-    V --> TK[translation]
     V --> CF[config]
     V --> R[reasoning/]
 
@@ -73,7 +71,6 @@ Heavy subsystems are initialized lazily using `@lazy_singleton` from `utils/deco
 
 | Singleton | Location | What it wraps |
 |-----------|----------|---------------|
-| `get_translation_kit()` | `views.py` | `TranslationKit` — loads ~600MB HuggingFace models |
 | `get_mcp_manager()` | `mcp/__init__.py` | `MCPClientManager` — starts background asyncio loop |
 | `get_registry()` | `providers/__init__.py` | `ProviderRegistry` — loads `models.yaml`, probes providers |
 | `get_prompt_manager()` | `prompts/__init__.py` | `PromptManager` — loads `system_prompts.yaml` |

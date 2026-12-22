@@ -97,7 +97,7 @@ LIMIT 10;
 
 **Use Cases**:
 
-- Translation cache
+- Embedding cache
 - Session storage
 - Rate limiting
 - Real-time data
@@ -116,39 +116,14 @@ import redis
 
 r = redis.Redis(host='localhost', port=6379)
 
-# Cache translation for an hour (SET … EX; redis-py 8 deprecates setex)
-r.set('translate:en:fr:hello', 'bonjour', ex=3600)
+# Cache a value for an hour (SET … EX; redis-py 8 deprecates setex)
+r.set('cache:example', 'value', ex=3600)
 
 # Retrieve cached value
-cached = r.get('translate:en:fr:hello')
+cached = r.get('cache:example')
 ```
 
 ## Data Flow
-
-### Translation Request
-
-```mermaid
-sequenceDiagram
-    participant Client
-    participant API
-    participant Redis
-    participant Model
-    participant Neo4j
-
-    Client->>API: POST /translate
-    API->>Redis: Check cache
-
-    alt Cache Hit
-        Redis-->>API: Return cached
-    else Cache Miss
-        API->>Model: Translate
-        Model-->>API: Result
-        API->>Redis: Store cache
-        API->>Neo4j: Store relationship
-    end
-
-    API-->>Client: Translation
-```
 
 ### Memory Storage
 

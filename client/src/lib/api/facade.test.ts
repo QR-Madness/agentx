@@ -17,7 +17,6 @@ const REPRESENTATIVE_METHODS = [
   'chat',                   // agent.ts
   'enqueueBackgroundChat',  // relay.ts
   'listToolOutputs',        // toolOutput.ts
-  'translate',              // translation.ts
   'listPromptProfiles',     // prompts.ts
   'listPromptTemplates',    // promptTemplates.ts
   'listAgentProfiles',      // profiles.ts
@@ -88,7 +87,6 @@ describe('api facade', () => {
         "deleteSkill",
         "deleteToolOutput",
         "deleteWorkspace",
-        "detectLanguage",
         "disconnectMCPServer",
         "dismissBackgroundChat",
         "dispatchAmbassador",
@@ -214,7 +212,6 @@ describe('api facade', () => {
         "testProvider",
         "toggleJob",
         "transcribe",
-        "translate",
         "unlinkConversation",
         "unlinkFactEntity",
         "unlinkOpenRouter",

@@ -75,9 +75,8 @@ Tauri Client (React 19 + Vite)          Django API (port 12319)
   TopBar → Start, Dashboard, AgentX       Agent Core (planner, session, context)
   ConversationTabs (browser-style)        ├── MCP Client (consume external tool servers)
   Drawers: Settings, Memory, Connectors   ├── Thinking Patterns (compiled into the chat turn)
-  Modals: Translation, Prompt Library     ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
+  Modals: Prompt Library                  ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
      ↕ HTTP                               ├── Context Gating (compression, chunking, retrieval)
-                                          ├── Translation Kit (NLLB-200, 200+ languages)
                                           └── Agent Memory (episodic, semantic, procedural, working)
                                                 ↕
                                           Neo4j │ PostgreSQL (pgvector) │ Redis
@@ -87,7 +86,6 @@ Tauri Client (React 19 + Vite)          Django API (port 12319)
 
 One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Development-Notes.md).
 
-- `kit/translation.py` — `TranslationKit` (NLLB-200) + `LanguageLexicon` (ISO 639 code bridging)
 - `kit/agent_memory/` — memory system, lazy connections (`interface.py` → `connections.py` → impls); `RecallLayer` = 5 retrieval techniques (hybrid, entity-centric, query expansion, HyDE, self-query) + a cross-encoder rerank stage (default-ON). ★
 - `kit/shell/` — Agent Shells: **opt-in per-workspace** (`workspaces.allow_shell`, off by default) sandboxed command execution — bubblewrap jail default, Docker-container backend optional. Internals + threat model ★. e2e: `scripts/shell_e2e.py`.
 - `kit/workspaces/` — File Workspaces & Document RAG, surfaced as **Projects** (instructions ride every turn; durable conversation membership; `_project_{ws_id}` memory channels; `ws_home` is never a project). Read + write agent tools (partial edits take an `expected_sha256` soft write-lock); roster + internals ★. e2e: `scripts/rag_e2e.py`.
@@ -165,14 +163,14 @@ task manager:serve      # Web GUI :12320; cluster lifecycle via task cluster:* C
 ### Testing
 
 ```bash
-task test               # All backend tests (slow — loads translation models)
+task test               # All backend tests
 task test:ci            # Same, HF-offline (model tests skip) — what CI runs
 task test:live          # On real DBs (db:up): skips fail ★
 task test:quick         # No model loading (HealthCheck, MCP)
 task test:sterile       # Sterile config — a test must never read live config.json ★
 
 # Single test class (or .test_method):
-uv run python api/manage.py test agentx_ai.tests.TranslationKitTest -v2
+uv run python api/manage.py test agentx_ai.tests.HealthCheckTest -v2
 ```
 
 Test files: `tests.py` (non-memory) and `tests_memory.py` (memory — mock-based, fast;
@@ -198,7 +196,6 @@ The root `OpenApi.yaml` mirrors the docs-site API reference (`docs-site/.../api/
 ```bash
 task client:build       # Build Tauri app for production
 task release:check      # Verify release readiness (clean tree, tests, TS compile, notes-vs-versions)
-task models:download    # Pre-download HuggingFace models (NLLB-200, language detection)
 ```
 
 **Releasing** is one headless action: `.github/workflows/release.yml` (`workflow_dispatch`, single `version` input) builds the 3-platform installers **and** publishes the API Docker image (`qrmadness/agentx-api`), then one GitHub Release (tag `v{version}`). The **`Release-Notes.md`** body is injected verbatim; its `<!-- release-version -->` marker is asserted against the baked version. Version bumps are **bake-only** (bump the repo via `task versions:sync`).
@@ -217,7 +214,7 @@ Copy `.env.example` to `.env`. Key vars: `NEO4J_PASSWORD`, `POSTGRES_PASSWORD`, 
 
 ## Important Technical Details
 
-- **Translation models load eagerly** at `TranslationKit` init (~600MB on first request); the **memory system is lazy** (DB connections on first use; pydantic-settings from `.env`).
+- The **memory system is lazy** (DB connections on first use; pydantic-settings from `.env`).
 - **Docker data is bind-mounted** to `./data/` (not Docker volumes); `task db:init` creates the structure.
 - **Python managed by uv**, client packages by **bun**; Tauri dev = Vite on port 1420 (HMR 1421).
 

@@ -622,8 +622,14 @@ Options weighed and declined (with the reason, so they don't return as "good ide
   a stored copy can contradict it (Repo-Questions Q1).
 - **Deriving bitemporal `valid_to` from `expected_stability`** — invents world-time data and
   silently re-ranks recall (Repo-Questions Q4).
+- **A bundled translation model (the NLLB-200 Translation kit, removed 2026-12-22)** — NLLB-200's
+  weights are licensed CC-BY-NC 4.0 (non-commercial) and V2 keeps to licenses that allow commercial
+  use; once loaded the kit held 3.03 GB resident (measured, phase-19) for something the chat model
+  already does. Translation is a chat request; any future translation feature rides the model
+  providers, not an on-device model.
 
-> Source: Fable's "Considered and rejected" list (Repo-Questions) + the Q1–Q4 resolutions.
+> Source: Fable's "Considered and rejected" list (Repo-Questions) + the Q1–Q4 resolutions; the
+> translation entry comes from the V2 scope cut of 2026-12-22.
 
 ---
 

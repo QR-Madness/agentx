@@ -17,8 +17,6 @@ urlpatterns = [
     path("auth/change-password", auth_views.auth_change_password, name="auth-change-password"),
     path("auth/setup", auth_views.auth_setup, name="auth-setup"),
     # Tool endpoints
-    path("tools/language-detect-20", views.language_detect, name="language-detect"),
-    path("tools/translate", views.translate, name="translate"),
     path("tools/search-health", views.search_health, name="search-health"),
     # MCP endpoints
     path("mcp/servers", views.mcp_servers, name="mcp-servers"),

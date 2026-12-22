@@ -5,7 +5,7 @@ hand work to each other. You run the server yourself, bring your own model (a pr
 model on your own machine), and chat through the desktop app or a browser. Every step an agent
 takes is visible as it happens: what it recalled, which tools it used and how it reasoned.
 
-> **Current release:** v0.21.325 (the v0.20 milestone — "Mobile-Ready Alpha").
+> **Current release:** v0.21.326 (the v0.20 milestone — "Mobile-Ready Alpha").
 
 ## Start here
 
@@ -29,7 +29,6 @@ takes is visible as it happens: what it recalled, which tools it used and how it
 | **[Connectors & tools](features/mcp.md)** | Connect web search, file storage, code hosts and more, and choose which agents may use them. |
 | **[Any model](features/providers.md)** | Anthropic, OpenAI, OpenRouter, the Vercel AI Gateway, LM Studio, or your own OpenAI-compatible endpoint. |
 | **[Projects](features/workspaces.md)** | Give agents the files and instructions behind a piece of work. |
-| **[Translation](features/translation.md)** | Translate between more than 200 languages, offline, on your own server. |
 
 ## License
 
