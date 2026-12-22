@@ -6,8 +6,11 @@ helpers, which call these methods instead of running queries themselves. Every
 query here works on the conversation being consolidated: its user's facts in one
 channel plus ``_global``, or nodes the sweep already holds ids for. Finding the
 conversations to consolidate spans every user, so that lives in ``CrossUserStore``.
-When the store moves to PostgreSQL (Decisions.md ADR-21), the twin opens its own
-session per phase and offers the same methods.
+Its PostgreSQL twin (``memory/postgres/consolidation_store.py``, Decisions.md
+ADR-21) offers the same methods and holds no session: each call there is its own
+short transaction in the user's scope. That is why the methods that find a node
+by its id alone also take the ``user_id`` of the conversation being consolidated:
+the graph does not need it, the twin does.
 
 Writes consume their results before returning. An error that arrives after
 ``run()`` returns, such as a failed commit of the auto-commit transaction, then
@@ -217,10 +220,11 @@ class ConsolidationStore:
         MERGE (c)-[:MENTIONS]->(entity)
     """, entities=entity_data, conv_id=conv_id).consume()
 
-    def store_relationships(self, rels: list[dict[str, Any]]) -> None:
+    def store_relationships(self, rels: list[dict[str, Any]], user_id: str | None = None) -> None:
         """Upsert typed relationships between entities that exist, from
         ``{source_id, target_id, rel_type, confidence}`` rows. A repeated relationship
-        keeps the higher confidence."""
+        keeps the higher confidence. `user_id` is unused on the graph, which finds
+        the entities by id alone."""
         self._session.run("""
         UNWIND $rels AS r
         MATCH (source:Entity {id: r.source_id}),
@@ -234,23 +238,32 @@ class ConsolidationStore:
                  ELSE rel.confidence END
     """, rels=rels).consume()
 
-    def entity_exists(self, entity_id: str) -> bool:
-        """Whether an entity with this id exists."""
+    def entity_exists(self, entity_id: str, user_id: str | None = None) -> bool:
+        """Whether an entity with this id exists (`user_id` is unused on the graph)."""
         record = self._session.run(
             "MATCH (e:Entity {id: $id}) RETURN e.id LIMIT 1", id=entity_id,
         ).single()
         return record is not None
 
-    def link_facts_to_conversation(self, conv_id: str, fact_ids: list[str]) -> None:
-        """Record that each fact was derived from the conversation."""
+    def link_facts_to_conversation(
+        self, conv_id: str, fact_ids: list[str], user_id: str | None = None,
+    ) -> None:
+        """Record that each fact was derived from the conversation (`user_id` is
+        unused on the graph)."""
         self._session.run("""
                 UNWIND $fact_ids AS fid
                 MATCH (c:Conversation {id: $conv_id}), (f:Fact {id: fid})
                 MERGE (f)-[:DERIVED_FROM]->(c)
             """, conv_id=conv_id, fact_ids=fact_ids).consume()
 
-    def mark_turns(self, turn_ids: list[str], prop: str) -> None:
-        """Stamp ``prop`` (one of `TURN_MARKERS`) with the current time on each turn."""
+    def mark_turns(
+        self, turn_ids: list[str], prop: str, user_id: str | None = None,
+        read: dict[str, str] | None = None,
+    ) -> None:
+        """Stamp ``prop`` (one of `TURN_MARKERS`) with the current time on each turn.
+        `user_id` and `read` (the text the sweep read of each turn, by turn id) are
+        unused on the graph, where a turn stored again is a new node and so is never
+        mistaken for the one that was read."""
         if prop not in TURN_MARKERS:
             raise ValueError(f"unknown turn marker: {prop!r}")
         self._session.run(
@@ -258,15 +271,17 @@ class ConsolidationStore:
             ids=turn_ids,
         ).consume()
 
-    def mark_conversation_consolidated(self, conv_id: str) -> None:
-        """Stamp the conversation's coarse last-consolidated time (user turns)."""
+    def mark_conversation_consolidated(self, conv_id: str, user_id: str | None = None) -> None:
+        """Stamp the conversation's coarse last-consolidated time (user turns).
+        `user_id` is unused on the graph."""
         self._session.run(
             "MATCH (c:Conversation {id: $conv_id}) SET c.consolidated = datetime()",
             conv_id=conv_id,
         ).consume()
 
-    def mark_conversation_self_consolidated(self, conv_id: str) -> None:
-        """Stamp the conversation's coarse last-self-consolidated time (assistant turns)."""
+    def mark_conversation_self_consolidated(self, conv_id: str, user_id: str | None = None) -> None:
+        """Stamp the conversation's coarse last-self-consolidated time (assistant turns).
+        `user_id` is unused on the graph."""
         self._session.run(
             "MATCH (c:Conversation {id: $conv_id}) SET c.self_consolidated = datetime()",
             conv_id=conv_id,

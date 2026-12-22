@@ -7265,9 +7265,9 @@ def memory_stats(request):
         return JsonResponse({'error': 'GET only'}, status=405)
 
     try:
-        from .kit.agent_memory.memory.overview import MemoryOverview
+        from .kit.agent_memory.memory.backend import memory_overview
 
-        totals, by_channel = MemoryOverview().counts(DEFAULT_USER_ID)
+        totals, by_channel = memory_overview().counts(DEFAULT_USER_ID)
 
         # Procedural-memory candidates staged but not yet distilled (Slice 0).
         try:

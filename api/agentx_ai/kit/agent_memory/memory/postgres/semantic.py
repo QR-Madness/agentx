@@ -49,6 +49,7 @@ from . import (
     require_user,
     similarity,
     stamp_access,
+    texts,
     vector_literal,
 )
 
@@ -94,11 +95,6 @@ def _text(value: Any) -> str | None:
     was asked for. Such a value names no row, as on the graph, instead of failing
     the statement it is bound to."""
     return value if isinstance(value, str) else None
-
-
-def _texts(values: Any) -> list[str]:
-    """The members of `values` that are text."""
-    return [value for value in (values or []) if isinstance(value, str)]
 
 
 def _columns(alias: str, columns: str) -> str:
@@ -451,7 +447,7 @@ class PgSemanticMemory(SemanticMemory):
         have under any capitalisation (its name included), a description if it has
         none, and the properties whose keys it lacks. False when the user has no
         such entity."""
-        clean = [alias.strip() for alias in _texts(aliases) if alias.strip()]
+        clean = [alias.strip() for alias in texts(aliases) if alias.strip()]
         with user_scope(require_user(user_id)) as session:
             found = session.execute(_MERGE_ALIASES, {
                 "entity_id": _text(entity_id),
@@ -878,7 +874,7 @@ class PgSemanticMemory(SemanticMemory):
             return []
         with user_scope(require_user(user_id)) as session:
             rows = session.execute(_FACTS_ABOUT_ENTITIES, {
-                "entity_ids": _texts(entity_ids),
+                "entity_ids": texts(entity_ids),
                 "channels": list(channels),
                 "limit": max(0, int(limit)),
             }).mappings().all()
@@ -987,7 +983,7 @@ class PgSemanticMemory(SemanticMemory):
         origin_scope, origin_params = channel_clause(channel)
         related_scope, _ = channel_clause(channel, column="e.channel")
         fact_scope, _ = channel_clause(channel, column="f.channel")
-        params = {**origin_params, "entity_ids": _texts(entity_ids)}
+        params = {**origin_params, "entity_ids": texts(entity_ids)}
 
         origins = text(f"""
             SELECT {_GRAPH_ENTITY} FROM memory_entities
