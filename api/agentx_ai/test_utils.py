@@ -9,12 +9,29 @@ This module provides common infrastructure for tests.py and tests_memory.py:
 """
 
 import os
+import re
 import socket
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 from django.test import Client, TestCase
+
+
+def named_pgvector_version() -> str:
+    """The pgvector version `docker-compose.yml` names for the database image."""
+    compose = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    named = re.search(
+        r"^\s*image:\s*(?:\$\{AGENTX_POSTGRES_IMAGE:-)?pgvector/pgvector:(\d+\.\d+\.\d+)-pg\d+",
+        compose.read_text(encoding="utf-8"), flags=re.M,
+    )
+    if named is None:
+        raise AssertionError(
+            "docker-compose.yml does not name the database image by its pgvector version "
+            "(pgvector/pgvector:0.8.7-pg16, not a tag that moves)."
+        )
+    return named.group(1)
 
 
 # =============================================================================
