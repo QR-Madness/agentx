@@ -73,7 +73,7 @@ Defined in `agent/core.py`.
 | `answer` | string | Final response text |
 | `thinking` | string | Extracted `<think>` tag content |
 | `has_thinking` | bool | Whether thinking was extracted |
-| `plan_steps` | int | Number of plan steps executed |
+| `plan_steps` | int | Always `0`; nothing sets it since `/api/agent/run` was removed |
 | `reasoning_steps` | int | Always `0`; kept for response compatibility |
 | `tools_used` | list[string] | Names of tools invoked |
 | `models_used` | list[string] | Model IDs used |
