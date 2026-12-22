@@ -56,6 +56,7 @@ Two pull requests written in parallel claim the same number, and the later one t
 | File | Contents |
 |------|----------|
 | [foundation.md](todo/backlog/foundation.md) | The real next-session priority order |
+| [v2-scope.md](todo/backlog/v2-scope.md) | ⭐ V2 scope — core, adopt, freeze, cut: what the platform keeps building and what it hands to a standard (direction set 2026-12-22) |
 | [cognitive-os.md](todo/backlog/cognitive-os.md) | Cognitive OS — the north-star map (abstractive; pillars cross-reference the concrete tracks) |
 | [workspaces.md](todo/backlog/workspaces.md) | ⭐ File Workspaces & Document RAG |
 | [memory-recall.md](todo/backlog/memory-recall.md) | ⭐ Active Memory Recall (3 tiers) · pairs with `Memory-Roadmap.md` |
