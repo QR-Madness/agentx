@@ -22979,3 +22979,80 @@ class WorkflowHygieneTest(TestCase):
                     if risky.search(str(step.get("run", ""))):
                         offenders.append(f"{path.name}: {job_name}: {step.get('name', '(unnamed step)')}")
         self.assertEqual(offenders, [], "Move the value into the step's or the job's `env:` and read it as a variable.")
+
+
+class DatabaseImagePinTest(TestCase):
+    """The PostgreSQL image decides which pgvector every database runs. Named by a
+    floating tag, it moves under databases that already exist: `pg16` went to pgvector
+    1.0.0 on a new Debian base in December 2026, while CI, which pulls fresh on every
+    run, tested a version the development database did not hold. So the tag names a
+    version, every place that names the image names the same one, and a revision brings
+    the extension in a database that exists to that version. `AGENTX_POSTGRES_IMAGE` is
+    for the database that cannot run on the named image; an example of setting it names
+    another image on purpose and is not counted as the stack's."""
+
+    PLACES = (
+        "docker-compose.yml",
+        ".github/workflows/ci.yml",
+        "docs-site/src/content/docs/development/memory-setup.md",
+        "docs-site/src/content/docs/deployment/production.md",
+        "docs-site/src/content/docs/deployment/self-hosting.md",
+    )
+    ANY_IMAGE = r"pgvector/pgvector:[\w.-]+"
+    STACK_IMAGE = r"(?<!AGENTX_POSTGRES_IMAGE=)" + ANY_IMAGE
+
+    @staticmethod
+    def _root():
+        from pathlib import Path
+
+        return Path(__file__).resolve().parents[2]
+
+    def _named(self, pattern: str = STACK_IMAGE) -> dict[str, set[str]]:
+        return {
+            place: set(re.findall(pattern, (self._root() / place).read_text(encoding="utf-8")))
+            for place in self.PLACES
+        }
+
+    def test_every_place_names_the_same_image(self):
+        named = self._named()
+        self.assertEqual(
+            [place for place, images in named.items() if not images], [],
+            "A place that named the database image no longer does. If the name moved, "
+            "list its new place in PLACES.",
+        )
+        self.assertEqual(
+            len(set().union(*named.values())), 1,
+            f"The database image is named differently from place to place: {named}. CI has "
+            "to test the image a database runs, and the docs have to tell an operator which. "
+            "(An example of the override is written AGENTX_POSTGRES_IMAGE=<image>.)",
+        )
+
+    def test_the_tag_names_a_pgvector_version(self):
+        for place, images in self._named(self.ANY_IMAGE).items():
+            for image in images:
+                with self.subTest(place=place):
+                    self.assertRegex(
+                        image, r"\Apgvector/pgvector:\d+\.\d+\.\d+-pg\d+(-[a-z]+)?\Z",
+                        "Name the image by its pgvector version (0.8.7-pg16), not by a tag "
+                        "that moves (pg16).",
+                    )
+
+    def test_a_revision_brings_the_extension_to_the_named_version(self):
+        from agentx_ai.test_utils import named_pgvector_version
+
+        named = named_pgvector_version()
+        brought_to: set[str] = set()
+        for revision in (self._root() / "alembic" / "versions").glob("*.py"):
+            brought_to.update(
+                re.findall(
+                    r"^\s*named CONSTANT text DEFAULT '([\d.]+)';$",
+                    revision.read_text(encoding="utf-8"), flags=re.M,
+                )
+            )
+        self.assertIn(
+            named, brought_to,
+            f"docker-compose.yml names pgvector {named}, and no Alembic revision brings the "
+            "extension in a database that exists to it. A new image changes the library the "
+            "server loads, not the extension in a database's catalog: add a revision like "
+            "0014_pgvector_extension_update.",
+        )

@@ -123,7 +123,8 @@ jobs:
           --health-cmd "wget --no-verbose --tries=1 --spider http://localhost:7474/ || exit 1"
           --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
       postgres:
-        image: pgvector/pgvector:pg16
+        # The image docker-compose.yml names, so CI tests what a database runs.
+        image: pgvector/pgvector:0.8.7-pg16
         env:
           POSTGRES_USER: agent
           POSTGRES_PASSWORD: changeme

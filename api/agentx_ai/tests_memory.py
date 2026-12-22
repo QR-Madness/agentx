@@ -7882,6 +7882,23 @@ class MemoryStoreSchemaLiveTest(TestCase):
         )
         self.assertEqual({row[0]: row[1] for row in options}, dict.fromkeys(stamped, ["fillfactor=80"]))
 
+    def test_the_extension_is_at_the_named_version(self):
+        # docker-compose.yml names the image, and so the library the server loads.
+        # The extension in a database follows only when told to (Alembic 0014): one
+        # made before the image was named keeps its old version until then.
+        from agentx_ai.test_utils import named_pgvector_version
+
+        named = named_pgvector_version()
+        in_database = self._run("SELECT extversion FROM pg_extension WHERE extname = 'vector'").scalar_one()
+        self.assertEqual(
+            in_database, named,
+            f"pgvector in this database is at {in_database}; docker-compose.yml names {named}. "
+            "Earlier: start the database on the named image (`task db:up`) and run "
+            f"`task db:migrate`; where the revision has already run, ALTER EXTENSION vector UPDATE TO '{named}'. "
+            "Later: the database was created from a newer image and cannot come back. The "
+            "suite is tested on the named one, so run it on a database made there.",
+        )
+
 
 class CrossUserStoreTest(TestCase):
     """memory/cross_user.py — the one memory class whose operations span every user."""
