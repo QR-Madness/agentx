@@ -973,10 +973,12 @@ It has a test now.
   own. *Done since:* both classes extend `LiveMemoryTestBase`, which removes the user a test
   minted from the graph, the transcript, the audit log and Redis when the test ends
   (`test_utils.forget_test_user`, with a test of its own), and two runs over one store pass.
-  *Still left after a run, by other live classes:* a `User` node with nothing attached for
-  each user they minted (their wipes delete what carries the user's id, which the user's own
-  node does not), their audit rows, and working-memory keys that expire within the hour. No
-  search ranks any of it.
+  The helper takes only an id a test minted, and it wipes the graph by hand: once the twins
+  are switched on (3f) it has to wipe through the store. *Still left after a run, by other
+  live classes:* a `User` node with nothing attached for each user whose wipe removes only
+  what carries the user's id (the user's own node does not; three classes remove it as
+  well), their audit rows, and working-memory and retrieval-cache keys that expire by
+  themselves. No search ranks any of it.
 - *The contract asked the graph for what it does not promise.* The graph hands a
   conversation's tools back in the order it met them (3d-2, above), and a strategy is its task
   and that list, so two conversations that used the same tools are nearly always one strategy

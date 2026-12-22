@@ -105,6 +105,7 @@ from agentx_ai.test_utils import (
     create_mock_redis_client,
     docker_services_running,
     embeddings_compatible,
+    ensure_audit_partitions,
     forget_test_user,
     has_configured_provider,
     STERILE_GRAPH_MARK,
@@ -1633,9 +1634,45 @@ class GraphTraversalLimitsTest(TestCase):
 # Phase 11.8+: Integration Tests (Require Docker)
 # =============================================================================
 
+class ForgetTestUserGuardTest(TestCase):
+    """What ``forget_test_user`` refuses, and that the live base class asks for it. No store."""
+
+    def test_an_id_no_test_minted_is_refused_before_a_store_is_touched(self) -> None:
+        minted = str(uuid4())
+        not_minted = ("default", "", "debug-1a2b3c4d", "*", minted.upper(), "{" + minted + "}",
+                      minted.replace("-", ""), minted + " ", minted[:-1] + "*", None, 7)
+        with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session") as graph, \
+             patch("agentx_ai.kit.agent_memory.connections.get_postgres_session") as postgres, \
+             patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client") as redis:
+            for value in not_minted:
+                for arguments in ((value, minted), (minted, value)):
+                    with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                        forget_test_user(*arguments)  # type: ignore[arg-type]
+        for store in (graph, postgres, redis):
+            store.assert_not_called()
+
+    def test_the_live_base_class_forgets_its_user_when_a_test_ends(self) -> None:
+        """The cleanup is registered by ``setUp``, so a test cannot forget to ask for it."""
+
+        class Case(LiveMemoryTestBase):
+            def runTest(self) -> None:  # a TestCase needs a method to be made; never run
+                raise AssertionError("not meant to run")
+
+        case = Case()
+        with patch("agentx_ai.test_utils.forget_test_user") as forget:
+            case.setUp()
+            forget.assert_not_called()
+            case.doCleanups()
+        forget.assert_called_once_with(case.test_user_id, case.test_conversation_id)
+
+
 @skipUnless(docker_services_running(), "Docker services not running")
 class ForgetTestUserTest(MemoryTestBase):
     """A live test's user is removed from every store it reached, and nobody else's is."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        ensure_audit_partitions()
 
     def _store(self, user_id: str, conversation_id: str) -> None:
         memory = AgentMemory(user_id=user_id, conversation_id=conversation_id, channel="_global")
@@ -1690,16 +1727,6 @@ class ForgetTestUserTest(MemoryTestBase):
             {"graph": 0, "transcript": 0, "audit": 0, "redis": 0},
         )
         self.assertEqual(self._left(other_user, other_conversation), others)
-
-    def test_the_live_base_class_forgets_its_user_after_each_test(self) -> None:
-        """The cleanup is registered by ``setUp``, so a test cannot forget to ask for it."""
-        case = LiveMemoryTestBase("setUp")
-        case.setUp()
-
-        self.assertEqual(
-            [(function, arguments) for function, arguments, _ in case._cleanups],
-            [(forget_test_user, (case.test_user_id, case.test_conversation_id))],
-        )
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
@@ -1933,6 +1960,10 @@ class Neo4jVectorSearchTest(MemoryTestBase):
 @skipUnless(docker_services_running(), "Docker services not running")
 class PostgresAuditLogTest(LiveMemoryTestBase):
     """Test PostgreSQL audit log captures operations."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        ensure_audit_partitions()
 
     def test_write_operation_logged(self) -> None:
         """store_turn() creates audit log entry."""

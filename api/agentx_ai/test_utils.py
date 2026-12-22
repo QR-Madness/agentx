@@ -12,7 +12,7 @@ import os
 import socket
 from typing import Any
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.test import Client, TestCase
 
@@ -263,8 +263,17 @@ def forget_test_user(user_id: str, conversation_id: str) -> None:
     so six leftover turns were enough to push a later test's own turn out of its
     answer.
 
-    Everything that carries either id is deleted, so both must be ids the test minted.
+    Everything that carries either id is deleted, so both must be ids a test minted, and
+    an id of any other shape is refused before a store is touched: the user every real
+    conversation runs under is called ``default``.
     """
+    for name, value in (("user_id", user_id), ("conversation_id", conversation_id)):
+        if not _is_minted(value):
+            raise ValueError(
+                f"forget_test_user deletes everything stored under an id, so it takes only "
+                f"an id a test minted with uuid4(): {name}={value!r}"
+            )
+
     from sqlalchemy import text
 
     from agentx_ai.kit.agent_memory.config import get_settings
@@ -287,6 +296,35 @@ def forget_test_user(user_id: str, conversation_id: str) -> None:
         keys = list(client.scan_iter(match=f"{stem}:{user_id}:*"))
         if keys:
             client.delete(*keys)
+
+
+def _is_minted(value: object) -> bool:
+    """Whether the value is what ``str(uuid4())`` gives: the form the test bases mint."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def ensure_audit_partitions() -> None:
+    """Make sure the audit log can take a row written now.
+
+    The audit log is partitioned by day. The schema makes the first month's partitions
+    and a daily job the ones after, so a test store that outlives the month without that
+    job running has none for today. A write is then dropped with a warning, and a test
+    that reads its audit row back finds nothing. Today's partition is made here if it is
+    missing, and tomorrow's for a run that crosses midnight.
+    """
+    from sqlalchemy import text
+
+    from agentx_ai.kit.agent_memory.connections import get_postgres_session
+
+    with get_postgres_session() as session:
+        session.execute(
+            text("SELECT create_audit_partition(CURRENT_DATE), create_audit_partition(CURRENT_DATE + 1)")
+        )
 
 
 class LiveMemoryTestBase(MemoryTestBase):
