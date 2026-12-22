@@ -963,7 +963,7 @@ It has a test now.
   user's id in the memory store, so each run leaves the user's own `User` node (which
   `list_user_ids` then lists), the scripted conversation's rows in `conversation_logs`, the
   run's audit rows, and its working memory until that expires. The command says so now. It is
-  the same gap as the test residue above, and one change should close both: the harness wipe
+  the same gap as the test residue below, and one change should close both: the harness wipe
   removes the user's own node, and the command removes its conversation from the transcript.
 - *Two of a user's promoted copies whose names differ only in case stay two.* Promotion finds a
   copy by its exact name, so "Kyoto" in one channel and "KYOTO" in another each get one, and
