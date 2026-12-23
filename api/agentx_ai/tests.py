@@ -23883,15 +23883,16 @@ class ViewAgentChannelTest(TestCase):
 
 
 class ConversationIdCheckTest(TestCase):
-    """`refuse_conversation_id`: a conversation id is a hyphenated UUID, either case,
-    used exactly as given; no id (None or empty) is left to the view to make one."""
+    """`refuse_conversation_id`: a conversation id is a UUID in its canonical form
+    (lower-case, hyphenated), used exactly as given; no id (None or empty) is left to
+    the view to make one."""
 
     LOWER = "6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294"
 
-    def test_accepts_a_hyphenated_uuid_in_either_case(self) -> None:
+    def test_accepts_a_canonical_uuid(self) -> None:
         from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
 
-        for value in (self.LOWER, self.LOWER.upper(), "6B1F8C3E-4d2a-4E97-a0b5-C8D3E7F1A294"):
+        for value in (self.LOWER, "00000000-0000-0000-0000-000000000000"):
             with self.subTest(value=value):
                 self.assertTrue(is_conversation_id(value))
                 self.assertIsNone(refuse_conversation_id(value, "session_id"))
@@ -23908,6 +23909,9 @@ class ConversationIdCheckTest(TestCase):
         from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
 
         refused = {
+            "upper case": self.LOWER.upper(),
+            "mixed case": "6B1F8C3E-4d2a-4E97-a0b5-C8D3E7F1A294",
+            "one upper-case digit": self.LOWER[:-1] + "A",
             "no hyphens": self.LOWER.replace("-", ""),
             "braces": "{" + self.LOWER + "}",
             "urn prefix": "urn:uuid:" + self.LOWER,
@@ -23931,19 +23935,22 @@ class ConversationIdCheckTest(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(
                     json.loads(response.content),
-                    {"error": "conversation_id must be a UUID (8-4-4-4-12 hexadecimal digits)"},
+                    {"error": "conversation_id must be a UUID in its canonical form"
+                              " (lower-case, 8-4-4-4-12 hexadecimal digits)"},
                 )
 
 
-# Session ids that no transcript row can carry, for the view tests below.
+# Session ids that are not a canonical UUID, for the view tests below.
 _NOT_CONVERSATION_IDS = (
+    "D4E8A1C7-3B6F-4F20-9C5E-7A1B8D2F0E63",
+    "d4e8a1c7-3B6F-4f20-9c5e-7a1b8d2f0e63",
     "minutes-of-the-meeting",
     "6b1f8c3e4d2a4e97a0b5c8d3e7f1a294",
     "{6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294}",
     42,
 )
-# Upper case: accepted, and passed on exactly as given.
-_UPPER_CONVERSATION_ID = "D4E8A1C7-3B6F-4F20-9C5E-7A1B8D2F0E63"
+# Canonical: accepted, and passed on exactly as given.
+_CONVERSATION_ID = "d4e8a1c7-3b6f-4f20-9c5e-7a1b8d2f0e63"
 
 
 class _ConversationIdViewMixin:
@@ -23953,7 +23960,8 @@ class _ConversationIdViewMixin:
         self.assertEqual(response.status_code, 400)  # type: ignore[attr-defined]
         self.assertEqual(  # type: ignore[attr-defined]
             json.loads(response.content),
-            {"error": f"{field_name} must be a UUID (8-4-4-4-12 hexadecimal digits)"},
+            {"error": f"{field_name} must be a UUID in its canonical form"
+                      " (lower-case, 8-4-4-4-12 hexadecimal digits)"},
         )
 
 
@@ -24026,11 +24034,11 @@ class ChatStreamConversationIdTest(_ConversationIdViewMixin, TestCase):
                 agent.assert_not_called()
 
     def test_a_uuid_keys_the_session_exactly_as_given(self) -> None:
-        response, start, agent, key = self._run({"session_id": _UPPER_CONVERSATION_ID})
+        response, start, agent, key = self._run({"session_id": _CONVERSATION_ID})
         self.assertEqual(response["Content-Type"], "text/event-stream")
-        self.assertEqual(start.call_args.kwargs["session_id"], _UPPER_CONVERSATION_ID)
+        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
         agent.assert_called_once()
-        self.assertEqual(key, _UPPER_CONVERSATION_ID)
+        self.assertEqual(key, _CONVERSATION_ID)
 
     def test_no_id_runs_under_a_uuid_the_server_makes(self) -> None:
         from agentx_ai.utils.responses import is_conversation_id
@@ -24076,11 +24084,11 @@ class AgentChatConversationIdTest(_ConversationIdViewMixin, TestCase):
                 agent.assert_not_called()
 
     def test_a_uuid_is_used_exactly_as_given(self) -> None:
-        response, agent = self._post({"session_id": _UPPER_CONVERSATION_ID})
+        response, agent = self._post({"session_id": _CONVERSATION_ID})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            agent.return_value.chat.call_args.kwargs["session_id"], _UPPER_CONVERSATION_ID)
-        self.assertEqual(json.loads(response.content)["session_id"], _UPPER_CONVERSATION_ID)
+            agent.return_value.chat.call_args.kwargs["session_id"], _CONVERSATION_ID)
+        self.assertEqual(json.loads(response.content)["session_id"], _CONVERSATION_ID)
 
     def test_no_id_reaches_the_agent_as_none(self) -> None:
         response, agent = self._post({})
@@ -24116,10 +24124,10 @@ class PlanResumeConversationIdTest(_ConversationIdViewMixin, TestCase):
                 start.assert_not_called()
 
     def test_a_uuid_is_used_exactly_as_given(self) -> None:
-        response, store, start = self._post({"session_id": _UPPER_CONVERSATION_ID})
+        response, store, start = self._post({"session_id": _CONVERSATION_ID})
         self.assertEqual(response["Content-Type"], "text/event-stream")
-        store.assert_called_once_with(_UPPER_CONVERSATION_ID)
-        self.assertEqual(start.call_args.kwargs["session_id"], _UPPER_CONVERSATION_ID)
+        store.assert_called_once_with(_CONVERSATION_ID)
+        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
 
     def test_no_id_is_still_required(self) -> None:
         response, store, _ = self._post({})
@@ -24149,9 +24157,9 @@ class BackgroundChatConversationIdTest(_ConversationIdViewMixin, TestCase):
                 enq.assert_not_called()
 
     def test_a_uuid_is_queued_exactly_as_given(self) -> None:
-        response, enq = self._post({"session_id": _UPPER_CONVERSATION_ID})
+        response, enq = self._post({"session_id": _CONVERSATION_ID})
         self.assertEqual(response.status_code, 202)
-        self.assertEqual(enq.call_args.kwargs["session_id"], _UPPER_CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
 
     def test_no_id_is_queued_as_today(self) -> None:
         response, enq = self._post({})
@@ -24190,10 +24198,10 @@ class AmbassadorRelayConversationIdTest(_ConversationIdViewMixin, TestCase):
                 enq.assert_not_called()
 
     def test_a_uuid_is_relayed_exactly_as_given(self) -> None:
-        response, lookup, enq = self._post({"conversation_id": _UPPER_CONVERSATION_ID})
+        response, lookup, enq = self._post({"conversation_id": _CONVERSATION_ID})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(lookup.call_args.args[0], _UPPER_CONVERSATION_ID)
-        self.assertEqual(enq.call_args.kwargs["session_id"], _UPPER_CONVERSATION_ID)
+        self.assertEqual(lookup.call_args.args[0], _CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
 
     def test_no_id_is_still_required(self) -> None:
         response, lookup, enq = self._post({})
@@ -24237,10 +24245,10 @@ class AmbassadorDispatchConversationIdTest(_ConversationIdViewMixin, TestCase):
                 enq.assert_not_called()
 
     def test_a_uuid_is_dispatched_into_exactly_as_given(self) -> None:
-        response, _, _, enq = self._post({"conversation_id": _UPPER_CONVERSATION_ID})
+        response, _, _, enq = self._post({"conversation_id": _CONVERSATION_ID})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["conversation_id"], _UPPER_CONVERSATION_ID)
-        self.assertEqual(enq.call_args.kwargs["session_id"], _UPPER_CONVERSATION_ID)
+        self.assertEqual(response.json()["conversation_id"], _CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
 
     def test_no_id_mints_a_uuid(self) -> None:
         from agentx_ai.utils.responses import is_conversation_id
@@ -24260,16 +24268,18 @@ class AnsweredSessionIdTest(TestCase):
     records, is the conversation `Agent.chat` stored the turns under: with no id given,
     the UUID of the session it made. Sending it back is accepted and reaches that session.
 
-    `Agent.chat` runs for real on a fresh session manager; the model is refused
-    (`resolve_model` raises), which `chat` answers as a failed turn after the user's
-    turn is in the session."""
+    `Agent.chat` runs for real on a fresh session manager, for a turn that completes
+    (the model call is stubbed at `_complete_with_tools`) and for one that fails
+    (`resolve_model` raises, which `chat` answers as a failed turn after the user's
+    turn is in the session)."""
 
     MESSAGE = "Weigh the two readings of the minutes."
 
-    def _patches(self, sessions):
+    def _patches(self, sessions, *, completes: bool):
         from contextlib import ExitStack
 
         from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.session import SessionManager
 
         cfg = MagicMock()
         cfg.get.side_effect = lambda key, default=None: default
@@ -24278,7 +24288,28 @@ class AnsweredSessionIdTest(TestCase):
             patch("agentx_ai.config.get_config_manager", return_value=cfg),
             patch("agentx_ai.agent.session.get_session_manager", return_value=sessions),
             patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"),
-            patch.object(Agent, "resolve_model", side_effect=RuntimeError("no model in this test")),
+        ):
+            stack.enter_context(p)
+        if not completes:
+            stack.enter_context(patch.object(
+                Agent, "resolve_model", side_effect=RuntimeError("no model in this test")))
+            return stack
+        provider = MagicMock()
+        provider.name = "stub"
+        provider.get_capabilities.return_value = SimpleNamespace(context_window=32_000)
+        prompts = MagicMock()
+        prompts.get_system_prompt.return_value = "You weigh evidence."
+        reply = SimpleNamespace(content="The second reading holds.", usage={"total_tokens": 9})
+        for p in (
+            patch.object(Agent, "resolve_model", return_value=(provider, "acme/model", None)),
+            patch.object(Agent, "_get_tools_for_provider", return_value=[]),
+            patch.object(Agent, "_complete_with_tools", return_value=(reply, [])),
+            patch("agentx_ai.prompts.get_prompt_manager", return_value=prompts),
+            patch("agentx_ai.providers.capabilities.warm_catalog_for", new_callable=AsyncMock),
+            patch("agentx_ai.agent.conversation_state_storage.render_state_block",
+                  return_value=""),
+            patch.object(SessionManager, "maybe_compact_to_state", new_callable=AsyncMock),
+            patch.object(SessionManager, "maybe_update_summary", new_callable=AsyncMock),
         ):
             stack.enter_context(p)
         return stack
@@ -24292,7 +24323,7 @@ class AnsweredSessionIdTest(TestCase):
                       if m.role.value == "user"]
         self.assertEqual(len(user_turns), 2)
 
-    def test_agent_chat_answers_the_session_its_turns_are_stored_under(self) -> None:
+    def _agent_chat_round_trip(self, *, completes: bool, status: str) -> None:
         from django.test import RequestFactory
 
         from agentx_ai import views
@@ -24307,16 +24338,17 @@ class AnsweredSessionIdTest(TestCase):
             return views.agent_chat(request)
 
         sessions = SessionManager()
-        with self._patches(sessions), \
+        with self._patches(sessions, completes=completes), \
                 patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
             first = json.loads(post().content)
+            self.assertEqual(first["status"], status, first)
             self.assertNotEqual(first["session_id"], first["task_id"])
             again = post(session_id=first["session_id"])
         self.assertEqual(again.status_code, 200)
         self.assertEqual(json.loads(again.content)["session_id"], first["session_id"])
         self._assert_one_session_with_both_turns(sessions, first["session_id"])
 
-    def test_a_background_job_records_the_session_its_turns_are_stored_under(self) -> None:
+    def _background_round_trip(self, *, completes: bool) -> None:
         from agentx_ai.agent.session import SessionManager
         from agentx_ai.background import chat_jobs
         from agentx_ai.utils.responses import refuse_conversation_id
@@ -24334,10 +24366,26 @@ class AnsweredSessionIdTest(TestCase):
             return done["session_id"]
 
         sessions = SessionManager()
-        with self._patches(sessions), \
+        with self._patches(sessions, completes=completes), \
                 patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()):
             recorded = run("job-1")
             # The recorded id is accepted where a job is queued.
             self.assertIsNone(refuse_conversation_id(recorded, "session_id"))
             self.assertEqual(run("job-2", session_id=recorded), recorded)
         self._assert_one_session_with_both_turns(sessions, recorded)
+        if completes:
+            replies = [m for m in sessions.get(recorded).get_messages()
+                       if m.role.value == "assistant"]
+            self.assertEqual(len(replies), 2)
+
+    def test_agent_chat_answers_the_session_its_turns_are_stored_under(self) -> None:
+        self._agent_chat_round_trip(completes=True, status="complete")
+
+    def test_agent_chat_answers_the_session_of_a_failed_turn(self) -> None:
+        self._agent_chat_round_trip(completes=False, status="failed")
+
+    def test_a_background_job_records_the_session_its_turns_are_stored_under(self) -> None:
+        self._background_round_trip(completes=True)
+
+    def test_a_background_job_records_the_session_of_a_failed_turn(self) -> None:
+        self._background_round_trip(completes=False)

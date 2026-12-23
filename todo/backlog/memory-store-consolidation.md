@@ -377,9 +377,11 @@ runs the suite against both backends.
           - the chat stream checking that a session id it is given is a UUID. *Done since:*
             every view that takes an id under which turns are then stored (the chat stream,
             the non-streaming chat, plan resume, background chat jobs, and the Ambassador's
-            relay and dispatch) refuses one that is no hyphenated UUID with a 400 and the
+            relay and dispatch) refuses one that is not a UUID in its canonical form
+            (lower-case, hyphenated; an upper-case digit is refused too) with a 400 and the
             flat error body before any work starts (`utils.responses.refuse_conversation_id`);
-            a UUID is used exactly as given, and no id is made by the server as before;
+            a canonical UUID is used exactly as given, and no id is made by the server as
+            before;
           - a transcript wipe by user (a replace import and Extract clear a channel's
             transcript rows whatever user they name): the multi-user track.
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,

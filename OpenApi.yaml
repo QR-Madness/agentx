@@ -6259,14 +6259,14 @@ components:
     ConversationId:
       type: string
       format: uuid
-      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       example: 6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294
       description: >-
-        A conversation id: a UUID in its hyphenated form (8-4-4-4-12 hexadecimal
-        digits, either case), used exactly as given — the server never lower-cases or
-        reformats it. Absent or empty, the server makes one where the endpoint allows
-        it. Any other value is refused with a 400 and a flat `{ "error" }` body before
-        any work starts.
+        A conversation id: a UUID in its canonical form (lower-case, 8-4-4-4-12
+        hexadecimal digits), used exactly as given. Leave the field out and the server
+        makes one where the endpoint allows it. Any other value, an upper-case digit
+        included, is refused with a 400 and a flat `{ "error" }` body before any work
+        starts; nothing is rewritten.
 
     HealthResponse:
       type: object
@@ -6791,12 +6791,16 @@ components:
         message:
           type: string
         session_id:
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/ConversationId'
+            - type: string
+              enum: ['']
           description: >-
             The conversation the job's turns are stored under: the `session_id` it was
-            queued with, else (once done) the UUID of the session the job made. Send it
-            back as `session_id` to continue the conversation.
+            queued with. A job queued with no id holds an empty string until it is done,
+            then the UUID of the session the job made; a job that fails before a session
+            exists keeps the empty string. A non-empty value can be sent back as
+            `session_id` to continue the conversation.
         result:
           type: object
           nullable: true

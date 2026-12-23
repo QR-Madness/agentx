@@ -576,7 +576,7 @@ Conversational interaction with session management.
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `message` | string | yes | — | User message |
-| `session_id` | string | no | auto-generated | Conversation id for continuity: a UUID in its hyphenated form (8-4-4-4-12 hexadecimal digits, either case), used exactly as given. Absent or empty, the server makes one. Any other value is refused with `400` and a flat `{"error": "…"}` body before an agent is built, a stream opens or anything is stored |
+| `session_id` | string | no | auto-generated | Conversation id for continuity: a UUID in its canonical form (lower-case, 8-4-4-4-12 hexadecimal digits), used exactly as given. Left out (an empty string counts as left out), the server makes one. Any other value, an upper-case digit included, is refused with `400` and a flat `{"error": "…"}` body before an agent is built, a stream opens or anything is stored |
 | `model` | string | no | Global Default Model | Model to use (`provider:model`). Unset: the Global Default Model, else the LM Studio floor; endpoints that take `agent_profile_id` try that profile's model first |
 | `profile_id` | string | no | `"default"` | Prompt profile ID |
 | `temperature` | float | no | `0.7` | Sampling temperature |
@@ -795,7 +795,7 @@ before the job is queued.
 { "job_id": "a1b2c3d4", "status": "queued" }
 ```
 
-Poll `GET /api/chat/background/{job_id}` for the job record (status + result once complete; its `session_id` is the conversation the job's turns are stored under — the one queued with, else the UUID of the session the job made — and is accepted back as `session_id`);
+Poll `GET /api/chat/background/{job_id}` for the job record (status + result once complete; its `session_id` is the conversation the job's turns are stored under — the one queued with; for a job queued with no id, an empty string until the job is done, then the UUID of the session it made (a job that fails before a session exists keeps the empty string) — and a non-empty value is accepted back as `session_id`);
 `404` if unknown.
 
 ---
