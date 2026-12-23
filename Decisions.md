@@ -235,6 +235,9 @@ dual-write coupling. **Status:** the implemented write path for turns (memory st
 user (`turn_id`, `user_id`; Alembic `0015`), positions are allocated under the conversation's lock,
 and the projection, working memory and the turn's event follow best effort
 ([Development-Notes](Development-Notes.md), "A turn is stored when its transcript row commits").
+A conversation id is a canonical lower-case UUID at every door that stores turns, checked by
+`utils/responses.py::refuse_conversation_id` (guard: `ConversationIdCheckTest`, the per-view
+`*ConversationIdTest` classes).
 Not part of it: "No Memorization" (log without projection) and rebuilding the projection from the log.
 
 ### ADR-7 — Ruff is configured lean; rules that fight our idioms are off by design

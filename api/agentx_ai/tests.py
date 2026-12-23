@@ -17538,6 +17538,9 @@ class AmbassadorRelayEndpointTest(TestCase):
     """POST /api/agent/ambassador/relay — delivers a relay into any conversation as a real
     user turn via the background-chat worker (the headless path; the user is the author)."""
 
+    CONV = "5d0c3a7e-2b9f-4c61-8e14-a7f3b2c9d046"
+    GHOST = "0f6e2d91-7c4a-4b3e-9a58-d1c7e6b4f203"
+
     def _post(self, body: dict):
         return self.client.post(
             "/api/agent/ambassador/relay", data=json.dumps(body), content_type="application/json"
@@ -17545,11 +17548,11 @@ class AmbassadorRelayEndpointTest(TestCase):
 
     def test_requires_conversation_id_and_text(self):
         self.assertEqual(self._post({"text": "hi"}).status_code, 400)
-        self.assertEqual(self._post({"conversation_id": "c1"}).status_code, 400)
+        self.assertEqual(self._post({"conversation_id": self.CONV}).status_code, 400)
 
     def test_unknown_conversation_is_rejected(self):
         with patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns", return_value=[]):
-            res = self._post({"conversation_id": "ghost", "text": "hello"})
+            res = self._post({"conversation_id": self.GHOST, "text": "hello"})
         self.assertEqual(res.status_code, 404)
         self.assertFalse(res.json()["ok"])
 
@@ -17563,14 +17566,14 @@ class AmbassadorRelayEndpointTest(TestCase):
              patch("agentx_ai.agent.conversation_history.latest_agent_name", return_value="Atlas"), \
              patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm), \
              patch("agentx_ai.background.enqueue_background_chat", return_value="job-1") as enq:
-            res = self._post({"conversation_id": "c1", "text": "use metric units"})
+            res = self._post({"conversation_id": self.CONV, "text": "use metric units"})
 
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"ok": True, "job_id": "job-1"})
         # Real user turn into the target conversation, run by the conversation's own agent.
         enq.assert_called_once()
         kw = enq.call_args.kwargs
-        self.assertEqual(kw["session_id"], "c1")
+        self.assertEqual(kw["session_id"], self.CONV)
         self.assertEqual(kw["message"], "use metric units")
         self.assertEqual(kw["agent_profile_id"], "prof-atlas")
 
@@ -17584,7 +17587,7 @@ class AmbassadorRelayEndpointTest(TestCase):
              patch("agentx_ai.agent.conversation_history.latest_agent_name", return_value=""), \
              patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm), \
              patch("agentx_ai.background.enqueue_background_chat", return_value="job-2") as enq:
-            res = self._post({"conversation_id": "c1", "text": "hello"})
+            res = self._post({"conversation_id": self.CONV, "text": "hello"})
 
         self.assertEqual(res.status_code, 200)
         pm.get_profile_by_name.assert_not_called()  # no name → straight to default
@@ -17595,6 +17598,9 @@ class AmbassadorRelayEndpointTest(TestCase):
 class AmbassadorDispatchEndpointTest(TestCase):
     """POST /api/agent/ambassador/dispatch — the write-side: hand a task to a chosen worker
     by minting a NEW conversation and running it headless (the user is the author; INV-2)."""
+
+    CONV = "8a41c6f2-93d7-4e05-b2a8-6c1f0e9d7b35"
+    GHOST = "c37b9e04-1d6a-4f82-8e3c-5b2a7d9f0e61"
 
     def _post(self, body: dict):
         return self.client.post(
@@ -17659,10 +17665,10 @@ class AmbassadorDispatchEndpointTest(TestCase):
                    return_value=[("user", "hi", "")]), \
              patch("agentx_ai.background.enqueue_background_chat", return_value="job-3") as enq:
             res = self._post({"agent_id": "bold-atlas", "text": "keep going",
-                              "conversation_id": "c77"})
+                              "conversation_id": self.CONV})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["conversation_id"], "c77")  # reused, not minted
-        self.assertEqual(enq.call_args.kwargs["session_id"], "c77")
+        self.assertEqual(res.json()["conversation_id"], self.CONV)  # reused, not minted
+        self.assertEqual(enq.call_args.kwargs["session_id"], self.CONV)
 
     def test_dispatch_into_unknown_conversation_is_404(self):
         # The relay guard: never spawn turns into a phantom conversation id.
@@ -17676,7 +17682,7 @@ class AmbassadorDispatchEndpointTest(TestCase):
                    return_value=[]), \
              patch("agentx_ai.background.enqueue_background_chat") as enq:
             res = self._post({"agent_id": "bold-atlas", "text": "task",
-                              "conversation_id": "ghost"})
+                              "conversation_id": self.GHOST})
         self.assertEqual(res.status_code, 404)
         enq.assert_not_called()
 
@@ -23798,6 +23804,8 @@ class ViewAgentChannelTest(TestCase):
     A stand-in `Agent` records the config and ends the run; the detached runner is
     replaced by one that hands the run back to the test."""
 
+    CONV = "3e9b7c12-6f4d-4a80-b1e5-92c8d0a7f6b4"
+
     def _built_config(self, view_call, *patches):
         """Run `view_call()` (a coroutine), then the run it starts; returns the
         `AgentConfig` the run built its agent with."""
@@ -23847,7 +23855,7 @@ class ViewAgentChannelTest(TestCase):
         store.return_value.load_plan.return_value = plan
         profiles = MagicMock()
         profiles.get_default_profile.return_value = PlanMemoryChannelTest._profile()
-        request = self._post("/api/agent/plans/p1/resume", {"session_id": "conv-proof", "model": "m"})
+        request = self._post("/api/agent/plans/p1/resume", {"session_id": self.CONV, "model": "m"})
         config = self._built_config(
             lambda: views.agent_plan_resume(request, "p1"),
             patch("agentx_ai.agent.plan_state.PlanStateStore", store),
@@ -23871,4 +23879,513 @@ class ViewAgentChannelTest(TestCase):
         self.assertEqual(self._stream_config({"workspace_id": "ws7"}).memory_channel, "_project_ws7")
 
     def test_a_stream_in_no_project_builds_its_agent_on_the_default_channel(self) -> None:
-        self.assertEqual(self._stream_config({"session_id": "conv-proof"}).memory_channel, "_default")
+        self.assertEqual(self._stream_config({"session_id": self.CONV}).memory_channel, "_default")
+
+
+class ConversationIdCheckTest(TestCase):
+    """`refuse_conversation_id`: a conversation id is a UUID in its canonical form
+    (lower-case, hyphenated), used exactly as given; no id (None or empty) is left to
+    the view to make one."""
+
+    LOWER = "6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294"
+
+    def test_accepts_a_canonical_uuid(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
+
+        for value in (self.LOWER, "00000000-0000-0000-0000-000000000000"):
+            with self.subTest(value=value):
+                self.assertTrue(is_conversation_id(value))
+                self.assertIsNone(refuse_conversation_id(value, "session_id"))
+
+    def test_no_id_is_not_refused(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
+
+        for value in (None, ""):
+            with self.subTest(value=value):
+                self.assertFalse(is_conversation_id(value))
+                self.assertIsNone(refuse_conversation_id(value, "session_id"))
+
+    def test_refuses_every_other_form_with_a_flat_400(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
+
+        refused = {
+            "upper case": self.LOWER.upper(),
+            "mixed case": "6B1F8C3E-4d2a-4E97-a0b5-C8D3E7F1A294",
+            "one upper-case digit": self.LOWER[:-1] + "A",
+            "no hyphens": self.LOWER.replace("-", ""),
+            "braces": "{" + self.LOWER + "}",
+            "urn prefix": "urn:uuid:" + self.LOWER,
+            "35 characters": self.LOWER[:-1],
+            "37 characters": self.LOWER + "a",
+            "a digit that is not hexadecimal": "g" + self.LOWER[1:],
+            "hyphens out of place": "6b1f8c3e4-d2a-4e97-a0b5-c8d3e7f1a294",
+            "surrounding space": " " + self.LOWER + " ",
+            "a trailing newline": self.LOWER + "\n",
+            "a word": "minutes-of-the-meeting",
+            "whitespace only": " ",
+            "an integer": 42,
+            "a list": [self.LOWER],
+            "a mapping": {"id": self.LOWER},
+        }
+        for label, value in refused.items():
+            with self.subTest(label):
+                self.assertFalse(is_conversation_id(value))
+                response = refuse_conversation_id(value, "conversation_id")
+                assert response is not None
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    json.loads(response.content),
+                    {"error": "conversation_id must be a UUID in its canonical form"
+                              " (lower-case, 8-4-4-4-12 hexadecimal digits)"},
+                )
+
+
+# Session ids that are not a canonical UUID, for the view tests below.
+_NOT_CONVERSATION_IDS = (
+    "D4E8A1C7-3B6F-4F20-9C5E-7A1B8D2F0E63",
+    "d4e8a1c7-3B6F-4f20-9c5e-7a1b8d2f0e63",
+    "minutes-of-the-meeting",
+    "6b1f8c3e4d2a4e97a0b5c8d3e7f1a294",
+    "{6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294}",
+    42,
+)
+# Canonical: accepted, and passed on exactly as given.
+_CONVERSATION_ID = "d4e8a1c7-3b6f-4f20-9c5e-7a1b8d2f0e63"
+
+
+class _ConversationIdViewMixin:
+    """Shared assertions for the views that store turns under a given id."""
+
+    def assert_refused(self, response, field_name: str) -> None:
+        self.assertEqual(response.status_code, 400)  # type: ignore[attr-defined]
+        self.assertEqual(  # type: ignore[attr-defined]
+            json.loads(response.content),
+            {"error": f"{field_name} must be a UUID in its canonical form"
+                      " (lower-case, 8-4-4-4-12 hexadecimal digits)"},
+        )
+
+
+class _SessionKeyed(Exception):
+    """Raised by a stand-in session manager once a run has keyed its session: ends the run."""
+
+
+class ChatStreamConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/chat/stream refuses a session id that is no UUID before the run
+    starts; a UUID keys the run's session exactly as given; no id gets a server UUID."""
+
+    def _run(self, body: dict):
+        """Call the view and drain any run it started up to the moment it keys its
+        session. Returns (response, start_chat_run mock, Agent mock, session key)."""
+        from contextlib import ExitStack
+
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+
+        captured: dict = {}
+
+        def hand_back(factory, **kwargs) -> str:
+            captured["factory"] = factory
+            return "run-1"
+
+        def key_session(session_id=None, **kwargs):
+            captured["session_key"] = session_id
+            raise _SessionKeyed
+
+        async def drain():
+            try:
+                return [chunk async for chunk in captured["factory"]()]
+            except _SessionKeyed:
+                return []
+
+        sessions = MagicMock()
+        sessions.get_or_create.side_effect = key_session
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        request = RequestFactory().post(
+            "/api/agent/chat/stream",
+            data=json.dumps({"message": "Who chairs the committee?", **body}),
+            content_type="application/json",
+        )
+        with ExitStack() as stack:
+            start = stack.enter_context(
+                patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=hand_back))
+            agent = stack.enter_context(patch("agentx_ai.agent.Agent"))
+            for p in (
+                patch("agentx_ai.config.get_config_manager", return_value=cfg),
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()),
+                patch("agentx_ai.agent.session.get_session_manager", return_value=sessions),
+                patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)),
+                patch("agentx_ai.kit.workspaces.repository.get_conversation_workspace",
+                      return_value=None),
+            ):
+                stack.enter_context(p)
+            response = asyncio.run(views.agent_chat_stream(request))
+            if "factory" in captured:
+                asyncio.run(drain())
+        return response, start, agent, captured.get("session_key")
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_run_starts(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, start, agent, _ = self._run({"session_id": value})
+                self.assert_refused(response, "session_id")
+                start.assert_not_called()
+                agent.assert_not_called()
+
+    def test_a_uuid_keys_the_session_exactly_as_given(self) -> None:
+        response, start, agent, key = self._run({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response["Content-Type"], "text/event-stream")
+        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
+        agent.assert_called_once()
+        self.assertEqual(key, _CONVERSATION_ID)
+
+    def test_no_id_runs_under_a_uuid_the_server_makes(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id
+
+        for body in ({}, {"session_id": ""}, {"session_id": None}):
+            with self.subTest(body=body):
+                response, start, _, key = self._run(body)
+                self.assertEqual(response["Content-Type"], "text/event-stream")
+                self.assertTrue(is_conversation_id(key), key)
+
+
+class AgentChatConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/chat refuses a session id that is no UUID before an agent is built."""
+
+    def _post(self, body: dict):
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+
+        result = SimpleNamespace(
+            task_id="a1b2c3d4", status=SimpleNamespace(value="complete"), answer="Tuesday.",
+            # As `Agent.chat` answers: the id given, else the session it made.
+            session_id=body.get("session_id") or "9f2c6e1a-7b4d-4c38-a5e0-3d8b1f6c2a97",
+            thinking=None, has_thinking=False, reasoning_steps=[], total_tokens=0,
+            total_time_ms=0.0,
+        )
+        request = RequestFactory().post(
+            "/api/agent/chat",
+            data=json.dumps({"message": "When does the committee meet?", "use_memory": False,
+                             **body}),
+            content_type="application/json",
+        )
+        with patch("agentx_ai.agent.Agent") as agent, \
+                patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
+            agent.return_value.chat.return_value = result
+            return views.agent_chat(request), agent
+
+    def test_an_id_that_is_no_uuid_is_refused_before_an_agent_is_built(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, agent = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                agent.assert_not_called()
+
+    def test_a_uuid_is_used_exactly_as_given(self) -> None:
+        response, agent = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            agent.return_value.chat.call_args.kwargs["session_id"], _CONVERSATION_ID)
+        self.assertEqual(json.loads(response.content)["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_reaches_the_agent_as_none(self) -> None:
+        response, agent = self._post({})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(agent.return_value.chat.call_args.kwargs["session_id"])
+
+
+class PlanResumeConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/plans/<id>/resume refuses a session id that is no UUID before
+    the plan is read or a run starts."""
+
+    def _post(self, body: dict):
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+
+        request = RequestFactory().post(
+            "/api/agent/plans/p1/resume", data=json.dumps(body), content_type="application/json",
+        )
+        store = MagicMock()
+        store.return_value.load_plan.return_value.is_complete.return_value = False
+        with patch("agentx_ai.agent.plan_state.PlanStateStore", store), \
+                patch("agentx_ai.streaming.chat_run.start_chat_run", return_value="run-1") as start:
+            response = asyncio.run(views.agent_plan_resume(request, "p1"))
+        return response, store, start
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_plan_is_read(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, store, start = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                store.assert_not_called()
+                start.assert_not_called()
+
+    def test_a_uuid_is_used_exactly_as_given(self) -> None:
+        response, store, start = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response["Content-Type"], "text/event-stream")
+        store.assert_called_once_with(_CONVERSATION_ID)
+        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_still_required(self) -> None:
+        response, store, _ = self._post({})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.content), {"error": "session_id required"})
+        store.assert_not_called()
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint test; don't gate on local .env auth
+class BackgroundChatConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/chat/background refuses a session id that is no UUID before a job is queued."""
+
+    def _post(self, body: dict):
+        with patch("agentx_ai.background.enqueue_background_chat", return_value="job-1") as enq:
+            response = self.client.post(
+                "/api/chat/background",
+                data=json.dumps({"message": "Summarise the committee's decisions.", **body}),
+                content_type="application/json",
+            )
+        return response, enq
+
+    def test_an_id_that_is_no_uuid_is_refused_before_a_job_is_queued(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, enq = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                enq.assert_not_called()
+
+    def test_a_uuid_is_queued_exactly_as_given(self) -> None:
+        response, enq = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_queued_as_today(self) -> None:
+        response, enq = self._post({})
+        self.assertEqual(response.status_code, 202)
+        self.assertIsNone(enq.call_args.kwargs["session_id"])
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class AmbassadorRelayConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/ambassador/relay refuses a conversation id that is no UUID before
+    the conversation is looked up or a job is queued."""
+
+    def _post(self, body: dict):
+        pm = MagicMock()
+        pm.get_profile_by_name.return_value = SimpleNamespace(id="prof-atlas")
+        with patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns",
+                   return_value=[("assistant", "prior", "Atlas")]) as lookup, \
+                patch("agentx_ai.agent.conversation_history.latest_agent_name",
+                      return_value="Atlas"), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm), \
+                patch("agentx_ai.background.enqueue_background_chat",
+                      return_value="job-1") as enq:
+            response = self.client.post(
+                "/api/agent/ambassador/relay",
+                data=json.dumps({"text": "Use the revised agenda.", **body}),
+                content_type="application/json",
+            )
+        return response, lookup, enq
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_lookup(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, lookup, enq = self._post({"conversation_id": value})
+                self.assert_refused(response, "conversation_id")
+                lookup.assert_not_called()
+                enq.assert_not_called()
+
+    def test_a_uuid_is_relayed_exactly_as_given(self) -> None:
+        response, lookup, enq = self._post({"conversation_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(lookup.call_args.args[0], _CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_still_required(self) -> None:
+        response, lookup, enq = self._post({})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "conversation_id and text are required"})
+        enq.assert_not_called()
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class AmbassadorDispatchConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/ambassador/dispatch refuses a conversation id that is no UUID before
+    the worker is looked up or a job is queued; with no id it mints a UUID as today."""
+
+    def _post(self, body: dict):
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        pm = MagicMock()
+        pm.get_profile_by_agent_id.return_value = SimpleNamespace(
+            id="prof-atlas", agent_id="bold-atlas")
+        with patch("agentx_ai.config.get_config_manager", return_value=cfg), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm) as pms, \
+                patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns",
+                      return_value=[("user", "hi", "")]) as lookup, \
+                patch("agentx_ai.background.enqueue_background_chat",
+                      return_value="job-1") as enq:
+            response = self.client.post(
+                "/api/agent/ambassador/dispatch",
+                data=json.dumps({"agent_id": "bold-atlas", "text": "Compare the two proposals.",
+                                 **body}),
+                content_type="application/json",
+            )
+        return response, pms, lookup, enq
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_worker_is_looked_up(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, pms, lookup, enq = self._post({"conversation_id": value})
+                self.assert_refused(response, "conversation_id")
+                pms.assert_not_called()
+                lookup.assert_not_called()
+                enq.assert_not_called()
+
+    def test_a_uuid_is_dispatched_into_exactly_as_given(self) -> None:
+        response, _, _, enq = self._post({"conversation_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["conversation_id"], _CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_mints_a_uuid(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id
+
+        for body in ({}, {"conversation_id": ""}):
+            with self.subTest(body=body):
+                response, _, lookup, enq = self._post(body)
+                self.assertEqual(response.status_code, 200)
+                minted = response.json()["conversation_id"]
+                self.assertTrue(is_conversation_id(minted), minted)
+                self.assertEqual(enq.call_args.kwargs["session_id"], minted)
+                lookup.assert_not_called()
+
+
+class AnsweredSessionIdTest(TestCase):
+    """The `session_id` the non-streaming chat answers, and the one a background job
+    records, is the conversation `Agent.chat` stored the turns under: with no id given,
+    the UUID of the session it made. Sending it back is accepted and reaches that session.
+
+    `Agent.chat` runs for real on a fresh session manager, for a turn that completes
+    (the model call is stubbed at `_complete_with_tools`) and for one that fails
+    (`resolve_model` raises, which `chat` answers as a failed turn after the user's
+    turn is in the session)."""
+
+    MESSAGE = "Weigh the two readings of the minutes."
+
+    def _patches(self, sessions, *, completes: bool):
+        from contextlib import ExitStack
+
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.session import SessionManager
+
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        stack = ExitStack()
+        for p in (
+            patch("agentx_ai.config.get_config_manager", return_value=cfg),
+            patch("agentx_ai.agent.session.get_session_manager", return_value=sessions),
+            patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"),
+        ):
+            stack.enter_context(p)
+        if not completes:
+            stack.enter_context(patch.object(
+                Agent, "resolve_model", side_effect=RuntimeError("no model in this test")))
+            return stack
+        provider = MagicMock()
+        provider.name = "stub"
+        provider.get_capabilities.return_value = SimpleNamespace(context_window=32_000)
+        prompts = MagicMock()
+        prompts.get_system_prompt.return_value = "You weigh evidence."
+        reply = SimpleNamespace(content="The second reading holds.", usage={"total_tokens": 9})
+        for p in (
+            patch.object(Agent, "resolve_model", return_value=(provider, "acme/model", None)),
+            patch.object(Agent, "_get_tools_for_provider", return_value=[]),
+            patch.object(Agent, "_complete_with_tools", return_value=(reply, [])),
+            patch("agentx_ai.prompts.get_prompt_manager", return_value=prompts),
+            patch("agentx_ai.providers.capabilities.warm_catalog_for", new_callable=AsyncMock),
+            patch("agentx_ai.agent.conversation_state_storage.render_state_block",
+                  return_value=""),
+            patch.object(SessionManager, "maybe_compact_to_state", new_callable=AsyncMock),
+            patch.object(SessionManager, "maybe_update_summary", new_callable=AsyncMock),
+        ):
+            stack.enter_context(p)
+        return stack
+
+    def _assert_one_session_with_both_turns(self, sessions, session_id) -> None:
+        from agentx_ai.utils.responses import is_conversation_id
+
+        self.assertTrue(is_conversation_id(session_id), session_id)
+        self.assertEqual(list(sessions.sessions), [session_id])
+        user_turns = [m for m in sessions.get(session_id).get_messages()
+                      if m.role.value == "user"]
+        self.assertEqual(len(user_turns), 2)
+
+    def _agent_chat_round_trip(self, *, completes: bool, status: str) -> None:
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+        from agentx_ai.agent.session import SessionManager
+
+        def post(**body):
+            request = RequestFactory().post(
+                "/api/agent/chat",
+                data=json.dumps({"message": self.MESSAGE, "use_memory": False, **body}),
+                content_type="application/json",
+            )
+            return views.agent_chat(request)
+
+        sessions = SessionManager()
+        with self._patches(sessions, completes=completes), \
+                patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
+            first = json.loads(post().content)
+            self.assertEqual(first["status"], status, first)
+            self.assertNotEqual(first["session_id"], first["task_id"])
+            again = post(session_id=first["session_id"])
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(json.loads(again.content)["session_id"], first["session_id"])
+        self._assert_one_session_with_both_turns(sessions, first["session_id"])
+
+    def _background_round_trip(self, *, completes: bool) -> None:
+        from agentx_ai.agent.session import SessionManager
+        from agentx_ai.background import chat_jobs
+        from agentx_ai.utils.responses import refuse_conversation_id
+
+        def run(job_id, session_id=""):
+            record = {
+                "job_id": job_id, "message": self.MESSAGE, "model": "openrouter:acme/model",
+                "profile_id": "", "agent_profile_id": "", "session_id": session_id,
+                "use_memory": "0",
+            }
+            with patch.object(chat_jobs, "_update_job") as update:
+                chat_jobs._run_job(record)
+            done = update.call_args_list[-1].kwargs
+            self.assertEqual(done["status"], "done", update.call_args_list)
+            return done["session_id"]
+
+        sessions = SessionManager()
+        with self._patches(sessions, completes=completes), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()):
+            recorded = run("job-1")
+            # The recorded id is accepted where a job is queued.
+            self.assertIsNone(refuse_conversation_id(recorded, "session_id"))
+            self.assertEqual(run("job-2", session_id=recorded), recorded)
+        self._assert_one_session_with_both_turns(sessions, recorded)
+        if completes:
+            replies = [m for m in sessions.get(recorded).get_messages()
+                       if m.role.value == "assistant"]
+            self.assertEqual(len(replies), 2)
+
+    def test_agent_chat_answers_the_session_its_turns_are_stored_under(self) -> None:
+        self._agent_chat_round_trip(completes=True, status="complete")
+
+    def test_agent_chat_answers_the_session_of_a_failed_turn(self) -> None:
+        self._agent_chat_round_trip(completes=False, status="failed")
+
+    def test_a_background_job_records_the_session_its_turns_are_stored_under(self) -> None:
+        self._background_round_trip(completes=True)
+
+    def test_a_background_job_records_the_session_of_a_failed_turn(self) -> None:
+        self._background_round_trip(completes=False)

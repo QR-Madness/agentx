@@ -96,6 +96,9 @@ class AgentResult(BaseModel):
     task_id: str
     status: AgentStatus
     answer: str
+    # The conversation the turns are stored under (`chat()` only): the session id
+    # given, else the UUID of the session it made.
+    session_id: str | None = None
     
     # Parsed output components
     thinking: str | None = None  # Extracted thinking/reasoning content
@@ -953,6 +956,7 @@ class Agent:
 
             return AgentResult(
                 task_id=task_id,
+                session_id=conversation_id,
                 status=AgentStatus.COMPLETE,
                 answer=answer,
                 thinking=thinking,
@@ -967,6 +971,7 @@ class Agent:
             logger.error(f"Agent chat {task_id} failed: {e}")
             return AgentResult(
                 task_id=task_id,
+                session_id=conversation_id,
                 status=AgentStatus.FAILED,
                 answer=f"Sorry, I encountered an error: {str(e)}",
                 total_time_ms=(time.time() - start_time) * 1000,
