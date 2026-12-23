@@ -615,7 +615,8 @@ def _persist_exchange(
             if attempt == _TURN_STORE_TRIES or isinstance(store_err, (ValueError, DataError)):
                 logger.error(
                     "The %d turn(s) of an exchange in conversation %s could not be stored "
-                    "(%d of %d tries) and this call saved none of them: %s",
+                    "(%d of %d tries); if an earlier try's commit went through unacknowledged, "
+                    "they are already stored: %s",
                     len(turns), conv_id, attempt, _TURN_STORE_TRIES, store_err,
                 )
                 break

@@ -784,11 +784,18 @@ class TurnLogAppendTest(TestCase):
         self.assertIn("IN (-1, vector_dims(CAST(:embedding AS vector))) THEN CAST(:embedding AS vector) END", insert)
         self.assertEqual(session.execute.call_args_list[-1].args[1]["embedding"], "[0.5, 0.25]")
         # What the database would refuse outright is not bound at all.
-        for refused in ([0.5, float("nan")], [float("inf"), 0.5], [], ["a half"]):
+        refusals = (
+            [0.5, float("nan")], [float("inf"), 0.5], [], ["a half"], [True, 0.5], [1e39, 0.5], [0.5] * 16001,
+        )
+        for refused in refusals:
             turn = self._turn("Which room?")
             turn.embedding = refused  # type: ignore[assignment]  # as handed over, past the model's own check
             (row,) = _appended_rows([turn])
-            self.assertIsNone(row["embedding"], refused)
+            self.assertIsNone(row["embedding"], refused[:3])
+        # The largest value a 4-byte float holds, and the most values the type holds, are bound.
+        for kept in ([3.4e38, -3.4e38, 0], [0.5] * 16000):
+            (row,) = _appended_rows([self._turn("Which room?", embedding=kept)])
+            self.assertIsNotNone(row["embedding"])
 
     def test_turns_of_two_conversations_are_refused_before_any_statement(self):
         from agentx_ai.kit.agent_memory.memory import turn_log

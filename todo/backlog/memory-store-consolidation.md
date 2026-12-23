@@ -365,8 +365,9 @@ runs the suite against both backends.
           - `turn_log.append` recognizing turns it already holds, so that a second try of turns
             that were committed after all counts as stored;
           - the turn embedding backfill giving up on a turn the embedder cannot take, and a
-            vector of another size than the schema's (the transcript row leaves it out; the
-            projection of that exchange is not written);
+            vector of another size than the schema's (the transcript row leaves it out; on
+            PostgreSQL the projection of that exchange is not written, and on the graph the
+            node keeps the vector, which search passes over);
           - the chat stream checking that a session id it is given is a UUID.
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
       each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed

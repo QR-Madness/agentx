@@ -31,14 +31,14 @@ projection row, and a turn is in the transcript once.
 
 **A row carries its turn's vector when the column takes it.** The vector is
 derived from the turn, and the record does not wait on it: a vector of another
-size than the column's, or one that is not made of finite numbers, is left out
-and the row is written without it.
+size than the column's, or one the vector type would refuse (a value that is not
+a number, not finite or beyond a 4-byte float, or more values than the type
+holds), is left out and the row is written without it.
 """
 
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -75,16 +75,24 @@ _APPEND = text("""
 """)
 
 
+# What pgvector's `vector` type holds: 4-byte floats, at most this many.
+_LARGEST_VALUE = 3.4e38
+_MOST_VALUES = 16000
+
+
 def _vector(turn: Turn) -> str | None:
     """The turn's vector as the statement binds it: a JSON array, which is also
     how pgvector reads a vector. None for a turn that has none, and for a vector
-    that is not made of finite numbers, which the database would refuse."""
+    the database would refuse: one with more values than the type holds, or
+    with a value that is not a number, not finite, or beyond a 4-byte float."""
     vector = turn.embedding
-    try:
-        if not vector or not all(math.isfinite(value) for value in vector):
-            return None
-    except TypeError:
+    if not vector or len(vector) > _MOST_VALUES:
         return None
+    for value in vector:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        if not abs(value) <= _LARGEST_VALUE:  # also what a NaN fails
+            return None
     return json.dumps(vector)
 
 
