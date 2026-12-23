@@ -94,11 +94,12 @@ async function startEditing(draft?: string) {
 }
 
 describe('DocumentPreviewModal unsaved edits', () => {
-  // The drawer's content is lazy: ModalPortal imports '../modals/stubs' on first
-  // open, and the mock above imports the real preview (MessageContent and all).
-  // Cold, under a full parallel run, that load alone takes most of findBy's
-  // 1000 ms, so the first test could see only the Suspense fallback. Await the
-  // load itself here; the portal's import then resolves from the module cache.
+  // The drawer's content is lazy: ModalPortal imports the stubs module (mocked
+  // above; './stubs' from where it sits) on first open, and the mock imports the
+  // real preview (MessageContent and all). Cold, that load runs inside findBy's
+  // 1000 ms, and in CI's full run it did not always fit, so the first test saw
+  // only the Suspense fallback. Await the load itself here; the portal's import
+  // then resolves from the module cache.
   beforeAll(async () => {
     await import('../modals/stubs');
   });

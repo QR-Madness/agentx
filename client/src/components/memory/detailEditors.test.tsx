@@ -103,11 +103,12 @@ async function openEditor(kind: 'entity' | 'fact') {
 const firstField = () => document.querySelector<HTMLInputElement | HTMLTextAreaElement>('.edit-form input, .edit-form textarea')!;
 
 describe('Memory detail editors', () => {
-  // Memory's content is lazy: ModalPortal imports '../modals/stubs' on first
-  // open, and the mock above imports the real EntityDetail and FactDetail. Cold,
-  // under a full parallel run, that load eats into findBy's 1000 ms, so the first
-  // test could see only the Suspense fallback. Await the load itself here; the
-  // portal's import then resolves from the module cache.
+  // Memory's content is lazy: ModalPortal imports the stubs module (mocked
+  // above; './stubs' from where it sits) on first open, and the mock imports the
+  // real EntityDetail and FactDetail. Cold, that load runs inside findBy's
+  // 1000 ms, and in CI's full run it did not always fit, so the first test saw
+  // only the Suspense fallback. Await the load itself here; the portal's import
+  // then resolves from the module cache.
   beforeAll(async () => {
     await import('../modals/stubs');
   });
