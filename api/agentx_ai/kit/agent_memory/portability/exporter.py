@@ -109,10 +109,10 @@ class MemoryExporter:
 
     # -- PostgreSQL ------------------------------------------------------
 
-    def _pg_rows(self, sql: str, conv_ids: list[str]) -> list[dict[str, Any]]:
+    def _pg_rows(self, sql: str, conv_ids: list[str], **params: Any) -> list[dict[str, Any]]:
         stmt = text(sql).bindparams(bindparam("ids", expanding=True))
         with get_postgres_session() as session:
-            result = session.execute(stmt, {"ids": conv_ids})
+            result = session.execute(stmt, {"ids": conv_ids, **params})
             rows = [dict(row._mapping) for row in result]
         out: list[dict[str, Any]] = []
         for row in rows:
@@ -123,15 +123,18 @@ class MemoryExporter:
         return out
 
     def _export_pg_logs(self, conv_ids: list[str]) -> list[dict[str, Any]]:
-        # Text-only: the embedding column is omitted (regenerated on import).
+        # Text-only: the embedding column is omitted (regenerated on import). The
+        # rows are the user's own and those that carry no user; the turn and user
+        # columns stay behind, as the importer writes its own.
         return self._pg_rows("""
             SELECT conversation_id::text AS conversation_id, turn_index, timestamp,
                    role, content, content_hash, token_count, model, channel, agent_id,
                    metadata
             FROM conversation_logs
             WHERE conversation_id::text IN :ids
+              AND (user_id IS NULL OR user_id = :user_id)
             ORDER BY conversation_id, turn_index
-        """, conv_ids)
+        """, conv_ids, user_id=self.user_id)
 
     def _export_pg_tools(self, conv_ids: list[str]) -> list[dict[str, Any]]:
         return self._pg_rows("""

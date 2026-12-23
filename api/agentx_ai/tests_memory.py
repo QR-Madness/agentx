@@ -629,6 +629,140 @@ class ImportedTranscriptRowTest(TestCase):
         )
         self.assertEqual(self._importer()._json_param('{"k": 1}'), '{"k": 1}')  # JSON text stays text
 
+    def test_a_transcript_row_is_bound_as_the_importers_naming_its_turn(self):
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+
+        row = {"conversation_id": "c", "turn_index": 0}
+        params = self._importer()._pg_log_params(row, "asked")
+        self.assertEqual((params["user_id"], params["turn_id"]), ("u", "asked"))
+        self.assertEqual(self._importer()._pg_log_params(row)["turn_id"], None)
+        # The table takes no empty user id: an importer with none writes a row of no user.
+        self.assertIsNone(MemoryImporter(user_id="")._pg_log_params(row)["user_id"])
+
+    def test_an_importer_with_no_user_writes_rows_of_no_user_that_name_no_turn(self):
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+        from agentx_ai.kit.agent_memory.portability import importer as importer_mod
+
+        conversation = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
+        rows = [{"conversation_id": conversation, "turn_index": 0, "role": "user",
+                 "content": "Who chairs the committee?"}]
+        turns = [{"id": "asked", "conversation_id": conversation, "index": 0, "role": "user",
+                  "content": "Who chairs the committee?"}]
+
+        def bound(user_id: str) -> list[dict]:
+            session = create_mock_postgres_session()
+            with patch.object(importer_mod, "get_postgres_session") as opened:
+                opened.return_value.__enter__.return_value = session
+                self.assertEqual(MemoryImporter(user_id=user_id)._import_pg_logs(rows, turns), 1)
+            return [call.args[1] for call in session.execute.call_args_list]
+
+        # With no user the transcript is not asked what it holds: the one statement is the write.
+        (written,) = bound("")
+        self.assertEqual((written["user_id"], written["turn_id"]), (None, None))
+        asked, written = bound("u")
+        self.assertEqual(asked, {"user_id": "u", "turn_ids": ["asked"]})
+        self.assertEqual((written["user_id"], written["turn_id"]), ("u", "asked"))
+
+
+class TurnsByPlaceTest(TestCase):
+    """`turns_by_place`: the turn that stands at each place of a file, one to a place
+    and one place to a turn, by the rule of the PostgreSQL store (`_placed`)."""
+
+    CONVERSATION = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
+
+    def _turn(self, key: str, index: Any, when: str = "2026-03-01T09:30:00+00:00", content: str | None = None,
+              conversation: str | None = None) -> dict[str, Any]:
+        return {"id": key, "conversation_id": conversation or self.CONVERSATION, "index": index, "timestamp": when,
+                "role": "user", "content": content if content is not None else f"Motion {key}."}
+
+    def _said(self, index: int, content: str) -> dict[str, Any]:
+        return {"conversation_id": self.CONVERSATION, "turn_index": index, "content": content}
+
+    def _placed(self, turns: list[dict[str, Any]], transcript: list[dict[str, Any]] | None = None) -> dict:
+        from agentx_ai.kit.agent_memory.portability.importer import turns_by_place
+
+        return {index: turn for (_, index), turn in turns_by_place(turns, transcript or []).items()}
+
+    def test_the_turn_whose_text_the_transcript_holds_stands_at_its_place(self):
+        early, late = "2026-03-01T09:30:00+00:00", "2026-03-01T09:31:00+00:00"
+        turns = [self._turn("second", 0, late), self._turn("first", 0, early)]
+        self.assertEqual(self._placed(turns, [self._said(0, "Motion first.")]), {0: "first"})
+
+    def test_else_the_later_by_time_then_by_id(self):
+        early, late = "2026-03-01T09:30:00+00:00", "2026-03-01T09:31:00+00:00"
+        self.assertEqual(self._placed([self._turn("later", 0, late), self._turn("earlier", 0, early)],
+                                      [self._said(0, "Neither motion.")]), {0: "later"})
+        self.assertEqual(self._placed([self._turn("b", 0, early), self._turn("a", 0, early)]), {0: "b"})
+
+    def test_a_turn_stands_at_one_place(self):
+        # Of the rows of one id, the later stands, and only at its own place.
+        turns = [self._turn("motion", 0), self._turn("motion", 3)]
+        self.assertEqual(self._placed(turns), {3: "motion"})
+        # And the later decides even where it has no place.
+        self.assertEqual(self._placed([self._turn("motion", 0), self._turn("motion", None)]), {})
+
+    def test_a_conversation_spelled_two_ways_is_one_place(self):
+        from agentx_ai.kit.agent_memory.portability.importer import turns_by_place
+
+        here = (self.CONVERSATION, 0)
+        capitals = self._turn("capitals", 0, conversation=self.CONVERSATION.upper())
+        # A turn meets the transcript's text under its own spelling of the conversation.
+        self.assertEqual(turns_by_place([capitals, self._turn("small", 0)], [self._said(0, "Motion small.")]),
+                         {here: "small"})
+        self.assertEqual(turns_by_place([capitals, self._turn("zeal", 0)], [self._said(0, "Motion capitals.")]),
+                         {here: "zeal"})  # the text is not met under another spelling: the later id stands
+
+    def test_the_turn_named_is_one_the_postgres_store_keeps(self):
+        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import _placed
+        from agentx_ai.kit.agent_memory.portability.importer import turns_by_place
+
+        early, late = "2026-03-01T09:30:00+00:00", "2026-03-01T09:31:00+00:00"
+        upper = self.CONVERSATION.upper()
+        one_spelling = {
+            "the text decides": ([self._turn("b", 0, late), self._turn("a", 0, early)], [self._said(0, "Motion a.")]),
+            "the time decides": ([self._turn("a", 0, late), self._turn("b", 0, early)], [self._said(0, "Neither.")]),
+            "the id decides": ([self._turn("a", 0), self._turn("b", 0)], []),
+            "no time": ([{**self._turn("b", 2), "timestamp": None}, self._turn("a", 2, "not a time")], []),
+            "an index written as a fraction": (
+                [self._turn("a", 1, early), self._turn("b", 1, late)], [{**self._said(1, "Motion a."), "turn_index": 1.0}],
+            ),
+            "an index written as a truth": (
+                [self._turn("a", 1, early), self._turn("b", 1, late)], [{**self._said(1, "Motion a."), "turn_index": True}],
+            ),
+            "a row of one id twice": ([self._turn("a", 0), self._turn("b", 0), self._turn("b", 4)], []),
+            "the transcript in capitals": (
+                [self._turn("a", 0, early), self._turn("b", 0, late)],
+                [{**self._said(0, "Motion a."), "conversation_id": upper}],
+            ),
+        }
+        two_spellings = {
+            "the turns in capitals": (
+                [self._turn("a", 0, early, conversation=upper), self._turn("b", 0, late, conversation=upper)],
+                [self._said(0, "Motion a.")],
+            ),
+            "one turn in capitals": ([self._turn("a", 0, conversation=upper), self._turn("b", 0)], [self._said(0, "Motion a.")]),
+            "each spelling with its own two": (
+                [self._turn("a", 0, late, conversation=upper), self._turn("b", 0, early, conversation=upper),
+                 self._turn("c", 0, early), self._turn("d", 0, late)],
+                [self._said(0, "Motion c.")],
+            ),
+        }
+        for name, (turns, transcript) in {**one_spelling, **two_spellings}.items():
+            with self.subTest(file=name):
+                kept, _ = _placed([dict(turn) for turn in turns], transcript)
+                kept_at = {(turn["conversation_id"], turn["index"]): turn["id"] for turn in kept}
+                named = turns_by_place(turns, transcript)
+                self.assertTrue(named)
+                self.assertLessEqual(set(named.values()), set(kept_at.values()))
+                if name in one_spelling:
+                    self.assertEqual(named, kept_at)
+
+    def test_a_turn_without_a_place_or_a_text_stands_nowhere(self):
+        turns = [self._turn("unindexed", None), self._turn("flagged", True), self._turn("beyond", 2**31),
+                 self._turn("elsewhere", 1, conversation="not a conversation"),
+                 {**self._turn("silent", 2), "content": None}, {**self._turn("unnamed", 4), "id": None}]
+        self.assertEqual(self._placed(turns), {})
+
 
 def _transcript_session(highest: int | None = None) -> MagicMock:
     """A mocked session for `turn_log.append`: the transcript's highest position
@@ -5928,14 +6062,27 @@ class MemoryPortabilityTest(MemoryTestBase):
         """Re-importing an export the user already has creates nothing new."""
         if not embeddings_compatible():
             self.skipTest("Embedding dimensions mismatch")
-        memory, _ = self._seed(self.test_user_id, self.test_conversation_id)
+        memory, ids = self._seed(self.test_user_id, self.test_conversation_id)
         export = memory.export_memory(channel="_all")
+        transcript = self._transcript(self.test_conversation_id)
+        self.assertEqual([(row["user_id"], row["turn_id"]) for row in transcript], [(self.test_user_id, ids["turn"])])
 
         summary = memory.import_memory(export, mode="merge")
         created = sum(c["created"] for c in summary["imported"].values())
         self.assertEqual(created, 0)
         # Node count unchanged after a second import.
         self.assertEqual(self._count(self.test_user_id, "Fact"), 1)
+        # And the transcript row is as it was, column for column.
+        self.assertEqual(self._transcript(self.test_conversation_id), transcript)
+
+    @staticmethod
+    def _transcript(conversation_id: str) -> list[dict[str, Any]]:
+        from agentx_ai.kit.agent_memory.connections import get_postgres_session
+
+        with get_postgres_session() as session:
+            return [dict(row._mapping) for row in session.execute(text(
+                "SELECT * FROM conversation_logs WHERE conversation_id = CAST(:c AS UUID) ORDER BY turn_index"
+            ), {"c": conversation_id})]
 
     def test_replace_wipes_stray_nodes(self):
         """replace mode drops channel data not present in the export."""
@@ -15971,6 +16118,7 @@ class PortabilityContract:
     assertIn: Any
     assertNotIn: Any
     assertIsNotNone: Any
+    assertLogs: Any
     addCleanup: Any
 
     def _wipe(self, user_id: str) -> None:
@@ -16233,6 +16381,157 @@ class PortabilityContract:
         self.portability.write_collections(self.ada, remembered)
         self.assertEqual(state(self._envelope(self.ada)), state(remembered))
 
+    # -- The transcript an import writes: each row as the importer's, naming its turn.
+
+    _IMPORTER_LOG = "agentx_ai.kit.agent_memory.portability.importer"
+
+    def _importing(self) -> None:
+        """Run the rest of the test as a process whose store is this class's."""
+
+    def _forget_transcript(self, conversation: str) -> None:
+        with get_postgres_session() as session:
+            session.execute(text("DELETE FROM conversation_logs WHERE conversation_id = CAST(:c AS UUID)"),
+                            {"c": conversation})
+
+    def _say(self, conversation: str, index: int, content: str, user: str | None = None,
+             turn: str | None = None) -> None:
+        """A transcript row written by hand, as the importer finds it."""
+        self.addCleanup(self._forget_transcript, conversation)
+        with get_postgres_session() as session:
+            session.execute(text(
+                "INSERT INTO conversation_logs (conversation_id, turn_index, role, content, channel, user_id, turn_id) "
+                "VALUES (CAST(:c AS UUID), :i, 'user', :content, :channel, :user, :turn)"
+            ), {"c": conversation, "i": index, "content": content, "channel": self.channel, "user": user,
+                "turn": turn})
+
+    def _transcript(self, conversation: str) -> list[dict[str, Any]]:
+        with get_postgres_session() as session:
+            return [dict(row._mapping) for row in session.execute(text(
+                "SELECT * FROM conversation_logs WHERE conversation_id = CAST(:c AS UUID) ORDER BY turn_index"
+            ), {"c": conversation})]
+
+    def _stamps(self, conversation: str) -> list[tuple[int, str | None, str | None, str]]:
+        """Each transcript row's place, user, turn and text."""
+        return [(row["turn_index"], row["user_id"], row["turn_id"], row["content"])
+                for row in self._transcript(conversation)]
+
+    def _minutes(self, *said: tuple[int, str | None, str], logs: bool = True) -> dict[str, Any]:
+        """A file of one conversation of Ada's: each (place, turn key, text) is a turn
+        and its transcript row; a turn key of None is a transcript row with no turn."""
+        when = "2026-03-01T09:30:00+00:00"
+        return {
+            "user_id": self.ada,
+            "embedder": {"provider_model": "contract:placed", "dimensions": 1024},
+            "conversations": [{"id": self.conversation, "channel": self.channel, "started_at": when}],
+            "turns": [{"id": self._turn_id(key), "conversation_id": self.conversation, "index": index,
+                       "timestamp": when, "role": "user", "content": content, "channel": self.channel}
+                      for index, key, content in said if key is not None],
+            "pg_conversation_logs": [{"conversation_id": self.conversation, "turn_index": index, "timestamp": when,
+                                      "role": "user", "content": content, "channel": self.channel}
+                                     for index, _, content in said] if logs else [],
+        }
+
+    def _turn_id(self, key: str) -> str:
+        return f"{key}-{self.tag}"
+
+    def _import(self, file: dict[str, Any]) -> dict[str, Any]:
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+
+        if not getattr(self, "_imports_here", False):
+            self._importing()
+            self._imports_here = True
+        for conversation in {row["conversation_id"] for row in file.get("pg_conversation_logs", [])}:
+            self.addCleanup(self._forget_transcript, conversation)
+        with patch.object(MemoryImporter, "_embed_batch", lambda _self, texts: [self._direction(131)] * len(texts)):
+            return MemoryImporter(self.ada).import_export(file)
+
+    def test_an_imported_row_names_the_importer_and_its_turn(self):
+        summary = self._import(self._minutes(
+            (0, "asked", "Who chairs the committee?"), (1, "answered", "The eldest member."),
+            (2, None, "A remark with no turn in the file."),
+        ))
+        self.assertEqual(summary["pg_conversation_logs"], 3)
+        self.assertNotIn("pg_conversation_logs", summary["imported"])  # the memory families only
+        self.assertEqual(self._stamps(self.conversation), [
+            (0, self.ada, self._turn_id("asked"), "Who chairs the committee?"),
+            (1, self.ada, self._turn_id("answered"), "The eldest member."),
+            (2, self.ada, None, "A remark with no turn in the file."),
+        ])
+
+    def test_a_merge_stamps_a_row_that_names_no_user_or_turn(self):
+        self._say(self.conversation, 0, "Who chairs the committee?")
+        self.assertEqual(self._stamps(self.conversation), [(0, None, None, "Who chairs the committee?")])
+        self._import(self._minutes((0, "asked", "Who chairs the committee?")))
+        self.assertEqual(self._stamps(self.conversation),
+                         [(0, self.ada, self._turn_id("asked"), "Who chairs the committee?")])
+
+    def test_a_row_of_another_user_is_left_as_it_is(self):
+        self._say(self.conversation, 0, "Is the vault locked?", user=self.grace, turn=self._turn_id("hers"))
+        with self.assertLogs(self._IMPORTER_LOG, level="WARNING") as logs:
+            summary = self._import(self._minutes(
+                (0, "asked", "Who chairs the committee?"), (1, "answered", "The eldest member."),
+            ))
+        self.assertIn("left 1 of the file's transcript rows as they were", "\n".join(logs.output))
+        self.assertEqual(summary["pg_conversation_logs"], 1)
+        self.assertEqual(self._stamps(self.conversation), [
+            (0, self.grace, self._turn_id("hers"), "Is the vault locked?"),
+            (1, self.ada, self._turn_id("answered"), "The eldest member."),
+        ])
+
+    def test_a_row_that_names_a_turn_keeps_it(self):
+        self._say(self.conversation, 0, "Who chairs the committee?", user=self.ada, turn=self._turn_id("earlier"))
+        self._import(self._minutes((0, "later", "Who chairs the committee this year?")))
+        # The file's text, the row's turn.
+        self.assertEqual(self._stamps(self.conversation),
+                         [(0, self.ada, self._turn_id("earlier"), "Who chairs the committee this year?")])
+
+    def test_a_row_of_no_user_takes_the_files_turn_when_it_becomes_the_importers(self):
+        # The row of no user names a turn that a row of Ada's names at another place.
+        self._say(self.conversation, 5, "The motion carries.", user=self.ada, turn=self._turn_id("carried"))
+        self._say(self.conversation, 0, "An unsigned remark.", turn=self._turn_id("carried"))
+        self._say(self.conversation, 1, "Another unsigned remark.", turn=self._turn_id("noted"))
+        self._import(self._minutes(
+            (0, "asked", "Who chairs the committee?"), (1, None, "A remark with no turn in the file."),
+        ))
+        self.assertEqual(self._stamps(self.conversation), [
+            (0, self.ada, self._turn_id("asked"), "Who chairs the committee?"),
+            (1, self.ada, None, "A remark with no turn in the file."),  # the file has no turn there
+            (5, self.ada, self._turn_id("carried"), "The motion carries."),
+        ])
+
+    def test_the_same_file_twice_changes_no_transcript_row(self):
+        file = self._minutes((0, "asked", "Who chairs the committee?"), (1, "answered", "The eldest member."))
+        self._import(file)
+        once = self._transcript(self.conversation)
+        with self.assertNoLogs(self._IMPORTER_LOG, level="WARNING"):  # each turn stands where it stood
+            self.assertEqual(self._import(file)["pg_conversation_logs"], 2)
+        self.assertEqual(self._transcript(self.conversation), once)
+
+    def test_a_turn_the_transcript_holds_at_another_place_is_not_written_twice(self):
+        self._say(self.conversation, 5, "Who chairs the committee?", user=self.ada, turn=self._turn_id("asked"))
+        with self.assertLogs(self._IMPORTER_LOG, level="WARNING") as logs:
+            summary = self._import(self._minutes(
+                (0, "asked", "Who chairs the committee?"), (1, "answered", "The eldest member."),
+            ))
+        self.assertIn("wrote 1 of the file's transcript rows without their turn", "\n".join(logs.output))
+        self.assertEqual(summary["pg_conversation_logs"], 2)
+        self.assertEqual(self._stamps(self.conversation), [
+            (0, self.ada, None, "Who chairs the committee?"),
+            (1, self.ada, self._turn_id("answered"), "The eldest member."),
+            (5, self.ada, self._turn_id("asked"), "Who chairs the committee?"),
+        ])
+
+    def test_an_export_takes_the_users_transcript_rows_and_those_of_no_user(self):
+        self._import(self._minutes((0, "asked", "Who chairs the committee?")))
+        self._say(self.conversation, 1, "A row of no user.")
+        self._say(self.conversation, 2, "Is the vault locked?", user=self.grace, turn=self._turn_id("hers"))
+        export = MemoryExporter(self.ada).export()
+        self.assertEqual(
+            [(row["turn_index"], row["content"]) for row in export.pg_conversation_logs
+             if row["conversation_id"] == self.conversation],
+            [(0, "Who chairs the committee?"), (1, "A row of no user.")],
+        )
+
 
 @graph_store_only
 @skipUnless(neo4j_running(), "Neo4j not running")
@@ -16333,6 +16632,9 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
             for table in self.scope.MEMORY_TABLES:
                 session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _importing(self) -> None:
+        self._on_postgres()
 
     def _file(self, **collections: list[dict[str, Any]]) -> MemoryExport:
         """A file as an import receives it: times as text, vectors on the rows."""

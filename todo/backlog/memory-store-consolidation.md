@@ -6,8 +6,8 @@
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
 > Built so far: Slices 0, 1 and 2, every twin of Slice 3 (3a to 3e), and the whole suite on
-> both stores in CI (3f-1), and the log-first turn write (3f-2). Next: the import stamps the
-> transcript rows it writes (3f-3).
+> both stores in CI (3f-1), the log-first turn write (3f-2), and the import stamping the
+> transcript rows it writes (3f-3). Next: the parity gate (Slice 4).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -346,11 +346,13 @@ runs the suite against both backends.
           effort. Every caller takes the position the store returns. Turns stored without a
           vector get one from a bounded pass in the entity-linking job. Contract
           `tests_memory.TurnLogContract` (one class per store), `ConversationLogIdentityLiveTest`.
-    - [ ] **3f-3 — the import stamps the transcript rows it writes**: `user_id` and `turn_id`
-          on every row an import writes into `conversation_logs`; a row that carries another
-          user's id is left as it is; a turn id the transcript already holds at another place is
-          not written a second time; the export reads the rows that carry no user and the
-          user's own.
+    - [x] **3f-3 — the import stamps the transcript rows it writes** (2026-12-23): every row an
+          import writes into `conversation_logs` carries the importer's `user_id` and the
+          `turn_id` the file has at that place (`importer.turns_by_place`, one to one, by the
+          rule of `_placed`); on a merge a row of another user is left as it is, a turn the
+          importer's own row names stays named, and a turn the transcript holds at another
+          place is not written a second time. The export reads the rows that carry no user and
+          the user's own.
     - Left out of 3f on purpose, with where each goes:
           - the import writing the transcript and the projection in one transaction on
             PostgreSQL (it needs `UPDATE` and `DELETE` for `agentx_memory`, the conversation
@@ -368,7 +370,9 @@ runs the suite against both backends.
             vector of another size than the schema's (the transcript row leaves it out; on
             PostgreSQL the projection of that exchange is not written, and on the graph the
             node keeps the vector, which search passes over);
-          - the chat stream checking that a session id it is given is a UUID.
+          - the chat stream checking that a session id it is given is a UUID;
+          - a transcript wipe by user (a replace import and Extract clear a channel's
+            transcript rows whatever user they name): the multi-user track.
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
       each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed
       tolerance, p95 latency no worse. A miss is tuned or explained before going on. This is the

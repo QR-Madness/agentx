@@ -13,13 +13,17 @@ Modes:
 
 The memory writes are the portability store's (``memory.backend``), on whichever
 store the process runs; this module regenerates embeddings, restores the
-transcript (and, beside the graph, the tool-call audit table) and reports.
+transcript (and, beside the graph, the tool-call audit table) and reports. A
+transcript row is written as the importer's and names the turn the file has at
+its place (`turns_by_place`), in a transaction of its own.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import bindparam, text
@@ -58,10 +62,9 @@ def wipe_pg_mirror(
     """Delete the rows of `tables` in `channel` (exact match): the transcript and,
     beside the graph, the tool-call audit table (see `mirror_tables`).
 
-    The tables carry no user column (single-user until auth lands), so
-    None / "_all" clears every row — mirroring the memory store's wipe-all.
-    Returns per-table deleted counts. Shared by replace-mode import (which
-    previously left the mirror stale — the observed asymmetry) and Extract.
+    The wipe is by channel alone, whatever user a row names, so None / "_all"
+    clears every row — mirroring the memory store's wipe-all.
+    Returns per-table deleted counts. Shared by replace-mode import and Extract.
     """
     from ..query_utils import SQLFilterBuilder
 
@@ -76,6 +79,114 @@ def wipe_pg_mirror(
             )
             counts[f"pg_{table}"] = result.rowcount or 0  # pyright: ignore[reportAttributeAccessIssue]
     return counts
+
+
+# -- The transcript's rows and their turns ---------------------------------
+
+# A transcript row is the file's at its place, with two exceptions: another user's
+# row is left as it is, and a turn the importer's own row already names stays
+# named. A row of no user becomes the importer's and takes the file's turn, or
+# none where the file has none there (a turn is a key only beside its user). A row
+# left as it is returns nothing.
+_UPSERT_LOG = text("""
+    INSERT INTO conversation_logs
+    (conversation_id, turn_index, timestamp, role, content, content_hash,
+     token_count, model, channel, agent_id, metadata, user_id, turn_id)
+    VALUES (CAST(:conversation_id AS UUID), :turn_index, :timestamp, :role,
+            :content, :content_hash, :token_count, :model, :channel, :agent_id,
+            CAST(:metadata AS JSONB), :user_id, :turn_id)
+    ON CONFLICT (conversation_id, turn_index) DO UPDATE
+    SET timestamp = EXCLUDED.timestamp,
+        role = EXCLUDED.role,
+        content = EXCLUDED.content,
+        content_hash = EXCLUDED.content_hash,
+        token_count = EXCLUDED.token_count,
+        model = EXCLUDED.model,
+        channel = EXCLUDED.channel,
+        agent_id = EXCLUDED.agent_id,
+        metadata = EXCLUDED.metadata,
+        user_id = EXCLUDED.user_id,
+        turn_id = CASE WHEN conversation_logs.user_id IS NULL THEN EXCLUDED.turn_id
+                       ELSE COALESCE(conversation_logs.turn_id, EXCLUDED.turn_id) END
+    WHERE conversation_logs.user_id IS NULL OR conversation_logs.user_id = EXCLUDED.user_id
+    RETURNING 1
+""")
+
+# Where the user's transcript already holds each of the given turns.
+_HELD_TURNS = text("""
+    SELECT conversation_id::text, turn_index, turn_id FROM conversation_logs
+    WHERE user_id = :user_id AND turn_id IN :turn_ids
+""").bindparams(bindparam("turn_ids", expanding=True))
+
+# What a place's index can be: the column is a 4-byte integer.
+_INDEX_LIMIT = 2**31
+# What a turn needs to be one the projection holds (as `_placed` of the
+# PostgreSQL store has it).
+_TURN_NEEDS = ("conversation_id", "role", "content")
+
+
+def _place(conversation_id: Any, index: Any) -> tuple[str, int] | None:
+    """A place in a conversation as the transcript keys it: the conversation's
+    UUID in its one spelling, and the index. None where either is not one."""
+    if not isinstance(conversation_id, str):
+        return None
+    if isinstance(index, bool) or not isinstance(index, int) or abs(index) >= _INDEX_LIMIT:
+        return None
+    try:
+        return str(uuid.UUID(conversation_id)), index
+    except ValueError:
+        return None
+
+
+def _seconds(value: Any) -> float:
+    """A file's timestamp in seconds, 0 where it is not one."""
+    if not isinstance(value, str):
+        return 0.0
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return 0.0
+    return (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp()
+
+
+def turns_by_place(turns: list[dict[str, Any]], transcript: list[dict[str, Any]]) -> dict[tuple[str, int], str]:
+    """The id of the turn that stands at each place of a file, keyed by `_place`.
+
+    One turn to a place and one place to a turn. Of the rows of one id, the later
+    stands. Where more than one turn has a place, the one kept is the turn whose
+    text is what the file's `transcript` says under that turn's own conversation
+    id and index, else the latest, by time and then id. That is the rule of the
+    PostgreSQL store (its `_placed`), which keeps one turn to a conversation id as
+    the file spells it: the turn named here is always one that store keeps, and
+    where a file spells a conversation one way it is the turn the store keeps at
+    that place. A turn with no id, conversation, role or text, with a conversation
+    id that is not a UUID, or with no index the column takes, has no place."""
+    # Keyed as the file spells it, as `_placed` keys it; a turn's own key is a text
+    # and a whole number, so only a row with such a key can be met.
+    said = {
+        (row.get("conversation_id"), row.get("turn_index")): row.get("content")
+        for row in transcript
+        if isinstance(row.get("conversation_id"), str) and isinstance(row.get("turn_index"), (int, float))
+    }
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for turn in turns:
+        if isinstance(turn.get("id"), str) and all(isinstance(turn.get(key), str) for key in _TURN_NEEDS):
+            by_id[turn["id"]] = turn
+
+    def rank(turn: dict[str, Any]) -> tuple[bool, float, str]:
+        wanted = said.get((turn["conversation_id"], turn.get("index")))
+        return (wanted is not None and turn.get("content") == wanted, _seconds(turn.get("timestamp")), turn["id"])
+
+    standing: dict[tuple[str, int], dict[str, Any]] = {}
+    for turn in by_id.values():
+        at = _place(turn["conversation_id"], turn.get("index"))
+        if at is None:
+            continue
+        other = standing.get(at)
+        if other is None or rank(turn) > rank(other):
+            standing[at] = turn
+    return {at: turn["id"] for at, turn in standing.items()}
 
 
 class MemoryImporter:
@@ -116,11 +227,11 @@ class MemoryImporter:
             self.user_id, export, replace=(mode == "replace"), channel=wipe_channel
         )
 
-        # Replace mode also resets the tables beside the store for the wiped
-        # channel(s): leaving them stale was the observed asymmetry.
+        # Replace mode also clears the tables beside the store for the wiped
+        # channel(s), so they hold what the store holds.
         pg_wiped = wipe_pg_mirror(wipe_channel, mirror_tables(store)) if mode == "replace" else None
 
-        pg_logs = self._import_pg_logs(export.pg_conversation_logs)
+        pg_logs = self._import_pg_logs(export.pg_conversation_logs, export.turns)
         # A store that keeps a tool call whole has already written what the file's
         # audit rows carry, into the call itself; the audit table is not its own.
         pg_tools = 0 if store.keeps_tool_calls_whole else self._import_pg_tools(export.pg_tool_invocations)
@@ -182,32 +293,62 @@ class MemoryImporter:
 
     # -- PostgreSQL ------------------------------------------------------
 
-    def _import_pg_logs(self, rows: list[dict[str, Any]]) -> int:
+    @property
+    def _owner(self) -> str | None:
+        """The user a transcript row is written as: None for an importer with no
+        user (the table takes no empty id)."""
+        return self.user_id if isinstance(self.user_id, str) and self.user_id.strip() else None
+
+    def _import_pg_logs(self, rows: list[dict[str, Any]], turns: list[dict[str, Any]] | None = None) -> int:
+        """Write the file's transcript rows as the importer's, each naming the turn
+        that stands at its place in `turns` (`turns_by_place`). Returns how many of
+        the file's rows were written.
+
+        A row at a place the transcript already holds is the file's, column for
+        column, with two exceptions: a row of another user is left as it is, and a
+        turn the importer's own row already names stays named. A turn id the
+        importer's transcript holds at another place is not written a second time:
+        the row is written without it. An importer with no user writes rows of no
+        user, naming no turn (a turn is the key of a user's projection), and only
+        where no user's row holds the place."""
         if not rows:
             return 0
+        owner = self._owner
+        placed = turns_by_place(turns or [], rows) if owner is not None else {}
         # The audit-mirror embedding is left NULL on import — recall uses the
-        # recomputed Neo4j `turn_embeddings` vectors, not this column.
+        # recomputed vectors of memory's projection, not this column.
+        written = left_alone = elsewhere = 0
         with get_postgres_session() as session:
+            held: dict[str, set[tuple[str, int]]] = {}
+            if placed:
+                for conversation, index, turn_id in session.execute(_HELD_TURNS, {
+                    "user_id": owner, "turn_ids": sorted(set(placed.values())),
+                }):
+                    place = _place(conversation, index)
+                    if place is not None:
+                        held.setdefault(turn_id, set()).add(place)
             for row in rows:
-                session.execute(text("""
-                    INSERT INTO conversation_logs
-                    (conversation_id, turn_index, timestamp, role, content, content_hash,
-                     token_count, model, channel, agent_id, metadata)
-                    VALUES (CAST(:conversation_id AS UUID), :turn_index, :timestamp, :role,
-                            :content, :content_hash, :token_count, :model, :channel, :agent_id,
-                            CAST(:metadata AS JSONB))
-                    ON CONFLICT (conversation_id, turn_index) DO UPDATE
-                    SET timestamp = EXCLUDED.timestamp,
-                        role = EXCLUDED.role,
-                        content = EXCLUDED.content,
-                        content_hash = EXCLUDED.content_hash,
-                        token_count = EXCLUDED.token_count,
-                        model = EXCLUDED.model,
-                        channel = EXCLUDED.channel,
-                        agent_id = EXCLUDED.agent_id,
-                        metadata = EXCLUDED.metadata
-                """), self._pg_log_params(row))
-        return len(rows)
+                place = _place(row.get("conversation_id"), row.get("turn_index"))
+                turn_id = placed.get(place) if place is not None else None
+                if turn_id is not None and held.get(turn_id, set()) - {place}:
+                    turn_id = None
+                    elsewhere += 1
+                if session.execute(_UPSERT_LOG, self._pg_log_params(row, turn_id)).first() is None:
+                    left_alone += 1
+                else:
+                    written += 1
+        if left_alone:
+            logger.warning(
+                "Import left %d of the file's transcript rows as they were: another user's row holds the place",
+                left_alone,
+            )
+        if elsewhere:
+            logger.warning(
+                "Import wrote %d of the file's transcript rows without their turn: the transcript holds that "
+                "turn at another place",
+                elsewhere,
+            )
+        return written
 
     def _import_pg_tools(self, rows: list[dict[str, Any]]) -> int:
         # No natural key on tool_invocations → delete the exported conversations'
@@ -248,8 +389,10 @@ class MemoryImporter:
             return storable_text(value)
         return json.dumps(storable_json(value))
 
-    def _pg_log_params(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _pg_log_params(self, row: dict[str, Any], turn_id: str | None = None) -> dict[str, Any]:
         return {
+            "user_id": self._owner,
+            "turn_id": turn_id,
             "conversation_id": row["conversation_id"],
             "turn_index": row["turn_index"],
             "timestamp": row.get("timestamp"),
