@@ -2294,11 +2294,18 @@ class ChannelCRUDTest(APITestBase):
         self.assertIn("channels", data)
 
     def test_global_channel_cannot_be_deleted(self) -> None:
-        """Attempting to delete _global returns error."""
-        response = self.client.delete("/api/memory/channels/_global")
+        """Attempting to delete _global returns error, before any store is reached."""
+        connections = "agentx_ai.kit.agent_memory.connections"
+        with patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store") as store, \
+             patch(f"{connections}.PostgresConnection.get_engine") as engine, \
+             patch(f"{connections}.RedisConnection.get_client") as redis:
+            response = self.client.delete("/api/memory/channels/_global")
 
         # Should fail
         self.assertIn(response.status_code, [400, 403, 404])  # type: ignore[union-attr]
+        store.assert_not_called()
+        engine.assert_not_called()
+        redis.assert_not_called()
 
 
 # =============================================================================
@@ -5356,6 +5363,94 @@ class DedupeEntitiesAliasMergeTest(TestCase):
         self.assertIsNone(_first_non_empty([None, "", "  "]))
 
 
+class OwnChannelGuardTest(TestCase):
+    """A replace import, Extract and a channel delete clear their channel in the tables
+    beside the store as well (the transcript; for a channel delete, and beside the graph
+    for all three, the tool-call audit table too), and those rows carry no user. So a test
+    that does one of them names a channel of the tests' own, never a shared one. These
+    read this module and hold every such call to that, as far as the call itself says: a
+    channel held in a variable is not followed."""
+
+    SHARED = ("_global", "_all", None)
+
+    @staticmethod
+    def _calls(*names: str) -> list[Any]:
+        import ast
+
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        return [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) in names
+        ]
+
+    @staticmethod
+    def _names(channel: Any, shared: tuple[Any, ...]) -> bool:
+        """Whether `channel` (the argument as written) is one of `shared`, or a list
+        that holds one."""
+        import ast
+
+        named = channel.elts if isinstance(channel, ast.List | ast.Tuple) else [channel]
+        return any(isinstance(one, ast.Constant) and one.value in shared for one in named)
+
+    def test_every_replace_import_names_a_channel_of_the_tests_own(self):
+        import ast
+
+        checked, shared = 0, []
+        for call in self._calls("import_memory", "import_export"):
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+            # The mode, by keyword or by position.
+            if not any(
+                isinstance(value, ast.Constant) and value.value == "replace"
+                for value in [*call.args, *keywords.values()]
+            ):
+                continue
+            checked += 1
+            # The channel is named by keyword, so that it can be read here. Without
+            # one the wipe takes the channels the file names, which can be every one.
+            channel = keywords.get("channel")
+            if channel is None or self._names(channel, self.SHARED):
+                shared.append(call.lineno)
+        self.assertGreater(checked, 0, "no replace import was found: has the call's shape changed?")
+        self.assertEqual(shared, [], "replace imports that name a shared channel, by line")
+
+    def test_every_extract_names_a_channel_of_the_tests_own(self):
+        checked, shared = 0, []
+        for call in self._calls("extract_memory"):
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+            # The channels are the second argument, or the keyword. Extract refuses
+            # an empty list and every channel itself; the shared channel it would take.
+            channels = keywords.get("channels") or (call.args[1] if len(call.args) > 1 else None)
+            checked += 1
+            if self._names(channels, ("_global",)):
+                shared.append(call.lineno)
+        self.assertGreater(checked, 0, "no Extract was found: has the call's shape changed?")
+        self.assertEqual(shared, [], "Extract calls that name a shared channel, by line")
+
+    def test_every_channel_delete_names_a_channel_made_for_the_test(self):
+        import ast
+
+        prefix = "/api/memory/channels/"
+        checked, fixed = 0, []
+        for call in self._calls("delete"):
+            path = call.args[0] if call.args else None
+            # A path written out in full names a fixed channel; one built for the
+            # test (an f-string) does not.
+            if isinstance(path, ast.Constant) and str(path.value).startswith(prefix):
+                checked += 1
+                # The endpoint refuses `_global`, and one test says so.
+                if path.value != f"{prefix}_global":
+                    fixed.append(call.lineno)
+            elif (
+                isinstance(path, ast.JoinedStr) and path.values
+                and isinstance(path.values[0], ast.Constant)
+                and str(path.values[0].value).startswith(prefix)
+            ):
+                checked += 1
+        self.assertGreater(checked, 0, "no channel delete was found: has the call's shape changed?")
+        self.assertEqual(fixed, [], "channel deletes that name a fixed channel, by line")
+
+
 @skipUnless(docker_services_running(), "Docker services not running")
 @skipUnless(docker_services_running(), "Docker services not running")
 class MemoryPortabilityTest(MemoryTestBase):
@@ -5504,14 +5599,18 @@ class MemoryPortabilityTest(MemoryTestBase):
         """replace mode drops channel data not present in the export."""
         if not embeddings_compatible():
             self.skipTest("Embedding dimensions mismatch")
-        memory, _ = self._seed(self.test_user_id, self.test_conversation_id)
+        # A channel of the test's own: a replace import clears the channel in the
+        # transcript and the audit table too, and those rows carry no user.
+        channel = f"chan_replace_{uuid4().hex[:8]}"
+        memory, _ = self._seed(self.test_user_id, self.test_conversation_id, channel=channel)
         export = memory.export_memory(channel="_all")
+        self.assertEqual(len(export.facts), 1)
 
         # Add a stray fact that is NOT in the export.
         memory.learn_fact("A stray fact", source="inferred", confidence=0.5)
         self.assertEqual(self._count(self.test_user_id, "Fact"), 2)
 
-        memory.import_memory(export, mode="replace", channel="_global")
+        memory.import_memory(export, mode="replace", channel=channel)
         self.assertEqual(self._count(self.test_user_id, "Fact"), len(export.facts))
 
     @graph_store_only
@@ -8955,11 +9054,14 @@ class MemoryViewsUseTheStoreTest(TestCase):
         self.assertEqual(res.status_code, 409)
 
     def test_channel_and_conversation_deletes_report_the_store_counts(self):
+        # A channel made for the test: past the patched store method, the endpoint
+        # clears the channel's rows in the tables beside the store for real.
+        channel = f"chan_{uuid4().hex[:8]}"
         with patch(f'{self.CU}.delete_channel',
                    return_value={"turns": 2, "entities": 1, "facts": 0, "strategies": 0, "goals": 0,
                                  "conversations": 1}) as delete_channel:
-            res = self.client.delete("/api/memory/channels/proj")
-        delete_channel.assert_called_once_with("proj", user_id="default")  # the requesting user's channel
+            res = self.client.delete(f"/api/memory/channels/{channel}")
+        delete_channel.assert_called_once_with(channel, user_id="default")  # the requesting user's channel
         self.assertEqual(res.json()["deleted"]["turns"], 2)
         with patch(f'{self.EPISODIC}.delete_conversation',
                    return_value={"turns": 3, "conversation": 1}), \
