@@ -51,7 +51,8 @@
       signal-aware deference — explicit rules are kept unless redundant), and **strengthens** a
       cosine-similar existing Procedure (`procedural_dedupe_threshold`) instead of duplicating; candidates
       flip to `distilled`/`discarded` (+`distilled_into`). **Remaining:** tool-**sequence** replay /
-      invariant-core abstraction, `ReflectiveReasoner` correction-reflection, Fix ② (emit a success/
+      invariant-core abstraction, a correction-reflection pass (the offline `ReflectiveReasoner` it
+      named was removed 2026-12-22), Fix ② (emit a success/
       Outcome signal) + Fix ① (record internal-tool sequences as evidence).
 - [~] **Loop 3 — Activate (every turn; the hard part) — gate, don't retrieve** — procedural recall ≠
       content similarity (a conditional trigger→sequence isn't *similar* to the prompt). **Index by

@@ -1,7 +1,7 @@
 /**
  * ToolRunGroup — a stack of consecutive tool calls rendered as ONE quiet
- * affordance. Collapsed: a single pill ("Ran 6 tools · 1 failed") with the
- * distinct tool icons overlapped. Expanded: the individual chips.
+ * affordance. Collapsed: a single row ("Ran 6 tools · 1 failed") led by the
+ * distinct tool icons. Expanded: the individual rows, as an indented aside.
  *
  * Expansion policy (Claude-style, non-invasive unless something's wrong):
  * open while any call is still running or any failed; auto-collapses once the
@@ -10,7 +10,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import type { ConversationMessage, ToolCallMessage } from '../../lib/messages';
-import { ToolExecutionBlock, toolIconFor } from './ToolExecutionBlock';
+import { ToolExecutionBlock } from './ToolExecutionBlock';
+import { toolIconFor } from './toolDisplay';
 
 export function ToolRunGroup({ messages }: { messages: ConversationMessage[] }) {
   const calls = messages.filter((m): m is ToolCallMessage => m.type === 'tool_call');

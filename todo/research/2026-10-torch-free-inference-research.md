@@ -2,9 +2,12 @@
 
 > **Provenance:** external deep-research run, archived 2026-10-11. Its agents could **not** read
 > this codebase — current-state claims were inferred from the prompt. Integrated into
-> [phase-19 §19.2.6](../phases/phase-19-cloud-operation.md) (the footprint track) and
-> [translation-web-search.md](../backlog/translation-web-search.md) (the source-language bug); those
-> docs own the work items — this file is the citation record.
+> [phase-19 §19.2.6](../phases/phase-19-cloud-operation.md) (the footprint track), which owns the
+> work items — this file is the citation record.
+>
+> **Superseded in part (2026-12-22):** the Translation kit (NLLB-200 + the language detector) was
+> removed — NLLB-200's license is non-commercial, and the chat model translates. Everything below about
+> NLLB, CTranslate2, language ID and the source-language bug is now history, kept as the record.
 >
 > **Verification corrections (code-checked at v0.21.272 — trust these over the body where they conflict):**
 > - **Torch-free is achievable.** Only `kit/device.py` and `kit/translation.py` import torch
@@ -19,7 +22,7 @@
 > - **The 20-language detector never reaches translation — the real defect is worse.**
 >   `translate_text` never sets NLLB's `src_lang` (the assignment is commented out), so the
 >   tokenizer default `eng_Latn` encodes *every* input as English. Neither the UI (no source-language
->   picker) nor `/translate` (text + target only) supplies one. Filed in translation-web-search.md.
+>   picker) nor `/translate` (text + target only) supplies one. (Filed in the translation backlog, since removed.)
 >   Moving NLLB to CTranslate2 (§2) forces explicit source handling anyway — fix it there.
 > - **The image case is the CUDA one, and worse than the body's example.** `torch` resolves from the
 >   default PyPI index — the CUDA build, with 15 `nvidia-*` packages in `uv.lock`.

@@ -1,6 +1,7 @@
 """Episodic memory - conversation history storage and retrieval."""
 
-import json
+import logging
+from collections.abc import Sequence
 from typing import Any, TYPE_CHECKING, cast
 
 from sqlalchemy import text
@@ -9,9 +10,12 @@ from typing import LiteralString
 from ..models import Turn
 from ..connections import Neo4jConnection, get_postgres_session
 from ..query_utils import CypherFilterBuilder, convert_record_datetimes
+from . import turn_log
 
 if TYPE_CHECKING:
     from ..audit import MemoryAuditLogger
+
+logger = logging.getLogger(__name__)
 
 
 class EpisodicMemory:
@@ -25,12 +29,86 @@ class EpisodicMemory:
         """
         self._audit_logger = audit_logger
 
-    def store_turn(self, turn: Turn, user_id: str | None = None, channel: str = "_global", agent_id: str | None = None) -> None:
-        """
-        Store turn in Neo4j graph.
+    def store_turns(
+        self, turns: Sequence[Turn], user_id: str | None = None, channel: str = "_global",
+        agent_id: str | None = None,
+    ) -> list[Turn]:
+        """Store the turns of one conversation: the transcript first, then the graph.
+
+        The transcript rows are appended and committed in one PostgreSQL
+        transaction (``turn_log.append``). That commit is what stores the turns:
+        this raises only when it cannot be made, and then nothing was written in
+        either place. Each turn is then written to the graph (`store_turn`), best
+        effort: a graph write that fails is logged, and that turn stays in the
+        transcript alone.
+
+        A turn the transcript holds already, in this conversation, is given back
+        at the place it holds and written to the graph if the graph does not hold
+        it yet (``turn_log.append``, `store_turn`): the same turns stored again
+        are stored once.
+
+        **The position a turn arrives with is ignored.** Places are allocated
+        under the conversation's lock, after the highest the conversation holds
+        in the transcript or on the graph. Returns the turns, each with its final
+        ``index``.
 
         Args:
-            turn: Turn object to store
+            turns: Turns of one conversation, in the order they are to be stored
+            user_id: The user whose turns they are (required)
+            channel: Memory channel
+            agent_id: Agent identifier for self-memory channel tracking
+        """
+        turns = list(turns)
+        if not turns:
+            return []
+        conversation_id = turns[0].conversation_id
+        with get_postgres_session() as session:
+            turn_log.append(
+                session, turns, user_id=user_id, channel=channel,
+                floor=lambda: self._highest_position(conversation_id),
+            )
+        for turn in turns:
+            try:
+                self.store_turn(turn, user_id=user_id, channel=channel, agent_id=agent_id)
+            except Exception as error:  # noqa: BLE001 — the turn is stored: its transcript row has committed
+                logger.error(
+                    "Turn %s (position %s of conversation %s) is in the transcript and was "
+                    "not written to the graph: %s",
+                    turn.id, turn.index, turn.conversation_id, error,
+                )
+        return turns
+
+    def _highest_position(self, conversation_id: str) -> int | None:
+        """The highest place a turn of the conversation holds on the graph. None
+        when it holds none, or when the graph cannot be read, which is logged:
+        the transcript's own highest place then orders the turns alone."""
+        try:
+            with Neo4jConnection.session() as session:
+                record = session.run(
+                    "MATCH (c:Conversation {id: $conv_id})-[:HAS_TURN]->(t:Turn) "
+                    "RETURN max(t.index) AS highest",
+                    conv_id=conversation_id,
+                ).single()
+            highest = record["highest"] if record else None
+            return None if highest is None else int(highest)
+        except Exception as error:  # noqa: BLE001 — best effort, as the graph write is
+            logger.warning(
+                "Could not read the graph's highest turn position of conversation %s: %s",
+                conversation_id, error,
+            )
+            return None
+
+    def store_turn(self, turn: Turn, user_id: str | None = None, channel: str = "_global", agent_id: str | None = None) -> None:
+        """
+        Write one turn to the graph, at the position it names (``turn.index``).
+
+        This is the projection alone: the transcript is not written, and no
+        position is allocated. `store_turns` is the way to store a turn. A turn
+        the conversation holds on the graph already (by its id) is left as it
+        is, so the same turn written again adds nothing.
+
+        Args:
+            turn: Turn object to write
             user_id: User ID for linking
             channel: Memory channel
             agent_id: Agent identifier for self-memory channel tracking
@@ -46,6 +124,9 @@ class EpisodicMemory:
                     SET c.agent_id = $agent_id
                 )
 
+                // A turn the conversation holds already is left as it is.
+                WITH c
+                WHERE NOT EXISTS { MATCH (c)-[:HAS_TURN]->(:Turn {id: $turn_id}) }
                 CREATE (t:Turn {
                     id: $turn_id,
                     index: $index,
@@ -107,45 +188,6 @@ class EpisodicMemory:
                 turn_agent_id=turn.agent_id,
                 turn_agent_name=(turn.metadata or {}).get("agent_name"),
             )
-
-    def store_turn_log(self, turn: Turn, channel: str = "_global") -> None:
-        """
-        Store turn in PostgreSQL for audit/backup.
-
-        Args:
-            turn: Turn object to store
-            channel: Memory channel
-        """
-        with get_postgres_session() as session:
-            # Store embedding as JSON array (not Python str representation) for proper parsing
-            embedding_json = json.dumps(turn.embedding) if turn.embedding else None
-
-            metadata_json = json.dumps(turn.metadata) if turn.metadata else "{}"
-            session.execute(text("""
-                INSERT INTO conversation_logs
-                (conversation_id, turn_index, timestamp, role, content, token_count, model, metadata, embedding, channel, agent_id)
-                VALUES (:conv_id, :index, :timestamp, :role, :content, :tokens, :model, CAST(:metadata AS JSONB), :embedding, :channel, :agent_id)
-                ON CONFLICT (conversation_id, turn_index) DO UPDATE
-                SET content = EXCLUDED.content,
-                    token_count = EXCLUDED.token_count,
-                    model = EXCLUDED.model,
-                    metadata = EXCLUDED.metadata,
-                    embedding = EXCLUDED.embedding,
-                    channel = EXCLUDED.channel,
-                    agent_id = EXCLUDED.agent_id
-            """), {
-                "conv_id": turn.conversation_id,
-                "index": turn.index,
-                "timestamp": turn.timestamp,
-                "role": turn.role,
-                "content": turn.content,
-                "tokens": turn.token_count,
-                "model": turn.model,
-                "metadata": metadata_json,
-                "embedding": embedding_json,
-                "channel": channel,
-                "agent_id": turn.agent_id,
-            })
 
     def get_conversation_agent_ids(self, conversation_id: str) -> list[str]:
         """Return the distinct producing-agent ids recorded for a conversation.

@@ -35,6 +35,14 @@
   50% { opacity: 1; }
 }
 
+/* The stars are the one thing that moves at rest. Someone who prefers less
+   motion gets them still. */
+@media (prefers-reduced-motion: reduce) {
+  .root-layout::before {
+    animation: none;
+  }
+}
+
 /* Cursor-reactive gradient overlay */
 .root-layout::after {
   content: '';

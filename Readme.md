@@ -12,7 +12,7 @@
 
 ---
 
-*Multi-model orchestration • MCP tool integration • Reasoning frameworks • Memory systems*
+*Multi-model orchestration • MCP tool integration • Thinking patterns • Memory systems*
 
 ### **[📚 Read the Docs →](https://agentx.thejpnet.net/docs)**
 
@@ -25,7 +25,7 @@
 | **Client** | Tauri v2 · React 19 · TypeScript · Vite · Tailwind v4 |
 | **API** | Django REST · Python · uvicorn (ASGI) |
 | **Data** | Neo4j · PostgreSQL + pgvector · Redis |
-| **AI / ML** | NLLB-200 (translation) · sentence-transformers · MCP · provider SDKs (OpenAI, Anthropic, OpenRouter, Vercel AI Gateway) |
+| **AI / ML** | sentence-transformers · MCP · provider SDKs (OpenAI, Anthropic, OpenRouter, Vercel AI Gateway) |
 | **Tooling** | [Task](https://taskfile.dev) · [uv](https://docs.astral.sh/uv/) · [Bun](https://bun.sh) · [Docker](https://docker.com) |
 
 > Everything else — setup, architecture, configuration, and API reference — lives in the **[docs](https://agentx.thejpnet.net/docs)**.

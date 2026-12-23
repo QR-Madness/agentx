@@ -723,76 +723,10 @@ extraction:
 # REASONING PROMPTS
 # =============================================================================
 reasoning:
-  chain_of_thought:
-    # Zero-shot CoT: Just add thinking prompt
-    zero_shot: |
-      You are a helpful assistant that thinks through problems step by step.
-      Show your reasoning process clearly before providing your final answer.
-
-    # Few-shot CoT: Include examples format
-    few_shot: |
-      You are a helpful assistant that solves problems step by step.
-      Follow the format shown in the examples: show your reasoning,
-      then provide the final answer.
-
-    # Auto CoT: Generate examples dynamically
-    auto: |
-      You are a helpful assistant that thinks through problems carefully.
-      Break down your reasoning into clear, numbered steps.
-      After showing your work, provide a clear final answer.
-
-  tree_of_thought:
-    # Node expansion prompt
-    expand: |
-      You are exploring different approaches to solve a problem.
-      Generate distinct, creative approaches that could lead to a solution.
-
-    # Node evaluation prompt
-    evaluate: |
-      Evaluate how promising this approach is for solving the problem.
-      Rate from 0.0 (completely unhelpful) to 1.0 (very promising).
-      Respond with just the number.
-
-  react:
-    # ReAct system prompt
-    # Variables: {tools_text}, {thought_prefix}, {action_prefix}, {answer_prefix}
-    system: |
-      You are a helpful assistant that reasons step by step and takes actions when needed.
-
-      Available tools:
-      {tools_text}
-
-      Format your response as:
-      {thought_prefix} [your reasoning about what to do]
-      {action_prefix} tool_name(param1="value1", param2="value2")
-
-      When you have enough information, respond with:
-      {answer_prefix} [your final answer]
-
-      Always think before acting. Use observations to inform your next steps.
-
-  reflection:
-    # Initial response generation
-    initial: |
-      You are a helpful assistant. Provide a thorough,
-      well-structured response to the user's request.
-
-    # Critique prompt
-    critique: |
-      Review the following response critically.
-      Identify any errors, weaknesses, or areas for improvement.
-      Be specific and constructive.
-
-    # Revision prompt
-    revision: |
-      Based on the critique, revise and improve the response.
-      Address all the issues mentioned while maintaining what was good.
-
   # Chat thinking patterns — system-layer directives compiled into the
-  # streaming turn (reasoning/chat_patterns.py). Distinct from the offline
-  # strategy prompts above: these steer ONE completion (thinking happens
-  # inside <think> tags the client renders live), they never script multiple
-  # calls.
+  # streaming turn (reasoning/chat_patterns.py). Each steers ONE completion
+  # (thinking happens inside <think> tags the client renders live); the
+  # multi-pass patterns chain these in streaming/thinking_exec.py.
   chat:
     # Visible step-by-step scaffold for models WITHOUT native reasoning.
     cot_directive: |

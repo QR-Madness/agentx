@@ -17,8 +17,6 @@ urlpatterns = [
     path("auth/change-password", auth_views.auth_change_password, name="auth-change-password"),
     path("auth/setup", auth_views.auth_setup, name="auth-setup"),
     # Tool endpoints
-    path("tools/language-detect-20", views.language_detect, name="language-detect"),
-    path("tools/translate", views.translate, name="translate"),
     path("tools/search-health", views.search_health, name="search-health"),
     # MCP endpoints
     path("mcp/servers", views.mcp_servers, name="mcp-servers"),
@@ -91,7 +89,6 @@ urlpatterns = [
     # Settings Manifest v1 (settings-agent substrate)
     path("settings/manifest", views.settings_manifest, name="settings-manifest"),
     # Agent endpoints
-    path("agent/run", views.agent_run, name="agent-run"),
     path("agent/chat", views.agent_chat, name="agent-chat"),
     path("agent/chat/stream", views.agent_chat_stream, name="agent-chat-stream"),
     path("agent/chat/stream/attach", views.agent_chat_attach, name="agent-chat-attach"),

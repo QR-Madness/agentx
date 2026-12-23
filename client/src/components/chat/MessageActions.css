@@ -3,7 +3,7 @@
   align-items: center;
   gap: 8px;
   margin-top: 4px;
-  height: 24px;
+  min-height: 24px;
 }
 
 .message-timestamp-hover {
@@ -35,28 +35,44 @@
 
 .message-action-btn {
   padding: 4px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-tertiary);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.15s, color 0.15s;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .message-action-btn:hover {
-  background: var(--bg-card);
-  color: var(--cosmic-violet);
-  border-color: var(--cosmic-violet);
+  background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .message-action-btn:active {
   transform: scale(0.95);
 }
 
-/* Success state for copy button */
-.message-action-btn svg[data-lucide="check"] {
-  color: var(--status-success);
+/* The copy button confirms itself. */
+.message-action-btn[data-copied] {
+  color: var(--feedback-success);
+}
+
+/* Without a pointer to hover with, the row is simply there. */
+@media (hover: none) {
+  .message-actions,
+  .message-timestamp-hover {
+    opacity: 1;
+  }
+}
+
+/* Where a finger does the pointing, and at the width where base.css makes
+   every button 44px, this is as tall as any other button. */
+@media (pointer: coarse), (max-width: 640px) {
+  .message-action-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

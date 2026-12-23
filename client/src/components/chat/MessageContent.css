@@ -70,7 +70,7 @@
   margin: 0.75em 0;
   padding: 0.5em 1em;
   border-left: 3px solid var(--accent-primary);
-  background: rgba(139, 92, 246, 0.1);
+  background: var(--accent-tint-faint);
   border-radius: 0 6px 6px 0;
   color: var(--text-secondary);
 }
@@ -81,7 +81,7 @@
 
 /* Inline code */
 .message-content-markdown .inline-code {
-  background: rgba(139, 92, 246, 0.15);
+  background: var(--accent-tint-soft);
   padding: 0.15em 0.4em;
   border-radius: 4px;
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
@@ -100,7 +100,7 @@
   top: 8px;
   right: 8px;
   padding: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   border: none;
   border-radius: 4px;
   color: var(--text-secondary);
@@ -110,18 +110,38 @@
   z-index: 1;
 }
 
-.code-block-wrapper:hover .code-copy-btn {
+.code-block-wrapper:hover .code-copy-btn,
+.code-copy-btn:focus-visible {
   opacity: 1;
 }
 
+/* Without a pointer to hover with, the button is simply there, in a strip of
+   its own above the code so that it never covers a line. The strip is as tall
+   as the button, and the button as large as any other on a touch screen. The
+   second selector has to outweigh `.message-content-markdown pre` below. */
+@media (hover: none) {
+  .code-copy-btn {
+    opacity: 1;
+    top: 0;
+    right: 0;
+    min-width: 44px;
+    min-height: 44px;
+    background: transparent;
+  }
+
+  .message-content-markdown .code-block-wrapper pre {
+    padding-top: 2.75rem;
+  }
+}
+
 .code-copy-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: color-mix(in srgb, var(--text-primary) 18%, transparent);
   color: var(--text-primary);
 }
 
 .message-content-markdown pre {
-  background: rgba(0, 0, 0, 0.3);
-  border: 1px solid var(--glass-border);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 1em;
   overflow-x: auto;
@@ -206,27 +226,29 @@
   font-size: 0.9em;
 }
 
+/* Rules between rows and a heavier one under the head: the table is read by
+   its lines and its weight, in every theme, without a tinted band. */
 .message-content-markdown th,
 .message-content-markdown td {
   padding: 0.5em 0.75em;
-  border: 1px solid var(--glass-border);
+  border-bottom: 1px solid var(--border-subtle);
   text-align: left;
 }
 
 .message-content-markdown th {
-  background: rgba(139, 92, 246, 0.1);
+  border-bottom-color: var(--border-emphasis);
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.message-content-markdown tr:nth-child(even) {
-  background: rgba(255, 255, 255, 0.02);
+.message-content-markdown tbody tr:last-child td {
+  border-bottom: none;
 }
 
 /* Horizontal rule */
 .message-content-markdown hr {
   border: none;
-  border-top: 1px solid var(--glass-border);
+  border-top: 1px solid var(--border-default);
   margin: 1.5em 0;
 }
 

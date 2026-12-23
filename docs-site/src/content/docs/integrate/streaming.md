@@ -50,7 +50,7 @@ same `id` amends that exhibit in place. Element types:
   endpoint); the agent's next turn continues from the answer.
 - `table` — `{ "type": "table", "columns": ["Model", "Cost"], "rows": [["opus", "0.40"]], "caption?": "…" }`
   — sortable, scrollable, responsive (collapses to cards on mobile), expandable to a modal.
-- `citation` — `{ "type": "citation", "sources": [{ "label": "NLLB", "url?": "https://…", "quote?": "…", "kind": "active"|"passive", "source_type?": "web"|"memory"|"doc" }] }`
+- `citation` — `{ "type": "citation", "sources": [{ "label": "Field study", "url?": "https://…", "quote?": "…", "kind": "active"|"passive", "source_type?": "web"|"memory"|"doc" }] }`
   — `active` sources fold out with their quote; `passive` sources are archived record-keeping
   links. Default `kind` is `passive`. The card always carries a "Sources" header; a passive-only
   citation (e.g. auto-captured search results) renders its list inline.

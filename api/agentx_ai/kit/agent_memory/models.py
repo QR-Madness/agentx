@@ -1,5 +1,6 @@
 """Data models for the agent memory system."""
 
+import math
 import re
 from datetime import datetime, UTC
 from hashlib import sha256
@@ -59,6 +60,64 @@ def _utc_now():
     return datetime.now(UTC)
 
 
+def storable_text(value: str) -> str:
+    """`value` as PostgreSQL can hold it: without the NUL character, and with the
+    replacement character where half of a surrogate pair stands alone.
+
+    PostgreSQL holds no NUL in a text, and its driver refuses a text that carries
+    one. Half of a surrogate pair (what is left of a character cut in two) has no
+    encoding at all. Such a text (a tool's output read from a binary file, or cut
+    at a length, say) could not be written: the turn would be missing from the
+    transcript, and the tool call from its record.
+
+    A text that needed no change comes back as the object it was."""
+    if "\x00" in value:
+        value = value.replace("\x00", "")
+    if not value.isascii():
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            # Through UTF-16 a pair in two halves becomes its character, and a half
+            # on its own the replacement character.
+            value = value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return value
+
+
+def storable_json(value: Any) -> Any:
+    """A JSON value as PostgreSQL can hold it, through dicts (their keys as well),
+    lists and tuples: a text as `storable_text` gives it, and null for NaN and the
+    infinities, which JSON has no word for.
+
+    What needed no change comes back as the object it was, so a caller's own dict
+    or list stays the caller's. So does a value nested deeper than Python follows."""
+    try:
+        return _storable_json(value)
+    except RecursionError:
+        return value
+
+
+def _storable_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return storable_text(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        held: dict[Any, Any] = {}
+        changed = False
+        for key, item in value.items():
+            new_key = storable_text(key) if isinstance(key, str) else key
+            new_item = _storable_json(item)
+            changed = changed or new_key is not key or new_item is not item
+            held[new_key] = new_item
+        return held if changed else value
+    if isinstance(value, (list, tuple)):
+        items = [_storable_json(item) for item in value]
+        if all(new is old for new, old in zip(items, value, strict=True)):
+            return value
+        return items if isinstance(value, list) else tuple(items)
+    return value
+
+
 class Turn(BaseModel):
     """Represents a single conversation turn."""
 
@@ -82,6 +141,19 @@ class Turn(BaseModel):
     @classmethod
     def _coerce_dt(cls, v: Any) -> Any:
         return _coerce_datetime(v)
+
+    # Every writer of a turn but the import builds one, so this is where it is made
+    # storable (the import does the same for the rows it writes). After validation,
+    # so that a text given as bytes is covered as well.
+    @field_validator("content", mode="after")
+    @classmethod
+    def _storable_content(cls, v: str) -> str:
+        return storable_text(v)
+
+    @field_validator("metadata", mode="after")
+    @classmethod
+    def _storable_metadata(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return storable_json(v)
 
 
 class Entity(BaseModel):

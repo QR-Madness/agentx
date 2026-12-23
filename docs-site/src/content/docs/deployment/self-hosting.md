@@ -113,6 +113,29 @@ image) recreates whichever services actually changed. Dashboard **Up**/
 (idempotent — a warm boot just verifies version stamps and reaches the API in
 seconds); config and data persist under `./data`.
 
+The compose file names the PostgreSQL image by version
+(`pgvector/pgvector:0.8.7-pg16`). A compose file from before v0.21.321 names the
+floating `pg16` tag instead, and `docker compose pull` moves that to whatever is
+newest: since 2026-12-08, pgvector 1.0.0 on a newer Debian base, which changes the C
+library under the database as well. Take the compose file from the new bundle, or put the
+versioned name on that line, before you pull. Then check which extension the database holds:
+
+```bash
+docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" \
+  -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+```
+
+- **`0.8.x`**: nothing to do. `up` recreates the service on the named image and the schema
+  bootstrap brings the extension to `0.8.7`.
+- **`1.0.0`**: the database was created from a `pg16` pulled on or after 2026-12-08, and the
+  named image cannot run it: the API stops at boot and says so. Keep it on its own image with
+  `AGENTX_POSTGRES_IMAGE=pgvector/pgvector:1.0.0-pg16` in `.env`.
+
+A database that has run on both images has run on two C libraries. Once it is on the one it
+will stay on, `REINDEX DATABASE agent_memory;` rebuilds its indexes under that library; if
+PostgreSQL still warns of a collation version mismatch,
+`ALTER DATABASE agent_memory REFRESH COLLATION VERSION;` records it.
+
 ### Backups
 
 `agentx export`/`import` (below) cover the **memory graph** only. For a full

@@ -10,11 +10,31 @@ Nothing in the running app calls it.
 
 Writes consume their results before the session closes, so an error reaches the
 harness instead of being swallowed when the session closes.
+
+A wipe by channel prefix reaches every user's rows, so it takes only a prefix of the
+eval commands' own channels (``eval_prefix``), and the prefix is matched as it is
+written: none of its characters is a wildcard, on either store.
 """
 
 from typing import Any
 
 from ..connections import Neo4jConnection
+
+# What every channel the eval commands make begins with (`_eval_`, `_evalr_`).
+EVAL_CHANNEL_STEM = "_eval"
+
+
+def eval_prefix(prefix: Any) -> str:
+    """`prefix`, once it is known to name eval channels and no others. Every channel
+    begins with the empty prefix, and the built-in ones (``_global``, ``_self_…``,
+    ``_project_…``) with ``_``, so a wipe by either would take every user's memory:
+    whatever does not begin with ``_eval`` is refused."""
+    if not isinstance(prefix, str) or not prefix.startswith(EVAL_CHANNEL_STEM):
+        raise ValueError(
+            "a wipe by channel prefix reaches every user, so the prefix must begin with "
+            f"{EVAL_CHANNEL_STEM!r}: got {prefix!r}"
+        )
+    return prefix
 
 
 class EvalHarness:
@@ -53,19 +73,26 @@ class EvalHarness:
     # -- channels and seeds (span users) --------------------------------------------
 
     def wipe_channel_prefix(self, prefix: str) -> None:
-        """DESTROY every node whose channel starts with `prefix`, for every user."""
+        """DESTROY every node whose channel starts with `prefix`, for every user. A
+        prefix that is not of eval channels is refused (``eval_prefix``)."""
+        prefix = eval_prefix(prefix)
         with Neo4jConnection.session() as s:
             s.run("MATCH (n) WHERE n.channel STARTS WITH $p DETACH DELETE n",
                   p=prefix).consume()
 
-    def seed_conversation(self, conv_id: str, channel: str) -> None:
-        """Create (or reuse) a conversation with no user, in `channel`."""
+    def seed_conversation(self, conv_id: str, channel: str, user_id: str | None = None) -> None:
+        """Create (or reuse) a conversation with no user, in `channel`. `user_id` is
+        unused on the graph; on PostgreSQL the conversation is that user's."""
         with Neo4jConnection.session() as s:
             s.run("MERGE (c:Conversation {id:$id}) SET c.channel = $ch",
                   id=conv_id, ch=channel).consume()
 
-    def seed_outcome(self, conv_id: str, success: bool, task_type: str, channel: str) -> None:
-        """Record the conversation's outcome, which pattern detection gates on."""
+    def seed_outcome(
+        self, conv_id: str, success: bool, task_type: str, channel: str,
+        user_id: str | None = None,
+    ) -> None:
+        """Record the conversation's outcome, which pattern detection gates on.
+        `user_id` is unused on the graph."""
         with Neo4jConnection.session() as s:
             s.run(
                 """
@@ -110,7 +137,9 @@ class EvalHarness:
         """DESTROY one consolidation eval run, in order: strategies learned from the
         run's conversations (they carry no channel, so before those conversations
         go), every node in a `prefix` channel, the conversations themselves, the eval
-        user, and the named tools (tools are global)."""
+        user, and the named tools (tools are global). A prefix that is not of eval
+        channels is refused (``eval_prefix``)."""
+        prefix = eval_prefix(prefix)
         with Neo4jConnection.session() as s:
             s.run("""
                 MATCH (c:Conversation) WHERE c.channel STARTS WITH $p

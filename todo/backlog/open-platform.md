@@ -106,7 +106,7 @@
 - [ ] **Catalog-bundled skills** — let a connector catalog entry ship a suggested skill (usage
       know-how installed alongside the server), completing the "connectors = tools + skills" pairing.
 - [ ] **Skills index beyond streaming chat** — `_skills_block` rides the chat-stream ledger only;
-      consider the offline `/agent/run` path + ambassador turns once skills prove out.
+      consider ambassador turns once skills prove out.
 - [ ] **Catalog freshness check** — a tiny CI/script probe that the curated catalog URLs still
       answer (they were verified live at ship time; vendors move endpoints).
 - [ ] **More Global-Intelligence connectors (held to avoid crowding)** — verified reachable but

@@ -5,6 +5,9 @@
 /* Base bubble structure — flat full-width rows on the seamless canvas.
    Horizontal padding comes from the .chat-thread reading column. */
 .message-bubble {
+  /* Where a turn's text starts: the avatar's width plus the gap. Rows that
+     carry no avatar use it too, so everything in a turn shares one edge. */
+  --chat-text-inset: calc(32px + 0.75rem);
   display: flex;
   gap: 0.75rem;
   padding: 0.875rem 0;
@@ -103,9 +106,25 @@
   gap: 0.5rem;
 }
 
+/* The time is there when looked for, like the one under an answer; where
+   there is no pointer to hover with, it stays. An "(edited)" mark is state,
+   so it always shows. */
 .message-bubble.user .message-time {
   font-size: 0.6875rem;
   color: var(--text-tertiary);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.message-bubble.user:hover .message-time,
+.message-bubble.user:focus-within .message-time {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .message-bubble.user .message-time {
+    opacity: 1;
+  }
 }
 
 .message-bubble.user .message-edited {
@@ -166,11 +185,31 @@
   background: var(--feedback-warning-tint);
 }
 
-/* Tool call/result messages - no avatar, full width */
+/* Tool, memory and exhibit rows carry no avatar and start on the text column. */
 .message-bubble.tool_call,
 .message-bubble.tool_result,
 .message-bubble.memory_injection {
-  padding: 0.25rem 1rem;
+  padding: 0.25rem 0 0.25rem var(--chat-text-inset);
+}
+
+/* A row may hold one long unbroken line (a tool's arguments). It takes the
+   column's width and cuts the line; it never widens the page. */
+.message-bubble.tool_call > *,
+.message-bubble.tool_result > *,
+.message-bubble.memory_injection > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.message-bubble.exhibit {
+  padding-left: var(--chat-text-inset);
+}
+
+/* On a phone a diagram or table needs the whole width more than the edge. */
+@media (max-width: 640px) {
+  .message-bubble.exhibit {
+    padding-left: 0;
+  }
 }
 
 /* System message - centered, no avatar */

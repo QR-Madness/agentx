@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import { CheckCircle, XCircle, Copy, Check, MessagesSquare, Braces, BookOpen } from 'lucide-react';
 import { MessageContent } from '../chat/MessageContent';
+import { toolLabelFor } from '../chat/toolDisplay';
 import { MemoryWorkbench } from '../memory/MemoryWorkbench';
 import { PlansPanel } from '../plans/PlansPanel';
 import { SourcesPanel } from '../bibliography/SourcesPanel';
@@ -14,7 +15,6 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useAmbassador } from '../../contexts/AmbassadorContext';
 import { useEscapeToClose } from '../../contexts/ModalContext';
 import { LogsPanel } from '../logs/LogsPanel';
-import { TranslationPanel } from '../panels/TranslationPanel';
 import { UnifiedSettings } from '../unified-settings/UnifiedSettings';
 import { ToolkitPage } from '../toolkit/ToolkitPage';
 import { UnifiedProfileEditor } from '../unified-profile-editor/UnifiedProfileEditor';
@@ -172,14 +172,6 @@ export function ToolsModalContent({ onClose }: ModalContentProps) {
   return <ToolkitPage isOpen={true} onClose={onClose} />;
 }
 
-export function TranslationModalContent({ onClose: _onClose }: ModalContentProps) {
-  return (
-    <div className="modal-content-wrapper">
-      <TranslationPanel />
-    </div>
-  );
-}
-
 /**
  * UnifiedSettingsModalContent — New unified settings interface
  *
@@ -300,7 +292,7 @@ export function ToolOutputDrawer({
           ) : (
             <XCircle size={18} style={{ color: 'var(--feedback-error)' }} />
           )}
-          <h3>{toolName}</h3>
+          <h3 title={toolName}>{toolLabelFor(toolName)}</h3>
           {durationMs !== undefined && (
             <span className="tool-output-duration">{formatDuration(durationMs)}</span>
           )}

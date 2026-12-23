@@ -16,6 +16,7 @@ import {
   Orbit,
   MemoryStick,
   Ghost,
+  Lock,
   Cpu,
   X,
   ArrowRightLeft,
@@ -43,6 +44,8 @@ import { MessageImages } from './MessageImages';
 import { MessageAudio } from './MessageAudio';
 import { AudioRecorder, RecordingError, isRecordingSupported } from '../../lib/audioRecorder';
 import { ConversationStateBadge } from './ConversationStateBadge';
+import { ComposerStatusLine } from './ComposerStatusLine';
+import { composerPlaceholder } from './composerText';
 import type { ChatAudioRef, ChatImageRef } from '../../lib/api/types';
 import { RelayMenu } from './relay/RelayMenu';
 import { MessageContent } from './MessageContent';
@@ -1453,6 +1456,11 @@ export function ChatPanel() {
               <AgentAvatar avatar={tabProfile?.avatar} size={16} fill />
             </div>
             <div className="message-body">
+              {/* The same name row the settled turn carries, so nothing moves
+                  down a line when the turn lands. */}
+              <div className="assistant-header">
+                <span className="assistant-name">{agentName}</span>
+              </div>
               <div className="streaming-message">
                 {(() => {
                   // Find all thinking blocks and show the last one (active during streaming)
@@ -1460,9 +1468,11 @@ export function ChatPanel() {
                     ...streamingContent.matchAll(/<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi)
                   ];
                   const lastMatch = thinkMatches[thinkMatches.length - 1];
-                  return lastMatch ? (
-                    <ThinkingBubble thinking={lastMatch[1]} isStreaming />
-                  ) : null;
+                  if (!lastMatch) return null;
+                  // The reasoning is in flight until its block closes. After
+                  // that the answer is what streams, and the row folds.
+                  const reasoning = !/<\/think(?:ing)?>$/i.test(lastMatch[0]);
+                  return <ThinkingBubble thinking={lastMatch[1]} isStreaming={reasoning} />;
                 })()}
                 <MessageContent content={stripThinkingTags(streamingContent, true)} />
               </div>
@@ -1476,6 +1486,9 @@ export function ChatPanel() {
                 <AgentAvatar avatar={tabProfile?.avatar} size={16} fill />
               </div>
               <div className="message-body">
+                <div className="assistant-header">
+                  <span className="assistant-name">{agentName}</span>
+                </div>
                 <div className="stream-spinner">
                   <div className="stream-spinner-ring" />
                   <span className="stream-spinner-text">
@@ -1567,7 +1580,7 @@ export function ChatPanel() {
 
           {/* Memory toggle chip — locks once the conversation has started */}
           <button
-            className={`composer-chip ${activeTab?.noMemorization ? 'warn' : ''}`}
+            className={`composer-chip${activeTab?.noMemorization ? ' warn' : ''}${canToggleMemory ? '' : ' locked'}`}
             onClick={() => canToggleMemory && setNoMemorization(!(activeTab?.noMemorization ?? false))}
             disabled={!canToggleMemory}
             title={
@@ -1580,6 +1593,7 @@ export function ChatPanel() {
           >
             {activeTab?.noMemorization ? <Ghost size={12} /> : <MemoryStick size={12} />}
             <span>{activeTab?.noMemorization ? 'No memory' : 'Memory'}</span>
+            {!canToggleMemory && <Lock size={10} className="composer-chip-lock" aria-hidden />}
           </button>
 
           {/* Solo/Team chip — per-conversation ad-hoc delegation toggle.
@@ -1798,19 +1812,13 @@ export function ChatPanel() {
                 void handlePickImages(files);
               }
             }}
-            placeholder={
-              isTyping
-                ? (isMobile || composerExpanded
-                    ? 'Steer the running agent…'
-                    : 'Steer the running agent... (Shift+Enter for new line)')
-                : composerExpanded
-                  ? (isMobile
-                      ? 'Draft freely — the send button submits'
-                      : 'Draft freely — Enter for a new line, Ctrl+Enter to send')
-                  : projectName
-                    ? (isMobile ? `Message in ${projectName}…` : `Message in ${projectName}… (Shift+Enter for new line)`)
-                    : (isMobile ? 'Type your message…' : 'Type your message... (Shift+Enter for new line)')
-            }
+            placeholder={composerPlaceholder({
+              running: isTyping,
+              expanded: composerExpanded,
+              isMobile,
+              projectName,
+              agentName: tabProfile?.name,
+            })}
             rows={1}
           />
           <MentionAutocomplete
@@ -1857,21 +1865,14 @@ export function ChatPanel() {
             </button>
           )}
         </div>
-        <div className="input-stats">
-          <span className={input.length > 4000 ? 'warning' : ''}>
-            {input.length} chars · ~{Math.ceil(input.length / 4)} tokens
-          </span>
-          {/* Context usage sits beside the draft-message token estimate — a
-              fitting, non-invasive home (it replaced the composer chip). Shown
-              whenever the model window is known; warns near the ceiling with a
-              hint that older turns are summarized automatically. */}
-          {contextChip && (
-            <span className={contextChip.warn ? 'warning' : ''} title={contextChip.title}>
-              {' · '}{contextChip.label}
-            </span>
-          )}
+        <ComposerStatusLine
+          draftLength={input.length}
+          expanded={composerExpanded}
+          isMobile={isMobile}
+          context={contextChip}
+        >
           <ConversationStateBadge conversationId={activeTab?.sessionId} flashSignal={stateSignal} />
-        </div>
+        </ComposerStatusLine>
       </div>
 
       <ModelPickerModal

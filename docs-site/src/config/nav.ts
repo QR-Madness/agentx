@@ -42,7 +42,6 @@ export const nav: NavEntry[] = [
       { label: 'Memory', slug: 'features/memory', color: 'var(--c-memory)' },
       // The app calls them Projects; the slug keeps the internal name (workspaces).
       { label: 'Projects', slug: 'features/workspaces', color: 'var(--c-memory)' },
-      { label: 'Translation', slug: 'features/translation', color: 'var(--c-translation)' },
     ],
   },
   {

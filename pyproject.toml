@@ -1,7 +1,7 @@
 [project]
 name = "agentx-source"
-version = "0.21.315"
-description = "AI Agent Platform with MCP Client, Drafting Models & Reasoning Framework"
+version = "0.21.337"
+description = "AI Agent Platform with MCP Client, Thinking Patterns & Agent Memory"
 requires-python = ">=3.14"
 dependencies = [
     # Django Framework

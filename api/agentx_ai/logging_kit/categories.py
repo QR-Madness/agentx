@@ -34,7 +34,6 @@ CATEGORIES: tuple[LogCategory, ...] = (
     LogCategory("mcp", "MCP", "🔌", "blue"),
     LogCategory("jobs", "JOBS", "⚙️", "grey62"),
     LogCategory("agent", "AGENT", "🤖", "green"),
-    LogCategory("translation", "TRANS", "🌐", "bright_green"),
     LogCategory("logkit", "LOGS", "🪵", "grey50"),
     LogCategory("core", "CORE", "•", "white"),
 )
@@ -58,7 +57,6 @@ _PREFIX_RULES: tuple[tuple[str, str], ...] = (
     ("mcp", "mcp"),
     ("background", "jobs"),
     ("jobs", "jobs"),
-    ("kit.translation", "translation"),
     ("logging_kit", "logkit"),
     ("agent", "agent"),
 )

@@ -3692,17 +3692,7 @@ sections:
       true; lower them when it drops things you said plainly. The job intervals
       decide how quickly a conversation becomes memory at all.
 
-  # ── Tools & Interface ────────────────────────────────────────────────────
-  translation:
-    summary: Local translation across 200+ languages.
-    what: >-
-      An on-device NLLB-200 model with language detection. It runs locally, so
-      nothing being translated leaves the machine.
-    why: >-
-      Nothing here needs configuring for normal use. Worth knowing about because
-      the model loads eagerly — it is the largest thing the server pulls on a
-      first request.
-
+  # ── Interface ────────────────────────────────────────────────────────────
   appearance:
     summary: How the app looks.
     what: >-
