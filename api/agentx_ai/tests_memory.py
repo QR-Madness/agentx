@@ -5356,6 +5356,69 @@ class DedupeEntitiesAliasMergeTest(TestCase):
         self.assertIsNone(_first_non_empty([None, "", "  "]))
 
 
+class OwnChannelGuardTest(TestCase):
+    """A replace import and Extract clear their channel in the tables beside the store as
+    well (the transcript and the tool-call audit table), and those rows carry no user. So
+    a test that does either names a channel of its own, never a shared one. These read
+    this module and hold every such call to that."""
+
+    SHARED = ("_global", "_all", None)
+
+    @staticmethod
+    def _calls(*names: str) -> list[Any]:
+        import ast
+
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        return [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) in names
+        ]
+
+    @staticmethod
+    def _names(channel: Any, shared: tuple[Any, ...]) -> bool:
+        """Whether `channel` (the argument as written) is one of `shared`, or a list
+        that holds one."""
+        import ast
+
+        named = channel.elts if isinstance(channel, ast.List | ast.Tuple) else [channel]
+        return any(isinstance(one, ast.Constant) and one.value in shared for one in named)
+
+    def test_every_replace_import_names_a_channel_of_the_tests_own(self):
+        import ast
+
+        checked, shared = 0, []
+        for call in self._calls("import_memory", "import_export"):
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+            # The mode, by keyword or by position.
+            if not any(
+                isinstance(value, ast.Constant) and value.value == "replace"
+                for value in [*call.args, *keywords.values()]
+            ):
+                continue
+            checked += 1
+            # The channel is named by keyword, so that it can be read here. Without
+            # one, or with every channel, a replace clears every row of both tables.
+            channel = keywords.get("channel")
+            if channel is None or self._names(channel, self.SHARED):
+                shared.append(call.lineno)
+        self.assertGreaterEqual(checked, 4, "no replace import was found: has the call's shape changed?")
+        self.assertEqual(shared, [], "replace imports that name a shared channel, by line")
+
+    def test_every_extract_names_a_channel_of_the_tests_own(self):
+        checked, shared = 0, []
+        for call in self._calls("extract_memory"):
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+            # The channels are the second argument, or the keyword. Extract refuses
+            # an empty list and every channel itself; the shared channel it would take.
+            channels = keywords.get("channels") or (call.args[1] if len(call.args) > 1 else None)
+            checked += 1
+            if self._names(channels, ("_global",)):
+                shared.append(call.lineno)
+        self.assertGreaterEqual(checked, 4, "no Extract was found: has the call's shape changed?")
+        self.assertEqual(shared, [], "Extract calls that name a shared channel, by line")
+
+
 @skipUnless(docker_services_running(), "Docker services not running")
 @skipUnless(docker_services_running(), "Docker services not running")
 class MemoryPortabilityTest(MemoryTestBase):
@@ -5504,14 +5567,17 @@ class MemoryPortabilityTest(MemoryTestBase):
         """replace mode drops channel data not present in the export."""
         if not embeddings_compatible():
             self.skipTest("Embedding dimensions mismatch")
-        memory, _ = self._seed(self.test_user_id, self.test_conversation_id)
+        # A channel of the test's own: a replace import clears the channel in the
+        # transcript and the audit table too, and those rows carry no user.
+        channel = f"chan_replace_{uuid4().hex[:8]}"
+        memory, _ = self._seed(self.test_user_id, self.test_conversation_id, channel=channel)
         export = memory.export_memory(channel="_all")
 
         # Add a stray fact that is NOT in the export.
         memory.learn_fact("A stray fact", source="inferred", confidence=0.5)
         self.assertEqual(self._count(self.test_user_id, "Fact"), 2)
 
-        memory.import_memory(export, mode="replace", channel="_global")
+        memory.import_memory(export, mode="replace", channel=channel)
         self.assertEqual(self._count(self.test_user_id, "Fact"), len(export.facts))
 
     @graph_store_only
