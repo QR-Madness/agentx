@@ -8318,15 +8318,15 @@ def context_limits(request):
         # mapped to null removes its override entirely (so the provider's own
         # per-model capability takes over again).
         if "models" in data and isinstance(data["models"], dict):
-            for model_id, settings in data["models"].items():
-                if settings is None:
+            for model_id, model_limits in data["models"].items():
+                if model_limits is None:
                     if config.unset(f"context_limits.models.{model_id}"):
                         updated.append(f"-context_limits.models.{model_id}")
                     continue
-                if isinstance(settings, dict):
+                if isinstance(model_limits, dict):
                     for key in ("context_window", "max_output_tokens"):
-                        if key in settings:
-                            config.set(f"context_limits.models.{model_id}.{key}", settings[key])
+                        if key in model_limits:
+                            config.set(f"context_limits.models.{model_id}.{key}", model_limits[key])
                             updated.append(f"context_limits.models.{model_id}.{key}")
 
         if not config.save():
