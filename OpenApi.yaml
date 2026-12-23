@@ -1397,7 +1397,8 @@ paths:
         The `status` event (`{ phase, label, detail?, group?, progress? }`) is a coarse
         per-phase activity feed (`recalling`/`composing`/`thinking`/`running_tool`/`reading`)
         the client shows as a live line; it rides the run's event bus so it replays on
-        re-attach. The `steer` event (`{ id, message }`) echoes a user message folded into
+        re-attach. For `running_tool`, `detail` is the tool's function name, so a client
+        can show its own name for the tool. The `steer` event (`{ id, message }`) echoes a user message folded into
         the running turn via the steer endpoint (live steering).
         The `done` event carries context telemetry for the client's context chip:
         `context_window`/`context_used` (tokens), `context_summarized` (a rolling summary

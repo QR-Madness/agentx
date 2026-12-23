@@ -39,6 +39,7 @@ import {
 import { exhibitFromWire } from '../../lib/exhibits';
 import type { PlanRecord } from '../../contexts/PlansContext';
 import { streamErrorFix } from './streamErrorFixes';
+import { activityLabel } from './toolDisplay';
 
 /** Mutators from PlansContext, plumbed in so the global registry tracks plans. */
 interface PlansSink {
@@ -231,7 +232,7 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
       onStatus: (data) => {
         dispatch({
           type: 'status_changed',
-          activity: { label: data.label, group: data.group, progress: data.progress },
+          activity: { label: activityLabel(data), group: data.group, progress: data.progress },
         });
       },
 

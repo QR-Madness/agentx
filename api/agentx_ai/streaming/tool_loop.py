@@ -1879,7 +1879,8 @@ async def _run_tool_loop(
                 for event_str in _emit_exhibit_event(tc):
                     yield event_str
             else:
-                emit_status("running_tool", label=f"Running {tc.name}…")
+                # `detail` names the tool by itself: a client shows its own name for it.
+                emit_status("running_tool", label=f"Running {tc.name}…", detail=tc.name)
                 yield _sse("tool_call", {
                     "tool": tc.name,
                     "tool_call_id": tc.id,

@@ -35,6 +35,7 @@ import { useConversation } from '../../contexts/ConversationContext';
 import { useAgentProfile } from '../../contexts/AgentProfileContext';
 import { useAlloyWorkflow } from '../../contexts/AlloyWorkflowContext';
 import { AgentAvatar } from '../common/AgentAvatar';
+import { toolLabelFor } from '../chat/toolDisplay';
 import {
   buildDelegationTree,
   groupRunsFromMessages,
@@ -448,7 +449,7 @@ function ToolEventRow({ event }: { event: DelegationToolEvent }) {
   return (
     <div className={`trace-tool-row status-${event.status}`}>
       <Wrench size={12} />
-      <span className="trace-tool-name">{event.toolName}</span>
+      <span className="trace-tool-name" title={event.toolName}>{toolLabelFor(event.toolName)}</span>
       <StatusBadge status={event.status} compact />
       {event.durationMs != null && (
         <span className="trace-tool-duration">{formatDuration(event.durationMs)}</span>

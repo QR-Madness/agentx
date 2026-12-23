@@ -1453,6 +1453,11 @@ export function ChatPanel() {
               <AgentAvatar avatar={tabProfile?.avatar} size={16} fill />
             </div>
             <div className="message-body">
+              {/* The same name row the settled turn carries, so nothing moves
+                  down a line when the turn lands. */}
+              <div className="assistant-header">
+                <span className="assistant-name">{agentName}</span>
+              </div>
               <div className="streaming-message">
                 {(() => {
                   // Find all thinking blocks and show the last one (active during streaming)
@@ -1460,9 +1465,11 @@ export function ChatPanel() {
                     ...streamingContent.matchAll(/<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi)
                   ];
                   const lastMatch = thinkMatches[thinkMatches.length - 1];
-                  return lastMatch ? (
-                    <ThinkingBubble thinking={lastMatch[1]} isStreaming />
-                  ) : null;
+                  if (!lastMatch) return null;
+                  // The reasoning is in flight until its block closes. After
+                  // that the answer is what streams, and the row folds.
+                  const reasoning = !/<\/think(?:ing)?>$/i.test(lastMatch[0]);
+                  return <ThinkingBubble thinking={lastMatch[1]} isStreaming={reasoning} />;
                 })()}
                 <MessageContent content={stripThinkingTags(streamingContent, true)} />
               </div>
@@ -1476,6 +1483,9 @@ export function ChatPanel() {
                 <AgentAvatar avatar={tabProfile?.avatar} size={16} fill />
               </div>
               <div className="message-body">
+                <div className="assistant-header">
+                  <span className="assistant-name">{agentName}</span>
+                </div>
                 <div className="stream-spinner">
                   <div className="stream-spinner-ring" />
                   <span className="stream-spinner-text">
