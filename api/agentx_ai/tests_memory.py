@@ -1174,6 +1174,21 @@ class ConsolidationJobMetricsTest(TestCase):
         self.assertEqual((result["partitions_created"], result["partitions_dropped"]), (3, 0))
         self.assertEqual(create.execute.call_count, 2)
 
+    def test_manage_audit_partitions_keeps_today_and_refuses_a_negative_retention(self) -> None:
+        """A negative look-ahead still covers today; a negative retention drops nothing and says so."""
+        pinned = get_settings().model_copy(update={"audit_retention_days": -3, "audit_partition_ahead_days": -2})
+        create = create_mock_postgres_session()
+        create.execute.return_value.scalar.return_value = 1
+        # One session only: a second call here would be the drop step opening one.
+        with pin_memory_settings(pinned), \
+                patch.object(consolidation_jobs_module, "get_postgres_session", side_effect=[create]) as opened:
+            result = manage_audit_partitions()
+
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual([call.args[1] for call in create.execute.call_args_list], [{"ahead": 0}, {"ahead": 0}])
+        self.assertEqual((result["partitions_created"], result["partitions_dropped"]), (1, 0))
+        self.assertEqual(result["errors"], ["drop:audit_retention_days is negative (-3)"])
+
 
 class ConsolidationPipelineTest(TestCase):
     """Behavior-pinning tests for consolidate_episodic_to_semantic().
@@ -15433,8 +15448,8 @@ class AuditPartitionJobLiveTest(TestCase):
     """The audit partition job on the real database, leaving the store as it found it.
 
     The test makes one expired partition of its own, far in the past, and sets the
-    retention so that nothing else can qualify; it sets the look-ahead to one day past
-    the last partition there is, so the job has a day to add that the test can remove.
+    retention so that nothing else can qualify; it sets the look-ahead to the first day
+    that has no partition, so the job has exactly one day to add.
     """
 
     EXPIRED = "memory_audit_log_19990101"
@@ -15448,30 +15463,52 @@ class AuditPartitionJobLiveTest(TestCase):
         return self._scalar("SELECT to_regclass(:name) IS NOT NULL", {"name": f"public.{name}"})
 
     def _drop_if_exists(self, name: str) -> None:
-        # Names come from this class alone (a fixed one, or a date it formatted).
+        # Names come from this class alone (a fixed one, or one the database listed).
         with get_postgres_session() as session:
             session.execute(text(f'DROP TABLE IF EXISTS "{name}"'))
 
-    def test_job_adds_the_coming_days_and_drops_the_expired_partition(self) -> None:
-        """The job adds the day past the last partition and drops the one past retention."""
-        # The target: the day after the later of today and the last partition there is.
-        target = self._scalar("""
-            SELECT GREATEST(CURRENT_DATE, COALESCE(MAX(to_date(substring(c.relname FROM 18 FOR 8), 'YYYYMMDD')),
-                                                   CURRENT_DATE)) + 1
-            FROM pg_class c
-            JOIN pg_inherits i ON i.inhrelid = c.oid
-            JOIN pg_class parent ON parent.oid = i.inhparent
-            WHERE parent.relname = 'memory_audit_log' AND c.relname ~ '^memory_audit_log_[0-9]{8}$'
-        """)
-        target_name = f"memory_audit_log_{target.strftime('%Y%m%d')}"
-        ahead_days = self._scalar("SELECT CAST(:target AS date) - CURRENT_DATE", {"target": target})
-        # A cutoff of 1999-01-02: only the partition this test makes is older.
-        retention_days = self._scalar("SELECT CURRENT_DATE - DATE '1999-01-02'")
-        self.assertFalse(self._exists(target_name))
+    @staticmethod
+    def _dated_partitions() -> set[str]:
+        with get_postgres_session() as session:
+            return {row[0] for row in session.execute(text("""
+                SELECT c.relname
+                FROM pg_class c
+                JOIN pg_inherits i ON i.inhrelid = c.oid
+                JOIN pg_class parent ON parent.oid = i.inhparent
+                WHERE parent.relname = 'memory_audit_log' AND c.relname ~ '^memory_audit_log_[0-9]{8}$'
+            """))}
 
-        # Registered before acting. The target is a future day, so it holds no rows.
+    def _drop_what_appeared(self, before: set[str]) -> None:
+        # A day added during the test goes if it is a future day, which holds no rows.
+        # Today's stays: the store needs it, and rows may already be in it.
+        today = self._scalar("SELECT to_char(CURRENT_DATE, 'YYYYMMDD')")
+        for name in sorted(self._dated_partitions() - before):
+            if name[-8:] > today:
+                self._drop_if_exists(name)
+
+    def test_job_adds_the_missing_day_and_drops_the_expired_partition(self) -> None:
+        """The job adds the one day that has no partition and drops the one past retention."""
+        before = self._dated_partitions()
+        # The first day from today on that has no partition, and how far ahead it is: with
+        # that look-ahead the job has one partition to add. The retention puts the cutoff
+        # at 1999-01-02, so only the partition this test makes is older.
+        with get_postgres_session() as session:
+            found = session.execute(text("""
+                SELECT n, to_char(CURRENT_DATE + n, 'YYYYMMDD'), CURRENT_DATE - DATE '1999-01-02'
+                FROM generate_series(0, 3660) AS day_offset(n)
+                WHERE to_regclass('public.memory_audit_log_' || to_char(CURRENT_DATE + n, 'YYYYMMDD')) IS NULL
+                ORDER BY n
+                LIMIT 1
+            """)).one_or_none()
+        if found is None:
+            self.skipTest("every day of the next ten years already has a partition")
+        ahead_days, stamp, retention_days = found
+        target = f"memory_audit_log_{stamp}"
+
+        # Registered before acting. A 1999 partition can only be this test's own: an
+        # audit row is stamped when it is written.
+        self.addCleanup(self._drop_what_appeared, before)
         self.addCleanup(self._drop_if_exists, self.EXPIRED)
-        self.addCleanup(self._drop_if_exists, target_name)
         with get_postgres_session() as session:
             session.execute(text("SELECT create_audit_partition(DATE '1999-01-01')"))
         self.assertTrue(self._exists(self.EXPIRED))
@@ -15483,10 +15520,10 @@ class AuditPartitionJobLiveTest(TestCase):
         with pin_memory_settings(pinned):
             result = manage_audit_partitions()
 
-        # Days between today and the target that had no partition have one now too:
-        # that is the job doing its work, and they stay.
-        self.assertTrue(self._exists(target_name), f"{target_name} was not created: {result}")
+        added = self._dated_partitions() - before - {self.EXPIRED}
+        self.assertIn(target, added, f"{target} was not created: {result}")
         self.assertFalse(self._exists(self.EXPIRED))
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["partitions_dropped"], 1)
-        self.assertGreaterEqual(result["partitions_created"], 1)
+        # What the job reports is what it added: one day (two if midnight passed meanwhile).
+        self.assertEqual(result["partitions_created"], len(added))

@@ -2639,13 +2639,16 @@ def manage_audit_partitions() -> dict[str, Any]:
     - create: makes the partition of every day from today through
       ``audit_partition_ahead_days`` ahead that has none
       (``create_audit_partition``); ``partitions_created`` counts the days that
-      had none.
+      had none. A negative look-ahead counts as 0: today's partition is kept
+      whatever the setting says.
     - drop: drops the partitions older than ``audit_retention_days``
       (``drop_old_audit_partitions``); ``partitions_dropped`` is the count it
-      returns.
+      returns. A negative retention drops nothing and is reported: its cutoff
+      would lie in the future.
 
-    Days are the database's ``CURRENT_DATE``, as in the schema's functions, not
-    this process's clock. A step that fails is logged, recorded in ``errors``
+    Days are dates counted from the database's ``CURRENT_DATE``, as in the
+    schema's functions: neither this process's clock nor a time zone enters
+    into them. A step that fails is logged, recorded in ``errors``
     (``create:…`` or ``drop:…``), and the other step still runs.
 
     Returns:
@@ -2655,7 +2658,7 @@ def manage_audit_partitions() -> dict[str, Any]:
 
     settings = get_settings()
     retention_days = settings.audit_retention_days
-    ahead_days = settings.audit_partition_ahead_days
+    ahead_days = max(0, settings.audit_partition_ahead_days)
 
     partitions_created = 0
     partitions_dropped = 0
@@ -2666,12 +2669,12 @@ def manage_audit_partitions() -> dict[str, Any]:
         with get_postgres_session() as session:
             missing = session.execute(text("""
                 SELECT count(*)
-                FROM generate_series(CURRENT_DATE, CURRENT_DATE + CAST(:ahead AS integer), interval '1 day') AS d(day)
-                WHERE to_regclass('public.memory_audit_log_' || to_char(day, 'YYYYMMDD')) IS NULL
+                FROM generate_series(0, CAST(:ahead AS integer)) AS day_offset(n)
+                WHERE to_regclass('public.memory_audit_log_' || to_char(CURRENT_DATE + n, 'YYYYMMDD')) IS NULL
             """), {"ahead": ahead_days}).scalar()
             session.execute(text("""
-                SELECT create_audit_partition(CAST(day AS date))
-                FROM generate_series(CURRENT_DATE, CURRENT_DATE + CAST(:ahead AS integer), interval '1 day') AS d(day)
+                SELECT create_audit_partition(CURRENT_DATE + n)
+                FROM generate_series(0, CAST(:ahead AS integer)) AS day_offset(n)
             """), {"ahead": ahead_days})
         # Counted once the transaction has committed.
         partitions_created = int(missing or 0)
@@ -2679,16 +2682,20 @@ def manage_audit_partitions() -> dict[str, Any]:
         logger.warning(f"Failed to create audit partitions: {e}")
         errors.append(f"create:{e}")
 
-    try:
-        with get_postgres_session() as session:
-            dropped = session.execute(
-                text("SELECT drop_old_audit_partitions(CAST(:days AS integer))"),
-                {"days": retention_days},
-            ).scalar()
-        partitions_dropped = int(dropped or 0)
-    except Exception as e:
-        logger.warning(f"Failed to drop old audit partitions: {e}")
-        errors.append(f"drop:{e}")
+    if retention_days < 0:
+        logger.warning(f"audit_retention_days is negative ({retention_days}): no audit partition is dropped")
+        errors.append(f"drop:audit_retention_days is negative ({retention_days})")
+    else:
+        try:
+            with get_postgres_session() as session:
+                dropped = session.execute(
+                    text("SELECT drop_old_audit_partitions(CAST(:days AS integer))"),
+                    {"days": retention_days},
+                ).scalar()
+            partitions_dropped = int(dropped or 0)
+        except Exception as e:
+            logger.warning(f"Failed to drop old audit partitions: {e}")
+            errors.append(f"drop:{e}")
 
     logger.info(
         f"Audit partition management: created={partitions_created}, "
