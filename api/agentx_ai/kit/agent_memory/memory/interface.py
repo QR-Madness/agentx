@@ -7,7 +7,7 @@ from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     from ..portability import MemoryExport
 
-from ..models import Turn, Entity, Fact, Goal, Strategy, MemoryBundle, compute_claim_hash
+from ..models import Turn, Entity, Fact, Goal, Strategy, MemoryBundle, compute_claim_hash, storable_text
 from ..embeddings import get_embedder
 from ..config import get_settings
 from ..audit import MemoryAuditLogger, OperationType, MemoryType
@@ -915,6 +915,8 @@ class AgentMemory:
         Returns:
             MemoryBundle with aggregated results
         """
+        # A query's words are bound into PostgreSQL, whose driver refuses a text with a NUL.
+        query = storable_text(query)
         start_time = time.perf_counter()
         success = True
         error_msg = None

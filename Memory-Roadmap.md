@@ -159,12 +159,15 @@ holds Cypher or opens a Neo4j session (`tests_memory.MemoryStoreBoundaryTest`, e
 **Schema delivered** (2026-11-28) as Slice 2: ten `memory_*` tables whose rows cannot exist
 without a `user_id`, with forced row-level security entered only through `memory/scope.py`
 (`tests_memory.MemoryScopeBoundaryTest`, `MemoryStoreSchemaLiveTest`). The running application
-does not read them until every memory class has its twin. The conversion is a hard cut (ADR-22),
+does not read them until the cut. The conversion is a hard cut (ADR-22),
 so 1.1's log-first write path and 1.3's embedder provenance are built into the twins rather than
 retrofitted onto the graph.
-**Twins under way** (Slice 3): episodic (2026-11-28), semantic, procedural and goal memory
-(2026-11-29) run on those tables behind `memory/backend.py`, each held to one contract that runs
-on both stores. In a twin a method cannot run without a user: the salient core, the reflex core
+**Twins written** (Slice 3): episodic (2026-11-28), semantic, procedural and goal memory, the
+sweep's store and the overview (2026-11-29), the cross-user store (2026-12-21), the two classes
+behind its doors, entity maintenance and the eval harness, and the store of export, import and
+Extract (2026-12-22) run on those tables behind `memory/backend.py`, each held to one contract
+that runs on both stores. What is left of the slice is writing the transcript and the turn
+together (3f). In a twin a method cannot run without a user: the salient core, the reflex core
 and the searches were readable by channel alone on the graph.
 **Still open:** raw SQL outside the kit (the eval harnesses' PostgreSQL cleanup, parts of
 `views.py`), and methods that cannot exist without `(user_id, ChannelRef)`; the channel and
@@ -181,8 +184,8 @@ any of it — a resumable plan or a checkpoint silently vanishing.
 - Promote **checkpoints, plan snapshots, rolling summary** to PostgreSQL (the summary item
   is already tracked; fold checkpoints/plans into the same pass — they're
   `conversation_logs`-adjacent, not cache).
-- Remaining Redis splits into documented tiers: `volatile-lru` cache (translation,
-  embedding cache, recap, prefetch) vs. `noeviction` state (run buffers, steer queues,
+- Remaining Redis splits into documented tiers: `volatile-lru` cache (embedding
+  cache, recap, prefetch) vs. `noeviction` state (run buffers, steer queues,
   ambassador sidecars). Resolve the 16.7 open question ("thread persistence depth") with
   this tier decision, not ad hoc.
 - Durable-execution practice (recall survey B.3): any tool call that can be **replayed on

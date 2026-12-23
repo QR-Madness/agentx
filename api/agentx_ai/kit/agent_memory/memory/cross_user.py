@@ -4,9 +4,14 @@ Every other memory class works within a user (and usually a channel). Admin, eva
 and maintenance work needs the whole store: cluster snapshots and wipes, agent
 renames that reach every user's copy of an agent, and the scheduled consolidation
 maintenance (decay, archiving, promotion to ``_global``, pattern detection, the
-entity backfills). That work goes through here and nowhere else. When the store
-moves to PostgreSQL (Decisions.md ADR-21), this class's twin is the only code that
+entity backfills). That work goes through here and nowhere else. Its PostgreSQL
+twin (``memory/postgres/cross_user.py``, Decisions.md ADR-21) is the only code that
 runs under the separate system role that row-level security lets past.
+
+In PostgreSQL an id belongs to its user, so the twin has to know whose row a write
+is for. The reads here therefore return each row's ``user_id``, and the methods
+that write to one row take it (``user_id``, and ``source_id`` where a copy is made
+of a row). The graph finds a node by its id alone and does not use them.
 
 Writes consume their results before the session closes. An error that arrives after
 ``run()`` returns, such as a failed commit of the auto-commit transaction, is still
@@ -16,7 +21,7 @@ pending at close, and the driver's ``Session.close()`` swallows it there.
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, LiteralString, NamedTuple
 
 from ..connections import Neo4jConnection, get_postgres_session
 
@@ -25,6 +30,28 @@ if TYPE_CHECKING:
     from .eval_harness import EvalHarness
 
 logger = logging.getLogger(__name__)
+
+
+# What a channel delete removes, in order. A procedure written before its channel
+# had that name carries it as `scope`.
+_DELETE_IN_CHANNEL: dict[str, LiteralString] = {
+    "turns": "MATCH (n:Turn {channel: $channel}) DETACH DELETE n RETURN count(n) AS cnt",
+    "entities": "MATCH (n:Entity {channel: $channel}) DETACH DELETE n RETURN count(n) AS cnt",
+    "facts": "MATCH (n:Fact {channel: $channel}) DETACH DELETE n RETURN count(n) AS cnt",
+    "strategies": "MATCH (n:Strategy {channel: $channel}) DETACH DELETE n RETURN count(n) AS cnt",
+    "goals": "MATCH (n:Goal {channel: $channel}) DETACH DELETE n RETURN count(n) AS cnt",
+    "procedures": (
+        "MATCH (n:Procedure) WHERE n.channel = $channel OR n.scope = $channel "
+        "DETACH DELETE n RETURN count(n) AS cnt"
+    ),
+    "conversations": "MATCH (n:Conversation {channel: $channel}) DETACH DELETE n RETURN count(n) AS cnt",
+}
+# What goes with the channel uncounted: nodes that are only ever part of one of its
+# conversations. Left behind, they made a deleted channel still "exist".
+_DELETE_WITH_CHANNEL: tuple[LiteralString, ...] = (
+    "MATCH (n:AgentParticipant {channel: $channel}) DETACH DELETE n",
+    "MATCH (n:ToolInvocation {channel: $channel}) DETACH DELETE n",
+)
 
 
 class WipeResult(NamedTuple):
@@ -36,13 +63,28 @@ class WipeResult(NamedTuple):
     pg_error: str | None
 
 
+def wipe_mirror_tables() -> tuple[int, str | None]:
+    """Empty the transcript and audit tables (`conversation_logs`, `memory_audit_log`).
+    Returns the rows removed and, if it failed part-way, the error: the caller has
+    already wiped the memory store itself and reports both."""
+    from sqlalchemy import text
+
+    pg_rows = 0
+    try:
+        with get_postgres_session() as pg:
+            for statement in ("DELETE FROM conversation_logs", "DELETE FROM memory_audit_log"):
+                pg_rows += pg.execute(text(statement)).rowcount  # pyright: ignore[reportAttributeAccessIssue]
+    except Exception as e:  # noqa: BLE001 — reported to the caller, which decides what to say
+        return pg_rows, str(e)
+    return pg_rows, None
+
+
 class CrossUserStore:
     """Operations across every user. Callers own any safety gating (see `wipe_all`).
 
-    Some of these back API endpoints that ought to be scoped to the requesting user
-    (the channel list, channel existence, channel deletion). They span users today and
-    moved here as they are, so the gap sits in one visible place until row-level
-    security scopes them (ADR-21).
+    Three of these back API endpoints that belong to the requesting user (the channel
+    list, channel existence, channel deletion). On the graph they span every user;
+    they take the user all the same, and the PostgreSQL twin keeps to that user's rows.
     """
 
     def count_conversations(self) -> int:
@@ -61,19 +103,11 @@ class CrossUserStore:
         (`conversation_logs`, `memory_audit_log`). A PostgreSQL failure doesn't undo
         or stop the graph wipe; it comes back as `pg_error` with the rows removed so far.
         """
-        from sqlalchemy import text
-
         with Neo4jConnection.session() as session:
             record = session.run("MATCH (n) DETACH DELETE n RETURN count(n) AS n").single()
             graph_nodes = record["n"] if record else 0
-        pg_rows = 0
-        try:
-            with get_postgres_session() as pg:
-                for statement in ("DELETE FROM conversation_logs", "DELETE FROM memory_audit_log"):
-                    pg_rows += pg.execute(text(statement)).rowcount  # pyright: ignore[reportAttributeAccessIssue]
-        except Exception as e:  # noqa: BLE001 — reported to the caller, which decides what to say
-            return WipeResult(graph_nodes, pg_rows, str(e))
-        return WipeResult(graph_nodes, pg_rows, None)
+        pg_rows, pg_error = wipe_mirror_tables()
+        return WipeResult(graph_nodes, pg_rows, pg_error)
 
     def rename_agent_entities(self, agent_id: str, old_name: str | None, new_name: str) -> None:
         """Rename the agent's memory entity in every user's graph, keeping the old name
@@ -124,9 +158,10 @@ class CrossUserStore:
             except Exception:  # noqa: BLE001
                 return None
 
-    def list_channels(self) -> list[dict[str, Any]]:
+    def list_channels(self, user_id: str | None = None) -> list[dict[str, Any]]:
         """Every channel any node carries, with its turn, entity, fact, strategy and goal
-        counts, ordered by name."""
+        counts, ordered by name. `user_id` is unused on the graph, which lists every
+        user's channels."""
         with Neo4jConnection.session() as session:
             result = session.run("""
                     // Get all channels from different node types
@@ -169,8 +204,8 @@ class CrossUserStore:
                 for record in result
             ]
 
-    def channel_exists(self, channel: str) -> bool:
-        """Whether any node carries `channel`."""
+    def channel_exists(self, channel: str, user_id: str | None = None) -> bool:
+        """Whether any node carries `channel` (`user_id` is unused on the graph)."""
         with Neo4jConnection.session() as session:
             record = session.run("""
                     MATCH (n {channel: $channel})
@@ -178,76 +213,18 @@ class CrossUserStore:
                 """, channel=channel).single()
         return bool(record and record["count"] > 0)
 
-    def delete_channel(self, channel: str) -> dict[str, int]:
-        """Delete every turn, entity, fact, strategy, goal and conversation in `channel`.
-        Returns how many of each went. Procedures in the channel are not touched."""
-        deleted = {"turns": 0, "entities": 0, "facts": 0, "strategies": 0, "goals": 0, "conversations": 0}
+    def delete_channel(self, channel: str, user_id: str | None = None) -> dict[str, int]:
+        """Delete every turn, entity, fact, strategy, goal, procedure and conversation
+        in `channel`, with the agent participations and tool calls recorded there.
+        Returns how many of each of the first seven went. `user_id` is unused on the
+        graph, which deletes the channel for every user."""
+        deleted = {}
         with Neo4jConnection.session() as session:
-            # Delete turns
-            result = session.run("""
-                MATCH (t:Turn {channel: $channel})
-                WITH t, count(t) AS cnt
-                DETACH DELETE t
-                RETURN cnt
-            """, channel=channel)
-            record = result.single()
-            if record:
-                deleted["turns"] = record["cnt"] or 0
-
-            # Delete entities
-            result = session.run("""
-                MATCH (e:Entity {channel: $channel})
-                WITH e, count(e) AS cnt
-                DETACH DELETE e
-                RETURN cnt
-            """, channel=channel)
-            record = result.single()
-            if record:
-                deleted["entities"] = record["cnt"] or 0
-
-            # Delete facts
-            result = session.run("""
-                MATCH (f:Fact {channel: $channel})
-                WITH f, count(f) AS cnt
-                DETACH DELETE f
-                RETURN cnt
-            """, channel=channel)
-            record = result.single()
-            if record:
-                deleted["facts"] = record["cnt"] or 0
-
-            # Delete strategies
-            result = session.run("""
-                MATCH (s:Strategy {channel: $channel})
-                WITH s, count(s) AS cnt
-                DETACH DELETE s
-                RETURN cnt
-            """, channel=channel)
-            record = result.single()
-            if record:
-                deleted["strategies"] = record["cnt"] or 0
-
-            # Delete goals
-            result = session.run("""
-                MATCH (g:Goal {channel: $channel})
-                WITH g, count(g) AS cnt
-                DETACH DELETE g
-                RETURN cnt
-            """, channel=channel)
-            record = result.single()
-            if record:
-                deleted["goals"] = record["cnt"] or 0
-
-            # Delete conversations
-            result = session.run("""
-                MATCH (c:Conversation {channel: $channel})
-                WITH c, count(c) AS cnt
-                DETACH DELETE c
-                RETURN cnt
-            """, channel=channel)
-            record = result.single()
-            if record:
-                deleted["conversations"] = record["cnt"] or 0
+            for family, query in _DELETE_IN_CHANNEL.items():
+                record = session.run(query, channel=channel).single()
+                deleted[family] = (record["cnt"] or 0) if record else 0
+            for query in _DELETE_WITH_CHANNEL:
+                session.run(query, channel=channel).consume()
         return deleted
 
     # -- consolidation maintenance (the scheduled background jobs) -------------
@@ -384,6 +361,7 @@ class CrossUserStore:
             WITH e, count(DISTINCT c) AS conv_count
             WHERE conv_count >= $min_conversations
             RETURN e.id AS id,
+                   e.user_id AS user_id,
                    e.name AS name,
                    e.type AS type,
                    e.description AS description,
@@ -393,16 +371,20 @@ class CrossUserStore:
                    conv_count
         """, min_confidence=min_confidence, min_access=min_access, min_conversations=min_conversations))
 
-    def global_entity_named(self, name: str) -> Any | None:
-        """The ``_global`` entity called `name` (its ``id`` and ``salience``), if any."""
+    def global_entity_named(self, name: str, user_id: str | None = None) -> Any | None:
+        """The ``_global`` entity called `name` (its ``id`` and ``salience``), if any.
+        `user_id` is unused on the graph, where a promoted entity has no owner."""
         with Neo4jConnection.session() as session:
             return session.run("""
                     MATCH (e:Entity {name: $name, channel: '_global'})
                     RETURN e.id AS id, e.salience AS salience
                 """, name=name).single()
 
-    def raise_promoted_entity(self, entity_id: str, salience: float, source_channel: str) -> None:
-        """Raise a ``_global`` entity's salience and record where the promotion came from."""
+    def raise_promoted_entity(
+        self, entity_id: str, salience: float, source_channel: str, user_id: str | None = None,
+    ) -> None:
+        """Raise a ``_global`` entity's salience and record where the promotion came
+        from (`user_id` is unused on the graph)."""
         with Neo4jConnection.session() as session:
             session.run("""
                             MATCH (e:Entity {id: $id})
@@ -413,9 +395,11 @@ class CrossUserStore:
 
     def create_global_entity(
         self, entity_id: str, name: str, entity_type: str | None, description: str | None,
-        salience: float, source_channel: str,
+        salience: float, source_channel: str, user_id: str | None = None,
+        source_id: str | None = None,
     ) -> None:
-        """Create a ``_global`` copy of an entity promoted from `source_channel`."""
+        """Create a ``_global`` copy of an entity promoted from `source_channel`.
+        `user_id` and `source_id` (the entity it is a copy of) are unused on the graph."""
         with Neo4jConnection.session() as session:
             session.run("""
                         CREATE (e:Entity {
@@ -449,6 +433,7 @@ class CrossUserStore:
               AND coalesce(f.confidence, 0) >= $min_confidence
               AND coalesce(f.access_count, 0) >= $min_access
             RETURN f.id AS id,
+                   f.user_id AS user_id,
                    f.claim AS claim,
                    f.confidence AS confidence,
                    f.access_count AS access_count,
@@ -456,16 +441,20 @@ class CrossUserStore:
                    f.channel AS source_channel
         """, min_confidence=min_confidence, min_access=min_access))
 
-    def global_fact_with_claim(self, claim: str) -> Any | None:
-        """The ``_global`` fact with exactly this claim (its ``id`` and ``confidence``), if any."""
+    def global_fact_with_claim(self, claim: str, user_id: str | None = None) -> Any | None:
+        """The ``_global`` fact with exactly this claim (its ``id`` and ``confidence``),
+        if any (`user_id` is unused on the graph)."""
         with Neo4jConnection.session() as session:
             return session.run("""
                     MATCH (f:Fact {claim: $claim, channel: '_global'})
                     RETURN f.id AS id, f.confidence AS confidence
                 """, claim=claim).single()
 
-    def raise_promoted_fact(self, fact_id: str, confidence: float, source_channel: str) -> None:
-        """Raise a ``_global`` fact's confidence and record where the promotion came from."""
+    def raise_promoted_fact(
+        self, fact_id: str, confidence: float, source_channel: str, user_id: str | None = None,
+    ) -> None:
+        """Raise a ``_global`` fact's confidence and record where the promotion came
+        from (`user_id` is unused on the graph)."""
         with Neo4jConnection.session() as session:
             session.run("""
                             MATCH (f:Fact {id: $id})
@@ -476,9 +465,10 @@ class CrossUserStore:
 
     def create_global_fact(
         self, fact_id: str, claim: str, confidence: float, fact_source: str | None,
-        source_channel: str,
+        source_channel: str, user_id: str | None = None, source_id: str | None = None,
     ) -> None:
-        """Create a ``_global`` copy of a fact promoted from `source_channel`."""
+        """Create a ``_global`` copy of a fact promoted from `source_channel`.
+        `user_id` and `source_id` (the fact it is a copy of) are unused on the graph."""
         with Neo4jConnection.session() as session:
             session.run("""
                         CREATE (f:Fact {
@@ -513,7 +503,11 @@ class CrossUserStore:
             MATCH (c)-[:USED_TOOL]->(inv:ToolInvocation)-[:INVOKED]->(t:Tool)
             WITH c, o, collect(DISTINCT t.name) AS tools
             WHERE size(tools) > 0
+            OPTIONAL MATCH (u:User)-[:HAS_CONVERSATION]->(c)
+            // One row a conversation, though turns stored under two users hang it on both.
+            WITH c, o, tools, min(u.id) AS user_id
             RETURN c.id AS conversation_id,
+                   user_id,
                    tools,
                    o.task_type AS task_type
             LIMIT 20
@@ -521,10 +515,11 @@ class CrossUserStore:
 
     def record_pattern_success(
         self, task_type: str, tools: list[str], description: str, embedding: list[float],
-        conversation_id: str,
+        conversation_id: str, user_id: str | None = None,
     ) -> None:
         """Count a success for the strategy (task type + tool sequence), creating it on
-        first sight, link it to the conversation and mark the conversation done."""
+        first sight, link it to the conversation and mark the conversation done.
+        `user_id` is unused on the graph, where a detected strategy has no owner."""
         with Neo4jConnection.session() as session:
             session.run("""
                 MERGE (s:Strategy {context_pattern: $task_type, tool_sequence: $tools})
@@ -571,14 +566,15 @@ class CrossUserStore:
                 """
             MATCH (e:Entity)
             WHERE e.embedding IS NULL AND e.name IS NOT NULL
-            RETURN e.id AS id, e.name AS name, e.description AS description,
-                   coalesce(e.type, 'Concept') AS type
+            RETURN e.id AS id, e.user_id AS user_id, e.name AS name,
+                   e.description AS description, coalesce(e.type, 'Concept') AS type
             LIMIT $limit
             """, limit=limit,
             ))
 
     def set_entity_embeddings(self, items: list[dict[str, Any]]) -> None:
-        """Write ``{id, embedding}`` pairs onto their entities."""
+        """Write ``{id, embedding}`` pairs onto their entities. An item may also carry
+        its entity's ``user_id``, which the graph does not use."""
         with Neo4jConnection.session() as session:
             session.run(
                 """
@@ -604,8 +600,11 @@ class CrossUserStore:
             LIMIT $cap
         """, cap=cap))
 
-    def link_fact_to_entities(self, fact_id: str, entity_ids: list[str]) -> None:
-        """Add ``ABOUT`` edges from a fact to existing entities (backfill name match)."""
+    def link_fact_to_entities(
+        self, fact_id: str, entity_ids: list[str], user_id: str | None = None,
+    ) -> None:
+        """Add ``ABOUT`` edges from a fact to existing entities (backfill name match).
+        `user_id` is unused on the graph."""
         with Neo4jConnection.session() as session:
             session.run("""
                     MATCH (f:Fact {id: $fact_id})
@@ -715,9 +714,11 @@ RETURN f.id AS id, f.claim AS claim, f.user_id AS user_id
 
     def attribute_fact_to_agent(
         self, fact_id: str, claim: str, claim_hash: str, agent_entity_id: str,
+        user_id: str | None = None,
     ) -> None:
         """Rewrite a fact's claim (and its hash) to name the agent, and link the fact
-        to the agent's entity. Re-running adds no second link."""
+        to the agent's entity. Re-running adds no second link. `user_id` is unused on
+        the graph."""
         with Neo4jConnection.session() as session:
             session.run(
                 """

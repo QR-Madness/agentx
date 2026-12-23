@@ -24,7 +24,6 @@ from .streaming import (
 )
 from .streaming.status import emit_status
 from .utils.decorators import lazy_singleton
-from .kit.translation import get_translation_kit  # shared lazy singleton (HTTP + internal tools)
 from .exceptions import AgentXError
 # Secret classification lives in the settings registry so the config redactor,
 # the settings manifest, and the generated docs all agree on what counts as a
@@ -988,20 +987,9 @@ def health(request):
 
     Returns status of:
     - API server (always healthy if responding)
-    - Translation models (loaded or not)
     - Memory system connections (neo4j, postgres, redis)
     - Storage metrics (postgres size, neo4j size, redis memory) when include_storage=true
     """
-    # Check translation kit (don't initialize just for health check)
-    kit = get_translation_kit.get_if_initialized()
-    translation_status = {
-        "status": "healthy" if kit else "not_loaded",
-        "models": {
-            "language_detection": kit.language_detection_model_name if kit else None,
-            "translation": kit.level_ii_translation_model_name if kit else None,
-        }
-    }
-
     # Check memory system (lazy - only if explicitly requested)
     include_memory = request.GET.get('include_memory', 'false').lower() == 'true'
     include_storage = request.GET.get('include_storage', 'false').lower() == 'true'
@@ -1042,7 +1030,6 @@ def health(request):
         "cluster": getattr(settings, 'AGENTX_CLUSTER_NAME', 'default'),
         "api": {"status": "healthy"},
         "compute": compute_status,
-        "translation": translation_status,
         "embeddings": embeddings_status,
     }
 
@@ -1093,8 +1080,8 @@ def _get_storage_metrics() -> dict:
 
     # Neo4j store size (the JMX counter, else an estimate from the node count)
     try:
-        from .kit.agent_memory.memory.cross_user import CrossUserStore
-        storage["neo4j_size_mb"] = CrossUserStore().graph_size_mb()
+        from .kit.agent_memory.memory.backend import cross_user_store
+        storage["neo4j_size_mb"] = cross_user_store().graph_size_mb()
     except Exception:
         pass
 
@@ -1108,42 +1095,6 @@ def _get_storage_metrics() -> dict:
         pass
 
     return storage
-
-
-@csrf_exempt
-@require_methods("POST")
-def translate(request):
-    """Translate text to a target language."""
-    data, error = parse_json_body(request)
-    if error:
-        return error
-    assert data is not None  # Type narrowing for pyright
-
-    logger.info(f"Translation request received, body size: {len(request.body)}")
-
-    text = data.get("text")
-    # Accept both camelCase and snake_case for compatibility
-    target_language = data.get("targetLanguage") or data.get("target_language")
-
-    if not text:
-        return json_error("Missing required field: text")
-    if not target_language:
-        return json_error("Missing required field: targetLanguage or target_language")
-
-    logger.debug(f"Translation request: target={target_language}, text_length={len(text)}")
-
-    try:
-        translated_text = get_translation_kit().translate_text(text, target_language, target_language_level=2)
-    except ValueError as e:
-        return json_error(str(e))
-    except Exception as e:
-        logger.exception("Translation error")
-        return json_error(f"Translation failed: {str(e)}", status=500)
-
-    return json_success({
-        "original": text,
-        "translatedText": str(translated_text),
-    })
 
 
 @csrf_exempt
@@ -1212,41 +1163,6 @@ def search_health(request):
         "count": healthy["count"] if healthy else 0,
         "error": None if healthy else "no backend answered",
         "backends": backends,
-    })
-
-
-@csrf_exempt
-def language_detect(request):
-    # Handle CORS preflight
-    if request.method == 'OPTIONS':
-        return JsonResponse({}, status=200)
-
-    # Accept both GET (for backwards compatibility) and POST
-    if request.method == 'POST':
-        try:
-            content = request.body.decode('utf-8')
-            if not content:
-                return JsonResponse({'error': 'No content provided'}, status=400)
-            data = json.loads(content)
-            unclassified_text = data.get("text")
-            if not unclassified_text:
-                return JsonResponse({'error': 'Missing required field: text'}, status=400)
-        except json.JSONDecodeError as e:
-            return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
-    elif request.method == 'GET':
-        # Backwards compatibility: use query param or default text
-        unclassified_text = request.GET.get('text', "Hello, AgentX AI, this is a language test to detect the spoken language!")
-    else:
-        return JsonResponse({'error': 'Only GET or POST requests allowed'}, status=405)
-
-    logger.info(f"Language detection request, text_length: {len(unclassified_text)}")
-
-    detected_language, confidence = get_translation_kit().detect_language_level_i(unclassified_text)
-
-    return JsonResponse({
-        'original': unclassified_text,
-        'detected_language': detected_language,
-        'confidence': confidence
     })
 
 
@@ -2384,64 +2300,20 @@ async def openrouter_model_endpoints(request, author: str, slug: str):
 
 @lazy_singleton
 def get_agent():
-    """Get or create Agent instance lazily."""
+    """The shared Agent whose status ``GET /api/agent/status`` reports."""
     import os
     from .agent import Agent, AgentConfig, resolve_agent_model
-    from .config import get_config_manager
 
     # Model: the shared agent chain, with the DEFAULT_MODEL env var in the request
     # slot (this singleton serves no request model or agent profile): DEFAULT_MODEL
     # env > configured global default (Settings) > the floor (LM Studio, offline-first
     # last resort). Empty when neither is set: AgentConfig then applies the floor and
-    # marks it, so a task on an install without LM Studio fails with NoModelChosenError.
+    # marks it (``model_is_floor``).
     agent = Agent(AgentConfig(
         default_model=resolve_agent_model(os.environ.get("DEFAULT_MODEL")) or "",
-        enable_planning=True,
-        enable_reasoning=True,
-        # The global default strategy (Settings) was previously dead config —
-        # wire it so /agent/run without an explicit strategy honors it.
-        default_reasoning_strategy=(
-            get_config_manager().get("preferences.default_reasoning_strategy", "auto")
-            or "auto"
-        ),
     ))
     logger.info(f"Agent initialized with model: {agent.config.default_model}")
     return agent
-
-
-@csrf_exempt
-@require_methods("POST")
-def agent_run(request):
-    """Execute a task using the agent."""
-    data, error = parse_json_body(request)
-    if error:
-        return error
-    assert data is not None  # Type narrowing for pyright
-
-    task = data.get("task")
-    if not task:
-        return json_error("Missing required field: task")
-
-    reasoning_strategy = data.get("reasoning_strategy")
-
-    agent = get_agent()
-
-    kwargs = {}
-    if reasoning_strategy:
-        kwargs["reasoning_strategy"] = reasoning_strategy
-    result = agent.run(task, **kwargs)
-
-    return json_success({
-        "task_id": result.task_id,
-        "status": result.status.value,
-        "answer": result.answer,
-        "plan_steps": result.plan_steps,
-        "reasoning_steps": result.reasoning_steps,
-        "tools_used": result.tools_used,
-        "models_used": result.models_used,
-        "total_tokens": result.total_tokens,
-        "total_time_ms": result.total_time_ms,
-    })
 
 
 @csrf_exempt
@@ -6103,14 +5975,14 @@ def memory_channels(request):
     GET: List all channels with item counts
     POST: Create a new named channel
     """
-    from .kit.agent_memory.memory.cross_user import CrossUserStore
+    from .kit.agent_memory.memory.backend import cross_user_store
 
     if request.method == 'GET':
         # List all channels with item counts
         try:
             channels = []
 
-            for row in CrossUserStore().list_channels():
+            for row in cross_user_store().list_channels(user_id=DEFAULT_USER_ID):
                 channels.append({
                     "name": row["channel"],
                     "is_default": row["channel"] == "_global",
@@ -6160,7 +6032,7 @@ def memory_channels(request):
                 }, status=400)
 
             # Check if channel already exists
-            if CrossUserStore().channel_exists(channel_name):
+            if cross_user_store().channel_exists(channel_name, user_id=DEFAULT_USER_ID):
                 return JsonResponse({
                     "error": f"Channel '{channel_name}' already exists"
                 }, status=409)
@@ -6589,7 +6461,7 @@ def memory_channel_delete(request, name):
     DELETE: Remove the channel and all associated data
     """
     from .kit.agent_memory.connections import PostgresConnection, RedisConnection
-    from .kit.agent_memory.memory.cross_user import CrossUserStore
+    from .kit.agent_memory.memory.backend import cross_user_store
 
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
@@ -6610,13 +6482,14 @@ def memory_channel_delete(request, name):
             "facts": 0,
             "strategies": 0,
             "goals": 0,
+            "procedures": 0,
             "conversations": 0,
             "postgres_rows": 0,
             "redis_keys": 0,
         }
 
-        # Delete from Neo4j
-        deleted_counts.update(CrossUserStore().delete_channel(name))
+        # Delete from the memory store
+        deleted_counts.update(cross_user_store().delete_channel(name, user_id=DEFAULT_USER_ID))
 
         # Delete from PostgreSQL
         try:

@@ -2,8 +2,7 @@ name: CI
 
 # Runs the same gates as the local dev loop (Taskfile), so "laptop discipline"
 # becomes a guarantee. No build matrix: the backend suite runs HF-offline
-# (`task test:ci`), so the few tests that need the translation models skip
-# instead of pulling them. A fresh checkout has no `.env` and no
+# (`task test:ci`), so it never pulls a model. A fresh checkout has no `.env` and no
 # `data/config.json`, so these jobs also prove tests don't lean on local state.
 #
 # `backend-live` runs the same suite again with real Neo4j, PostgreSQL and Redis
@@ -123,7 +122,8 @@ jobs:
           --health-cmd "wget --no-verbose --tries=1 --spider http://localhost:7474/ || exit 1"
           --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
       postgres:
-        image: pgvector/pgvector:pg16
+        # The image docker-compose.yml names, so CI tests what a database runs.
+        image: pgvector/pgvector:0.8.7-pg16
         env:
           POSTGRES_USER: agent
           POSTGRES_PASSWORD: changeme
@@ -176,10 +176,28 @@ jobs:
       - name: Schemas — Alembic (PostgreSQL) + Neo4j/Redis init, on fresh databases
         run: task db:schemas:apply
 
+      # The tests that reach every user's memory, or wipe it, take the run's word
+      # (the flag on the next step) and then ask each database whether it is a
+      # throwaway one (test_utils.require_sterile_stores). These two are, so say
+      # it where the tests read it: the comment on the PostgreSQL database, and a
+      # constraint of this name in the graph.
+      - name: Mark the service containers as throwaway test stores
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          NEO4J_CONTAINER: ${{ job.services.neo4j.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U agent -d agent_memory \
+            -c "COMMENT ON DATABASE agent_memory IS 'agentx:sterile-test-store'"
+          docker exec "$NEO4J_CONTAINER" cypher-shell -u neo4j -p changeme \
+            "CREATE CONSTRAINT agentx_sterile_test_store IF NOT EXISTS FOR (n:SterileTestStore) REQUIRE n.id IS UNIQUE"
+
       - name: Full suite against real databases (a missing database or model fails, never skips)
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
+          # The run's word that the databases are thrown away with the job
+          # (test_utils.sterile_store): half of the gate, the step above is the other.
+          AGENTX_TEST_STERILE_STORE: "1"
         run: task test:live
 
   client-tests:

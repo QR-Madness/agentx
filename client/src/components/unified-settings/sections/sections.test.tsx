@@ -92,7 +92,6 @@ vi.mock('../../../lib/api', () => ({
       status: 'healthy',
       compute: { device: 'cpu', cuda_available: false },
       embeddings: { provider: 'local', model: 'BAAI/bge-m3', dimensions: 1024 },
-      translation: { status: 'not_loaded', models: {} },
     }),
     // The rebuilt Providers surface is catalog-driven: the list, the key
     // fingerprints and the reachability all come from the server.
@@ -347,7 +346,6 @@ describe('SECTION_HIERARCHY (settings overhaul S4)', () => {
       intelligence: ['planner', 'thinking', 'alloy', 'ambassador', 'research'],
       prompts: ['prompt-stack', 'prompts', 'prompt-templates', 'feature-prompts'],
       memory: ['memory-overview', 'context', 'memory-recall', 'memory-consolidation'],
-      tools: ['translation'],
       interface: ['appearance'],
     });
   });

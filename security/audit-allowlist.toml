@@ -19,12 +19,12 @@ package = "transformers"
 ids = ["PYSEC-2025-217", "PYSEC-2026-2288", "PYSEC-2026-2289", "PYSEC-2026-2290",
        "PYSEC-2026-3929", "PYSEC-2026-4174"]
 reason = """
-Fixed only in 5.x (a breaking major that sentence-transformers 5.7 and the
-translation kit haven't moved to), or not fixed at all. AgX never trains, never
+Fixed only in 5.x (a breaking major that sentence-transformers 5.7 hasn't
+moved to), or not fixed at all. AgX never trains, never
 calls save_pretrained or load_custom_generate, and loads none of the X-CLIP,
 GLM4 or LightGlue code. The live one is PYSEC-2026-2289 (a malicious
-config.json in a loaded repo): AgX loads four operator-chosen repos (bge-m3,
-the reranker, NLLB-200, language detection), so the exposure is a compromised
+config.json in a loaded repo): AgX loads two operator-chosen repos (bge-m3
+and the reranker), so the exposure is a compromised
 upstream repo. Mitigation to do: pin model revisions. Leaves with the
 torch-free track (todo/phases/19 §19.2.6) or a transformers 5 migration.
 """
@@ -36,7 +36,7 @@ package = "torch"
 ids = ["PYSEC-2025-194"]
 reason = """
 Memory corruption in torch.jit.script, local only. Neither AgX nor the model
-code it loads (XLM-R, M2M-100) calls jit.script. The fix is torch 2.13, whose
+code it loads (XLM-R, MiniLM) calls jit.script. The fix is torch 2.13, whose
 Linux wheels would move the GPU image off CUDA 12.8; take it with that
 decision.
 """

@@ -69,7 +69,7 @@ class AgentxAiConfig(AppConfig):
         # Sweep workspace documents stuck in `pending` — a restart (deploys, the
         # dev autoreloader) kills in-flight ingestion daemon threads, stranding
         # uploads mid-pipeline. Best-effort on a delayed daemon thread: Postgres
-        # may be absent (translation-only deployments), and ingestion re-runs are
+        # may be absent (deployments without the memory databases), and ingestion re-runs are
         # idempotent (replace_chunks clears before writing).
         try:
             import threading

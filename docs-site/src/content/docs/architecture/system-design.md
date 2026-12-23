@@ -65,26 +65,6 @@ graph TD
     S -->|synthesized answer| U
 ```
 
-## Speculative decoding
-
-[Drafting](../features/reasoning.md#multi-model-drafting) can pair two models on a
-single generation: a fast **draft** model proposes a batch of tokens, and a stronger
-**target** model verifies them — accepting or rejecting each batch against a threshold. It's
-off by default; the payoff is cheaper tokens whenever the draft and target agree.
-
-```mermaid
-sequenceDiagram
-    participant D as Draft model (fast)
-    participant T as Target model (strong)
-
-    loop Until done or max iterations
-        D->>D: Generate N draft tokens
-        D->>T: Send draft for verification
-        T->>T: Score each token
-        T-->>D: Accept / reject (threshold)
-    end
-```
-
 ## Memory recall
 
 Recall is more than nearest-vector lookup. The [Recall Layer](../features/memory.md#how-recall-finds-the-right-memories)
@@ -221,18 +201,4 @@ graph LR
     P[Profile Sections<br/>ordered, toggleable] --> C
     AC[Additional Context<br/>memory, overrides] --> C
     C --> SP[Final System Prompt]
-```
-
-## Translation pipeline
-
-[Translation](../features/translation.md) runs in two stages: a fast detector identifies the
-source language, a lexicon bridges its code into the NLLB-200 code space, and the full model
-translates across 200+ languages.
-
-```mermaid
-graph LR
-    IN[Input Text] --> L1[Level I Detection<br/>~20 languages, fast]
-    L1 --> |ISO 639-1 code| LEX[LanguageLexicon<br/>Level I→II conversion]
-    LEX --> |NLLB-200 code| L2[Level II Translation<br/>200+ languages]
-    L2 --> OUT[Translated Text]
 ```

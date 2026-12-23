@@ -40,6 +40,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from collections.abc import Hashable
 from typing import TYPE_CHECKING
 
 from django.core.management.base import BaseCommand, CommandError
@@ -56,12 +57,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# An entity as the semantic pass names it: its owner (None for an entity the graph
+# holds with no owner) and its id.
+_Owned = tuple[str | None, str]
 
-def _group_semantic_pairs(pairs: list[tuple[str, str]]) -> list[set[str]]:
-    """Union-find over similarity pairs → merge groups (order-independent)."""
-    parent: dict[str, str] = {}
 
-    def find(x: str) -> str:
+def _group_semantic_pairs[Node: Hashable](pairs: list[tuple[Node, Node]]) -> list[set[Node]]:
+    """Union-find over similarity pairs → merge groups (order-independent). A node
+    is whatever names an entity: its id, or its owner and its id."""
+    parent: dict[Node, Node] = {}
+
+    def find(x: Node) -> Node:
         parent.setdefault(x, x)
         while parent[x] != x:
             parent[x] = parent[parent[x]]
@@ -73,7 +79,7 @@ def _group_semantic_pairs(pairs: list[tuple[str, str]]) -> list[set[str]]:
         if ra != rb:
             parent[rb] = ra
 
-    groups: dict[str, set[str]] = {}
+    groups: dict[Node, set[Node]] = {}
     for node in parent:
         groups.setdefault(find(node), set()).add(node)
     return [g for g in groups.values() if len(g) > 1]
@@ -157,14 +163,14 @@ class Command(BaseCommand):
             self.stdout.write(f"  semantic pass: ENABLED (threshold {threshold})")
 
         try:
-            from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+            from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         except ImportError as e:
             raise CommandError(f"Could not import the memory store: {e}") from e
 
         # Run everything inside a single explicit transaction so dry-run
         # rollback covers both passes atomically. Leaving the block without a
         # commit (an exception included) rolls it back.
-        with CrossUserStore().entity_maintenance() as store:
+        with cross_user_store().entity_maintenance() as store:
             in_channel_summary = self._run_in_channel_pass(
                 store,
                 user_id=user_id,
@@ -227,6 +233,7 @@ class Command(BaseCommand):
             summary["groups"] += 1
             merged = self._merge_one_group(
                 store,
+                user_id=record["user_id"],
                 ids=record["ids"],
                 names=record["names"],
                 alias_lists=record["alias_lists"],
@@ -261,6 +268,7 @@ class Command(BaseCommand):
             summary["groups"] += 1
             merged = self._merge_one_group(
                 store,
+                user_id=record["user_id"],
                 ids=record["ids"],
                 names=record["names"],
                 alias_lists=record["alias_lists"],
@@ -289,27 +297,31 @@ class Command(BaseCommand):
         """Embedding-similarity pairing → union-find groups → shared merge.
 
         Pairs require: score >= threshold, same user_id, same non-Agent type.
-        Neighbors come from the `entity_embeddings` vector index, so only
-        embedded entities participate (the summary reports the blind spot).
+        Neighbors come from the store's vector search, so only embedded
+        entities participate (the summary reports the blind spot). An entity is
+        named by its owner and its id throughout: an id belongs to its user, and
+        two users may hold the same one.
         """
         unembedded = store.count_unembedded(user_id)
 
         entities = store.embedded_entities(user_id, channel)
-        pairs: list[tuple[str, str]] = []
-        pair_scores: dict[tuple[str, str], float] = {}
+        pairs: list[tuple[_Owned, _Owned]] = []
+        pair_scores: dict[tuple[_Owned, _Owned], float] = {}
         for ent in entities:
-            neighbors = store.semantic_neighbors(ent["id"], ent["embedding"], 6)
+            owner = ent["user_id"]
+            neighbors = store.semantic_neighbors(ent["id"], ent["embedding"], 6, user_id=owner)
             for nb in neighbors:
                 if float(nb["score"] or 0.0) < threshold:
                     continue
-                if nb["user_id"] != ent["user_id"]:
+                if nb["user_id"] != owner:
                     continue
                 if nb["type"] != ent["type"] or nb["type"] == "Agent":
                     continue
-                key = tuple(sorted((ent["id"], nb["id"])))
+                first, second = sorted((ent["id"], nb["id"]))
+                key = ((owner, first), (owner, second))
                 if key not in pair_scores:
                     pair_scores[key] = float(nb["score"])
-                    pairs.append((key[0], key[1]))
+                    pairs.append(key)
                     if verbose:
                         self.stdout.write(
                             f"  semantic pair: {ent['name']!r} ~ {nb['name']!r} "
@@ -324,12 +336,14 @@ class Command(BaseCommand):
             "unembedded": unembedded,
         }
         for group in _group_semantic_pairs(pairs):
-            fields = store.group_fields(sorted(group))
+            owner = next(iter(group))[0]  # a pair never joins two owners
+            fields = store.group_fields(sorted(entity_id for _, entity_id in group), user_id=owner)
             if not fields or len(fields["ids"]) < 2:
                 continue
             summary["groups"] += 1
             merged = self._merge_one_group(
                 store,
+                user_id=owner,
                 ids=fields["ids"],
                 names=fields["names"],
                 alias_lists=fields["alias_lists"],

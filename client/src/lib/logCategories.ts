@@ -24,7 +24,6 @@ export const LOG_CATEGORIES: Record<string, LogCategoryMeta> = {
   mcp: { key: 'mcp', label: 'MCP', emoji: '🔌', color: '#60a5fa' },
   jobs: { key: 'jobs', label: 'JOBS', emoji: '⚙️', color: '#9ca3af' },
   agent: { key: 'agent', label: 'AGENT', emoji: '🤖', color: '#34d399' },
-  translation: { key: 'translation', label: 'TRANS', emoji: '🌐', color: '#4ade80' },
   logkit: { key: 'logkit', label: 'LOGS', emoji: '🪵', color: '#9ca3af' },
   core: { key: 'core', label: 'CORE', emoji: '•', color: '#cbd5e1' },
 };

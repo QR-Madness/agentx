@@ -232,8 +232,8 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml \
 ```
 
 No application config changes are needed: the app resolves its compute device from
-`AGENTX_DEVICE` (default `auto` → CUDA when available) and moves **both** the embedding model
-(BAAI/bge-m3) and the NLLB-200 translation models onto it. Verify after start-up:
+`AGENTX_DEVICE` (default `auto` → CUDA when available) and moves the embedding model
+(BAAI/bge-m3) onto it. Verify after start-up:
 
 ```bash
 docker compose --env-file clusters/<name>/.env -f docker-compose.yml -f docker-compose.gpu.yml \
@@ -246,7 +246,7 @@ curl -s localhost:<API_PORT>/api/health | jq .compute   # {"device":"cuda","cuda
 For local-dev GPU (outside Docker) and the Windows CUDA-torch caveat, see
 [GPU Acceleration](../development/gpu.md).
 
-The payoff is a large speedup for local embeddings and translation; GPU VRAM is separate from
+The payoff is a large speedup for local embeddings; GPU VRAM is separate from
 the container's 8G memory reservation.
 
 ## Full walkthrough

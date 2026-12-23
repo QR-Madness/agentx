@@ -25,7 +25,7 @@ GET /api/health
 GET /api/health?include_memory=true
 ```
 
-Returns API, compute device, translation, embedding engine, and (optionally) memory system health.
+Returns API, compute device, embedding engine, and (optionally) memory system health.
 
 **Response:**
 ```json
@@ -33,13 +33,6 @@ Returns API, compute device, translation, embedding engine, and (optionally) mem
   "status": "healthy",
   "api": {"status": "healthy"},
   "compute": {"device": "cuda", "cuda_available": true},
-  "translation": {
-    "status": "healthy",
-    "models": {
-      "language_detection": "eleldar/language-detection",
-      "translation": "facebook/nllb-200-distilled-600M"
-    }
-  },
   "embeddings": {"provider": "local", "model": "BAAI/bge-m3", "dimensions": 1024},
   "memory": {
     "neo4j": {"status": "healthy"},
@@ -49,59 +42,11 @@ Returns API, compute device, translation, embedding engine, and (optionally) mem
 }
 ```
 
-Translation status is `"not_loaded"` if models haven't been initialized yet. `compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
+`compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
 
 ---
 
-## Translation
-
-### Language Detection
-
-```
-GET  /api/tools/language-detect-20
-POST /api/tools/language-detect-20
-```
-
-**Request (POST):**
-```json
-{"text": "Bonjour, comment allez-vous?"}
-```
-
-**Response:**
-```json
-{
-  "original": "Bonjour, comment allez-vous?",
-  "detected_language": "fr",
-  "confidence": 98.5
-}
-```
-
-GET accepts `?text=...` query parameter.
-
-### Translation
-
-```
-POST /api/tools/translate
-```
-
-**Request:**
-```json
-{
-  "text": "Hello, world!",
-  "targetLanguage": "fra_Latn"
-}
-```
-
-Uses NLLB-200 language codes (e.g., `eng_Latn`, `fra_Latn`, `deu_Latn`, `spa_Latn`).
-
-**Response:**
-```json
-{
-  "original": "Hello, world!",
-  "translatedText": "Bonjour, monde!",
-  "targetLanguage": "fra_Latn"
-}
-```
+## Tools
 
 ### Search-backend health
 
@@ -608,42 +553,6 @@ Resets the memory **consolidation** stage models (extraction, relevance, contrad
 
 ## Agent
 
-### Run Task
-
-```
-POST /api/agent/run
-```
-
-Execute a task using the full agent pipeline (planning + reasoning).
-
-**Request:**
-```json
-{
-  "task": "Analyze the sentiment of this text: I love this product!",
-  "reasoning_strategy": "chain_of_thought"
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `task` | string | yes | Task description |
-| `reasoning_strategy` | string | no | `"auto"`, `"cot"`, `"tot"`, `"react"`, `"reflection"` |
-
-**Response:**
-```json
-{
-  "task_id": "a1b2c3d4",
-  "status": "complete",
-  "answer": "The sentiment is positive...",
-  "plan_steps": 2,
-  "reasoning_steps": 3,
-  "tools_used": [],
-  "models_used": ["llama3.2"],
-  "total_tokens": 450,
-  "total_time_ms": 1234.5
-}
-```
-
 ### Chat
 
 ```
@@ -811,7 +720,7 @@ The **Ambassador** (Phase 16.6/16.7, v3) is a dedicated agent that runs *paralle
 GET /api/agent/status
 ```
 
-Returns current agent status (`idle`, `planning`, `reasoning`, `executing`, `complete`, `failed`, `cancelled`).
+Returns the shared agent's `name`, `status` and `config` (default model, memory and tools flags). `status` is always `idle`: the shared agent runs no task of its own.
 
 ### Cancel Plan
 
@@ -1435,7 +1344,7 @@ POST /api/memory/channels
 DELETE /api/memory/channels/{name}
 ```
 
-Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis. Cannot delete `_global`.
+Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis: its turns, entities, facts, strategies, goals, procedures and conversations. Cannot delete `_global`.
 
 **Response:**
 ```json
@@ -1443,7 +1352,7 @@ Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis. C
   "message": "Channel 'my-project' deleted successfully",
   "deleted": {
     "turns": 10, "entities": 5, "facts": 8,
-    "strategies": 1, "goals": 0, "conversations": 2,
+    "strategies": 1, "goals": 0, "procedures": 1, "conversations": 2,
     "postgres_rows": 15, "redis_keys": 3
   }
 }
@@ -1670,7 +1579,7 @@ When `delete_memories` is true, also deletes all entities, facts, and strategies
 POST /api/memory/export
 ```
 
-Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
+Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
 
 **Request (optional):**
 ```json
@@ -1679,7 +1588,9 @@ Serializes the user's memory graph (conversations/turns, facts/entities, strateg
 
 `channel` defaults to `"_all"` (every channel); pass `"channels": ["_self_x", "_project_y"]` instead to export a channel set (it wins over `channel`). Exports are **text-only** — embeddings are regenerated from text on import, so files are small, deterministic, git-diffable, and portable across embedding models.
 
-**Response:** `{"export": { ...envelope... }}` — `schema_version`, `embedder` (provenance), and per-type node collections.
+**Response:** `{"export": { ...envelope... }}` — `schema_version` (`3`), `embedder` (provenance), the per-type node collections, and two edge collections: `entity_relationships` (`source_id`, `target_id`, `rel`, plus the relationship's own properties such as `type` and `confidence`) and `entity_mentions` (`conversation_id`, `entity_id`). An edge is exported when either of its ends is in the channels the export names (both ends being the user's own), so the export of one channel also holds the edges that leave it. Where `_global` rides along with a named channel, what relates two `_global` records is exported too; what relates a `_global` record to a channel the export did not name is not.
+
+The version says what an envelope can hold: version 2 added procedures, version 3 the two edge collections. A build imports its own version and every older one, and refuses a newer one rather than drop what it does not know.
 
 Scriptable equivalent: `task memory:export -- --channel _global`.
 
@@ -1701,6 +1612,8 @@ Restores an export idempotently by `MERGE`-ing each node on its stable id. Embed
 
 **Response:** `{"imported": {"mode", "channel", "recomputed_embeddings", "imported": {<type>: {"created", "total"}}, ...}}`. Returns `400` for a missing envelope, bad `mode`, or an unsupported (newer) `schema_version`. Replace mode also resets the PostgreSQL audit mirror for the wiped channel(s) (`pg_wiped` in the summary).
 
+Rows are written as exported: an entity keeps its type even when the `entity_types` setting does not list it, and a fact is forgotten or not as the file has it (a forgotten fact stays forgotten; a file made before a fact was forgotten restores that fact). An edge is written when both of its ends are the user's after the import, and a relationship whose `rel` is not a plain name, or is one of the graph's own structural relationships (`HAS_ENTITY`, `MENTIONS`, `ABOUT` and the like), is left out. So `total` for `entity_relationships` and `entity_mentions` counts the rows written, which can be fewer than the file holds.
+
 Scriptable equivalent: `task memory:import -- --input snapshot.json --mode replace --channel _global`.
 
 ### Extract Memory
@@ -1720,7 +1633,7 @@ POST /api/memory/extract
 - `confirm`: must be `true` for a real run (`400` otherwise).
 - `dry_run`: report counts + the prospective vault path; write and wipe nothing (no `confirm` needed).
 
-**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically).
+**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically). `counts` and `wiped_counts` include the two edge families: the artifact holds every edge between the user's own records that touches a wiped node, including the ones that cross into another channel, and the wipe counts those same edges.
 
 Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (preview with `--dry-run`). Client: Memory Workbench header → **Extract** (enabled when a specific channel is selected; shows the dry-run counts before confirming).
 

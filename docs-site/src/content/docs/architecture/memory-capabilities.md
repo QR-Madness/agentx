@@ -43,7 +43,7 @@ each one and how it feeds the others.
 | Deterministic link backfill | lifecycle | shipped | `link_facts_to_entities` (`entity_linking` job) | all |
 | Manual fact↔entity link | lifecycle | shipped | `link_fact_to_entity` / `unlink_fact_from_entity` (`memory/semantic.py`); `POST/DELETE /api/memory/facts/{id}/entities` | per fact |
 | Agent-attribution backfill | lifecycle | shipped | `backfill_agent_attribution` (mgmt cmd) | `_self_{agent_id}` |
-| Portability (export/import) | ops | shipped | `MemoryExporter` / `MemoryImporter` (v2 envelope: + procedures) | channel set / `_all` |
+| Portability (export/import) | ops | shipped | `MemoryExporter` / `MemoryImporter` (v3 envelope: + procedures, + entity relationships and mentions) | channel set / `_all` |
 | Extract (verified deletion) | ops | shipped | `extract_memory` (`portability/extract.py`); `POST /api/memory/extract` | exact channel set (never `_global`) |
 | Debug harness | ops | shipped | `debug_attribution` (mgmt cmd) | scenario-scoped |
 
@@ -239,11 +239,16 @@ double-compress the same content).
 
 ### Lifecycle & operations
 - **Promotion** raises high-value facts to `_global`; **decay** ages salience; **dedupe**
-  collapses duplicate entities (never agents — keyed by `agent_id`); **link backfill** repairs
+  collapses duplicate entities (never agents — keyed by `agent_id` — and never a promoted
+  `_global` copy, which stays promotion's), and the survivor keeps every distinct relationship
+  its duplicates had; **link backfill** repairs
   orphaned fact→entity edges; **agent-attribution backfill** renames legacy generic "Agent …"
-  facts to the agent's name. **Portability** round-trips a user's memory as JSON — the v2
-  envelope carries every node family *including distilled procedures*, and exports/wipes
-  accept a channel **set** (the substrate for Memory Cores). **Extract** takes a channel set
+  facts to the agent's name. **Portability** round-trips a user's memory as JSON — the v3
+  envelope carries every node family *including distilled procedures*, plus what relates two
+  entities and which conversations mention one (an edge travels when either end is in the
+  channels an export names, so entities come back related), and exports/wipes accept a channel
+  **set** (the substrate for Memory Cores). A build refuses an envelope newer than its own
+  rather than drop what it cannot hold. **Extract** takes a channel set
   *out* of the live system: export to the vault → verify the artifact → only then wipe
   (Neo4j + PG mirror together), with the channels consolidation-frozen for the duration. The
   **debug harness** (below) drives the whole pipeline end-to-end.
@@ -251,9 +256,11 @@ double-compress the same content).
 ### Debug harness
 - `python manage.py debug_attribution --scenario directive --agents "Mobius,Jeff"` seeds a
   scripted multi-agent conversation, runs **real** consolidation, and reports which channel
-  every fact landed in (+ `[:ABOUT]` links) with pass/fail expectations. Non-destructive by
-  default (throwaway user, scoped cleanup); `--isolate` snapshots+wipes+restores for a sterile
-  read. See [Task Commands](../development/tasks.md).
+  every fact landed in (+ `[:ABOUT]` links) with pass/fail expectations. It seeds under a
+  throwaway user (`debug-` and eight hex digits) and wipes that user's memory when the run
+  ends (the scripted transcript and its audit rows stay); `--keep` leaves it to inspect. A
+  `--user-id` of any other shape is never wiped, and the scenario stays under it. See
+  [Task Commands](../development/tasks.md#debug-attribution).
 
 ## Maintaining this manifest
 

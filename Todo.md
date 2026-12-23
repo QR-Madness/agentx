@@ -11,7 +11,7 @@
 editing it; it stops, and puts `uv.lock` back, if your uv is older than the one that wrote the lock,
 since an older uv rewrites it in an older format). Completed work is tagged inline with the version it shipped in, e.g. `[v0.20.1]`.
 Bump the version when a unit of work completes — patch for additive/back-compat features, and
-bump `protocol_version` only on breaking API changes. Current: **0.21.320** (protocol 1).
+bump `protocol_version` only on breaking API changes. Current: **0.21.326** (protocol 1).
 Two pull requests written in parallel claim the same number, and the later one takes the next:
 `task versions:resolve` settles it when the merge conflicts, and CI's version check
 (`scripts/check_pr_version.py`) catches it when git merges the two silently.
@@ -56,10 +56,11 @@ Two pull requests written in parallel claim the same number, and the later one t
 | File | Contents |
 |------|----------|
 | [foundation.md](todo/backlog/foundation.md) | The real next-session priority order |
+| [v2-scope.md](todo/backlog/v2-scope.md) | ⭐ V2 scope — core, adopt, freeze, cut: what the platform keeps building and what it hands to a standard (direction set 2026-12-22) |
 | [cognitive-os.md](todo/backlog/cognitive-os.md) | Cognitive OS — the north-star map (abstractive; pillars cross-reference the concrete tracks) |
 | [workspaces.md](todo/backlog/workspaces.md) | ⭐ File Workspaces & Document RAG |
 | [memory-recall.md](todo/backlog/memory-recall.md) | ⭐ Active Memory Recall (3 tiers) · pairs with `Memory-Roadmap.md` |
-| [memory-store-consolidation.md](todo/backlog/memory-store-consolidation.md) | ⭐ Memory store consolidation — Neo4j → PostgreSQL (**ratified 2026-11-12**, ADR-21; a hard cut since 2026-11-28, ADR-22; Slices 0–2 shipped, six of eight PostgreSQL twins written, the cross-user store next) |
+| [memory-store-consolidation.md](todo/backlog/memory-store-consolidation.md) | ⭐ Memory store consolidation — Neo4j → PostgreSQL (**ratified 2026-11-12**, ADR-21; a hard cut since 2026-11-28, ADR-22; Slices 0–2 shipped, every memory class with its PostgreSQL twin, the export envelope at version 3, the log-first turn write next) |
 | [procedural.md](todo/backlog/procedural.md) | ⭐ Procedural Memory (encode → replay → activate) · pairs with `Memory-Roadmap.md` |
 | [agentic-organizations.md](todo/backlog/agentic-organizations.md) | ⭐ Agentic Organizations — org manager canvas, chain of command, durable delegation threads |
 | [retrieval-extraction.md](todo/backlog/retrieval-extraction.md) | Retrieval Quality · MCP Tools · Extraction Improvements · pairs with `Memory-Roadmap.md` |
@@ -75,7 +76,7 @@ Two pull requests written in parallel claim the same number, and the later one t
 | [exhibits.md](todo/backlog/exhibits.md) | Rich agent-authored content (declarative protocol) |
 | [multimodal.md](todo/backlog/multimodal.md) | Multi-modal fluency — media delegation routing, video input/streaming, speech namespace |
 | [research.md](todo/backlog/research.md) | Research Mode follow-ups (form intake, delegated deep-research, Brave backends, spend ceiling) |
-| [translation-web-search.md](todo/backlog/translation-web-search.md) | Translation backend · Web Search & Delegation |
+| [web-search-delegation.md](todo/backlog/web-search-delegation.md) | Web Search & Delegation |
 | [logging.md](todo/backlog/logging.md) | Logging & Observability Overhaul (`logging_kit`) |
 | [docs-site.md](todo/backlog/docs-site.md) | Docs site for newcomers — audit + slices (Get Started, concepts, first session, troubleshooting; service-facing pages wait on founder decisions) |
 
@@ -95,7 +96,7 @@ hold the literature and citations.
 |------|----------|
 | [2026-07-extraction-research.md](todo/research/2026-07-extraction-research.md) | SOTA survey — memory extraction (write path); feeds Memory-Roadmap §2.10 |
 | [2026-07-memory-recall-research.md](todo/research/2026-07-memory-recall-research.md) | SOTA survey — recall accuracy + stable long-term growth (read path); feeds §2.11 + enrichments |
-| [2026-10-torch-free-inference-research.md](todo/research/2026-10-torch-free-inference-research.md) | Torch-free CPU inference — runtimes, int8 quality, image size; feeds phase-19 §19.2.6 + the translation source-language bug |
+| [2026-10-torch-free-inference-research.md](todo/research/2026-10-torch-free-inference-research.md) | Torch-free CPU inference — runtimes, int8 quality, image size; feeds phase-19 §19.2.6 (its translation half is moot: the kit was removed 2026-12-22) |
 | [Archive/2026-07-conversation-context-research.md](todo/research/Archive/2026-07-conversation-context-research.md) | Prior-art benchmark — conversation memory & context management; drove the conversation-state/digest slices + the v0.21.203 compaction unification |
 | [Archive/2026-07-extraction-research-raw.md](todo/research/Archive/2026-07-extraction-research-raw.md) | Raw deep-research report behind the extraction survey (unedited source) |
 | [Archive/2026-07-memory-recall-research-raw.md](todo/research/Archive/2026-07-memory-recall-research-raw.md) | Raw deep-research report behind the recall survey (unedited source) |

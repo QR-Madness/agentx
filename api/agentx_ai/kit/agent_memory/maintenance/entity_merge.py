@@ -71,12 +71,16 @@ def merge_entity_group(
     alias_lists: list[list[str]],
     descriptions: list[Any],
     access_counts: list[int],
+    user_id: str | None = None,
 ) -> dict[str, int]:
     """Merge a duplicate group into its survivor (``ids[0]``).
 
     Folds aliases/description/access counts, rewrites every relationship from
     each duplicate onto the survivor, deletes the duplicates, then collapses
     parallel rels. Returns ``{duplicates, rewritten, collapsed}``.
+
+    ``user_id`` is the group's owner. The graph finds an entity by id alone and
+    ignores it; on PostgreSQL an id belongs to its user, and the store requires it.
     """
     survivor_id = ids[0]
     dup_ids = ids[1:]
@@ -87,16 +91,16 @@ def merge_entity_group(
     merged_access_count = int(sum(access_counts))
 
     store.apply_survivor_fields(
-        survivor_id, merged_aliases, merged_description, merged_access_count,
+        survivor_id, merged_aliases, merged_description, merged_access_count, user_id=user_id,
     )
 
     rewritten_total = 0
     for dup_id in dup_ids:
-        rewritten_total += store.rewrite_and_delete_duplicate(survivor_id, dup_id)
+        rewritten_total += store.rewrite_and_delete_duplicate(survivor_id, dup_id, user_id=user_id)
 
     collapsed = 0
     if dup_ids:
-        collapsed = store.collapse_parallel_relationships(survivor_id)
+        collapsed = store.collapse_parallel_relationships(survivor_id, user_id=user_id)
 
     return {
         "duplicates": len(dup_ids),

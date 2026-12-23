@@ -129,7 +129,7 @@ class PlanExecutor:
         return snapshot
 
     # ------------------------------------------------------------------
-    # Synchronous execution (for Agent.run)
+    # Synchronous execution (no production caller since Agent.run was removed)
     # ------------------------------------------------------------------
 
     def execute(self, plan: TaskPlan, context: list[Message] | None = None) -> str:

@@ -644,7 +644,6 @@ select {
 .modal-content-wrapper > .settings-tab,
 .modal-content-wrapper > .memory-tab,
 .modal-content-wrapper > .tools-tab,
-.modal-content-wrapper > .translation-tab,
 .modal-content-wrapper > div {
   flex: 1;
   min-height: 0;

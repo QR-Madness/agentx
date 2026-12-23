@@ -19,8 +19,10 @@ see ``todo/backlog/cores.md``.
 The verify step is envelope-agnostic on purpose: a per-family
 ``(name, count_query)`` table (``memory.portability_store._count_queries``), so
 future core envelopes (Agent/Project Cores) plug into the same verify-before-wipe
-machinery. The graph counts and the wipe are ``PortabilityStore``'s; this module
-keeps the freeze, the artifact, the PostgreSQL mirror and the receipt.
+machinery. The counts and the wipe are the portability store's
+(``memory.backend``), on whichever store the process runs; this module keeps the
+freeze, the artifact, the tables beside the store (the transcript and, beside the
+graph, the tool-call audit table) and the receipt.
 """
 
 from __future__ import annotations
@@ -37,10 +39,10 @@ from sqlalchemy import text
 
 from ..audit import MemoryAuditLogger, MemoryType, OperationType
 from ..connections import RedisConnection, get_postgres_session
-from ..memory.portability_store import PortabilityStore
+from ..memory.backend import portability_store
 from ..query_utils import SQLFilterBuilder
 from .exporter import MemoryExporter
-from .importer import wipe_pg_mirror
+from .importer import mirror_tables, wipe_pg_mirror
 from .schema import MemoryExport
 
 logger = logging.getLogger(__name__)
@@ -131,12 +133,11 @@ def _write_artifact(path: Path, export: MemoryExport) -> str:
 
 def _live_counts(user_id: str, channels: list[str]) -> dict[str, int]:
     """Count every family in the live stores under the exact extract scope."""
-    counts = PortabilityStore().count_channels(user_id, channels)
+    store = portability_store()
+    counts = store.count_channels(user_id, channels)
 
-    for table, family in (
-        ("conversation_logs", "pg_conversation_logs"),
-        ("tool_invocations", "pg_tool_invocations"),
-    ):
+    for table in mirror_tables(store):
+        family = f"pg_{table}"
         builder = SQLFilterBuilder().add_channel_filter(channels, include_global=False)
         with get_postgres_session() as session:
             row = session.execute(
@@ -219,8 +220,9 @@ def extract_memory(
             return receipt
 
         # 4. Wipe — only now, and only the verified scope.
-        receipt.wiped_counts = PortabilityStore().wipe_channels(user_id, chans)
-        receipt.wiped_counts.update(wipe_pg_mirror(chans))
+        store = portability_store()
+        receipt.wiped_counts = store.wipe_channels(user_id, chans)
+        receipt.wiped_counts.update(wipe_pg_mirror(chans, mirror_tables(store)))
         receipt.wiped = True
         return receipt
     finally:

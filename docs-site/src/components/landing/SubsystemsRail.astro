@@ -77,6 +77,17 @@ import ArrowRight from '../icons/ArrowRight.astro';
   .card:hover {
     background: var(--color-surface-2);
   }
+  /* The grid's line colour shows through an empty cell, so the last card takes
+     what is left of its row. */
+  .card:last-child:nth-child(4n + 1) {
+    grid-column: span 4;
+  }
+  .card:last-child:nth-child(4n + 2) {
+    grid-column: span 3;
+  }
+  .card:last-child:nth-child(4n + 3) {
+    grid-column: span 2;
+  }
   .card-top {
     display: flex;
     align-items: center;
@@ -111,6 +122,12 @@ import ArrowRight from '../icons/ArrowRight.astro';
     .grid {
       grid-template-columns: repeat(2, 1fr);
     }
+    .card:last-child:nth-child(n) {
+      grid-column: auto;
+    }
+    .card:last-child:nth-child(odd) {
+      grid-column: span 2;
+    }
   }
   @media (max-width: 720px) {
     .rail {
@@ -118,6 +135,9 @@ import ArrowRight from '../icons/ArrowRight.astro';
     }
     .grid {
       grid-template-columns: 1fr;
+    }
+    .card:last-child:nth-child(n) {
+      grid-column: auto;
     }
     .card {
       min-height: auto;

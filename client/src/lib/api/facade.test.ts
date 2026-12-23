@@ -14,10 +14,9 @@ const REPRESENTATIVE_METHODS = [
   'authStatus',             // auth.ts
   'listProviders',          // providers.ts
   'listMCPServers',         // mcp.ts
-  'runAgent',               // agent.ts
+  'chat',                   // agent.ts
   'enqueueBackgroundChat',  // relay.ts
   'listToolOutputs',        // toolOutput.ts
-  'translate',              // translation.ts
   'listPromptProfiles',     // prompts.ts
   'listPromptTemplates',    // promptTemplates.ts
   'listAgentProfiles',      // profiles.ts
@@ -88,7 +87,6 @@ describe('api facade', () => {
         "deleteSkill",
         "deleteToolOutput",
         "deleteWorkspace",
-        "detectLanguage",
         "disconnectMCPServer",
         "dismissBackgroundChat",
         "dispatchAmbassador",
@@ -195,7 +193,6 @@ describe('api facade', () => {
         "resetPromptLayer",
         "resetPromptTemplate",
         "resumePlan",
-        "runAgent",
         "runJob",
         "saveCustomProvider",
         "scanOpenRouterAliases",
@@ -215,7 +212,6 @@ describe('api facade', () => {
         "testProvider",
         "toggleJob",
         "transcribe",
-        "translate",
         "unlinkConversation",
         "unlinkFactEntity",
         "unlinkOpenRouter",

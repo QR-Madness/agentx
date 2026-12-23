@@ -1,7 +1,7 @@
-"""Idempotently restore a MemoryExport into Neo4j + PostgreSQL.
+"""Idempotently restore a MemoryExport into the memory store and the transcript.
 
-Every node is written with ``MERGE`` on its stable ``id`` (or, for the id-less
-``ToolInvocation``, on a natural key), so re-importing the same envelope is a
+Every record is written by its stable ``id`` (or, for the id-less tool call, by
+a natural key), so re-importing the same envelope is a
 no-op. Exports are text-only, so every embedding is recomputed from the node's
 canonical text with this instance's model on import (which also makes exports
 portable across embedding models).
@@ -11,23 +11,28 @@ Modes:
     - ``replace`` — deletes the user's nodes in the target channel(s) first, so
       the channel ends up matching the envelope exactly.
 
-The graph writes are ``memory.portability_store.PortabilityStore``'s; this module
-regenerates embeddings, restores the PostgreSQL mirror and reports.
+The memory writes are the portability store's (``memory.backend``), on whichever
+store the process runs; this module regenerates embeddings, restores the
+transcript (and, beside the graph, the tool-call audit table) and reports.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import bindparam, text
 from typing import Literal
 
 from ..connections import get_postgres_session
 from ..embeddings import get_embedder
-from ..memory.portability_store import PortabilityStore
+from ..memory.backend import portability_store
+from ..models import storable_json, storable_text
 from .schema import SCHEMA_VERSION, MemoryExport
+
+if TYPE_CHECKING:
+    from ..memory.portability_store import PortabilityStore
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +44,22 @@ _IMPORT_EMBED_CHUNK = 128
 _IMPORT_EMBED_TIMEOUT_S = 600.0
 
 
-def wipe_pg_mirror(channel: str | list[str] | None) -> dict[str, int]:
-    """Delete the PostgreSQL audit-mirror rows in `channel` (exact match).
+def mirror_tables(store: PortabilityStore) -> tuple[str, ...]:
+    """The tables beside the memory store that an export carries, in the order
+    they are wiped: the transcript, and the tool-call audit table where the store
+    does not keep a call whole (``PortabilityStore.keeps_tool_calls_whole``)."""
+    return ("conversation_logs",) if store.keeps_tool_calls_whole else ("conversation_logs", "tool_invocations")
 
-    The mirror tables carry no user column (single-user until auth lands), so
-    None / "_all" clears every row — mirroring the Neo4j wipe-all semantics.
+
+def wipe_pg_mirror(
+    channel: str | list[str] | None,
+    tables: tuple[str, ...] = ("conversation_logs", "tool_invocations"),
+) -> dict[str, int]:
+    """Delete the rows of `tables` in `channel` (exact match): the transcript and,
+    beside the graph, the tool-call audit table (see `mirror_tables`).
+
+    The tables carry no user column (single-user until auth lands), so
+    None / "_all" clears every row — mirroring the memory store's wipe-all.
     Returns per-table deleted counts. Shared by replace-mode import (which
     previously left the mirror stale — the observed asymmetry) and Extract.
     """
@@ -52,7 +68,7 @@ def wipe_pg_mirror(channel: str | list[str] | None) -> dict[str, int]:
     chan: str | list[str] | None = None if channel in (None, "_all") else channel
     counts: dict[str, int] = {}
     with get_postgres_session() as session:
-        for table in ("conversation_logs", "tool_invocations"):
+        for table in tables:
             builder = SQLFilterBuilder().add_channel_filter(chan, include_global=False)
             where = builder.build()
             result = session.execute(
@@ -94,17 +110,20 @@ class MemoryImporter:
         wipe_channel: str | list[str] | None = (
             channel if channel is not None else (export.channels or export.channel)
         )
-        # One graph transaction: the replace-mode wipe, every family, the turn chains.
-        results = PortabilityStore().write_collections(
+        # One transaction in the memory store: the replace-mode wipe and every family.
+        store = portability_store()
+        results = store.write_collections(
             self.user_id, export, replace=(mode == "replace"), channel=wipe_channel
         )
 
-        # Replace mode also resets the PG mirror for the wiped channel(s) —
-        # leaving it stale was the observed Neo4j/PG asymmetry.
-        pg_wiped = wipe_pg_mirror(wipe_channel) if mode == "replace" else None
+        # Replace mode also resets the tables beside the store for the wiped
+        # channel(s): leaving them stale was the observed asymmetry.
+        pg_wiped = wipe_pg_mirror(wipe_channel, mirror_tables(store)) if mode == "replace" else None
 
         pg_logs = self._import_pg_logs(export.pg_conversation_logs)
-        pg_tools = self._import_pg_tools(export.pg_tool_invocations)
+        # A store that keeps a tool call whole has already written what the file's
+        # audit rows carry, into the call itself; the audit table is not its own.
+        pg_tools = 0 if store.keeps_tool_calls_whole else self._import_pg_tools(export.pg_tool_invocations)
 
         summary = {
             "mode": mode,
@@ -213,12 +232,21 @@ class MemoryImporter:
                 """), self._pg_tool_params(row))
         return len(rows)
 
+    # The transcript's rows and the tool calls are written as they were read, without
+    # building a turn, so they are made storable here (`models.storable_text`).
+
+    @staticmethod
+    def _text_param(value: Any) -> Any:
+        return storable_text(value) if isinstance(value, str) else value
+
     @staticmethod
     def _json_param(value: Any) -> Any:
         import json
-        if value is None or isinstance(value, str):
-            return value
-        return json.dumps(value)
+        if value is None:
+            return None
+        if isinstance(value, str):  # JSON text already
+            return storable_text(value)
+        return json.dumps(storable_json(value))
 
     def _pg_log_params(self, row: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -226,7 +254,7 @@ class MemoryImporter:
             "turn_index": row["turn_index"],
             "timestamp": row.get("timestamp"),
             "role": row.get("role"),
-            "content": row.get("content"),
+            "content": self._text_param(row.get("content")),
             "content_hash": row.get("content_hash"),
             "token_count": row.get("token_count"),
             "model": row.get("model"),
@@ -245,7 +273,7 @@ class MemoryImporter:
             "tool_output": self._json_param(row.get("tool_output")),
             "success": row.get("success"),
             "latency_ms": row.get("latency_ms"),
-            "error_message": row.get("error_message"),
+            "error_message": self._text_param(row.get("error_message")),
             "channel": row.get("channel") or "_global",
         }
 

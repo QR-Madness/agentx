@@ -2,7 +2,7 @@
  * PlannerSection — Task planner configuration
  *
  * Settings live under `planner.*` in data/config.json and are consumed by
- * TaskPlanner / Agent.run(). Built on the settings field kit + autosave
+ * TaskPlanner on the chat path. Built on the settings field kit + autosave
  * (useSettingsAutosave — the section exemplar for the settings overhaul).
  */
 

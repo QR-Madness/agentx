@@ -1,27 +1,9 @@
 """
-Reasoning Framework for AgentX.
+Thinking Patterns for AgentX.
 
-This module implements flexible reasoning patterns for complex tasks:
-- Chain-of-Thought (CoT): Step-by-step reasoning
-- Tree-of-Thought (ToT): Exploring multiple reasoning paths
-- ReAct: Reasoning + Acting with tool use
-- Reflection: Self-critique and revision
+Reasoning compiled into the streaming chat turn:
+- ``chat_patterns``: resolves the per-turn ``ThinkingPlan`` (directives,
+  step_back pre-call, output floor); the multi-pass patterns execute in
+  ``streaming/thinking_exec.py``.
+- ``selection``: the auto brain that picks a pattern for a message.
 """
-
-from .base import ReasoningStrategy, ReasoningResult, ThoughtStep
-from .chain_of_thought import ChainOfThought
-from .tree_of_thought import TreeOfThought
-from .react import ReActAgent
-from .reflection import ReflectiveReasoner
-from .orchestrator import ReasoningOrchestrator
-
-__all__ = [
-    "ReasoningStrategy",
-    "ReasoningResult",
-    "ThoughtStep",
-    "ChainOfThought",
-    "TreeOfThought",
-    "ReActAgent",
-    "ReflectiveReasoner",
-    "ReasoningOrchestrator",
-]
