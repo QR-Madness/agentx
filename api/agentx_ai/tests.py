@@ -9,6 +9,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, UTC
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -2057,10 +2058,6 @@ class MCPSdkModelReadTest(TestCase):
         from agentx_ai.mcp.tool_executor import ToolExecutor
 
         executor = ToolExecutor()
-        recorded: list[bool] = []
-        executor.set_usage_recorder(
-            lambda _name, _args, _out, success, _ms, _err: recorded.append(success)
-        )
         session = MagicMock()
         session.call_tool = AsyncMock(return_value=CallToolResult(
             content=[TextContent(type="text", text="the ledger is locked")], isError=True,
@@ -2075,8 +2072,9 @@ class MCPSdkModelReadTest(TestCase):
         posted = asyncio.run(executor.execute(session, "post_entry", {}))
         self.assertFalse(posted.is_error)
         self.assertTrue(posted.success)
-        # The usage recorder is told the same thing, in order.
-        self.assertEqual(recorded, [False, True])
+        # Both calls reached the session, so both carry their measured latency.
+        self.assertIsInstance(failed.latency_ms, int)
+        self.assertIsInstance(posted.latency_ms, int)
 
     def test_discovered_resources_keep_their_mime_type(self) -> None:
         from mcp.types import ListResourcesResult, Resource
@@ -2094,6 +2092,245 @@ class MCPSdkModelReadTest(TestCase):
             [(r.uri, r.description, r.mime_type) for r in resources],
             [("file:///minutes.md", "Minutes of the last meeting", "text/markdown")],
         )
+
+
+class AgentToolUsageRecordingTest(TestCase):
+    """A tool call's usage is recorded by the agent whose run made it. The MCP
+    manager is a real `MCPClientManager` shared by every agent, as the process
+    singleton is; its one server's session is a mock, so no server runs."""
+
+    SERVER = "minutes"
+
+    class _Hook:
+        def __init__(self):
+            self.uses: list[tuple] = []
+
+        def __getattr__(self, event):
+            # Every lifecycle event but `on_tool_use` is a no-op.
+            return lambda *args: None
+
+        def on_tool_use(self, *args):
+            self.uses.append(args)
+
+    def setUp(self) -> None:
+        from agentx_ai.mcp.client import MCPClientManager
+        from agentx_ai.mcp.tool_executor import ToolInfo
+
+        self.manager = MCPClientManager(registry=MagicMock())
+        self.session = MagicMock()
+        self.session.call_tool = AsyncMock(side_effect=self._answer)
+        self.manager._active_connections[self.SERVER] = SimpleNamespace(session=self.session, tools=[])  # type: ignore[assignment]
+        self.manager.tool_executor._tool_cache[self.SERVER] = [
+            ToolInfo(name=n, description="", input_schema={}, server_name=self.SERVER)
+            for n in ("search_minutes", "book_room")
+        ]
+        patcher = patch("agentx_ai.mcp.get_mcp_manager", return_value=self.manager)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        loop = self.manager._loop
+        if loop is not None:
+            loop.call_soon_threadsafe(loop.stop)
+
+    @staticmethod
+    async def _answer(name, arguments):
+        from mcp.types import CallToolResult, TextContent
+
+        if name == "book_room":
+            return CallToolResult(content=[TextContent(type="text", text="the room is taken")], isError=True)
+        return CallToolResult(content=[TextContent(type="text", text=f"minutes on {arguments['topic']}")])
+
+    def _agent(self, name="agent"):
+        from agentx_ai.agent.core import Agent, AgentConfig
+
+        agent = Agent(AgentConfig(name=name, enable_memory=False, enable_tools=True))
+        hook = self._Hook()
+        agent._hooks = [hook]  # type: ignore[list-item]
+        return agent, hook
+
+    @staticmethod
+    def _call(agent, topic, name="search_minutes"):
+        from agentx_ai.providers.base import ToolCall
+
+        return agent._execute_tool_calls([ToolCall(id=f"tc-{topic}", name=name, arguments={"topic": topic})])
+
+    def test_each_agent_records_its_own_calls_whichever_touched_the_manager_last(self) -> None:
+        chair, chair_hook = self._agent("chair")
+        clerk, clerk_hook = self._agent("clerk")
+        self.assertIs(chair.mcp_client, self.manager)
+        self.assertIs(clerk.mcp_client, self.manager)  # the clerk touched the shared manager last
+        self._call(chair, "the committee")
+        self._call(clerk, "the schedule")
+        late, late_hook = self._agent("late")
+        self.assertIs(late.mcp_client, self.manager)
+        self._call(chair, "the quorum")
+        self.assertEqual([u[1]["topic"] for u in chair_hook.uses], ["the committee", "the quorum"])
+        self.assertEqual([u[1]["topic"] for u in clerk_hook.uses], ["the schedule"])
+        self.assertEqual(late_hook.uses, [])
+
+    def test_a_successful_call_is_recorded_once_with_its_latency(self) -> None:
+        agent, hook = self._agent()
+        clock = MagicMock(side_effect=[100.0, 100.25])
+        with patch("agentx_ai.mcp.tool_executor.time", SimpleNamespace(time=clock)):
+            self._call(agent, "the committee")
+        self.assertEqual(hook.uses, [(
+            "search_minutes", {"topic": "the committee"},
+            [{"type": "text", "text": "minutes on the committee"}], True, 250, None,
+        )])
+
+    def test_a_failing_result_is_recorded_once_as_a_failure(self) -> None:
+        agent, hook = self._agent()
+        self._call(agent, "the schedule", name="book_room")
+        (use,) = hook.uses
+        self.assertEqual(use[:4], (
+            "book_room", {"topic": "the schedule"},
+            [{"type": "text", "text": "the room is taken"}], False,
+        ))
+        self.assertIsInstance(use[4], int)
+        self.assertIsNone(use[5])
+
+    def test_a_call_the_session_raises_on_is_recorded_once_as_a_failure(self) -> None:
+        agent, hook = self._agent()
+        self.session.call_tool = AsyncMock(side_effect=RuntimeError("the archive is closed"))
+        self._call(agent, "the proof")
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[1], use[2], use[3], use[5]),
+                         ("search_minutes", {"topic": "the proof"}, None, False, "the archive is closed"))
+        self.assertIsInstance(use[4], int)
+
+    def test_a_call_that_raises_to_the_agent_is_recorded_once_as_a_failure(self) -> None:
+        agent, hook = self._agent()
+        with patch.object(self.manager, "call_tool_sync", side_effect=TimeoutError("no answer in time")):
+            (message,) = self._call(agent, "the proof")
+        self.assertIn("no answer in time", message.content)
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[1], use[2], use[3], use[5]),
+                         ("search_minutes", {"topic": "the proof"}, None, False, "no answer in time"))
+        self.assertIsInstance(use[4], int)
+
+    def test_a_call_that_never_reached_a_server_is_not_recorded(self) -> None:
+        agent, hook = self._agent()
+        del self.manager._active_connections[self.SERVER]
+        (message,) = self._call(agent, "the committee")
+        self.assertIn("not connected", message.content)
+        self.assertEqual(hook.uses, [])
+
+    def test_a_call_retried_after_a_dead_session_is_recorded_once(self) -> None:
+        from anyio import ClosedResourceError
+
+        agent, hook = self._agent()
+        dead = self.manager._active_connections[self.SERVER]
+        dead.name, dead.config = self.SERVER, SimpleNamespace(auth=None)  # type: ignore[attr-defined]
+        self.session.call_tool = AsyncMock(side_effect=ClosedResourceError())
+        fresh_session = MagicMock()
+        fresh_session.call_tool = AsyncMock(side_effect=self._answer)
+        fresh = SimpleNamespace(name=self.SERVER, session=fresh_session, tools=[])
+
+        async def reconnect(config, interactive_flow=None):
+            self.manager._active_connections[self.SERVER] = fresh  # type: ignore[assignment]
+            return fresh
+
+        with patch.object(self.manager, "_connect_persistent", side_effect=reconnect):
+            self._call(agent, "the committee")
+        self.assertEqual(fresh_session.call_tool.await_count, 1)
+        (use,) = hook.uses
+        self.assertEqual(use[:4], (
+            "search_minutes", {"topic": "the committee"},
+            [{"type": "text", "text": "minutes on the committee"}], True,
+        ))
+        self.assertIsInstance(use[4], int)
+
+    def test_the_use_is_recorded_when_what_follows_the_call_raises(self) -> None:
+        agent, hook = self._agent()
+        with patch("agentx_ai.mcp.media_passthrough.flatten_result_content",
+                   side_effect=RuntimeError("the transcript will not render")):
+            (message,) = self._call(agent, "the committee")
+        self.assertIn("the transcript will not render", message.content)
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[3]), ("search_minutes", True))
+        self.assertIsInstance(use[4], int)
+
+    def test_an_internal_tool_is_not_recorded(self) -> None:
+        from agentx_ai.mcp.internal_tools import INTERNAL_SERVER_NAME
+        from agentx_ai.mcp.tool_executor import ToolResult, ToolInfo
+
+        agent, hook = self._agent()
+        self.manager.tool_executor._tool_cache[INTERNAL_SERVER_NAME] = [
+            ToolInfo(name="tally_votes", description="", input_schema={}, server_name=INTERNAL_SERVER_NAME)
+        ]
+        with patch("agentx_ai.mcp.client.execute_internal_tool",
+                   return_value=ToolResult(success=True, content=[{"type": "text", "text": "5 to 2"}])):
+            self._call(agent, "the motion", name="tally_votes")
+        with patch("agentx_ai.mcp.client.execute_internal_tool", side_effect=RuntimeError("no ballots")):
+            self._call(agent, "the motion", name="tally_votes")
+        self.assertEqual(hook.uses, [])
+
+    def test_the_shared_manager_holds_no_agent(self) -> None:
+        import gc
+        import weakref
+
+        agent, _hook = self._agent()
+        self.assertIs(agent.mcp_client, self.manager)
+        self._call(agent, "the committee")
+        ref = weakref.ref(agent)
+        del agent
+        gc.collect()
+        self.assertIsNone(ref())
+
+    def test_after_a_delegation_the_supervisors_next_call_is_its_own(self) -> None:
+        from agentx_ai.agent.core import Agent as RealAgent
+        from agentx_ai.alloy.executor import AlloyExecutor
+        from agentx_ai.alloy.models import MemberRole, Workflow, WorkflowMember
+
+        supervisor, supervisor_hook = self._agent("chair")
+        supervisor.config.user_id = "u"
+        supervisor.config.default_model = "m"
+        self.assertIs(supervisor.mcp_client, self.manager)
+        self._call(supervisor, "the agenda")
+
+        provider = SimpleNamespace(get_capabilities=lambda mid: object())
+        registry = SimpleNamespace(resolve_with_fallback=lambda m, **kw: (provider, "m", None))
+        specialist_hooks: list = []
+
+        def build(config):
+            agent = RealAgent(config, registry=registry)  # type: ignore[arg-type]
+            hook = self._Hook()
+            agent._hooks = [hook]  # type: ignore[list-item]
+            specialist_hooks.append(hook)
+            return agent
+
+        async def fake_stream(provider, model_id, messages, tools, specialist, **kwargs):
+            self.assertIs(specialist.mcp_client, self.manager)
+            self._call(specialist, "the minority report")
+            self._call(specialist, "the dissent")
+            kwargs["result"].content = "the premises hold"
+            yield 'event: chunk\ndata: {"content": "the premises hold"}\n\n'
+
+        workflow = Workflow(id="wf", name="WF", supervisor_agent_id="sup", members=[
+            WorkflowMember(agent_id="sup", role=MemberRole.SUPERVISOR),
+            WorkflowMember(agent_id="spec", role=MemberRole.SPECIALIST),
+        ])
+        executor = AlloyExecutor(supervisor, SimpleNamespace(id="sess"), workflow=workflow, max_delegation_depth=3)
+        profile = SimpleNamespace(
+            name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
+            enable_memory=False, enable_tools=True, temperature=0.5, system_prompt=None,
+        )
+        with patch("agentx_ai.alloy.executor.get_profile_manager",
+                   return_value=SimpleNamespace(list_profiles=lambda: [profile])), \
+             patch("agentx_ai.agent.core.Agent", side_effect=build), \
+             patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", fake_stream), \
+             patch("agentx_ai.prompts.get_prompt_manager",
+                   return_value=SimpleNamespace(get_system_prompt=lambda **k: "sys")), \
+             patch("agentx_ai.providers.pricing.estimate_cost", return_value=None):
+            asyncio.run(AlloyDelegationMetricsTest._drain(
+                executor.delegate("spec", "weigh the objections", tool_call_id="outer")
+            ))
+        self._call(supervisor, "the vote")
+
+        (specialist_hook,) = specialist_hooks
+        self.assertEqual([u[1]["topic"] for u in specialist_hook.uses], ["the minority report", "the dissent"])
+        self.assertEqual([u[1]["topic"] for u in supervisor_hook.uses], ["the agenda", "the vote"])
 
 
 class MemoryRecorderTest(TestCase):
