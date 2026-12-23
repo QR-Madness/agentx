@@ -55,6 +55,14 @@ _DELETE_WITH_CHANNEL: tuple[LiteralString, ...] = (
 )
 
 
+def _embedder_name() -> str:
+    """The model that produces this install's vectors, as the export envelope
+    names it: what a turn's refusal mark names (`mark_turns_refused`)."""
+    from ..portability.schema import current_embedder_info
+
+    return current_embedder_info().provider_model
+
+
 class WipeResult(NamedTuple):
     """What `CrossUserStore.wipe_all` removed."""
 
@@ -590,22 +598,30 @@ class CrossUserStore:
         """Up to `limit` turns that have text and were stored without an embedding,
         newest first: ``id``, ``user_id``, ``content``. A turn is stored whether or
         not it could be embedded; this is how it is found again to be given its
-        vector."""
+        vector. A turn the current embedder was asked for and could not take
+        (`mark_turns_refused`) is left out; under another embedder it is found
+        again."""
         with Neo4jConnection.session() as session:
             return list(session.run(
                 """
             MATCH (t:Turn)
             WHERE t.embedding IS NULL AND trim(coalesce(t.content, '')) <> ''
+              AND coalesce(t.embedding_refused_by, '') <> $embedder
             RETURN t.id AS id, t.user_id AS user_id, t.content AS content
             ORDER BY t.timestamp DESC
             LIMIT $limit
-            """, limit=limit,
+            """, limit=limit, embedder=_embedder_name(),
             ))
+
+    def turn_vector_size(self) -> int | None:
+        """The number of values a turn's embedding has to have, or None when the
+        store takes any: the graph does not say."""
+        return None
 
     def set_turn_embeddings(self, items: list[dict[str, Any]]) -> None:
         """Write ``{id, embedding}`` pairs onto their turns, where a turn still has
-        no embedding. An item may also carry its turn's ``user_id``, which the
-        graph does not use."""
+        no embedding; a turn marked refused loses the mark. An item may also carry
+        its turn's ``user_id``, which the graph does not use."""
         with Neo4jConnection.session() as session:
             session.run(
                 """
@@ -613,8 +629,29 @@ class CrossUserStore:
             MATCH (t:Turn {id: item.id})
             WHERE t.embedding IS NULL
             SET t.embedding = item.embedding
+            REMOVE t.embedding_refused_by
             """,
                 items=items,
+            ).consume()
+
+    def mark_turns_refused(self, items: list[dict[str, Any]]) -> None:
+        """Record that the current embedder was asked for the text of each of the
+        ``{id}`` turns and could not take it, where a turn still has no embedding:
+        the node's ``embedding_refused_by`` names that embedder, and
+        `turns_missing_embeddings` passes it over while that embedder is in use.
+        An item may also carry its turn's ``user_id``, which the graph does not
+        use."""
+        if not items:
+            return
+        with Neo4jConnection.session() as session:
+            session.run(
+                """
+            UNWIND $items AS item
+            MATCH (t:Turn {id: item.id})
+            WHERE t.embedding IS NULL
+            SET t.embedding_refused_by = $embedder
+            """,
+                items=items, embedder=_embedder_name(),
             ).consume()
 
     def orphan_facts(self, cap: int) -> list[Any]:

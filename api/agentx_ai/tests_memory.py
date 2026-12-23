@@ -8045,19 +8045,22 @@ class EntityEmbeddingBackfillTest(TestCase):
 
 class TurnEmbeddingBackfillTest(TestCase):
     """_backfill_turn_embeddings: turns stored without a vector are embedded a few
-    per request, and each request's vectors are written as soon as they are back.
-    The store and the embedder are stand-ins, so this runs the same on either
-    store; the cross-user contract runs the pass on real ones."""
+    per request, and each request's vectors are written as soon as they are back;
+    a text the embedder refuses twice, while it answers a probe, is marked. The
+    store and the embedder are stand-ins, so this runs the same on either store;
+    the cross-user contract runs the pass on real ones."""
 
     BACKEND = "agentx_ai.kit.agent_memory.memory.backend.cross_user_store"
+    PROBE = consolidation_jobs_module._TURN_EMBED_PROBE
 
     @staticmethod
     def _rows(count: int) -> list[dict]:
         return [{"id": f"t{n}", "user_id": "ada", "content": f"Remark {n}."} for n in range(count)]
 
-    def _run(self, rows: list[dict], embedder: Any, **limit: int) -> tuple[int, MagicMock]:
+    def _run(self, rows: list[dict], embedder: Any, size: int | None = None, **limit: int) -> tuple[int, MagicMock]:
         store = MagicMock()
         store.turns_missing_embeddings.return_value = rows
+        store.turn_vector_size.return_value = size
         with patch(self.BACKEND, return_value=store), \
              patch.object(consolidation_jobs_module, "get_embedder", return_value=embedder):
             return consolidation_jobs_module._backfill_turn_embeddings(**limit), store
@@ -8105,11 +8108,15 @@ class TurnEmbeddingBackfillTest(TestCase):
             embedded, store = self._run(self._rows(3), embedder)
         self.assertEqual(embedded, 2)
         self.assertEqual(self._written(store), [["t0", "t2"]])
+        # The text refused alone is set aside, and at the end of the pass, the probe
+        # answered, it is asked for once more and marked.
         self.assertEqual(
             [call.args[0] for call in embedder.embed.call_args_list],
-            [["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."]],
+            [["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."],
+             [self.PROBE], ["Remark 1."]],
         )
         self.assertIn("turn t1 could not be embedded", "\n".join(logged.output))
+        store.mark_turns_refused.assert_called_once_with([{"id": "t1", "user_id": "ada"}])
 
     def test_vectors_that_do_not_match_the_texts_are_asked_for_again_one_by_one(self):
         embedder = MagicMock()
@@ -8131,15 +8138,129 @@ class TurnEmbeddingBackfillTest(TestCase):
             embedder.embed.assert_called_once()
             store.set_turn_embeddings.assert_not_called()
 
-    def test_the_pass_ends_when_a_request_yields_no_vector_at_all(self):
+    def test_an_embedder_that_refuses_everything_and_the_probe_marks_nothing(self):
         embedder = MagicMock()
         embedder.embed.side_effect = RuntimeError("the embedder is away")
-        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
             embedded, store = self._run(self._rows(40), embedder)
         self.assertEqual(embedded, 0)
-        # The first request and its sixteen texts one by one; the other turns wait for the next run.
-        self.assertEqual(embedder.embed.call_count, 17)
+        # The first request, its sixteen texts one by one, then the probe; it yields no
+        # vector, so the pass ends there and no later request is made.
+        self.assertEqual(embedder.embed.call_count, 1 + 16 + 1)
+        asked = [call.args[0] for call in embedder.embed.call_args_list]
+        self.assertEqual(asked[-1], [self.PROBE])
+        self.assertNotIn("Remark 16.", [text_ for request in asked for text_ in request])
         store.set_turn_embeddings.assert_not_called()
+        store.mark_turns_refused.assert_not_called()
+        self.assertIn("the probe yielded no vector", "\n".join(logged.output))
+
+    def test_a_request_whose_texts_are_all_refused_does_not_end_the_pass(self):
+        refused = {f"Remark {n}." for n in range(16)}
+
+        def embed(texts, timeout=None):
+            if refused.intersection(texts):
+                raise ValueError("the schedule's minutes are longer than the model takes")
+            return [[0.5] for _ in texts]
+
+        embedder = MagicMock()
+        embedder.embed.side_effect = embed
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(20), embedder)
+        # The probe answered after the first request, so the pass goes on: the second
+        # request's turns get their vectors, and the first request's are marked.
+        self.assertEqual((embedded, self._written(store)), (4, [["t16", "t17", "t18", "t19"]]))
+        asked = [call.args[0] for call in embedder.embed.call_args_list]
+        self.assertEqual(asked[17], [self.PROBE])
+        self.assertEqual(asked.count([self.PROBE]), 2)  # after the first request, and at the end
+        (marked,) = store.mark_turns_refused.call_args_list
+        self.assertEqual([item["id"] for item in marked.args[0]], [f"t{n}" for n in range(16)])
+
+    def test_a_text_refused_once_and_served_when_asked_again_is_written_not_marked(self):
+        asked: list[str] = []
+
+        def embed(texts, timeout=None):
+            asked.extend(texts)
+            if texts == ["Remark 1."] and asked.count("Remark 1.") == 2:  # the batch, then alone
+                raise ValueError("the embedder was busy")
+            if len(texts) > 1:
+                raise ValueError("the request is too large")
+            return [[0.5]]
+
+        embedder = MagicMock()
+        embedder.embed.side_effect = embed
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(3), embedder)
+        self.assertEqual((embedded, self._written(store)), (3, [["t0", "t2"], ["t1"]]))
+        store.mark_turns_refused.assert_not_called()
+
+    def test_the_probe_unanswered_marks_nothing(self):
+        def embedder_whose_probe(fails: Exception) -> MagicMock:
+            def embed(texts, timeout=None):
+                if texts == [self.PROBE]:
+                    raise fails
+                if "Remark 1." in texts:
+                    raise ValueError("the proof is longer than the model takes")
+                return [[0.5] for _ in texts]
+
+            embedder = MagicMock()
+            embedder.embed.side_effect = embed
+            return embedder
+
+        for fails in (ValueError("no answer"), TimeoutError()):
+            embedder = embedder_whose_probe(fails)
+            with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+                embedded, store = self._run(self._rows(3), embedder)
+            self.assertEqual((embedded, self._written(store)), (2, [["t0", "t2"]]))
+            store.mark_turns_refused.assert_not_called()
+            # Asked in the request, then alone, then the probe: not a second time alone.
+            self.assertEqual(
+                [call.args[0] for call in embedder.embed.call_args_list],
+                [["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."], [self.PROBE]],
+            )
+
+    def test_a_text_not_answered_in_time_alone_ends_the_pass_and_marks_nothing(self):
+        def embed(texts, timeout=None):
+            if len(texts) > 1:
+                raise ValueError("the request is too large")
+            if texts == ["Remark 1."]:
+                raise TimeoutError()
+            return [[0.5]]
+
+        embedder = MagicMock()
+        embedder.embed.side_effect = embed
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(20), embedder)
+        # t0 is written; the pass ends at t1, and the second request is never made.
+        self.assertEqual((embedded, self._written(store)), (1, [["t0"]]))
+        self.assertEqual(embedder.embed.call_count, 3)
+        store.mark_turns_refused.assert_not_called()
+
+    def test_a_vector_of_another_size_is_not_written_and_ends_the_pass_with_one_error(self):
+        embedder = MagicMock()
+        embedder.embed.side_effect = lambda texts, timeout=None: [[0.25, 0.5, 0.25] for _ in texts]
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(40), embedder, size=1024)
+        self.assertEqual(embedded, 0)
+        embedder.embed.assert_called_once()
+        store.set_turn_embeddings.assert_not_called()
+        store.mark_turns_refused.assert_not_called()
+        errors = [record for record in logged.records if record.levelname == "ERROR"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("a vector of 3 values", errors[0].getMessage())
+        self.assertIn("have 1024", errors[0].getMessage())
+        # A text set aside is not marked when the probe comes back the wrong size either.
+        def embed(texts, timeout=None):
+            if "Remark 1." in texts:
+                raise ValueError("refused")
+            return [[0.25, 0.5, 0.25] if text == self.PROBE else [0.5] for text in texts]
+
+        embedder = MagicMock()
+        embedder.embed.side_effect = embed
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(3), embedder, size=1)
+        self.assertEqual((embedded, self._written(store)), (2, [["t0", "t2"]]))
+        store.mark_turns_refused.assert_not_called()
+        self.assertEqual(len([record for record in logged.records if record.levelname == "ERROR"]), 1)
 
     def test_the_entity_linking_job_runs_the_pass_and_reports_its_count(self):
         jobs = consolidation_jobs_module
@@ -9437,12 +9558,15 @@ class CrossUserStoreTest(TestCase):
         from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
         rows = [{"id": "t2", "user_id": "u1", "content": "And who chairs it?"}]
         cm, session = self._session(rows)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
+        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
+                patch('agentx_ai.kit.agent_memory.memory.cross_user._embedder_name', return_value="local:model-a"):
             self.assertEqual(CrossUserStore().turns_missing_embeddings(50), rows)
         query = " ".join(session.run.call_args.args[0].split())
         self.assertIn("MATCH (t:Turn) WHERE t.embedding IS NULL AND trim(coalesce(t.content, '')) <> ''", query)
+        # A turn the embedder in use could not take is passed over.
+        self.assertIn("AND coalesce(t.embedding_refused_by, '') <> $embedder", query)
         self.assertIn("ORDER BY t.timestamp DESC LIMIT $limit", query)
-        self.assertEqual(session.run.call_args.kwargs, {"limit": 50})
+        self.assertEqual(session.run.call_args.kwargs, {"limit": 50, "embedder": "local:model-a"})
 
     def test_set_turn_embeddings_writes_where_a_turn_has_none_and_consumes_the_write(self):
         from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
@@ -11214,6 +11338,21 @@ class _ScriptedEmbedder:
         return [EpisodicContract._direction(self.axis + offset) for offset in range(len(texts))]
 
 
+class _RefusingEmbedder(_ScriptedEmbedder):
+    """A `_ScriptedEmbedder` that refuses every request holding a text that
+    contains one of `refused`, as an embedder refuses a text it cannot take."""
+
+    def __init__(self, *refused: str, axis: int = 0) -> None:
+        super().__init__(axis=axis)
+        self.refused = refused
+
+    def embed(self, texts: list[str], timeout: float | None = None) -> list[list[float]]:
+        if any(word in text_ for text_ in texts for word in self.refused):
+            self.requests.append(list(texts))
+            raise ValueError("this text is longer than the model takes")
+        return super().embed(texts, timeout=timeout)
+
+
 class TurnLogContract:
     """How a conversation's turns are stored, whichever store memory runs on
     (memory/turn_log.py, each store's `store_turns`, `AgentMemory.store_turns`):
@@ -11683,6 +11822,20 @@ class TurnLogPostgresContractTest(TurnLogContract, TestCase):
         "agent_name, CAST(embedding AS text), embedder, consolidated_at IS NOT NULL FROM memory_turns "
         "WHERE conversation_id = :c ORDER BY turn_index"
     )
+
+    def test_a_vector_of_another_size_is_left_out_of_the_projection_and_the_exchange_is_projected(self):
+        exchange = self._exchange()
+        exchange[1].embedding = [0.25, 0.5, 0.25]  # not the size the column was built with
+        stored = self._store(exchange)
+        self.assertEqual(self._projection(self.conversation, self.ada), [
+            (stored[0].id, 0, True), (stored[1].id, 1, False), (stored[2].id, 2, True),
+        ])
+        self.assertEqual(
+            [embedder is None for (embedder,) in self._rows(
+                "SELECT embedder FROM memory_turns WHERE conversation_id = :c ORDER BY turn_index", c=self.conversation,
+            )],
+            [False, True, False],
+        )
 
     def test_projecting_a_stored_turn_again_writes_the_same_row_and_keeps_its_id(self):
         from agentx_ai.kit.agent_memory.memory.postgres.episodic import project_turn
@@ -14725,6 +14878,14 @@ class CrossUserContract:
         predicate, target id, confidence)."""
         raise NotImplementedError
 
+    def _refusal(self, turn_id: str) -> str | None:
+        """The embedder a turn of the test's user is marked refused by, if any."""
+        raise NotImplementedError
+
+    def _portability(self) -> Any:
+        """The store's portability store, for what an export reads."""
+        raise NotImplementedError
+
     # One where owning an entity is itself a relationship, which a merge then has
     # to move like any other; none where it is a column.
     owning_is_a_relationship: int
@@ -15124,6 +15285,100 @@ class CrossUserContract:
             bool,
         )
         self.assertEqual([row["id"] for row in found], [bare.id])
+
+    def _backfill(self, embedder: Any) -> int:
+        with patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store", return_value=self.store), \
+             patch.object(consolidation_jobs_module, "get_embedder", return_value=embedder):
+            return consolidation_jobs_module._backfill_turn_embeddings()
+
+    @staticmethod
+    def _another_embedder() -> Any:
+        """Run as though the install's embedder were another model."""
+        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
+
+        info = EmbedderInfo(provider_model="local:another-model", dimensions=get_settings().embedding_dimensions)
+        return patch("agentx_ai.kit.agent_memory.portability.schema.current_embedder_info", return_value=info)
+
+    def _asked(self, embedder: _ScriptedEmbedder, content: str) -> int:
+        return sum(request.count(content) for request in embedder.requests)
+
+    def test_a_turn_the_embedder_refuses_twice_is_marked_and_not_asked_for_again(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        conversation = str(uuid4())
+        proof = Turn(
+            conversation_id=conversation, index=0, role="user", content=f"The whole proof, refused {self.tag}",
+        )
+        plain = Turn(conversation_id=conversation, index=0, role="user", content=f"Who checks it? {self.tag}")
+        self._stored_turns(proof, plain)
+
+        embedder = _RefusingEmbedder(f"refused {self.tag}", axis=7)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            self._backfill(embedder)
+        # In its request, alone, and once more after the probe.
+        self.assertEqual(self._asked(embedder, proof.content), 3)
+        self.assertIn([consolidation_jobs_module._TURN_EMBED_PROBE], embedder.requests)
+        self.assertEqual(self._refusal(proof.id), embedder_name())
+        self.assertIsNone(self._refusal(plain.id))
+        self.assertEqual(self._turns_missing(), [])
+
+        # The next pass does not ask for it while this embedder is the one in use.
+        again = _RefusingEmbedder(f"refused {self.tag}", axis=7)
+        self._backfill(again)
+        self.assertEqual(self._asked(again, proof.content), 0)
+
+        # Under another embedder it is asked for again.
+        with self._another_embedder():
+            self.assertEqual([row["id"] for row in self._turns_missing()], [proof.id])
+            self.store.set_turn_embeddings([{"id": proof.id, "user_id": self.ada, "embedding": self._direction(3)}])
+            self.assertEqual(self._turns_missing(), [])
+        # A vector written later replaces the mark.
+        self.assertIsNone(self._refusal(proof.id))
+        found = self._eventually(
+            lambda: self.episodic.vector_search(self._direction(3), top_k=5, user_id=self.ada, channel=self.channel),
+            lambda rows: any(row["id"] == proof.id for row in rows),
+        )
+        self.assertEqual(found[0]["id"], proof.id)
+
+    def test_a_mark_is_written_only_where_a_turn_has_no_vector(self):
+        conversation = str(uuid4())
+        placed = Turn(
+            conversation_id=conversation, index=0, role="user", content=f"On Tuesdays. {self.tag}",
+            embedding=self._direction(0),
+        )
+        self._stored_turns(placed)
+        self.store.mark_turns_refused([{"id": placed.id, "user_id": self.ada}])
+        self.assertIsNone(self._refusal(placed.id))
+        self.store.mark_turns_refused([])
+
+    def test_the_probe_unanswered_marks_nothing_and_the_next_pass_asks_again(self):
+        bare = Turn(conversation_id=str(uuid4()), index=0, role="user", content=f"Refused {self.tag}")
+        self._stored_turns(bare)
+        embedder = _RefusingEmbedder(f"Refused {self.tag}", consolidation_jobs_module._TURN_EMBED_PROBE)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            self.assertEqual(self._backfill(embedder), 0)
+        self.assertIsNone(self._refusal(bare.id))
+        self.assertEqual([row["id"] for row in self._turns_missing()], [bare.id])
+        later = _ScriptedEmbedder(axis=4)
+        self.assertGreaterEqual(self._backfill(later), 1)
+        self.assertIn(bare.content, [text_ for request in later.requests for text_ in request])
+        self.assertEqual(self._turns_missing(), [])
+
+    def test_a_marked_turn_is_not_exported_as_having_a_vector(self):
+        bare = Turn(conversation_id=str(uuid4()), index=0, role="user", content=f"The proof {self.tag}")
+        self._stored_turns(bare)
+        self.store.mark_turns_refused([{"id": bare.id, "user_id": self.ada}])
+        self.assertIsNotNone(self._refusal(bare.id))
+        (read,) = [row for row in self._portability().read_collections(self.ada, [self.channel])["turns"]
+                   if row["id"] == bare.id]
+        self.assertIsNone(read.get("embedding"))
+        with patch("agentx_ai.kit.agent_memory.portability.exporter.portability_store",
+                   return_value=self._portability()):
+            export = MemoryExporter(self.ada, channel=self.channel).export()
+        (exported,) = [row for row in export.turns if row["id"] == bare.id]
+        self.assertEqual(
+            {key for key in exported if key.startswith("embed")}, set(),  # no vector, and no mark
+        )
 
     def test_a_fact_about_nothing_is_found_and_linked_to_what_it_names(self):
         room = self._entity(f"East Room {self.tag}", "Location", axis=0)
@@ -15659,6 +15914,14 @@ class CrossUserNeo4jContractTest(CrossUserContract, TestCase):
     # strategy and now and then two (seen once, on a store that had been restarted).
     tools_come_in_name_order = False
 
+    def _refusal(self, turn_id: str) -> str | None:
+        return self._get(self.ada, "turn", turn_id, "embedding_refused_by")[0]
+
+    def _portability(self) -> Any:
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+
+        return PortabilityStore()
+
     def _related(self, user_id: str) -> list[tuple]:
         rows = _graph(
             "MATCH (a:Entity {user_id: $user})-[r:RELATES_TO]->(b:Entity) "
@@ -15784,6 +16047,55 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
             )
         )
 
+    def _refusal(self, turn_id: str) -> str | None:
+        return self._get(self.ada, "turn", turn_id, "CASE WHEN embedding IS NULL THEN embedder END")[0]
+
+    def _portability(self) -> Any:
+        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
+
+        return PgPortabilityStore()
+
+    def test_a_mark_leaves_a_turn_with_a_vector_naming_the_model_that_made_it(self):
+        placed = Turn(
+            conversation_id=str(uuid4()), index=0, role="user", content=f"On Tuesdays. {self.tag}",
+            embedding=self._direction(0),
+        )
+        with self._another_embedder():
+            self._stored_turns(placed)
+        self.store.mark_turns_refused([{"id": placed.id, "user_id": self.ada}])
+        self.assertEqual(
+            self._get(self.ada, "turn", placed.id, "embedding IS NOT NULL", "embedder"), (True, "local:another-model"),
+        )
+
+    def test_a_vector_of_another_size_is_not_written_and_ends_the_pass_with_one_error(self):
+        dims = get_settings().embedding_dimensions
+        self.assertEqual(self.store.turn_vector_size(), dims)
+        conversation = str(uuid4())
+        turns = [
+            Turn(conversation_id=conversation, index=0, role="user", content=f"Who chairs the committee? {self.tag}"),
+            Turn(conversation_id=conversation, index=0, role="user", content=f"Refused {self.tag}"),
+        ]
+        self._stored_turns(*turns)
+
+        class ShortVectors(_ScriptedEmbedder):
+            def embed(self, texts: list[str], timeout: float | None = None) -> list[list[float]]:
+                self.requests.append(list(texts))
+                if any("Refused" in text_ for text_ in texts) and len(texts) > 1:
+                    raise ValueError("refused")
+                return [[0.25, 0.5, 0.25] for _ in texts]
+
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            self.assertEqual(self._backfill(ShortVectors()), 0)
+        errors = [record.getMessage() for record in logged.records if record.levelname == "ERROR"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("a vector of 3 values", errors[0])
+        self.assertIn(f"have {dims}", errors[0])
+        for turn in turns:
+            self.assertEqual(self._get(self.ada, "turn", turn.id, "embedding IS NULL", "embedder"), (True, None))
+        # Written straight to the store, it is left out and raises nothing.
+        self.store.set_turn_embeddings([{"id": turns[0].id, "user_id": self.ada, "embedding": [0.25, 0.5]}])
+        self.assertEqual(self._get(self.ada, "turn", turns[0].id, "embedding IS NULL", "embedder"), (True, None))
+
     def _everyone(self, sql: str, **params) -> list[tuple]:
         """Rows as the superuser sees them: every user's, whatever the policies say."""
         with get_postgres_session() as session:
@@ -15806,6 +16118,7 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
             lambda: self.store.attribute_fact_to_agent("f", "A claim", "hash", "e"),
             lambda: self.store.set_entity_embeddings([{"id": "e", "embedding": vector}]),
             lambda: self.store.set_turn_embeddings([{"id": "t", "embedding": vector}]),
+            lambda: self.store.mark_turns_refused([{"id": "t"}]),
         )
         for call in calls:
             with self.assertRaises(ValueError):

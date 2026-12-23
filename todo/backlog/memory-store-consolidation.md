@@ -373,7 +373,15 @@ runs the suite against both backends.
           - the turn embedding backfill giving up on a turn the embedder cannot take, and a
             vector of another size than the schema's (the transcript row leaves it out; on
             PostgreSQL the projection of that exchange is not written, and on the graph the
-            node keeps the vector, which search passes over);
+            node keeps the vector, which search passes over). *Done since:* a text the
+            embedder refuses alone is set aside and the pass goes on, unless a whole
+            request yielded no vector and a probe text yields none either (the embedder is
+            not answering: the pass ends, nothing marked); at its end, the
+            embedder answering a probe text, each is asked for once more and a text refused
+            again is marked (a `memory_turns` row with no vector and an embedder named; the
+            `Turn` node's `embedding_refused_by`), passed over while that embedder is in use;
+            on PostgreSQL the projection row is written without a vector of another size,
+            and the backfill writes none and ends its pass with one ERROR naming both sizes;
           - the chat stream checking that a session id it is given is a UUID. *Done since:*
             every view that takes an id under which turns are then stored (the chat stream,
             the non-streaming chat, plan resume, background chat jobs, and the Ambassador's

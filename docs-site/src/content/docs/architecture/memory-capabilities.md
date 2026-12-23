@@ -41,7 +41,7 @@ each one and how it feeds the others.
 | Salience decay | lifecycle | shipped | decay job (`consolidation/`) | all |
 | Entity dedupe | lifecycle | shipped | `dedupe_entities` (mgmt cmd) | per/cross channel |
 | Deterministic link backfill | lifecycle | shipped | `link_facts_to_entities` (`entity_linking` job) | all |
-| Turn embedding backfill | lifecycle | shipped | `_backfill_turn_embeddings` (`entity_linking` job; `turns_missing_embeddings` / `set_turn_embeddings`) | all |
+| Turn embedding backfill | lifecycle | shipped | `_backfill_turn_embeddings` (`entity_linking` job; `turns_missing_embeddings` / `set_turn_embeddings` / `mark_turns_refused`) | all |
 | Manual fact↔entity link | lifecycle | shipped | `link_fact_to_entity` / `unlink_fact_from_entity` (`memory/semantic.py`); `POST/DELETE /api/memory/facts/{id}/entities` | per fact |
 | Agent-attribution backfill | lifecycle | shipped | `backfill_agent_attribution` (mgmt cmd) | `_self_{agent_id}` |
 | Portability (export/import) | ops | shipped | `MemoryExporter` / `MemoryImporter` (v3 envelope: + procedures, + entity relationships and mentions) | channel set / `_all` |
@@ -168,7 +168,9 @@ double-compress the same content).
   of the turn (a `Turn` node on Neo4j, a `memory_turns` row on PostgreSQL, each with its
   vector) is written with it, best effort. A turn
   the embedder could not serve is stored without a vector, passed over by vector search, and
-  given one by the turn embedding backfill. Assistant turns carry `agent_id` + `agent_name`;
+  given one by the turn embedding backfill; a text the embedder refuses twice, while it answers
+  a probe, is marked and not asked for again until the embedder changes, and an embedder that
+  answers nothing, the probe included, ends the run's pass after one request. Assistant turns carry `agent_id` + `agent_name`;
   this is the write-path contract the rest of attribution relies on. → feeds **Consolidation**.
 - **Semantic** — entities, facts, and relationships. Facts link to entities via `[:ABOUT]`;
   agents are first-class entities here (see **Multi-agent attribution**). → read by **Recall**.

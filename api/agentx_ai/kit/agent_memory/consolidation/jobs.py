@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
-from typing import Any, TYPE_CHECKING
+from typing import Any, NamedTuple, TYPE_CHECKING
 from collections.abc import Callable
 from uuid import uuid4
 import logging
@@ -2805,39 +2805,113 @@ def _backfill_entity_embeddings(limit: int) -> int:
 _TURN_EMBED_LIMIT = 200
 _TURN_EMBED_CHUNK = 16
 _TURN_EMBED_TIMEOUT_S = 120.0
+# What the embedder is asked for before a text it refused is marked: a short
+# text any embedder that is answering takes.
+_TURN_EMBED_PROBE = "A short note."
 
 
-def _embed_turn_rows(embedder: Any, rows: list[Any]) -> list[dict[str, Any]]:
-    """``{id, user_id, embedding}`` for each of `rows` the embedder served: all of
-    them from one request, or, when that request is refused, those it takes one
-    by one. Empty when the request ran out of time: the texts are not asked for
-    again one by one then."""
-    def served(row: Any, vector: list[float]) -> dict[str, Any]:
-        return {"id": row["id"], "user_id": row.get("user_id"), "embedding": vector}
+class _TurnBatch(NamedTuple):
+    """What one request of the turn backfill came back with: ``{id, user_id,
+    embedding}`` for each turn served, the rows of the turns the embedder refused
+    when asked for alone, and whether a request went unanswered in time (the
+    pass then ends)."""
 
+    served: list[dict[str, Any]]
+    refused: list[Any]
+    late: bool
+
+
+def _served(row: Any, vector: list[float]) -> dict[str, Any]:
+    return {"id": row["id"], "user_id": row.get("user_id"), "embedding": vector}
+
+
+def _embed_turn_alone(embedder: Any, row: Any) -> list[float] | None:
+    """The vector of one turn's text, asked for alone, or None when the embedder
+    refuses it. A request not answered in time raises (``TimeoutError``,
+    ``queue.Full``)."""
+    try:
+        vectors = embedder.embed([row["content"]], timeout=_TURN_EMBED_TIMEOUT_S)
+    except (TimeoutError, queue.Full):
+        raise
+    except Exception as e:
+        logger.warning(f"Turn embedding backfill: turn {row['id']} could not be embedded: {e}")
+        return None
+    if len(vectors) != 1:
+        logger.warning(
+            f"Turn embedding backfill: turn {row['id']} could not be embedded: "
+            f"{len(vectors)} vectors came back for one text"
+        )
+        return None
+    return vectors[0]
+
+
+def _embed_turn_rows(embedder: Any, rows: list[Any]) -> _TurnBatch:
+    """Ask the embedder for `rows`: all of them in one request, or, when that
+    request is refused, one by one, setting aside each text it refuses alone. A
+    request not answered in time ends the asking: the texts it held are neither
+    served nor set aside."""
     try:
         vectors = embedder.embed([row["content"] for row in rows], timeout=_TURN_EMBED_TIMEOUT_S)
         if len(vectors) == len(rows):
-            return [served(row, vector) for row, vector in zip(rows, vectors, strict=True)]
+            return _TurnBatch([_served(row, vector) for row, vector in zip(rows, vectors, strict=True)], [], False)
         logger.warning(
             f"Turn embedding backfill: {len(vectors)} vectors came back for {len(rows)} turns; "
             "embedding them one by one"
         )
     except (TimeoutError, queue.Full) as e:
         logger.warning(f"Turn embedding backfill: the embedder did not answer in time ({e!r})")
-        return []
+        return _TurnBatch([], [], True)
     except Exception as e:
         logger.warning(
             f"Turn embedding backfill: a request for {len(rows)} turns failed ({e}); "
             "embedding them one by one"
         )
-    out: list[dict[str, Any]] = []
+    served: list[dict[str, Any]] = []
+    refused: list[Any] = []
     for row in rows:
         try:
-            out.append(served(row, embedder.embed([row["content"]])[0]))
-        except Exception as e:
-            logger.warning(f"Turn embedding backfill: turn {row['id']} could not be embedded: {e}")
-    return out
+            vector = _embed_turn_alone(embedder, row)
+        except (TimeoutError, queue.Full) as e:
+            logger.warning(f"Turn embedding backfill: the embedder did not answer in time ({e!r})")
+            return _TurnBatch(served, refused, True)
+        if vector is None:
+            refused.append(row)
+        else:
+            served.append(_served(row, vector))
+    return _TurnBatch(served, refused, False)
+
+
+def _probe_answered(embedder: Any, size: int | None, waiting: int) -> bool:
+    """Whether the embedder makes a vector of the store's size for the probe text.
+    When it makes none, it is not answering, and the `waiting` turns are asked for
+    again on the next run; a vector of another size is said in one ERROR."""
+    try:
+        probe = embedder.embed([_TURN_EMBED_PROBE], timeout=_TURN_EMBED_TIMEOUT_S)
+    except Exception as e:
+        probe = []
+        logger.warning(f"Turn embedding backfill: the embedder did not answer a probe ({e!r})")
+    if len(probe) != 1:
+        logger.warning(
+            f"Turn embedding backfill: the probe yielded no vector; the {waiting} turn(s) waiting "
+            "are asked for again on the next run"
+        )
+        return False
+    return _sized_to_store([{"embedding": probe[0]}], size)
+
+
+def _sized_to_store(items: list[dict[str, Any]], size: int | None) -> bool:
+    """Whether every vector of `items` has the size the store takes (`size`;
+    None takes any). When one has not, says so in one ERROR naming both sizes."""
+    if size is None:
+        return True
+    for item in items:
+        if len(item["embedding"]) != size:
+            logger.error(
+                f"Turn embedding backfill: the embedder made a vector of {len(item['embedding'])} values "
+                f"and the store's turn vectors have {size}; nothing more is written, and the pass ends"
+            )
+            return False
+    return True
 
 
 def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
@@ -2847,10 +2921,32 @@ def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
     (``AgentMemory.store_turns``), and vector search passes over it until it has a
     vector. This pass gives it one. The turns are embedded a few per request, and
     each request's vectors are written as soon as they are back. A request the
-    embedder refuses is repeated text by text, so one text it cannot take does
-    not hold back the others. The pass ends early when a request yields no vector
-    at all; the next run starts again from the newest. Returns the number of
-    turns given a vector.
+    embedder refuses is repeated text by text, and a text it refuses alone is set
+    aside, so one text it cannot take does not hold back the others.
+
+    **A turn the embedder cannot take is given up on.** At the end of the pass,
+    if a text was set aside, the embedder is asked for a short probe text. If
+    that yields no vector, the embedder is not answering, and nothing is marked:
+    the turns are asked for again on the next run. Otherwise each text set aside
+    is asked for once more, alone: a vector made now is written, and a text
+    refused again is marked (``CrossUserStore.mark_turns_refused``), so the
+    store's `turns_missing_embeddings` passes it over while this embedder is in
+    use.
+
+    **A request that yields no vector at all** (refused, and each of its texts
+    refused alone) is followed at once by the probe. If the probe yields no
+    vector, the embedder is not answering: the pass ends and nothing is marked.
+    If it yields one, the texts really are refused: they are set aside and the
+    pass goes on. So an embedder that refuses everything is asked for one
+    request, its texts one by one, and one probe, at most ``_TURN_EMBED_CHUNK``
+    + 2 requests a run.
+
+    **The pass ends early** when a request is not answered in time (nothing is
+    marked then; the next run starts again from the newest), and when the
+    embedder makes a vector of another size than the store takes
+    (``turn_vector_size``), the probe's included: it is not written, nothing is
+    marked, and one ERROR names both sizes. Returns the number of turns given a
+    vector.
     """
     from ..memory.backend import cross_user_store
 
@@ -2859,14 +2955,57 @@ def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
     if not rows:
         return 0
     embedder = get_embedder()
+    size = store.turn_vector_size()
     embedded = 0
+    set_aside: list[Any] = []
     for start in range(0, len(rows), _TURN_EMBED_CHUNK):
-        items = _embed_turn_rows(embedder, rows[start:start + _TURN_EMBED_CHUNK])
-        if not items:
-            break
-        store.set_turn_embeddings(items)
-        embedded += len(items)
+        batch = _embed_turn_rows(embedder, rows[start:start + _TURN_EMBED_CHUNK])
+        if not _sized_to_store(batch.served, size):
+            return embedded
+        if batch.served:
+            store.set_turn_embeddings(batch.served)
+            embedded += len(batch.served)
+        if batch.late:
+            return embedded
+        if not batch.served and not _probe_answered(embedder, size, len(rows) - start):
+            return embedded
+        set_aside.extend(batch.refused)
+    if set_aside:
+        embedded += _give_up_on_refused(store, embedder, set_aside, size)
     return embedded
+
+
+def _give_up_on_refused(store: Any, embedder: Any, rows: list[Any], size: int | None) -> int:
+    """The end of a turn backfill pass that set `rows` aside: probe the embedder,
+    then ask for each of `rows` once more, write what it serves and mark what it
+    refuses again. Returns the number of turns given a vector."""
+    if not _probe_answered(embedder, size, len(rows)):
+        return 0
+    served: list[dict[str, Any]] = []
+    refused: list[Any] = []
+    late = False
+    for row in rows:
+        try:
+            vector = _embed_turn_alone(embedder, row)
+        except (TimeoutError, queue.Full) as e:
+            logger.warning(f"Turn embedding backfill: the embedder did not answer in time ({e!r})")
+            late = True
+            break
+        if vector is None:
+            refused.append(row)
+        else:
+            served.append(_served(row, vector))
+    if not _sized_to_store(served, size):
+        return 0
+    if served:
+        store.set_turn_embeddings(served)
+    if refused and not late:
+        store.mark_turns_refused([{"id": row["id"], "user_id": row.get("user_id")} for row in refused])
+        logger.warning(
+            f"Turn embedding backfill: the embedder refused {len(refused)} turn(s) twice; they are marked "
+            "and not asked for again while it is the embedder in use"
+        )
+    return len(served)
 
 
 def link_facts_to_entities() -> dict[str, Any]:
