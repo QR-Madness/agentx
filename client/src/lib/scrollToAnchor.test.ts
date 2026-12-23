@@ -1,14 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { scrollToAnchor } from './scrollToAnchor';
 
-/** rAF is async in jsdom; step past the scheduled attempts. */
+/**
+ * Step past the scheduled attempts, one frame per step. rAF is faked along with
+ * the timeouts: jsdom (31.3+) drives its own rAF from a setTimeout, so with only
+ * setTimeout faked a frame would never arrive.
+ */
 const flushFrames = async (n = 3) => {
-  for (let i = 0; i < n; i++) await new Promise(r => requestAnimationFrame(() => r(null)));
+  for (let i = 0; i < n; i++) vi.advanceTimersToNextFrame();
 };
 
 describe('scrollToAnchor', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+    });
     document.body.innerHTML = '';
   });
   afterEach(() => vi.useRealTimers());
