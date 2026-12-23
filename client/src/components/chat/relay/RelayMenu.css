@@ -598,15 +598,18 @@
   flex-shrink: 0;
 }
 
-/* The Orbit icon is accent-tinted and gently *breathes* a glow at rest so it
-   reads as the live hub — not a static grey icon. The breath escalates into
-   purposeful, ambient status: a stronger violet pulse when the next send is
-   armed for the background, an amber pulse when the inbox has unread runs.
-   Idle uses the theme glow token, so flat/light themes (NO_GLOW → a faint grey)
-   stay tasteful; the armed/amber states are deliberately vivid. */
+/* The Orbit icon is accent-tinted and carries a steady glow at rest, so it
+   reads as the live hub and not as a static grey icon, without moving beside
+   the text being written. (It used to breathe at rest, every 3.2 seconds.)
+   The glow breathes under the pointer and while the menu is open, and
+   escalates into purposeful, ambient status: a stronger violet pulse when the
+   next send is armed for the background, an amber pulse when the inbox has
+   unread runs. The resting glow uses the theme glow token, so flat/light
+   themes (NO_GLOW → a faint grey) stay tasteful; the armed/amber states are
+   deliberately vivid. */
 .relay-trigger svg {
   color: var(--cosmic-violet, var(--accent-primary));
-  animation: relay-glow-idle 3.2s ease-in-out infinite;
+  filter: drop-shadow(0 0 3px var(--border-glow, transparent));
   transition: transform 0.2s ease;
 }
 
@@ -614,10 +617,10 @@
   background: var(--bg-hover, rgba(255, 255, 255, 0.06));
 }
 
-/* Livelier on hover / when the menu is open. */
+/* Alive under the pointer / when the menu is open. */
 .relay-trigger:hover svg,
 .relay-trigger.active svg {
-  animation-duration: 1.6s;
+  animation: relay-glow-idle 1.6s ease-in-out infinite;
 }
 
 .relay-trigger.active {
@@ -633,8 +636,9 @@
   animation: relay-glow-amber 1.7s ease-in-out infinite;
 }
 
-/* Idle breath — theme-aware via --border-glow (violet in cosmic, faint grey in
-   flat/light). Amplitude is high enough to actually read as a glow. */
+/* The breath under the pointer — theme-aware via --border-glow (violet in
+   cosmic, faint grey in flat/light). Amplitude is high enough to actually read
+   as a glow. */
 @keyframes relay-glow-idle {
   0%, 100% { filter: drop-shadow(0 0 2px var(--border-glow, transparent)); }
   50% { filter: drop-shadow(0 0 7px var(--border-glow, transparent)); transform: scale(1.04); }

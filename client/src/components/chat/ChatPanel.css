@@ -750,15 +750,18 @@
   border-radius: 10px;
   background: var(--gradient-aurora);
   background-size: 170% 170%;
+  /* Where the ready animation starts and ends, so nothing jumps when it stops. */
+  background-position: 0% 40%;
   color: white;
   transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.15s ease;
 }
 
-/* Ready state: the aurora drifts and the glow breathes — same 3.2s rhythm as
-   the relay orbit, so the composer's two live elements pulse in sync. NO_GLOW
-   themes keep the drift but their transparent glow token stays invisible. */
+/* Ready state: the aurora drifts and the glow breathes once, as the button
+   becomes able to send. It used to do so for as long as a draft existed, in
+   step with the relay orbit, beside the text being written. NO_GLOW themes
+   keep the drift but their transparent glow token stays invisible. */
 .send-button:not(:disabled):not(.armed):not(.steer) {
-  animation: send-ready 3.2s ease-in-out infinite;
+  animation: send-ready 3.2s ease-in-out 1;
 }
 
 @keyframes send-ready {

@@ -126,7 +126,10 @@
   transform: scale(1.1);
 }
 
-/* Moving aurora sheen swept across the active pill */
+/* Aurora sheen swept across the pill once, as it becomes the active one. It
+   used to sweep every four seconds for as long as the page stayed open: motion
+   in the corner of the eye that reports nothing. `forwards` parks the sheen
+   off the pill when the sweep ends. */
 .nav-pill.active::after {
   content: '';
   position: absolute;
@@ -140,7 +143,7 @@
   );
   background-size: 220% 100%;
   background-repeat: no-repeat;
-  animation: navSheen 4s ease-in-out infinite;
+  animation: navSheen 4s ease-in-out 1 forwards;
   pointer-events: none;
   opacity: 0.9;
 }
@@ -171,7 +174,21 @@
   to { width: 60%; opacity: 1; }
 }
 
-/* === Galaxy delight: spin faster + glow on hover/active === */
+/* === Galaxy and Memory glyphs: they move under the pointer ===
+   Still at rest. Both used to move all the time (the galaxy faster on its own
+   page, which is the page where it stays on screen for hours). An open page is
+   marked by the pill and the glow; the motion is kept for the pointer and for
+   keyboard focus. */
+.nav-pill .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
+.nav-pill .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
+  animation-play-state: paused;
+}
+.nav-pill:hover .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
+.nav-pill:focus-visible .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
+.nav-pill:hover .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn),
+.nav-pill:focus-visible .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
+  animation-play-state: running;
+}
 .nav-pill:hover .galaxy-disk { animation-duration: 12s; }
 .nav-pill:hover .galaxy-orbit { animation-duration: 5s; }
 
@@ -179,8 +196,6 @@
   color: var(--cosmic-violet);
   filter: drop-shadow(0 0 5px color-mix(in srgb, var(--cosmic-violet) 65%, transparent));
 }
-.nav-pill.active .galaxy-disk { animation-duration: 9s; }
-.nav-pill.active .galaxy-orbit { animation-duration: 3.2s; }
 
 @media (prefers-reduced-motion: reduce) {
   .nav-pill.active::after { animation: none; }
@@ -372,18 +387,17 @@
     display: none !important;
   }
 
-  /* The ⌘K launcher collapses to a compact, tinted icon button so the dock
-     never overflows on narrow phones (the labeled "Search…" pill was the bulk;
-     the 44px touch floor handles the rest). The label is hidden; the kbd hint
-     is already mobile-suppressed in TSX. Scoped to ≤600 so the 601–768 tablet
-     pill keeps its label. */
+  /* The ⌘K launcher collapses to a compact icon button so the dock never
+     overflows on narrow phones (the labeled "Search…" pill was the bulk; the
+     44px touch floor handles the rest). It keeps its field chrome and takes no
+     accent: tinted, it read as a second selected item beside the active page.
+     The label is hidden; the kbd hint is already mobile-suppressed in TSX.
+     Scoped to ≤600 so the 601–768 tablet pill keeps its label. */
   .toolbar-search-pill {
     padding: 0;
     width: 44px;
     justify-content: center;
-    background: var(--accent-tint-soft);
-    color: var(--accent-primary);
-    border-color: transparent;
+    color: var(--text-secondary);
   }
   .toolbar-search-pill-label {
     display: none;
