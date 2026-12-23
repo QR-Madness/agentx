@@ -6,8 +6,8 @@
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
 > Built so far: Slices 0, 1 and 2, every twin of Slice 3 (3a to 3e), and the whole suite on
-> both stores in CI (3f-1), and the log-first turn write (3f-2). Next: the import stamps the
-> transcript rows it writes (3f-3).
+> both stores in CI (3f-1), the log-first turn write (3f-2), and the import stamping the
+> transcript rows it writes (3f-3). Next: the parity gate (Slice 4).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -346,11 +346,12 @@ runs the suite against both backends.
           effort. Every caller takes the position the store returns. Turns stored without a
           vector get one from a bounded pass in the entity-linking job. Contract
           `tests_memory.TurnLogContract` (one class per store), `ConversationLogIdentityLiveTest`.
-    - [ ] **3f-3 — the import stamps the transcript rows it writes**: `user_id` and `turn_id`
-          on every row an import writes into `conversation_logs`; a row that carries another
-          user's id is left as it is; a turn id the transcript already holds at another place is
-          not written a second time; the export reads the rows that carry no user and the
-          user's own.
+    - [x] **3f-3 — the import stamps the transcript rows it writes** (2026-12-23): every row an
+          import writes into `conversation_logs` carries the importer's `user_id` and the
+          `turn_id` the file has at that place (`importer.turns_by_place`, one to one, as
+          `_placed` chooses); a row of another user is left as it is, a row that names a turn
+          keeps it, and a turn the transcript holds at another place is not written a second
+          time. The export reads the rows that carry no user and the user's own.
     - Left out of 3f on purpose, with where each goes:
           - the import writing the transcript and the projection in one transaction on
             PostgreSQL (it needs `UPDATE` and `DELETE` for `agentx_memory`, the conversation
