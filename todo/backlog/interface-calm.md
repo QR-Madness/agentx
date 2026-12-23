@@ -51,6 +51,68 @@ that a control needs to read as a control (the field and chip borders) stays.
       The chips keep their borders and fill (a control without chrome reads as washed out).
 - [x] **Settings navigation starts every row at the left edge.**
 
+#### The second round (2026-12-22): the composer, the sidebar, the top bar
+
+**How it was done:** the chat page was photographed at 1440×900 and at phone width, dark and
+light, at rest, focused, drafting and while an answer streamed (42 pictures). The pictures were
+evaluated independently of the author, the same views were taken again after the change, and
+the pairs were evaluated once more.
+
+**The rule, extended to motion:** at rest nothing moves on its own. Motion is spent on a change
+of state, once, or on the pointer.
+
+- [x] **One focus ring on the composer.** The container draws it. The global field ring drew a
+      second one inside, around the text alone.
+- [x] **A one-line draft sits on the buttons' center line.** The text box is as tall as the
+      buttons beside it (36 px, 44 px on a phone) and padded evenly, so the text does not shift
+      when a second line arrives.
+- [x] **The line under the composer is empty at rest.** The draft's size and the key hint arrive
+      with the first character. The row keeps its height, so nothing above it moves. The
+      placeholder says who is addressed and nothing about keys.
+- [x] **The send button is a plain tile while there is nothing to send.** The gradient arrives
+      with the draft, which is the state it reports.
+- [x] **A locked Memory chip reads as a fact, not as switched off:** full strength, with a lock.
+      Its Relay tile likewise, with a plain "Locked" pill.
+- [x] **The Relay menu is as tall as the room above the composer allows,** so its last row is no
+      longer cut through on a 900 px window. `DropdownPortal` publishes that room as
+      `--dropdown-room`, for any panel to use.
+- [x] **"Close others" is plain at rest.** The error color arrives on hover or keyboard focus.
+- [x] **A stored conversation shows the conversation glyph,** not a download arrow.
+- [x] **A row's actions show when the keyboard focus is inside the row,** not for the pointer
+      only.
+- [x] **On a phone:** the expand handle is a larger chevron with no empty capsule around it, the
+      jump-to-latest button is solid, and the dock's search button takes no accent.
+
+**Four calls on things that were built to move.** Each was a deliberate delight, and each is one
+rule in one stylesheet if it is wanted back:
+
+| What | Before | Now | Where |
+|---|---|---|---|
+| The active page's sheen | Swept every 4 s | Sweeps once, as the page becomes active | `layouts/TopBar.css`, `.nav-pill.active::after` |
+| The galaxy and Memory glyphs in the top bar | Moved always, the galaxy faster on its own page | Still; they move under the pointer or keyboard focus | `layouts/TopBar.css`, "Galaxy and Memory glyphs" |
+| The Relay icon | Breathed every 3.2 s | A steady glow; breathes under the pointer or while its menu is open. The armed and unread pulses are unchanged | `chat/relay/RelayMenu.css`, `.relay-trigger svg` |
+| The send button | Drifted and glowed for as long as a draft existed | Does so once, as a draft makes it able to send | `chat/ChatPanel.css`, `send-ready` |
+
+A fifth call is not about motion: **"Close others" no longer grows redder with the number of open
+conversations.** The count beside it says how many are open, and open conversations are not a
+fault.
+
+**Still moving at rest, deliberately:** the faint background stars, and the orb of an empty
+conversation's welcome.
+
+**Looked at and left alone:**
+
+- *The chips keep their chrome, and none is hidden in its default state.* A control without
+  chrome reads as washed out, and a chip that shows only when it differs from the default would
+  move the others.
+- *The red Stop button.* It reports that something is running.
+- *The welcome's starters keep their gradient icons.* It is the one screen with nothing else on it.
+- *"0% context" on a new conversation stays.* The figure is shown whenever the model's window is
+  known, by design (`lib/contextChip.ts`).
+- *The Relay menu may cover the conversation's title on a short window.* The alternative is the
+  cut-through last row this round removed. Hiding the menu's empty section (below) would end the
+  overlap at 900 px.
+
 #### Next, in the order recommended
 
 - [ ] **The Relay, grouped** (item 4). The largest single reduction left on the chat page. It
@@ -58,6 +120,14 @@ that a control needs to read as a control (the field and chip borders) stays.
       the control, and the other a shortcut to it?
 - [ ] **Surface titles in plain text** (item 5), and **Memory's header** (item 6).
 - [ ] **One search field in Settings** (item 7), and **one name for the chat page** (item 8).
+- [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
+      and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
+      top bar's active pill (fill and underline). One mark each would do; which one is a choice.
+- [ ] **The Relay's empty "Background runs" section.** It is shown every time the menu opens, to
+      say there are none.
+- [ ] **One language for "on" between a chip and its Relay tile.** The Memory chip is plain when
+      memory is on and warns when it is off; its tile is filled when on. Part of the decision
+      item 4 needs. The Relay's wording, tile by tile, belongs to the same pass.
 - [ ] **A pass on the same rule in the transcript:** tool-call cards, step groups and the metadata
       bar, with real traffic on screen. Not looked at here: the made-up data had no tool calls.
 - [ ] **Type scale.** Meta text is 11 px in several places. Worth a look on a phone, where it is
@@ -71,4 +141,6 @@ that a control needs to read as a control (the field and chip borders) stays.
 
 The scratch-instance recipe (developer notes, the client surface map) with the built-in recall
 corpus as data. Look at each surface at rest first: if anything on it is colored, filled or
-glowing, ask what state that reports.
+glowing, ask what state that reports. Motion does not show in a still: ask the page
+(`document.getAnimations()`, filtered to `playState === 'running'`) at rest and again under the
+pointer.
