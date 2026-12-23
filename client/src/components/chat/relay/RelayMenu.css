@@ -624,10 +624,16 @@
   background: var(--bg-hover, rgba(255, 255, 255, 0.06));
 }
 
-/* Alive under the pointer / when the menu is open. */
-.relay-trigger:hover svg,
+/* Alive when the menu is open, and under the pointer where there is one (a
+   touch screen leaves :hover on the last thing tapped). */
 .relay-trigger.active svg {
   animation: relay-glow-idle 1.6s ease-in-out infinite;
+}
+
+@media (any-hover: hover) {
+  .relay-trigger:hover svg {
+    animation: relay-glow-idle 1.6s ease-in-out infinite;
+  }
 }
 
 .relay-trigger.active {

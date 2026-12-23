@@ -183,14 +183,22 @@
 .nav-pill .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
   animation-play-state: paused;
 }
-.nav-pill:hover .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
 .nav-pill:focus-visible .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
-.nav-pill:hover .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn),
 .nav-pill:focus-visible .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
   animation-play-state: running;
 }
-.nav-pill:hover .galaxy-disk { animation-duration: 12s; }
-.nav-pill:hover .galaxy-orbit { animation-duration: 5s; }
+/* A touch screen leaves :hover on the last thing tapped until something else is
+   tapped, so the pointer's rule is for devices that have a pointer. */
+@media (any-hover: hover) {
+  .nav-pill:hover .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
+  .nav-pill:hover .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
+    animation-play-state: running;
+  }
+}
+/* The galaxy's speeds under the pointer. Set always, not on hover: a duration
+   that changes as the pointer leaves makes the stilled glyph jump. */
+.nav-pill .galaxy-icon .galaxy-disk { animation-duration: 12s; }
+.nav-pill .galaxy-icon .galaxy-orbit { animation-duration: 5s; }
 
 .nav-pill.active .galaxy-icon {
   color: var(--cosmic-violet);

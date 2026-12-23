@@ -89,7 +89,7 @@ rule in one stylesheet if it is wanted back:
 | What | Before | Now | Where |
 |---|---|---|---|
 | The active page's sheen | Swept every 4 s | Sweeps once, as the page becomes active | `layouts/TopBar.css`, `.nav-pill.active::after` |
-| The galaxy and Memory glyphs in the top bar | Moved always, the galaxy faster on its own page | Still; they move under the pointer or keyboard focus | `layouts/TopBar.css`, "Galaxy and Memory glyphs" |
+| The galaxy and Memory glyphs in the top bar | Moved always, the galaxy faster on its own page | Still; they move under a pointer or keyboard focus. On a touch screen, which has no pointer, they stay still | `layouts/TopBar.css`, "Galaxy and Memory glyphs" |
 | The Relay icon | Breathed every 3.2 s | A steady glow; breathes under the pointer or while its menu is open. The armed and unread pulses are unchanged | `chat/relay/RelayMenu.css`, `.relay-trigger svg` |
 | The send button | Drifted and glowed for as long as a draft existed | Does so once, as a draft makes it able to send | `chat/ChatPanel.css`, `send-ready` |
 
