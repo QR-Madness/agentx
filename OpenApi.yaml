@@ -1457,6 +1457,14 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '400':
+          description: >-
+            Missing message, invalid JSON, or a `session_id` that is no UUID — refused
+            with a flat `{ "error" }` body before a stream opens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /agent/chat/stream/attach:
     get:
@@ -2214,7 +2222,7 @@ paths:
               required: [conversation_id, text]
               properties:
                 conversation_id:
-                  type: string
+                  $ref: '#/components/schemas/ConversationId'
                 text:
                   type: string
                   description: The message to relay (becomes the user's turn).
@@ -2231,7 +2239,13 @@ paths:
                   job_id:
                     type: string
         '400':
-          description: conversation_id and text are required
+          description: >-
+            conversation_id and text are required, or conversation_id is no UUID
+            (refused before the conversation is looked up)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: No such conversation
   /agent/ambassador/dispatch:
@@ -2266,7 +2280,8 @@ paths:
                     The task — lands as your user turn (the new conversation's first,
                     or the next turn of an existing one).
                 conversation_id:
-                  type: string
+                  allOf:
+                    - $ref: '#/components/schemas/ConversationId'
                   description: >-
                     Run the task inside this existing conversation instead of minting
                     a new one.
@@ -2285,7 +2300,9 @@ paths:
                   job_id:
                     type: string
         '400':
-          description: agent_id and text are required, or no such worker agent
+          description: >-
+            agent_id and text are required, conversation_id is no UUID (refused before
+            the worker is looked up), or no such worker agent
         '404':
           description: conversation_id was passed but no such conversation exists
         '422':
@@ -2698,7 +2715,7 @@ paths:
               required: [session_id]
               properties:
                 session_id:
-                  type: string
+                  $ref: '#/components/schemas/ConversationId'
                 agent_profile_id:
                   type: string
                 model:
@@ -2717,7 +2734,13 @@ paths:
               schema:
                 type: string
         '400':
-          description: Missing session_id or invalid JSON
+          description: >-
+            Missing session_id, a session_id that is no UUID (refused before the plan
+            is read), or invalid JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: Plan not resumable (missing, expired, or already finished)
 
@@ -2761,7 +2784,7 @@ paths:
                 message:
                   type: string
                 session_id:
-                  type: string
+                  $ref: '#/components/schemas/ConversationId'
                 profile_id:
                   type: string
                 agent_profile_id:
@@ -6233,6 +6256,18 @@ components:
           type: string
           example: error
 
+    ConversationId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      example: 6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294
+      description: >-
+        A conversation id: a UUID in its hyphenated form (8-4-4-4-12 hexadecimal
+        digits, either case), used exactly as given — the server never lower-cases or
+        reformats it. Absent or empty, the server makes one where the endpoint allows
+        it. Any other value is refused with a 400 and a flat `{ "error" }` body before
+        any work starts.
+
     HealthResponse:
       type: object
       properties:
@@ -6640,7 +6675,7 @@ components:
         message:
           type: string
         session_id:
-          type: string
+          $ref: '#/components/schemas/ConversationId'
         model:
           type: string
           description: >-
@@ -6731,7 +6766,12 @@ components:
         has_thinking:
           type: boolean
         session_id:
-          type: string
+          allOf:
+            - $ref: '#/components/schemas/ConversationId'
+          description: >-
+            The conversation the turns are stored under: the `session_id` given, else
+            the UUID of the session the server made. Send it back to continue the
+            conversation. `task_id` is the turn's own short id, not a session id.
         reasoning_steps:
           type: integer
         total_tokens:
@@ -6750,6 +6790,13 @@ components:
           enum: [queued, running, complete, failed]
         message:
           type: string
+        session_id:
+          allOf:
+            - $ref: '#/components/schemas/ConversationId'
+          description: >-
+            The conversation the job's turns are stored under: the `session_id` it was
+            queued with, else (once done) the UUID of the session the job made. Send it
+            back as `session_id` to continue the conversation.
         result:
           type: object
           nullable: true

@@ -36,6 +36,7 @@ from .utils.responses import (
     json_error,
     json_success,
     parse_json_body,
+    refuse_conversation_id,
     require_methods,
     stream_error_payload,
 )
@@ -2485,6 +2486,11 @@ def agent_chat(request):
     except json.JSONDecodeError as e:
         return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
 
+    # The turns are stored under the session id: one that is no UUID is refused here.
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
+
     # Get agent, optionally with custom model and settings
     from .agent import Agent, AgentConfig, resolve_agent_model
     config_kwargs = {"enable_memory": use_memory}
@@ -2509,7 +2515,8 @@ def agent_chat(request):
         "answer": result.answer,
         "thinking": result.thinking,  # Extracted thinking content
         "has_thinking": result.has_thinking,
-        "session_id": session_id or result.task_id,  # Return session ID for continuity
+        # The conversation the turns are stored under: sending it back continues it.
+        "session_id": result.session_id or session_id,
         "reasoning_trace": result.reasoning_steps,
         "reasoning_steps": result.reasoning_steps,
         "tokens_used": result.total_tokens,
@@ -2597,6 +2604,12 @@ async def agent_chat_stream(request):
 
     except json.JSONDecodeError as e:
         return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
+
+    # The session id is the conversation id the turns are stored under: one that
+    # is no UUID is refused here, before the run starts.
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
 
     # Effective Research Mode for this turn (requested AND enabled in config).
     # Computed once here; read-only inside generate_sse (closure capture).
@@ -4023,6 +4036,10 @@ def ambassador_relay(request):
     except (ValueError, TypeError) as e:
         return JsonResponse({"error": f"Invalid JSON: {e}"}, status=400)
 
+    # The relayed turn is stored under the conversation id.
+    refused = refuse_conversation_id(data.get("conversation_id"), "conversation_id")
+    if refused is not None:
+        return refused
     conversation_id = (data.get("conversation_id") or "").strip()
     text = (data.get("text") or "").strip()
     if not conversation_id or not text:
@@ -4078,6 +4095,10 @@ def ambassador_dispatch(request):
     text = (data.get("text") or "").strip()
     if not agent_id or not text:
         return JsonResponse({"error": "agent_id and text are required"}, status=400)
+    # A task sent into an existing conversation is stored under its id.
+    refused = refuse_conversation_id(data.get("conversation_id"), "conversation_id")
+    if refused is not None:
+        return refused
 
     from .agent.profiles import get_profile_manager
     from .background import enqueue_background_chat
@@ -4882,6 +4903,10 @@ async def agent_plan_resume(request, plan_id):
     session_id = data.get("session_id")
     if not session_id:
         return JsonResponse({'error': 'session_id required'}, status=400)
+    # The synthesis is stored as a turn of this conversation.
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
     agent_profile_id = data.get("agent_profile_id")
     model = data.get("model")
     temperature = data.get("temperature")
@@ -5060,6 +5085,10 @@ def chat_background(request):
     message = data.get("message")
     if not message or not message.strip():
         return JsonResponse({"error": "Missing required field: message"}, status=400)
+    # The job stores its turns under the session id.
+    refused = refuse_conversation_id(data.get("session_id"), "session_id")
+    if refused is not None:
+        return refused
 
     job_id = enqueue_background_chat(
         user_id=_bg_user_id(request),
