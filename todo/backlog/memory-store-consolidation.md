@@ -348,10 +348,11 @@ runs the suite against both backends.
           `tests_memory.TurnLogContract` (one class per store), `ConversationLogIdentityLiveTest`.
     - [x] **3f-3 — the import stamps the transcript rows it writes** (2026-12-23): every row an
           import writes into `conversation_logs` carries the importer's `user_id` and the
-          `turn_id` the file has at that place (`importer.turns_by_place`, one to one, as
-          `_placed` chooses); a row of another user is left as it is, a row that names a turn
-          keeps it, and a turn the transcript holds at another place is not written a second
-          time. The export reads the rows that carry no user and the user's own.
+          `turn_id` the file has at that place (`importer.turns_by_place`, one to one, by the
+          rule of `_placed`); on a merge a row of another user is left as it is, a turn the
+          importer's own row names stays named, and a turn the transcript holds at another
+          place is not written a second time. The export reads the rows that carry no user and
+          the user's own.
     - Left out of 3f on purpose, with where each goes:
           - the import writing the transcript and the projection in one transaction on
             PostgreSQL (it needs `UPDATE` and `DELETE` for `agentx_memory`, the conversation
@@ -369,7 +370,9 @@ runs the suite against both backends.
             vector of another size than the schema's (the transcript row leaves it out; on
             PostgreSQL the projection of that exchange is not written, and on the graph the
             node keeps the vector, which search passes over);
-          - the chat stream checking that a session id it is given is a UUID.
+          - the chat stream checking that a session id it is given is a UUID;
+          - a transcript wipe by user (a replace import and Extract clear a channel's
+            transcript rows whatever user they name): the multi-user track.
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
       each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed
       tolerance, p95 latency no worse. A miss is tuned or explained before going on. This is the

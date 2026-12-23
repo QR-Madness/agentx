@@ -64,8 +64,7 @@ def wipe_pg_mirror(
 
     The wipe is by channel alone, whatever user a row names, so None / "_all"
     clears every row — mirroring the memory store's wipe-all.
-    Returns per-table deleted counts. Shared by replace-mode import (which
-    previously left the mirror stale — the observed asymmetry) and Extract.
+    Returns per-table deleted counts. Shared by replace-mode import and Extract.
     """
     from ..query_utils import SQLFilterBuilder
 
@@ -84,9 +83,10 @@ def wipe_pg_mirror(
 
 # -- The transcript's rows and their turns ---------------------------------
 
-# A transcript row is the file's at its place, except that another user's row is
-# left as it is and a turn a row already names stays named. A row left as it is
-# returns nothing.
+# A transcript row is the file's at its place, with two exceptions: another user's
+# row is left as it is, and a turn the importer's own row already names stays
+# named. A row of no user becomes the importer's and takes the file's turn (a turn
+# is a key only beside its user). A row left as it is returns nothing.
 _UPSERT_LOG = text("""
     INSERT INTO conversation_logs
     (conversation_id, turn_index, timestamp, role, content, content_hash,
@@ -105,7 +105,8 @@ _UPSERT_LOG = text("""
         agent_id = EXCLUDED.agent_id,
         metadata = EXCLUDED.metadata,
         user_id = EXCLUDED.user_id,
-        turn_id = COALESCE(conversation_logs.turn_id, EXCLUDED.turn_id)
+        turn_id = CASE WHEN conversation_logs.user_id IS NULL THEN EXCLUDED.turn_id
+                       ELSE COALESCE(conversation_logs.turn_id, EXCLUDED.turn_id) END
     WHERE conversation_logs.user_id IS NULL OR conversation_logs.user_id = EXCLUDED.user_id
     RETURNING 1
 """)
@@ -152,23 +153,28 @@ def turns_by_place(turns: list[dict[str, Any]], transcript: list[dict[str, Any]]
 
     One turn to a place and one place to a turn. Of the rows of one id, the later
     stands. Where more than one turn has a place, the one kept is the turn whose
-    text is what the file's `transcript` says at that place, else the latest, by
-    time and then id: the turn the PostgreSQL store keeps there (its `_placed`).
-    A turn with no id, conversation, role or text, or with no index the column
-    takes, has no place."""
-    said: dict[tuple[str, int], Any] = {}
-    for row in transcript:
-        at = _place(row.get("conversation_id"), row.get("turn_index"))
-        if at is not None:
-            said[at] = row.get("content")
+    text is what the file's `transcript` says under that turn's own conversation
+    id and index, else the latest, by time and then id. That is the rule of the
+    PostgreSQL store (its `_placed`), which keeps one turn to a conversation id as
+    the file spells it: the turn named here is always one that store keeps, and
+    where a file spells a conversation one way it is the turn the store keeps at
+    that place. A turn with no id, conversation, role or text, with a conversation
+    id that is not a UUID, or with no index the column takes, has no place."""
+    # Keyed as the file spells it, as `_placed` keys it; a turn's own key is a text
+    # and a whole number, so only a row with such a key can be met.
+    said = {
+        (row.get("conversation_id"), row.get("turn_index")): row.get("content")
+        for row in transcript
+        if isinstance(row.get("conversation_id"), str) and isinstance(row.get("turn_index"), (int, float))
+    }
 
     by_id: dict[str, dict[str, Any]] = {}
     for turn in turns:
         if isinstance(turn.get("id"), str) and all(isinstance(turn.get(key), str) for key in _TURN_NEEDS):
             by_id[turn["id"]] = turn
 
-    def rank(at: tuple[str, int], turn: dict[str, Any]) -> tuple[bool, float, str]:
-        wanted = said.get(at)
+    def rank(turn: dict[str, Any]) -> tuple[bool, float, str]:
+        wanted = said.get((turn["conversation_id"], turn.get("index")))
         return (wanted is not None and turn.get("content") == wanted, _seconds(turn.get("timestamp")), turn["id"])
 
     standing: dict[tuple[str, int], dict[str, Any]] = {}
@@ -177,7 +183,7 @@ def turns_by_place(turns: list[dict[str, Any]], transcript: list[dict[str, Any]]
         if at is None:
             continue
         other = standing.get(at)
-        if other is None or rank(at, turn) > rank(at, other):
+        if other is None or rank(turn) > rank(other):
             standing[at] = turn
     return {at: turn["id"] for at, turn in standing.items()}
 
@@ -220,8 +226,8 @@ class MemoryImporter:
             self.user_id, export, replace=(mode == "replace"), channel=wipe_channel
         )
 
-        # Replace mode also resets the tables beside the store for the wiped
-        # channel(s): leaving them stale was the observed asymmetry.
+        # Replace mode also clears the tables beside the store for the wiped
+        # channel(s), so they hold what the store holds.
         pg_wiped = wipe_pg_mirror(wipe_channel, mirror_tables(store)) if mode == "replace" else None
 
         pg_logs = self._import_pg_logs(export.pg_conversation_logs, export.turns)
@@ -294,15 +300,16 @@ class MemoryImporter:
 
     def _import_pg_logs(self, rows: list[dict[str, Any]], turns: list[dict[str, Any]] | None = None) -> int:
         """Write the file's transcript rows as the importer's, each naming the turn
-        that stands at its place in `turns` (`turns_by_place`). Returns the rows
-        written.
+        that stands at its place in `turns` (`turns_by_place`). Returns how many of
+        the file's rows were written.
 
         A row at a place the transcript already holds is the file's, column for
         column, with two exceptions: a row of another user is left as it is, and a
-        row that names a turn keeps it. A turn id the importer's transcript holds at
-        another place is not written a second time: the row is written without it.
-        An importer with no user writes rows of no user, naming no turn (a turn is
-        the key of a user's projection)."""
+        turn the importer's own row already names stays named. A turn id the
+        importer's transcript holds at another place is not written a second time:
+        the row is written without it. An importer with no user writes rows of no
+        user, naming no turn (a turn is the key of a user's projection), and only
+        where no user's row holds the place."""
         if not rows:
             return 0
         owner = self._owner

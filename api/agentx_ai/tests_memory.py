@@ -639,10 +639,34 @@ class ImportedTranscriptRowTest(TestCase):
         # The table takes no empty user id: an importer with none writes a row of no user.
         self.assertIsNone(MemoryImporter(user_id="")._pg_log_params(row)["user_id"])
 
+    def test_an_importer_with_no_user_writes_rows_of_no_user_that_name_no_turn(self):
+        from agentx_ai.kit.agent_memory.portability import MemoryImporter
+        from agentx_ai.kit.agent_memory.portability import importer as importer_mod
+
+        conversation = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
+        rows = [{"conversation_id": conversation, "turn_index": 0, "role": "user",
+                 "content": "Who chairs the committee?"}]
+        turns = [{"id": "asked", "conversation_id": conversation, "index": 0, "role": "user",
+                  "content": "Who chairs the committee?"}]
+
+        def bound(user_id: str) -> list[dict]:
+            session = create_mock_postgres_session()
+            with patch.object(importer_mod, "get_postgres_session") as opened:
+                opened.return_value.__enter__.return_value = session
+                self.assertEqual(MemoryImporter(user_id=user_id)._import_pg_logs(rows, turns), 1)
+            return [call.args[1] for call in session.execute.call_args_list]
+
+        # With no user the transcript is not asked what it holds: the one statement is the write.
+        (written,) = bound("")
+        self.assertEqual((written["user_id"], written["turn_id"]), (None, None))
+        asked, written = bound("u")
+        self.assertEqual(asked, {"user_id": "u", "turn_ids": ["asked"]})
+        self.assertEqual((written["user_id"], written["turn_id"]), ("u", "asked"))
+
 
 class TurnsByPlaceTest(TestCase):
     """`turns_by_place`: the turn that stands at each place of a file, one to a place
-    and one place to a turn, as the PostgreSQL store keeps them."""
+    and one place to a turn, by the rule of the PostgreSQL store (`_placed`)."""
 
     CONVERSATION = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
 
@@ -677,13 +701,61 @@ class TurnsByPlaceTest(TestCase):
         # And the later decides even where it has no place.
         self.assertEqual(self._placed([self._turn("motion", 0), self._turn("motion", None)]), {})
 
-    def test_a_conversation_meets_its_rows_however_it_is_spelled(self):
+    def test_a_conversation_spelled_two_ways_is_one_place(self):
         from agentx_ai.kit.agent_memory.portability.importer import turns_by_place
 
+        here = (self.CONVERSATION, 0)
+        capitals = self._turn("capitals", 0, conversation=self.CONVERSATION.upper())
+        # A turn meets the transcript's text under its own spelling of the conversation.
+        self.assertEqual(turns_by_place([capitals, self._turn("small", 0)], [self._said(0, "Motion small.")]),
+                         {here: "small"})
+        self.assertEqual(turns_by_place([capitals, self._turn("zeal", 0)], [self._said(0, "Motion capitals.")]),
+                         {here: "zeal"})  # the text is not met under another spelling: the later id stands
+
+    def test_the_turn_named_is_one_the_postgres_store_keeps(self):
+        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import _placed
+        from agentx_ai.kit.agent_memory.portability.importer import turns_by_place
+
+        early, late = "2026-03-01T09:30:00+00:00", "2026-03-01T09:31:00+00:00"
         upper = self.CONVERSATION.upper()
-        placed = turns_by_place([self._turn("first", 0, conversation=upper), self._turn("second", 0)],
-                                [self._said(0, "Motion first.")])
-        self.assertEqual(placed, {(self.CONVERSATION, 0): "first"})
+        one_spelling = {
+            "the text decides": ([self._turn("b", 0, late), self._turn("a", 0, early)], [self._said(0, "Motion a.")]),
+            "the time decides": ([self._turn("a", 0, late), self._turn("b", 0, early)], [self._said(0, "Neither.")]),
+            "the id decides": ([self._turn("a", 0), self._turn("b", 0)], []),
+            "no time": ([{**self._turn("b", 2), "timestamp": None}, self._turn("a", 2, "not a time")], []),
+            "an index written as a fraction": (
+                [self._turn("a", 1, early), self._turn("b", 1, late)], [{**self._said(1, "Motion a."), "turn_index": 1.0}],
+            ),
+            "an index written as a truth": (
+                [self._turn("a", 1, early), self._turn("b", 1, late)], [{**self._said(1, "Motion a."), "turn_index": True}],
+            ),
+            "a row of one id twice": ([self._turn("a", 0), self._turn("b", 0), self._turn("b", 4)], []),
+            "the transcript in capitals": (
+                [self._turn("a", 0, early), self._turn("b", 0, late)],
+                [{**self._said(0, "Motion a."), "conversation_id": upper}],
+            ),
+        }
+        two_spellings = {
+            "the turns in capitals": (
+                [self._turn("a", 0, early, conversation=upper), self._turn("b", 0, late, conversation=upper)],
+                [self._said(0, "Motion a.")],
+            ),
+            "one turn in capitals": ([self._turn("a", 0, conversation=upper), self._turn("b", 0)], [self._said(0, "Motion a.")]),
+            "each spelling with its own two": (
+                [self._turn("a", 0, late, conversation=upper), self._turn("b", 0, early, conversation=upper),
+                 self._turn("c", 0, early), self._turn("d", 0, late)],
+                [self._said(0, "Motion c.")],
+            ),
+        }
+        for name, (turns, transcript) in {**one_spelling, **two_spellings}.items():
+            with self.subTest(file=name):
+                kept, _ = _placed([dict(turn) for turn in turns], transcript)
+                kept_at = {(turn["conversation_id"], turn["index"]): turn["id"] for turn in kept}
+                named = turns_by_place(turns, transcript)
+                self.assertTrue(named)
+                self.assertLessEqual(set(named.values()), set(kept_at.values()))
+                if name in one_spelling:
+                    self.assertEqual(named, kept_at)
 
     def test_a_turn_without_a_place_or_a_text_stands_nowhere(self):
         turns = [self._turn("unindexed", None), self._turn("flagged", True), self._turn("beyond", 2**31),
@@ -16413,11 +16485,22 @@ class PortabilityContract:
         self.assertEqual(self._stamps(self.conversation),
                          [(0, self.ada, self._turn_id("earlier"), "Who chairs the committee this year?")])
 
+    def test_a_row_of_no_user_takes_the_files_turn_when_it_becomes_the_importers(self):
+        # The row of no user names a turn that a row of Ada's names at another place.
+        self._say(self.conversation, 5, "The motion carries.", user=self.ada, turn=self._turn_id("carried"))
+        self._say(self.conversation, 0, "An unsigned remark.", turn=self._turn_id("carried"))
+        self._import(self._minutes((0, "asked", "Who chairs the committee?")))
+        self.assertEqual(self._stamps(self.conversation), [
+            (0, self.ada, self._turn_id("asked"), "Who chairs the committee?"),
+            (5, self.ada, self._turn_id("carried"), "The motion carries."),
+        ])
+
     def test_the_same_file_twice_changes_no_transcript_row(self):
         file = self._minutes((0, "asked", "Who chairs the committee?"), (1, "answered", "The eldest member."))
         self._import(file)
         once = self._transcript(self.conversation)
-        self.assertEqual(self._import(file)["pg_conversation_logs"], 2)
+        with self.assertNoLogs(self._IMPORTER_LOG, level="WARNING"):  # each turn stands where it stood
+            self.assertEqual(self._import(file)["pg_conversation_logs"], 2)
         self.assertEqual(self._transcript(self.conversation), once)
 
     def test_a_turn_the_transcript_holds_at_another_place_is_not_written_twice(self):
