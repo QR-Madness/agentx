@@ -168,9 +168,12 @@ double-compress the same content).
   of the turn (a `Turn` node on Neo4j, a `memory_turns` row on PostgreSQL, each with its
   vector) is written with it, best effort. A turn
   the embedder could not serve is stored without a vector, passed over by vector search, and
-  given one by the turn embedding backfill; a text the embedder refuses twice, while it answers
-  a probe, is marked and not asked for again until the embedder changes, and an embedder that
-  answers nothing, the probe included, ends the run's pass after one request. Assistant turns carry `agent_id` + `agent_name`;
+  given one by the turn embedding backfill; a text the embedder refuses twice, with a probe
+  answered before and after, is marked and not asked for again until the embedder changes. A
+  timeout ends the run's pass at once and marks nothing; a text that fails as transient (a rate
+  limit, a connection failure) is passed over for the run, and three in a row end the pass. An
+  embedder that is down costs one request and one probe a run; one that fails every text while
+  it answers probes, one request, one probe and three texts. Assistant turns carry `agent_id` + `agent_name`;
   this is the write-path contract the rest of attribution relies on. → feeds **Consolidation**.
 - **Semantic** — entities, facts, and relationships. Facts link to entities via `[:ABOUT]`;
   agents are first-class entities here (see **Multi-agent attribution**). → read by **Recall**.

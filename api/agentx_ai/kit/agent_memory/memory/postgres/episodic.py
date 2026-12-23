@@ -83,8 +83,14 @@ _STORE_TURN = text(f"""
            channel = EXCLUDED.channel,
            agent_id = EXCLUDED.agent_id,
            agent_name = EXCLUDED.agent_name,
-           embedding = EXCLUDED.embedding,
-           embedder = EXCLUDED.embedder,
+           -- A write that brings no vector, of the same text, keeps the vector the
+           -- row holds and the embedder it names (a refusal mark included).
+           embedding = CASE WHEN EXCLUDED.embedding IS NULL
+                             AND memory_turns.content IS NOT DISTINCT FROM EXCLUDED.content
+                            THEN memory_turns.embedding ELSE EXCLUDED.embedding END,
+           embedder = CASE WHEN EXCLUDED.embedding IS NULL
+                            AND memory_turns.content IS NOT DISTINCT FROM EXCLUDED.content
+                           THEN memory_turns.embedder ELSE EXCLUDED.embedder END,
            consolidated_at = CASE WHEN memory_turns.content IS DISTINCT FROM EXCLUDED.content
                                     OR memory_turns.role IS DISTINCT FROM EXCLUDED.role
                                   THEN NULL ELSE memory_turns.consolidated_at END,
@@ -133,7 +139,10 @@ def project_turn(session: Session, turn: Turn, *, user_id: str, channel: str) ->
     The row carries the turn's vector when the column takes it. A vector of
     another size than the column was built with is left out, and the row names
     no embedder: it is written without a vector, as the transcript row is, and the
-    turn embedding backfill finds it.
+    turn embedding backfill finds it. Written again over a row of the same text,
+    a projection that brings no vector (none given, or one left out for its size)
+    keeps the vector the row holds and the embedder it names, a refusal mark
+    included; one that brings a vector, or another text, writes its own.
     """
     return session.execute(_STORE_TURN, {
         "user_id": user_id,

@@ -20,6 +20,7 @@ import asyncio
 import inspect
 import json
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -8046,12 +8047,25 @@ class EntityEmbeddingBackfillTest(TestCase):
 class TurnEmbeddingBackfillTest(TestCase):
     """_backfill_turn_embeddings: turns stored without a vector are embedded a few
     per request, and each request's vectors are written as soon as they are back;
-    a text the embedder refuses twice, while it answers a probe, is marked. The
-    store and the embedder are stand-ins, so this runs the same on either store;
-    the cross-user contract runs the pass on real ones."""
+    a text the embedder refuses twice, with a probe answered before and after, is
+    marked, and a failure that says nothing of the text ends the pass. The store
+    and the embedder are stand-ins, so this runs the same on either store; the
+    cross-user contract runs the pass on real ones."""
 
     BACKEND = "agentx_ai.kit.agent_memory.memory.backend.cross_user_store"
-    PROBE = consolidation_jobs_module._TURN_EMBED_PROBE
+    PROBE = "<probe>"
+
+    @staticmethod
+    def _is_probe(texts: list[str]) -> bool:
+        return len(texts) == 1 and texts[0].startswith(consolidation_jobs_module._TURN_EMBED_PROBE)
+
+    @classmethod
+    def _asked(cls, embedder: MagicMock) -> list[list[str]]:
+        """The requests the embedder was given, a probe written as `PROBE`."""
+        return [
+            [cls.PROBE] if cls._is_probe(call.args[0]) else list(call.args[0])
+            for call in embedder.embed.call_args_list
+        ]
 
     @staticmethod
     def _rows(count: int) -> list[dict]:
@@ -8066,13 +8080,26 @@ class TurnEmbeddingBackfillTest(TestCase):
             return consolidation_jobs_module._backfill_turn_embeddings(**limit), store
 
     @staticmethod
+    def _embedder(embed: Any) -> MagicMock:
+        embedder = MagicMock()
+        embedder.embed.side_effect = embed
+        return embedder
+
+    @staticmethod
     def _written(store: MagicMock) -> list[list[str]]:
         return [[item["id"] for item in call.args[0]] for call in store.set_turn_embeddings.call_args_list]
 
+    @staticmethod
+    def _marked(store: MagicMock) -> list[str]:
+        return [item["id"] for call in store.mark_turns_refused.call_args_list for item in call.args[0]]
+
+    @staticmethod
+    def _warnings(logged: Any) -> list[str]:
+        return [record.getMessage() for record in logged.records if record.levelname == "WARNING"]
+
     def test_turns_are_embedded_a_few_per_request_and_written_as_each_returns(self):
         jobs = consolidation_jobs_module
-        embedder = MagicMock()
-        embedder.embed.side_effect = lambda texts, timeout=None: [[float(len(text))] for text in texts]
+        embedder = self._embedder(lambda texts, timeout=None: [[float(len(text))] for text in texts])
         embedded, store = self._run(self._rows(40), embedder)
         self.assertEqual(embedded, 40)
         store.turns_missing_embeddings.assert_called_once_with(jobs._TURN_EMBED_LIMIT)
@@ -8096,63 +8123,197 @@ class TurnEmbeddingBackfillTest(TestCase):
         embedder.embed.assert_not_called()
         store.set_turn_embeddings.assert_not_called()
 
-    def test_a_refused_request_is_repeated_text_by_text_and_the_rest_are_served(self):
+    def test_a_refused_request_is_repeated_text_by_text_and_a_text_refused_twice_is_marked(self):
         def embed(texts, timeout=None):
             if "Remark 1." in texts:
                 raise ValueError("this text is longer than the model takes")
             return [[0.5] for _ in texts]
 
-        embedder = MagicMock()
-        embedder.embed.side_effect = embed
-        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+        embedder = self._embedder(embed)
+        with self.assertLogs(consolidation_jobs_module.logger, level="DEBUG") as logged:
             embedded, store = self._run(self._rows(3), embedder)
         self.assertEqual(embedded, 2)
         self.assertEqual(self._written(store), [["t0", "t2"]])
-        # The text refused alone is set aside, and at the end of the pass, the probe
-        # answered, it is asked for once more and marked.
-        self.assertEqual(
-            [call.args[0] for call in embedder.embed.call_args_list],
-            [["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."],
-             [self.PROBE], ["Remark 1."]],
-        )
-        self.assertIn("turn t1 could not be embedded", "\n".join(logged.output))
-        store.mark_turns_refused.assert_called_once_with([{"id": "t1", "user_id": "ada"}])
+        # The text refused alone is set aside; at the end of the pass, between two
+        # answered probes, it is asked for once more and marked.
+        self.assertEqual(self._asked(embedder), [
+            ["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."],
+            [self.PROBE], ["Remark 1."], [self.PROBE],
+        ])
+        self.assertEqual(self._marked(store), ["t1"])
+        # The refusal is a DEBUG line; the pass says what it set aside in one WARNING.
+        debug = [record.getMessage() for record in logged.records if record.levelname == "DEBUG"]
+        self.assertTrue(any("turn t1 could not be embedded" in line for line in debug))
+        (warning,) = self._warnings(logged)
+        self.assertIn("1 turn(s) set aside as refused, 0 served on the second ask, 1 marked", warning)
+
+    def test_every_probe_is_a_text_of_its_own(self):
+        def embed(texts, timeout=None):
+            if "Remark 1." in texts:
+                raise ValueError("refused")
+            return [[0.5] for _ in texts]
+
+        embedder = self._embedder(embed)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            self._run(self._rows(3), embedder)
+        probes = [call.args[0][0] for call in embedder.embed.call_args_list if self._is_probe(call.args[0])]
+        self.assertEqual(len(probes), 2)
+        self.assertEqual(len(set(probes)), 2)
 
     def test_vectors_that_do_not_match_the_texts_are_asked_for_again_one_by_one(self):
-        embedder = MagicMock()
-        embedder.embed.side_effect = lambda texts, timeout=None: [[0.5]]  # one vector, whatever was asked
-        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+        embedder = self._embedder(lambda texts, timeout=None: [[0.5]])  # one vector, whatever was asked
+        with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):
             embedded, store = self._run(self._rows(2), embedder)
         self.assertEqual((embedded, self._written(store)), (2, [["t0", "t1"]]))
         self.assertEqual(embedder.embed.call_count, 3)
 
-    def test_a_request_that_runs_out_of_time_ends_the_pass_without_asking_again(self):
-        import queue
+    @staticmethod
+    def _timeouts() -> list[Exception]:
+        class APITimeoutError(Exception):  # named as the OpenAI client names it; not a builtin TimeoutError
+            pass
 
-        for late in (TimeoutError(), queue.Full()):
-            embedder = MagicMock()
-            embedder.embed.side_effect = late
-            with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+        return [TimeoutError(), queue.Full(), APITimeoutError("Request timed out.")]
+
+    @staticmethod
+    def _transient() -> list[Exception]:
+        """Failures that say nothing of the text and are not timeouts."""
+        return [
+            RuntimeError("Error code: 429 - rate limit exceeded"), ConnectionError("the committee's line dropped"),
+            RuntimeError("503 Service Unavailable"),
+        ]
+
+    def test_a_request_not_answered_in_time_ends_the_pass_without_asking_again(self):
+        for failure in self._timeouts():
+            embedder = self._embedder(failure)
+            with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
                 embedded, store = self._run(self._rows(40), embedder)
-            self.assertEqual(embedded, 0)
+            self.assertEqual(embedded, 0, failure)
             embedder.embed.assert_called_once()
             store.set_turn_embeddings.assert_not_called()
+            store.mark_turns_refused.assert_not_called()
+            (warning,) = self._warnings(logged)
+            self.assertIn("the embedder is not answering", warning)
 
-    def test_an_embedder_that_refuses_everything_and_the_probe_marks_nothing(self):
-        embedder = MagicMock()
-        embedder.embed.side_effect = RuntimeError("the embedder is away")
+    def test_a_request_failing_saying_nothing_of_the_texts_with_the_probe_unanswered_ends_after_two_requests(self):
+        for failure in self._transient():
+            embedder = self._embedder(failure)  # the probe fails as everything does
+            with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+                embedded, store = self._run(self._rows(40), embedder)
+            self.assertEqual(embedded, 0, failure)
+            self.assertEqual(self._asked(embedder), [[f"Remark {n}." for n in range(16)], [self.PROBE]], failure)
+            store.mark_turns_refused.assert_not_called()
+
+    def test_a_request_failing_saying_nothing_of_the_texts_with_the_probe_answered_asks_them_one_by_one(self):
+        def embed(texts, timeout=None):
+            if len(texts) > 1:
+                raise RuntimeError("503 Service Unavailable")
+            return [[0.5]]
+
+        embedder = self._embedder(embed)
+        with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(3), embedder)
+        self.assertEqual((embedded, self._written(store)), (3, [["t0", "t1", "t2"]]))
+        self.assertEqual(self._asked(embedder), [
+            ["Remark 0.", "Remark 1.", "Remark 2."], [self.PROBE], ["Remark 0."], ["Remark 1."], ["Remark 2."],
+        ])
+
+    def test_a_text_alone_not_answered_in_time_ends_the_pass_and_marks_nothing(self):
+        for failure in self._timeouts():
+            def embed(texts, timeout=None, failure=failure):
+                if len(texts) > 1:
+                    raise ValueError("the request is too large")
+                if texts == ["Remark 1."]:
+                    raise failure
+                return [[0.5]]
+
+            embedder = self._embedder(embed)
+            with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+                embedded, store = self._run(self._rows(20), embedder)
+            # t0 is written; the pass ends at t1, and the second request is never made.
+            self.assertEqual((embedded, self._written(store)), (1, [["t0"]]), failure)
+            self.assertEqual(embedder.embed.call_count, 3, failure)
+            store.mark_turns_refused.assert_not_called()
+
+    def _failing_alone(self, failing: set[str]) -> MagicMock:
+        """An embedder that refuses any request of several texts, as too large, and
+        fails each of `failing` asked alone as a busy service would."""
+        def embed(texts, timeout=None):
+            if len(texts) > 1:
+                raise ValueError("the request is too large")
+            if texts[0] in failing:
+                raise ConnectionError("the connection was reset; try again")
+            return [[0.5]]
+
+        return self._embedder(embed)
+
+    def test_a_text_that_always_fails_saying_nothing_of_it_is_passed_over_and_the_pass_goes_on(self):
+        for _ in range(2):  # and the next pass asks for it again
+            embedder = self._failing_alone({"Remark 1."})
+            with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):
+                embedded, store = self._run(self._rows(20), embedder)
+            # The turns after it are served; it is asked for once, alone, and never marked.
+            self.assertEqual(embedded, 19)
+            self.assertEqual(self._written(store), [[f"t{n}" for n in range(16) if n != 1], ["t16", "t17", "t18", "t19"]])
+            asked = self._asked(embedder)
+            self.assertEqual(asked.count(["Remark 1."]), 1)
+            self.assertNotIn([self.PROBE], asked)  # nothing was set aside
+            store.mark_turns_refused.assert_not_called()
+
+    def test_three_texts_in_a_row_failing_saying_nothing_of_them_end_the_pass(self):
+        embedder = self._failing_alone({"Remark 1.", "Remark 2.", "Remark 3."})
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(20), embedder)
+        self.assertEqual(consolidation_jobs_module._TURN_EMBED_SILENT_ROW, 3)
+        self.assertEqual((embedded, self._written(store)), (1, [["t0"]]))
+        self.assertEqual(embedder.embed.call_count, 1 + 4)  # the request, t0, then the three
+        store.mark_turns_refused.assert_not_called()
+        (warning,) = self._warnings(logged)
+        self.assertIn("3 texts in a row", warning)
+
+    def test_two_in_a_row_then_a_served_text_then_two_more_do_not_end_the_pass(self):
+        embedder = self._failing_alone({"Remark 1.", "Remark 2.", "Remark 4.", "Remark 5."})
+        with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(8), embedder)
+        self.assertEqual((embedded, self._written(store)), (4, [["t0", "t3", "t6", "t7"]]))
+        store.mark_turns_refused.assert_not_called()
+
+    def test_a_second_ask_failing_saying_nothing_of_the_text_marks_nothing(self):
+        asked: list[str] = []
+
+        def embed(texts, timeout=None):
+            asked.extend(texts)
+            if len(texts) > 1:
+                raise ValueError("the request is too large")
+            if texts == ["Remark 1."]:
+                raise ValueError("the proof is longer than the model takes")
+            if texts == ["Remark 2."] and asked.count("Remark 2.") > 2:  # the second ask
+                raise RuntimeError("the service is temporarily overloaded")
+            if texts == ["Remark 2."]:
+                raise ValueError("refused the first time")
+            return [[0.5]]
+
+        embedder = self._embedder(embed)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(3), embedder)
+        self.assertEqual((embedded, self._written(store)), (1, [["t0"]]))
+        store.mark_turns_refused.assert_not_called()
+        self.assertEqual(self._asked(embedder)[-3:], [[self.PROBE], ["Remark 1."], ["Remark 2."]])
+
+    def test_an_embedder_that_refuses_everything_and_the_probe_is_asked_one_request_its_texts_and_one_probe(self):
+        embedder = self._embedder(RuntimeError("the embedder is away"))
         with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
             embedded, store = self._run(self._rows(40), embedder)
         self.assertEqual(embedded, 0)
         # The first request, its sixteen texts one by one, then the probe; it yields no
         # vector, so the pass ends there and no later request is made.
-        self.assertEqual(embedder.embed.call_count, 1 + 16 + 1)
-        asked = [call.args[0] for call in embedder.embed.call_args_list]
+        self.assertEqual(embedder.embed.call_count, consolidation_jobs_module._TURN_EMBED_CHUNK + 2)
+        asked = self._asked(embedder)
         self.assertEqual(asked[-1], [self.PROBE])
         self.assertNotIn("Remark 16.", [text_ for request in asked for text_ in request])
         store.set_turn_embeddings.assert_not_called()
         store.mark_turns_refused.assert_not_called()
-        self.assertIn("the probe yielded no vector", "\n".join(logged.output))
+        (warning,) = self._warnings(logged)
+        self.assertIn("a probe failed", warning)
 
     def test_a_request_whose_texts_are_all_refused_does_not_end_the_pass(self):
         refused = {f"Remark {n}." for n in range(16)}
@@ -8162,18 +8323,16 @@ class TurnEmbeddingBackfillTest(TestCase):
                 raise ValueError("the schedule's minutes are longer than the model takes")
             return [[0.5] for _ in texts]
 
-        embedder = MagicMock()
-        embedder.embed.side_effect = embed
+        embedder = self._embedder(embed)
         with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
             embedded, store = self._run(self._rows(20), embedder)
         # The probe answered after the first request, so the pass goes on: the second
         # request's turns get their vectors, and the first request's are marked.
         self.assertEqual((embedded, self._written(store)), (4, [["t16", "t17", "t18", "t19"]]))
-        asked = [call.args[0] for call in embedder.embed.call_args_list]
+        asked = self._asked(embedder)
         self.assertEqual(asked[17], [self.PROBE])
-        self.assertEqual(asked.count([self.PROBE]), 2)  # after the first request, and at the end
-        (marked,) = store.mark_turns_refused.call_args_list
-        self.assertEqual([item["id"] for item in marked.args[0]], [f"t{n}" for n in range(16)])
+        self.assertEqual(asked.count([self.PROBE]), 3)  # after the first request, then either side of the second asks
+        self.assertEqual(self._marked(store), [f"t{n}" for n in range(16)])
 
     def test_a_text_refused_once_and_served_when_asked_again_is_written_not_marked(self):
         asked: list[str] = []
@@ -8186,58 +8345,90 @@ class TurnEmbeddingBackfillTest(TestCase):
                 raise ValueError("the request is too large")
             return [[0.5]]
 
-        embedder = MagicMock()
-        embedder.embed.side_effect = embed
-        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+        embedder = self._embedder(embed)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
             embedded, store = self._run(self._rows(3), embedder)
         self.assertEqual((embedded, self._written(store)), (3, [["t0", "t2"], ["t1"]]))
         store.mark_turns_refused.assert_not_called()
+        (warning,) = self._warnings(logged)
+        self.assertIn("1 turn(s) set aside as refused, 1 served on the second ask, 0 marked", warning)
 
-    def test_the_probe_unanswered_marks_nothing(self):
-        def embedder_whose_probe(fails: Exception) -> MagicMock:
-            def embed(texts, timeout=None):
-                if texts == [self.PROBE]:
+    def test_the_opening_probe_unanswered_marks_nothing(self):
+        for fails in (ValueError("no answer"), TimeoutError()):
+            def embed(texts, timeout=None, fails=fails):
+                if self._is_probe(texts):
                     raise fails
                 if "Remark 1." in texts:
                     raise ValueError("the proof is longer than the model takes")
                 return [[0.5] for _ in texts]
 
-            embedder = MagicMock()
-            embedder.embed.side_effect = embed
-            return embedder
-
-        for fails in (ValueError("no answer"), TimeoutError()):
-            embedder = embedder_whose_probe(fails)
+            embedder = self._embedder(embed)
             with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
                 embedded, store = self._run(self._rows(3), embedder)
             self.assertEqual((embedded, self._written(store)), (2, [["t0", "t2"]]))
             store.mark_turns_refused.assert_not_called()
             # Asked in the request, then alone, then the probe: not a second time alone.
-            self.assertEqual(
-                [call.args[0] for call in embedder.embed.call_args_list],
-                [["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."], [self.PROBE]],
-            )
+            self.assertEqual(self._asked(embedder), [
+                ["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."], [self.PROBE],
+            ])
 
-    def test_a_text_not_answered_in_time_alone_ends_the_pass_and_marks_nothing(self):
+    def test_a_second_ask_not_answered_in_time_marks_nothing(self):
+        asked: list[str] = []
+
         def embed(texts, timeout=None):
+            asked.extend(texts)
             if len(texts) > 1:
                 raise ValueError("the request is too large")
             if texts == ["Remark 1."]:
+                raise ValueError("the proof is longer than the model takes")
+            if texts == ["Remark 2."] and asked.count("Remark 2.") > 2:  # the second ask
                 raise TimeoutError()
+            if texts == ["Remark 2."]:
+                raise ValueError("refused the first time")
             return [[0.5]]
 
-        embedder = MagicMock()
-        embedder.embed.side_effect = embed
+        embedder = self._embedder(embed)
         with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
-            embedded, store = self._run(self._rows(20), embedder)
-        # t0 is written; the pass ends at t1, and the second request is never made.
+            embedded, store = self._run(self._rows(3), embedder)
         self.assertEqual((embedded, self._written(store)), (1, [["t0"]]))
-        self.assertEqual(embedder.embed.call_count, 3)
+        # t1 was refused again before t2 went unanswered: nothing is marked, and no
+        # closing probe is asked for.
         store.mark_turns_refused.assert_not_called()
+        self.assertEqual(self._asked(embedder)[-3:], [[self.PROBE], ["Remark 1."], ["Remark 2."]])
+
+    def test_a_mark_needs_a_probe_answered_on_both_sides(self):
+        state = {"down": False}
+        alone: dict[str, int] = {}
+
+        def embed(texts, timeout=None):
+            if state["down"]:
+                raise RuntimeError("Error code: 401 - invalid api key")
+            if self._is_probe(texts):
+                return [[0.5]]
+            if len(texts) > 1:
+                raise ValueError("the request is too large")
+            alone[texts[0]] = alone.get(texts[0], 0) + 1
+            if texts == ["Remark 1."] and alone["Remark 1."] == 2:
+                state["down"] = True  # the key is revoked while the second asks run
+                return [[0.5]]
+            if texts in (["Remark 1."], ["Remark 2."]):
+                raise ValueError("the proof is longer than the model takes")
+            return [[0.5]]
+
+        embedder = self._embedder(embed)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(3), embedder)
+        # t1 is served on its second ask and written; t2's second ask meets the revoked
+        # key (a failure that is not transient by its class), and the closing probe
+        # fails: t2 is not marked.
+        self.assertEqual(self._written(store), [["t0"], ["t1"]])
+        self.assertEqual(embedded, 2)
+        store.mark_turns_refused.assert_not_called()
+        self.assertEqual(self._asked(embedder)[-4:], [[self.PROBE], ["Remark 1."], ["Remark 2."], [self.PROBE]])
+        self.assertTrue(any("a probe failed" in line for line in self._warnings(logged)))
 
     def test_a_vector_of_another_size_is_not_written_and_ends_the_pass_with_one_error(self):
-        embedder = MagicMock()
-        embedder.embed.side_effect = lambda texts, timeout=None: [[0.25, 0.5, 0.25] for _ in texts]
+        embedder = self._embedder(lambda texts, timeout=None: [[0.25, 0.5, 0.25] for _ in texts])
         with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
             embedded, store = self._run(self._rows(40), embedder, size=1024)
         self.assertEqual(embedded, 0)
@@ -8248,19 +8439,71 @@ class TurnEmbeddingBackfillTest(TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("a vector of 3 values", errors[0].getMessage())
         self.assertIn("have 1024", errors[0].getMessage())
+
         # A text set aside is not marked when the probe comes back the wrong size either.
         def embed(texts, timeout=None):
             if "Remark 1." in texts:
                 raise ValueError("refused")
-            return [[0.25, 0.5, 0.25] if text == self.PROBE else [0.5] for text in texts]
+            return [[0.25, 0.5, 0.25]] if self._is_probe(texts) else [[0.5] for _ in texts]
 
-        embedder = MagicMock()
-        embedder.embed.side_effect = embed
+        embedder = self._embedder(embed)
         with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
             embedded, store = self._run(self._rows(3), embedder, size=1)
         self.assertEqual((embedded, self._written(store)), (2, [["t0", "t2"]]))
         store.mark_turns_refused.assert_not_called()
         self.assertEqual(len([record for record in logged.records if record.levelname == "ERROR"]), 1)
+
+    # -- the real dispatcher, cache on -------------------------------------------------
+
+    @staticmethod
+    def _dispatching(compute: Any, *, cache: bool) -> Any:
+        """An embedder over the real `EmbeddingDispatcher`, its queue off (so no
+        retries and no worker thread) and its cache as given."""
+        from types import SimpleNamespace
+
+        from agentx_ai.kit.agent_memory.embedding_queue import EmbeddingDispatcher
+
+        settings = SimpleNamespace(
+            embedding_cache_enabled=cache, embedding_cache_max_size=100,
+            embedding_cache_ttl_seconds=900.0, embedding_queue_enabled=False,
+        )
+        dispatcher = EmbeddingDispatcher(compute, settings, namespace=f"backfill-{uuid4().hex[:8]}")
+        embedder = MagicMock()
+        embedder.embed.side_effect = lambda texts, timeout=None: dispatcher.embed(list(texts), timeout=timeout)
+        return embedder
+
+    def test_a_probe_reaches_the_model_past_the_dispatchers_cache(self):
+        state = {"down": False}
+
+        def compute(texts):
+            if state["down"]:
+                raise RuntimeError("Error code: 401 - invalid api key")
+            return [[0.5] for _ in texts]
+
+        embedder = self._dispatching(compute, cache=True)
+        self.assertTrue(consolidation_jobs_module._probe_answered(embedder, None))  # an earlier run's probe
+        state["down"] = True
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            self.assertFalse(consolidation_jobs_module._probe_answered(embedder, None))
+            embedded, store = self._run(self._rows(20), embedder)
+        self.assertEqual(embedded, 0)
+        store.mark_turns_refused.assert_not_called()
+
+    def test_a_rate_limit_that_lets_the_probe_through_marks_nothing(self):
+        def compute(texts):
+            if not self._is_probe(texts):
+                raise RuntimeError("Error code: 429 - rate limit exceeded")
+            return [[0.5]]
+
+        embedder = self._dispatching(compute, cache=False)
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(20), embedder)
+        self.assertEqual(embedded, 0)
+        store.mark_turns_refused.assert_not_called()
+        # One request, the probe it lets through, then three texts in a row: the pass ends.
+        self.assertEqual(self._asked(embedder), [
+            [f"Remark {n}." for n in range(16)], [self.PROBE], ["Remark 0."], ["Remark 1."], ["Remark 2."],
+        ])
 
     def test_the_entity_linking_job_runs_the_pass_and_reports_its_count(self):
         jobs = consolidation_jobs_module
@@ -9579,6 +9822,12 @@ class CrossUserStoreTest(TestCase):
         self.assertIn("MATCH (t:Turn {id: item.id}) WHERE t.embedding IS NULL SET t.embedding = item.embedding", query)
         self.assertEqual(session.run.call_args.kwargs, {"items": items})
         result.consume.assert_called_once()
+
+    def test_turn_vector_size_answers_none_and_asks_the_graph_nothing(self):
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as session:
+            self.assertIsNone(CrossUserStore().turn_vector_size())
+        session.assert_not_called()
 
     def test_writes_raise_their_own_errors(self):
         # An error that arrives after run() returns (a failed auto-commit, say) is
@@ -15317,7 +15566,9 @@ class CrossUserContract:
             self._backfill(embedder)
         # In its request, alone, and once more after the probe.
         self.assertEqual(self._asked(embedder, proof.content), 3)
-        self.assertIn([consolidation_jobs_module._TURN_EMBED_PROBE], embedder.requests)
+        probes = [request for request in embedder.requests
+                  if len(request) == 1 and request[0].startswith(consolidation_jobs_module._TURN_EMBED_PROBE)]
+        self.assertEqual(len(probes), 2)  # either side of the second ask
         self.assertEqual(self._refusal(proof.id), embedder_name())
         self.assertIsNone(self._refusal(plain.id))
         self.assertEqual(self._turns_missing(), [])
@@ -16054,6 +16305,57 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
 
         return PgPortabilityStore()
+
+    def _turn_again(self, turn: Turn, *, content: str | None = None, embedding: list[float] | None = None) -> None:
+        """Write `turn`'s projection again at its place, as `store_turn` does."""
+        again = Turn(
+            id=turn.id, conversation_id=turn.conversation_id, index=turn.index, role=turn.role,
+            content=turn.content if content is None else content, embedding=embedding,
+        )
+        self.episodic.store_turn(again, user_id=self.ada, channel=self.channel)
+
+    def _held_vector(self, turn: Turn) -> tuple:
+        """(whether the row has a vector, its size, the embedder named, the vector as text)."""
+        return self._get(
+            self.ada, "turn", turn.id, "embedding IS NOT NULL", "vector_dims(embedding)", "embedder",
+            "CAST(embedding AS text)",
+        )
+
+    def test_a_projection_written_again_without_a_vector_keeps_the_vector_the_row_holds(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        placed = Turn(
+            conversation_id=str(uuid4()), index=0, role="user", content=f"On Tuesdays. {self.tag}",
+            embedding=self._direction(0),
+        )
+        (stored,) = self._stored_turns(placed)
+        held = self._held_vector(stored)
+        self.assertEqual(held[:3], (True, get_settings().embedding_dimensions, embedder_name()))
+        # Again with a vector of another size (left out), then with none: the vector stays.
+        self._turn_again(stored, embedding=[0.1, 0.2, 0.3])
+        self.assertEqual(self._held_vector(stored), held)
+        self._turn_again(stored)
+        self.assertEqual(self._held_vector(stored), held)
+        # Again with a vector: it is written, and names the embedder.
+        with self._another_embedder():
+            self._turn_again(stored, embedding=self._direction(5))
+        rewritten = self._held_vector(stored)
+        self.assertEqual(rewritten[:3], (True, get_settings().embedding_dimensions, "local:another-model"))
+        self.assertNotEqual(rewritten[3], held[3])
+        # Again with another text and no vector: the vector goes, and the backfill asks for it.
+        self._turn_again(stored, content=f"On Thursdays now. {self.tag}")
+        self.assertEqual(self._held_vector(stored), (False, None, None, None))
+        self.assertEqual([row["id"] for row in self._turns_missing()], [stored.id])
+
+    def test_a_marked_row_written_again_without_a_vector_keeps_its_mark(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        bare = Turn(conversation_id=str(uuid4()), index=0, role="user", content=f"The whole proof {self.tag}")
+        (stored,) = self._stored_turns(bare)
+        self.store.mark_turns_refused([{"id": stored.id, "user_id": self.ada}])
+        self._turn_again(stored)
+        self.assertEqual(self._refusal(stored.id), embedder_name())
+        self.assertEqual(self._turns_missing(), [])
 
     def test_a_mark_leaves_a_turn_with_a_vector_naming_the_model_that_made_it(self):
         placed = Turn(
