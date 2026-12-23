@@ -24,6 +24,13 @@ Usage:
     python manage.py eval_recall --category temporal --no-save
     python manage.py eval_recall --snapshot            # clean-room (wipe+restore)
     python manage.py eval_recall --keep                # leave seeded data in place
+    python manage.py eval_recall --compare BASELINE_DIR CANDIDATE_DIR
+                                                       # compare saved runs of two stores
+
+A saved run names the memory store it ran on (``memory_store``). ``--compare`` reads
+the run files of two directories, one store each, and says whether the candidate is no
+worse than the baseline (``recall_compare``); it touches no store and no model, and
+exits 0 on a pass, 1 on a miss and 2 when the runs cannot be compared.
 """
 
 import argparse
@@ -138,6 +145,13 @@ class Command(BaseCommand):
                             help="DESTROY all memory data first (dev only; prefer --snapshot).")
         parser.add_argument("--restore", default=None, metavar="FILE",
                             help="Recovery mode: wipe and restore a snapshot file, then exit.")
+        parser.add_argument("--compare", nargs=2, default=None,
+                            metavar=("BASELINE_DIR", "CANDIDATE_DIR"),
+                            help="Compare the saved runs of two directories (one memory store "
+                                 "each) and exit: 0 when the candidate is no worse than the "
+                                 "baseline, 1 on a miss, 2 when they cannot be compared. "
+                                 "Touches no store. With --output-dir, also writes the "
+                                 "comparison there as JSON.")
 
     # -- environment (mirrors eval_consolidation) -----------------------------
     @staticmethod
@@ -330,6 +344,9 @@ class Command(BaseCommand):
 
     # -- main --------------------------------------------------------------------
     def handle(self, *args, **opts):
+        if opts.get("compare"):
+            # Before anything else: a comparison reads files only.
+            return self._compare(opts)
         self._load_dotenv()
         from agentx_ai.kit.agent_memory.portability import cluster
 
@@ -390,8 +407,9 @@ class Command(BaseCommand):
                 f"  note: cluster holds {existing} conversation(s) — global vector-index "
                 "crowding can depress scores; use --snapshot for a clean room."))
 
+        from agentx_ai.kit.agent_memory.memory.backend import memory_store
         self.stdout.write(self.style.MIGRATE_HEADING(
-            f"\nRecall eval — corpus={corpus.name}  queries={len(queries)}  "
+            f"\nRecall eval — store={memory_store()}  corpus={corpus.name}  queries={len(queries)}  "
             f"arms={[a.name for a, _ in arms]}  k={list(ks)}\n"))
 
         arm_results = []
@@ -460,6 +478,7 @@ class Command(BaseCommand):
     # -- persistence -------------------------------------------------------------
     def _persist_run(self, opts, corpus, queries, arm_results, ks, cluster_conversations):
         from agentx_ai.kit.agent_memory.config import get_recall_settings, get_settings
+        from agentx_ai.kit.agent_memory.memory.backend import memory_store
 
         out_dir = Path(opts["output_dir"]) if opts["output_dir"] else (
             Path(__file__).resolve().parents[4] / "data" / "eval_runs")
@@ -469,6 +488,7 @@ class Command(BaseCommand):
         path = out_dir / f"{run_id}_recall_{corpus.name}.json"
 
         settings = get_settings()
+        store = memory_store()
         categories: dict[str, int] = {}
         for q in queries:
             categories[q.category] = categories.get(q.category, 0) + 1
@@ -487,6 +507,7 @@ class Command(BaseCommand):
                       "llm_model": opts.get("llm_model"),
                       "snapshot": bool(opts["snapshot"])},
             "cluster_conversations_at_start": cluster_conversations,
+            "memory_store": store,
             "base_settings": {
                 **get_recall_settings(),
                 "cross_encoder_enabled": settings.cross_encoder_enabled,
@@ -500,7 +521,7 @@ class Command(BaseCommand):
 
         index_line = {
             "run_id": run_id, "timestamp": payload["timestamp"], "harness": "recall",
-            "corpus": corpus.name, "queries": len(queries),
+            "corpus": corpus.name, "queries": len(queries), "memory_store": store,
             "arms": {
                 r["name"]: {"mrr": r["metrics"]["mrr"],
                             **{f"recall@{k}": r["metrics"][f"recall@{k}"] for k in ks}}
@@ -511,3 +532,46 @@ class Command(BaseCommand):
             fh.write(json.dumps(index_line) + "\n")
 
         self.stdout.write(f"\nsaved run → {path}")
+
+    # -- comparison ----------------------------------------------------------------
+    @staticmethod
+    def _read_runs(directory: Path) -> list[dict]:
+        """The eval_recall run files directly in ``directory``, oldest first."""
+        if not directory.is_dir():
+            raise CommandError(f"not a directory: {directory}", returncode=2)
+        runs = []
+        for path in sorted(directory.glob("*.json")):
+            try:
+                run = json.loads(path.read_text())
+            except (OSError, ValueError) as e:
+                raise CommandError(f"cannot read run file {path}: {e}", returncode=2) from None
+            if isinstance(run, dict) and run.get("harness") == "recall":
+                runs.append(run)
+        return runs
+
+    def _compare(self, opts):
+        from agentx_ai.kit.agent_memory.evals.recall_compare import (
+            CompareError, compare_runs, format_comparison,
+        )
+        base_dir, cand_dir = (Path(d) for d in opts["compare"])
+        try:
+            result = compare_runs(self._read_runs(base_dir), self._read_runs(cand_dir))
+        except CompareError as e:
+            raise CommandError(f"cannot compare: {e}", returncode=2) from None
+        result["baseline"]["directory"] = str(base_dir)
+        result["candidate"]["directory"] = str(cand_dir)
+
+        for line in format_comparison(result):
+            self.stdout.write(line)
+
+        if opts["output_dir"]:
+            out_dir = Path(opts["output_dir"])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+            path = out_dir / f"{ts}-{uuid4().hex[:4]}_recall_compare.json"
+            path.write_text(json.dumps({"harness": "recall_compare", **result}, indent=2))
+            self.stdout.write(f"\nsaved comparison → {path}")
+
+        if result["gate"] != "PASS":
+            raise CommandError(
+                f"recall comparison missed on {len(result['misses'])} measure(s)", returncode=1)

@@ -969,6 +969,25 @@ embedding provider/dispatcher singleton (provider choice + queue settings + the
 DB connection parameters (first driver/engine/client build), and job intervals
 (worker/registry boot).
 
+**Comparing two stores (`eval_recall --compare`).** The memory store (`MEMORY_STORE`,
+`memory/backend.py`) is boot-frozen too, so one run measures one store: each saved run file
+and its `index.jsonl` line carry `memory_store`. `eval_recall --compare BASELINE_DIR
+CANDIDATE_DIR` reads the run files of two directories (one store each, the baseline at least
+two runs) and opens no store or model. Per arm, over the arms and k values every run shares
+(the rest is printed as left out): MRR and each recall@k pass when the candidate's mean is no
+lower than the baseline's mean less its noise (highest minus lowest run); the pooled
+per-query p95 latency passes when it is no higher than the baseline's; abstention and the
+per-category means are reported without verdicts. It ends `GATE: PASS` (exit 0) or
+`GATE: MISS` naming each miss (exit 1), and refuses runs it cannot compare with a reason
+(exit 2: an empty side, a run naming no store, mixed stores, the same store twice, a
+one-run baseline, a different corpus or query count, or runs not made the same way: every
+run compared must agree on `flags.top_k`, `negative_k`, `only` and `category` and on every
+key of `base_settings`, and a refusal names the keys and the runs that differ; only
+`memory_store` differs on purpose). `--output-dir` also writes the
+comparison as `*_recall_compare.json`. The rules are pure functions in
+`evals/recall_compare.py`. On a machine in use the pooled p95 swings with the load: the gate's
+own record (the plan's Slice 4 entry) reads latency per query over several runs.
+
 **Embedding call-site contract:** pass **lists** to `embed()` — the queue only coalesces
 requests that are concurrently in flight from different threads; a sequential
 `embed_single` loop blocks on each Future and gets zero batching. Batched call sites:

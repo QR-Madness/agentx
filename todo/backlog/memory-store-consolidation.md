@@ -7,7 +7,8 @@
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
 > Built so far: Slices 0, 1 and 2, every twin of Slice 3 (3a to 3e), and the whole suite on
 > both stores in CI (3f-1), the log-first turn write (3f-2), and the import stamping the
-> transcript rows it writes (3f-3). Next: the parity gate (Slice 4).
+> transcript rows it writes (3f-3), and the parity gate (Slice 4): recall scores the same on both
+> stores, and PostgreSQL is not slower. Next: the cut (Slice 5).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -408,10 +409,30 @@ runs the suite against both backends.
             before;
           - a transcript wipe by user (a replace import and Extract clear a channel's
             transcript rows whatever user they name): the multi-user track.
-- [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
-      each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed
-      tolerance, p95 latency no worse. A miss is tuned or explained before going on. This is the
-      last point at which stopping leaves Neo4j in place and nothing lost.
+- [x] **Slice 4 — parity gate** (done 2026-12-23, v0.21.339). `eval_recall` on both stores over
+      the golden set (52 queries; the nine arms that need no language model), each store seeded
+      from the same corpus by the same embedder, five runs per store, measured twice and compared
+      with `eval_recall --compare` (the graph's run-to-run noise as the tolerance).
+      - **Quality is the same.** Every arm scores the same MRR and recall@1, @5 and @10 on both
+        stores in every run of the second measurement (36 measures).
+      - **What the first measurement found.** Entity-centric recall returned the facts about its
+        matched entities in no set order among equally confident ones, on both stores, so a
+        limit kept different facts from run to run. They now come by confidence, salience, the
+        rank of the best-matched entity they are about, then id (`get_facts_about_entities`,
+        both stores, one contract test).
+      - **PostgreSQL is not slower.** The machine was in use during both measurements, so the
+        pooled p95 that the comparer judges swung with the load and named different arms each
+        time. Read per query (each query's median over ten runs per store), eight arms are 9 to
+        20 % faster on PostgreSQL, at the median and at the 95th percentile over the queries;
+        `fused_ce_pure` is level (0.97 to 1.05 of the graph's median). In that arm both stores
+        hand the cross-encoder the same candidates and issue the same statements as in
+        `fused_guard` (counted), and the two arms cost the same in either order.
+      - **Not measured here:** the two arms that need a language model (HyDE, self-query), and
+        scale. PostgreSQL ranks a set as small as the golden one exactly, so the exact-scan
+        threshold, the index's build parameters, the keyword index under row-level security
+        and the cost of the scope's round trips (a fused recall issues 64 statements at the
+        median, the graph 15) are left for a measurement at scale, with the test against exact
+        ground truth per size of user.
 - [ ] **Slice 5 — the cut** (2–3 days; was Slices 5–7). One breaking release: PostgreSQL is the
       memory store, memory starts empty, and Neo4j goes in the same change (its classes, the
       `memory_store` switch, the image and APOC, `queries/neo4j_*`, `migrate_schema`). With it go
@@ -543,7 +564,8 @@ and the tests as such a role).
 Measured on PostgreSQL 16.14 with pgvector 0.8.2, 4,000 entities across two users: a lookup by id
 is an index scan on `(user_id, id)`, and a nearest-neighbour query is an HNSW index scan with
 `user_id` as its filter, returning only the user's rows. That is the filtered search the move was
-for (reason 2 above); how it behaves at scale is Slice 4's to measure.
+for (reason 2 above); how it behaves at scale is not measured yet: the golden set of Slice 4 is
+small, and that slice's entry lists the tuning it leaves.
 
 **Guards.**
 
@@ -571,8 +593,8 @@ a half-moved store would keep turns in one database and the facts drawn from the
 consolidation would find nothing to read. The list has been empty since 3e-2 (2026-12-22): every
 class has its twin, `postgres` can be selected, and the refusal stays for a class added without
 one. A test holds the list to the twins that exist, so it cannot be shortened by hand. Selecting
-`postgres` is still for development only: the transcript and the turn are not yet written
-together (3f), and the parity gate has not run (Slice 4).
+`postgres` is for development until the cut makes it the only store (Slice 5): the transcript and
+the turn are written together (3f-2), and the parity gate has passed (Slice 4).
 
 **A twin** is a subclass in `memory/postgres/` with the same public methods, built on
 `user_scope()`. Two guards (`tests_memory.MemoryTwinBoundaryTest`): no twin module holds a graph
@@ -604,8 +626,8 @@ So the twin counts the admitted rows (stopping at 2,001), ranks exactly when the
 fewer, and otherwise asks the index with relaxed iterative scans, falling back to the exact pass
 if the index answers short. A short answer then always means there were no more rows. An exact
 pass costs about 6 ms per 1,000 admitted rows; the index took 3 ms for the user holding nearly
-the whole table. The threshold is a first setting from one machine: Slice 4 tunes it, along with
-what the scope's round trips cost each query.
+the whole table. The threshold is a first setting from one machine: tuning it, and what the
+scope's round trips cost each query, are left for a measurement at scale (Slice 4's entry).
 
 **From the research of 2026-11-28** (a commissioned survey; what was checked here is marked):
 
@@ -613,13 +635,13 @@ what the scope's round trips cost each query.
 |---|---|---|
 | Filters apply after the index ranks; small tenants get short or empty answers at default settings | Reproduced here (table above) | 3a, `nearest_rows` |
 | Relaxed order recalls better than strict; sort again afterwards | Reproduced here | 3a |
-| Small tenants are better served by an exact scan | Reproduced here | 3a; threshold to Slice 4 |
+| Small tenants are better served by an exact scan | Reproduced here | 3a; the threshold is left for a measurement at scale |
 | pgvector 0.8.3 and 0.8.4 fixed HNSW corruption and errors during vacuum; 0.8.7 an IVFFlat build overflow | Confirmed in the upstream changelog | *Done (v0.21.321).* The stack's image floated on the `pg16` tag: 0.8.2 in the copy on the development machine, and in the registry pgvector 1.0.0 on Debian trixie since December 2026, which is what CI had been pulling. It now names `0.8.7-pg16`, in CI too, and Alembic `0014` brings the extension in a database that exists to that version, never past it; a database created from the newer image stays on it through `AGENTX_POSTGRES_IMAGE`. The HNSW indexes are the memory tables' own, empty until the cut, so the HNSW fixes need no rebuild. Not established: whether an IVFFlat index built before 0.8.7 (the transcript's, the documents', the timeline's) could have met the build overflow; a `REINDEX` of the three settles it. *Left:* moving to 1.0.0, a decision of its own. It turns iterative scans on by default for HNSW (the twins set their own mode) and raises IVFFlat's default probes to the square root of the lists, which changes what the transcript's and the documents' searches find and cost, since neither sets its own. Its image is built on Debian trixie, whose C library no longer matches the collation version a database made on bookworm recorded |
-| `ts_rank` has no corpus statistics, so on one-sentence facts it cannot tell a rare name from a common word | Avoided in 3b | The twin does not use `ts_rank`: it weighs each keyword by its rarity among the user's facts. Compare with the graph's ranking in Slice 4 |
-| Under row-level security a keyword match that is not leakproof may not be usable as an index condition | Reproduced here: 1.7 ms through the index without row-level security, 19.5 ms as a filter with it | 3b: the search reads the user's facts once. What to do with the index: Slice 4 ([semantic memory](#slice-3b--semantic-memory)) |
-| Neo4j builds its index with `m` 16 and `ef_construction` 100; pgvector defaults to 64 | From the survey | Slice 4: rebuild with a matching or higher value and measure; the tables are empty until the cut, so a rebuild is free |
-| Neo4j quantises its vector index by default | Doubtful for this stack, which runs 5.15 | Slice 4: check the index's settings before treating the graph's recall as a quantised baseline |
-| An acceptance test for parity: recall against exact ground truth with the user filter applied, per size of user, non-inferior within a stated margin | A proposal from the survey | Slice 4, with open question 2 |
+| `ts_rank` has no corpus statistics, so on one-sentence facts it cannot tell a rare name from a common word | Avoided in 3b | The twin does not use `ts_rank`: it weighs each keyword by its rarity among the user's facts. Slice 4 compared the two on the golden set: the keyword arm scores the same on both stores |
+| Under row-level security a keyword match that is not leakproof may not be usable as an index condition | Reproduced here: 1.7 ms through the index without row-level security, 19.5 ms as a filter with it | 3b: the search reads the user's facts once. What to do with the index is left for a measurement at scale ([semantic memory](#slice-3b--semantic-memory)) |
+| Neo4j builds its index with `m` 16 and `ef_construction` 100; pgvector defaults to 64 | From the survey | Not needed for parity on the golden set, which PostgreSQL ranks exactly at that size; left for a measurement at scale, while a rebuild is cheap |
+| Neo4j quantises its vector index by default | Doubtful for this stack, which runs 5.15 | Moot for the gate: both stores score the same on the golden set |
+| An acceptance test for parity: recall against exact ground truth with the user filter applied, per size of user, non-inferior within a stated margin | A proposal from the survey | Slice 4 ran the golden-set comparison (open question 2); this test is left for a measurement at scale |
 | Keep vectors in a side table keyed by model, so a change of model can be backfilled and switched | A proposal from the survey | Not adopted. `embedder` on each row finds what to redo; a second model at a different width needs its own revision. Revisit with Memory-Roadmap §1.3 |
 
 ### Slice 3b — semantic memory

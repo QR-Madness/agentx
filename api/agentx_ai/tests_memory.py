@@ -18,6 +18,7 @@ This file contains comprehensive tests for the memory system fixes and features:
 
 import asyncio
 import inspect
+import io
 import json
 import os
 import queue
@@ -33,7 +34,8 @@ from unittest import skipIf, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from django.test import TestCase, override_settings
+from django.core.management import call_command
+from django.test import SimpleTestCase, TestCase, override_settings
 from sqlalchemy import text
 
 from agentx_ai.kit.agent_memory import config as memory_config_module
@@ -7383,6 +7385,355 @@ class RecallScoringTest(TestCase):
         self.assertEqual(agg["latency_ms"]["p95"], 0.0)
 
 
+def _recall_run(store: str | None, run_id: str, *, mrr: float = 0.8, r1: float = 0.6, r5: float = 0.9,
+                abstain: float = 0.5, latencies: Sequence[float] = (10.0, 20.0, 30.0),
+                ks: Sequence[int] = (1, 5), arms: Sequence[str] = ("fused_default",),
+                queries: int = 4, single_hop_mrr: float | None = None,
+                overrides: dict | None = None) -> dict:
+    """A saved eval_recall run, made up: one arm result per name in ``arms``."""
+    by_category = {
+        "single_hop": {"mrr": mrr if single_hop_mrr is None else single_hop_mrr,
+                       **{f"recall@{k}": {1: r1, 5: r5}.get(k, r5) for k in ks}},
+        "negative": {"mrr": None, **{f"recall@{k}": None for k in ks}, "abstention_pass_rate": abstain},
+    }
+    run: dict = {
+        "harness": "recall", "run_id": run_id,
+        "corpus": {"name": "mini", "facts": 5, "entities": 1, "turns": 1, "queries": queries,
+                   "categories": {"single_hop": queries - 2, "negative": 2}},
+        "flags": {"ks": list(ks), "top_k": 10, "negative_k": 3, "only": None, "category": None},
+        "base_settings": {"recall_candidate_pool": 50, "cross_encoder_enabled": True,
+                          "embedding_provider": "local"},
+        "arms": [{
+            "name": name, "status": "OK", "skip_reason": None, "use_recall_layer": True,
+            "overrides": overrides or {},
+            "metrics": {"mrr": mrr, **{f"recall@{k}": {1: r1, 5: r5}.get(k, r5) for k in ks},
+                        "abstention_pass_rate": abstain, "by_category": by_category},
+            "queries": [{"name": f"q_premise_{i}", "latency_ms": x} for i, x in enumerate(latencies)],
+        } for name in arms],
+    }
+    if store is not None:
+        run["memory_store"] = store
+    return run
+
+
+class RecallCompareTest(SimpleTestCase):
+    """recall_compare: the verdicts and refusals of comparing two sets of saved runs
+    (made-up runs; no store, no model)."""
+
+    def _compare(self, baseline, candidate):
+        from agentx_ai.kit.agent_memory.evals.recall_compare import compare_runs
+        return compare_runs(baseline, candidate)
+
+    def _quality(self, result, metric="mrr", arm="fused_default"):
+        return next(q for q in result["quality"] if q["arm"] == arm and q["metric"] == metric)
+
+    def test_a_candidate_inside_the_baselines_noise_passes(self) -> None:
+        result = self._compare([_recall_run("neo4j", "b1", mrr=0.80), _recall_run("neo4j", "b2", mrr=0.84)],
+                               [_recall_run("postgres", "c1", mrr=0.79), _recall_run("postgres", "c2", mrr=0.79)])
+        q = self._quality(result)
+        self.assertAlmostEqual(q["baseline"]["mean"], 0.82)
+        self.assertAlmostEqual(q["baseline"]["noise"], 0.04)
+        self.assertAlmostEqual(q["floor"], 0.78)
+        self.assertEqual((q["baseline"]["lowest"], q["baseline"]["highest"]), (0.80, 0.84))
+        self.assertEqual(q["verdict"], "PASS")
+        self.assertEqual(result["gate"], "PASS")
+        self.assertEqual((result["baseline"]["store"], result["candidate"]["store"]), ("neo4j", "postgres"))
+
+    def test_a_candidate_below_the_baselines_noise_misses_and_is_named(self) -> None:
+        result = self._compare([_recall_run("neo4j", "b1", r1=0.60), _recall_run("neo4j", "b2", r1=0.64)],
+                               [_recall_run("postgres", "c1", r1=0.55)])
+        self.assertEqual(self._quality(result, "recall@1")["verdict"], "MISS")
+        self.assertEqual(self._quality(result, "mrr")["verdict"], "PASS")
+        self.assertEqual(result["gate"], "MISS")
+        self.assertEqual(len(result["misses"]), 1)
+        self.assertIn("fused_default recall@1", result["misses"][0])
+
+    def test_a_baseline_with_no_spread_makes_its_mean_the_floor(self) -> None:
+        baseline = [_recall_run("neo4j", "b1", mrr=0.8), _recall_run("neo4j", "b2", mrr=0.8)]
+        level = self._compare(baseline, [_recall_run("postgres", "c1", mrr=0.8)])
+        self.assertEqual(self._quality(level)["floor"], 0.8)
+        self.assertEqual(self._quality(level)["verdict"], "PASS")
+        lower = self._compare(baseline, [_recall_run("postgres", "c1", mrr=0.7999)])
+        self.assertEqual(self._quality(lower)["verdict"], "MISS")
+
+    def test_the_latency_verdict_is_on_the_pooled_p95(self) -> None:
+        baseline = [_recall_run("neo4j", "b1", latencies=(10.0, 20.0, 30.0)),
+                    _recall_run("neo4j", "b2", latencies=(40.0, 50.0, 60.0))]
+        # Pooled, the baseline's p95 is 60 ms; its runs' own p95s are 30 and 60.
+        faster = self._compare(baseline, [_recall_run("postgres", "c1", latencies=(10.0, 20.0, 30.0)),
+                                          _recall_run("postgres", "c2", latencies=(40.0, 50.0, 55.0))])
+        lat = faster["latency"][0]
+        self.assertEqual((lat["baseline"]["p95"], lat["baseline"]["p50"]), (60.0, 30.0))
+        self.assertEqual((lat["baseline"]["run_p95_lowest"], lat["baseline"]["run_p95_highest"]), (30.0, 60.0))
+        self.assertEqual((lat["candidate"]["p95"], lat["candidate"]["samples"]), (55.0, 6))
+        self.assertEqual(lat["verdict"], "PASS")
+        self.assertEqual(faster["gate"], "PASS")
+        slower = self._compare(baseline, [_recall_run("postgres", "c1", latencies=(10.0, 20.0, 70.0))])
+        self.assertEqual(slower["latency"][0]["verdict"], "MISS")
+        self.assertEqual(slower["gate"], "MISS")
+        self.assertIn("fused_default p95 latency", slower["misses"][0])
+
+    def test_abstention_is_reported_without_a_verdict(self) -> None:
+        result = self._compare([_recall_run("neo4j", "b1", abstain=1.0), _recall_run("neo4j", "b2", abstain=1.0)],
+                               [_recall_run("postgres", "c1", abstain=0.0)])
+        abst = result["abstention"][0]
+        self.assertEqual((abst["baseline"]["mean"], abst["candidate"]["mean"]), (1.0, 0.0))
+        self.assertNotIn("verdict", abst)
+        self.assertNotIn("abstention_pass_rate", {q["metric"] for q in result["quality"]})
+        self.assertEqual(result["gate"], "PASS")
+
+    def test_per_category_means_carry_no_verdict(self) -> None:
+        result = self._compare(
+            [_recall_run("neo4j", "b1", single_hop_mrr=0.6), _recall_run("neo4j", "b2", single_hop_mrr=0.8)],
+            [_recall_run("postgres", "c1", single_hop_mrr=0.1)])
+        cats = result["by_category"]["fused_default"]
+        self.assertAlmostEqual(cats["single_hop"]["mrr"]["baseline"], 0.7)
+        self.assertAlmostEqual(cats["single_hop"]["mrr"]["candidate"], 0.1)
+        self.assertEqual(cats["negative"]["abstention_pass_rate"], {"baseline": 0.5, "candidate": 0.5})
+        self.assertNotIn("mrr", cats["negative"])  # no positive queries there
+        self.assertEqual(result["gate"], "PASS")
+
+    def test_arms_and_k_values_not_shared_are_left_out(self) -> None:
+        result = self._compare(
+            [_recall_run("neo4j", "b1", arms=("fused_default", "hybrid_only"), ks=(1, 5)),
+             _recall_run("neo4j", "b2", arms=("fused_default", "hybrid_only"), ks=(1, 5))],
+            [_recall_run("postgres", "c1", arms=("fused_default",), ks=(1,))])
+        self.assertEqual((result["arms"], result["ks"]), (["fused_default"], [1]))
+        self.assertTrue(any("hybrid_only" in item for item in result["left_out"]))
+        self.assertTrue(any("recall@5" in item for item in result["left_out"]))
+        self.assertEqual({q["metric"] for q in result["quality"]}, {"mrr", "recall@1"})
+
+    def test_an_arm_run_with_different_settings_is_left_out(self) -> None:
+        result = self._compare(
+            [_recall_run("neo4j", "b1", arms=("fused_default", "hybrid_only")),
+             _recall_run("neo4j", "b2", arms=("fused_default", "hybrid_only"))],
+            [_recall_run("postgres", "c1", arms=("fused_default",)) | {"arms": [
+                _recall_run("postgres", "x")["arms"][0],
+                {**_recall_run("postgres", "x", arms=("hybrid_only",))["arms"][0],
+                 "overrides": {"recall_enable_hybrid": False}},
+            ]}])
+        self.assertEqual(result["arms"], ["fused_default"])
+        self.assertTrue(any("hybrid_only" in item and "different settings" in item
+                            for item in result["left_out"]))
+
+    def test_the_lines_end_with_the_gate(self) -> None:
+        from agentx_ai.kit.agent_memory.evals.recall_compare import format_comparison
+        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
+        passed = format_comparison(self._compare(baseline, [_recall_run("postgres", "c1")]))
+        self.assertEqual(passed[-1], "GATE: PASS")
+        self.assertIn("baseline neo4j (2 runs) vs candidate postgres (1 runs)", passed[0])
+        missed = format_comparison(self._compare(baseline, [_recall_run("postgres", "c1", mrr=0.1)]))
+        self.assertIn("GATE: MISS", missed)
+        self.assertTrue(missed[-1].startswith("  miss: fused_default mrr"))
+
+    # -- refusals ------------------------------------------------------------------
+    def _refused(self, pattern, baseline, candidate):
+        from agentx_ai.kit.agent_memory.evals.recall_compare import CompareError
+        with self.assertRaisesRegex(CompareError, pattern):
+            self._compare(baseline, candidate)
+
+    def test_refuses_a_side_with_no_run(self) -> None:
+        self._refused("baseline directory holds no eval_recall run file", [], [_recall_run("postgres", "c1")])
+        self._refused("candidate directory holds no eval_recall run file",
+                      [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")], [])
+
+    def test_refuses_a_run_that_names_no_store(self) -> None:
+        self._refused("baseline run b2 names no memory store",
+                      [_recall_run("neo4j", "b1"), _recall_run(None, "b2")], [_recall_run("postgres", "c1")])
+
+    def test_refuses_a_side_whose_runs_name_different_stores(self) -> None:
+        self._refused("candidate runs name different memory stores",
+                      [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")],
+                      [_recall_run("postgres", "c1"), _recall_run("neo4j", "c2")])
+
+    def test_refuses_two_sides_on_the_same_store(self) -> None:
+        self._refused("both directories hold runs on the neo4j store",
+                      [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")], [_recall_run("neo4j", "c1")])
+
+    def test_refuses_a_baseline_of_one_run(self) -> None:
+        self._refused("noise needs at least two", [_recall_run("neo4j", "b1")], [_recall_run("postgres", "c1")])
+
+    def test_refuses_runs_over_different_corpora_or_numbers_of_queries(self) -> None:
+        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
+        self._refused("differ in their corpus or number of queries",
+                      baseline, [_recall_run("postgres", "c1", queries=6)])
+        other = _recall_run("postgres", "c1")
+        other["corpus"] = {**other["corpus"], "name": "external"}
+        self._refused("differ in their corpus", baseline, [other])
+
+    def _made_differently(self, change) -> tuple[list[dict], list[dict]]:
+        """Refused when one candidate run differs from the rest by ``change``."""
+        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
+        odd = _recall_run("postgres", "c2")
+        change(odd)
+        return baseline, [_recall_run("postgres", "c1"), odd]
+
+    def test_refuses_runs_with_a_different_top_k(self) -> None:
+        self._refused(r"not made the same way: flags\.top_k is 10 in baseline b1, baseline b2, "
+                      r"candidate c1, 20 in candidate c2",
+                      *self._made_differently(lambda r: r["flags"].update(top_k=20)))
+
+    def test_refuses_runs_with_a_different_negative_k(self) -> None:
+        self._refused(r"flags\.negative_k is 3 in .*, 5 in candidate c2",
+                      *self._made_differently(lambda r: r["flags"].update(negative_k=5)))
+
+    def test_refuses_runs_with_a_different_only(self) -> None:
+        self._refused(r'flags\.only is null in .*, "q_premise_0" in candidate c2',
+                      *self._made_differently(lambda r: r["flags"].update(only="q_premise_0")))
+
+    def test_refuses_runs_with_a_different_category(self) -> None:
+        self._refused(r'flags\.category is null in .*, "single_hop" in candidate c2',
+                      *self._made_differently(lambda r: r["flags"].update(category="single_hop")))
+
+    def test_refuses_runs_with_different_base_settings_and_names_the_keys(self) -> None:
+        def change(run):
+            run["base_settings"].update(recall_candidate_pool=40, embedding_provider="openai")
+        baseline, candidate = self._made_differently(change)
+        from agentx_ai.kit.agent_memory.evals.recall_compare import CompareError
+        with self.assertRaises(CompareError) as caught:
+            self._compare(baseline, candidate)
+        message = str(caught.exception)
+        self.assertIn("base_settings.embedding_provider is", message)
+        self.assertIn("base_settings.recall_candidate_pool is 50 in", message)
+        self.assertIn("40 in candidate c2", message)
+        self.assertNotIn("cross_encoder_enabled", message)
+
+    def test_refuses_a_base_setting_one_run_lacks(self) -> None:
+        self._refused(r"base_settings\.cross_encoder_enabled is true in .*, \"<absent>\" in candidate c2",
+                      *self._made_differently(lambda r: r["base_settings"].pop("cross_encoder_enabled")))
+
+    def test_refuses_when_no_arm_or_k_value_is_shared(self) -> None:
+        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
+        self._refused("no arm was run in the same way by every run",
+                      baseline, [_recall_run("postgres", "c1", arms=("hybrid_only",))])
+        self._refused("no k value is scored in every run", baseline, [_recall_run("postgres", "c1", ks=(10,))])
+
+
+class EvalRecallRunFileStoreTest(SimpleTestCase):
+    """A saved eval_recall run and its index line name the memory store it ran on
+    (the run is persisted from made-up results; no store is opened)."""
+
+    def test_the_run_file_and_the_index_line_name_the_store(self) -> None:
+        from types import SimpleNamespace
+        from agentx_ai.management.commands import eval_recall as er
+
+        settings = SimpleNamespace(cross_encoder_enabled=True, cross_encoder_model="ce",
+                                   reranking_enabled=True, embedding_provider="local")
+        corpus = SimpleNamespace(name="mini", facts=[1, 2], entities=[1], turns=[1])
+        queries = [SimpleNamespace(category="single_hop"), SimpleNamespace(category="negative")]
+        arm_results = [{"name": "fused_default", "status": "OK",
+                        "metrics": {"mrr": 1.0, "recall@1": 1.0}, "queries": []}]
+        with tempfile.TemporaryDirectory() as out, \
+                patch("agentx_ai.kit.agent_memory.config.get_settings", return_value=settings), \
+                patch("agentx_ai.kit.agent_memory.config.get_recall_settings", return_value={}), \
+                patch("agentx_ai.kit.agent_memory.memory.backend.memory_store", return_value="postgres"):
+            opts = {"output_dir": out, "only": None, "category": None, "top_k": 10,
+                    "llm_model": None, "snapshot": False}
+            er.Command(stdout=io.StringIO())._persist_run(opts, corpus, queries, arm_results, (1,), 0)
+            (run_path,) = Path(out).glob("*_recall_mini.json")
+            run = json.loads(run_path.read_text())
+            index = [json.loads(line) for line in (Path(out) / "index.jsonl").read_text().splitlines()]
+        self.assertEqual(run["memory_store"], "postgres")
+        self.assertEqual(len(index), 1)
+        self.assertEqual(index[0]["memory_store"], "postgres")
+        self.assertEqual(index[0]["run_id"], run["run_id"])
+
+
+class EvalRecallCompareCommandTest(SimpleTestCase):
+    """``eval_recall --compare``: reads two directories of saved runs, prints the
+    comparison and exits 0 on a pass, 1 on a miss, 2 on a refusal; opens no store."""
+
+    def setUp(self) -> None:
+        from django.core.management import CommandError
+        from agentx_ai.management.commands import eval_recall as er
+        self.er = er
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root, True)
+        self.baseline, self.candidate = self.root / "graph", self.root / "twin"
+        self.write(self.baseline, _recall_run("neo4j", "b1", mrr=0.80), _recall_run("neo4j", "b2", mrr=0.84))
+        # Another harness's run in the same directory is not read.
+        (self.baseline / "x_consolidation.json").write_text(json.dumps({"harness": "consolidation"}))
+        fail = AssertionError("a comparison must not open a store or a model")
+        for target in (
+            "agentx_ai.kit.agent_memory.memory.backend.memory_store",
+            "agentx_ai.kit.agent_memory.memory.backend.cross_user_store",
+            "agentx_ai.kit.agent_memory.connections.get_postgres_session",
+            "agentx_ai.kit.agent_memory.embeddings.get_embedder",
+            "agentx_ai.kit.agent_memory.portability.cluster.count_conversations",
+            "agentx_ai.kit.agent_memory.portability.cluster.make_snapshot",
+        ):
+            patcher = patch(target, side_effect=fail)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ("_load_dotenv", "_seed", "_cleanup", "_resolve_arms", "_run_arm"):
+            patcher = patch.object(er.Command, name, side_effect=fail)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(Neo4jConnection, "session", side_effect=fail)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.CommandError = CommandError
+
+    @staticmethod
+    def write(directory: Path, *runs: dict) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        for run in runs:
+            (directory / f"{run['run_id']}_recall_mini.json").write_text(json.dumps(run))
+
+    def run_command(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        cmd = self.er.Command(stdout=out, stderr=err)
+        try:
+            cmd.run_from_argv(["manage.py", "eval_recall", "--compare",
+                               str(self.baseline), str(self.candidate), *extra])
+        except SystemExit as e:
+            return int(e.code or 0), out.getvalue(), err.getvalue()
+        return 0, out.getvalue(), err.getvalue()
+
+    def test_a_pass_prints_the_comparison_and_exits_0(self) -> None:
+        self.write(self.candidate, _recall_run("postgres", "c1", mrr=0.79))
+        code, out, _ = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertIn("baseline neo4j (2 runs) vs candidate postgres (1 runs)", out)
+        self.assertRegex(out, r"fused_default\s+mrr\s+baseline 0\.8200 \[0\.8000–0\.8400\]\s+"
+                              r"candidate 0\.7900 \[0\.7900–0\.7900\]\s+floor 0\.7800\s+PASS")
+        self.assertEqual(out.strip().splitlines()[-1], "GATE: PASS")
+
+    def test_a_miss_names_it_and_exits_1(self) -> None:
+        self.write(self.candidate, _recall_run("postgres", "c1", mrr=0.70))
+        code, out, err = self.run_command()
+        self.assertEqual(code, 1)
+        self.assertIn("GATE: MISS", out)
+        self.assertIn("miss: fused_default mrr: candidate mean 0.7000 is below the floor 0.7800", out)
+        self.assertIn("missed on 1 measure", err)
+
+    def test_a_refusal_says_what_is_wrong_and_exits_2(self) -> None:
+        self.write(self.candidate, _recall_run("neo4j", "c1"))
+        code, out, err = self.run_command()
+        self.assertEqual(code, 2)
+        self.assertIn("both directories hold runs on the neo4j store", err)
+        self.assertNotIn("GATE", out)
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.candidate = empty
+        code, _, err = self.run_command()
+        self.assertEqual(code, 2)
+        self.assertIn("candidate directory holds no eval_recall run file", err)
+
+    def test_the_comparison_is_written_to_the_output_dir(self) -> None:
+        self.write(self.candidate, _recall_run("postgres", "c1", mrr=0.70))
+        out_dir = self.root / "out"
+        with self.assertRaises(self.CommandError) as caught:
+            call_command("eval_recall", "--compare", str(self.baseline), str(self.candidate),
+                         "--output-dir", str(out_dir), stdout=io.StringIO())
+        self.assertEqual(caught.exception.returncode, 1)
+        (saved,) = out_dir.glob("*_recall_compare.json")
+        data = json.loads(saved.read_text())
+        self.assertEqual((data["harness"], data["gate"]), ("recall_compare", "MISS"))
+        self.assertEqual(data["baseline"]["directory"], str(self.baseline))
+        self.assertFalse((out_dir / "index.jsonl").exists())
+
+
 class RecallCorpusIntegrityTest(TestCase):
     """Builtin golden corpus invariants (no docker)."""
 
@@ -12906,6 +13257,34 @@ class SemanticContract:
         self.assertEqual(len(self.semantic.get_facts_about_entities(wanted, self.ada, [self.channel], 1)), 1)
         self.assertEqual(self.semantic.get_facts_about_entities(wanted, self.ada, ["somewhere-else"], 10), [])
         self.assertEqual(self.semantic.get_facts_about_entities(wanted, self.grace, [self.channel], 10), [])
+
+    def test_among_equally_confident_facts_those_about_the_earlier_entity_come_first(self):
+        self._cast()
+        # Equal confidence and salience throughout; the ids sort against the
+        # entities' order, so only that order can put the room's facts first.
+        about_chair = [
+            self._fact(f"The chair noted item {n}", about=(self.chair,), id=f"0-{self.tag}-{n}")
+            for n in range(3)
+        ]
+        about_committee = self._fact("The committee keeps minutes", about=(self.committee,), id=f"1-{self.tag}")
+        about_both = self._fact("The chair books the east room", about=(self.chair, self.room), id=f"9-{self.tag}-a")
+        about_room = self._fact("The east room seats twelve", about=(self.room,), id=f"9-{self.tag}-b")
+
+        def ids(wanted: list[str], limit: int) -> list[str]:
+            rows = self.semantic.get_facts_about_entities(wanted, self.ada, [self.channel], limit)
+            return [row["id"] for row in rows]
+
+        room_first = [self.room.id, self.committee.id, self.chair.id]
+        self.assertEqual(
+            ids(room_first, 10),
+            [about_both.id, about_room.id, about_committee.id, *(fact.id for fact in about_chair)],
+        )
+        self.assertEqual(ids(room_first, 2), [about_both.id, about_room.id])
+        chair_first = [self.chair.id, self.committee.id, self.room.id]
+        self.assertEqual(
+            ids(chair_first, 10),
+            [*(fact.id for fact in about_chair), about_both.id, about_committee.id, about_room.id],
+        )
 
     def test_the_salient_core_is_the_most_salient_current_facts_and_entities(self):
         self._cast()
