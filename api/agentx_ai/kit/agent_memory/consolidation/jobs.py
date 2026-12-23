@@ -7,6 +7,7 @@ from collections.abc import Callable
 from uuid import uuid4
 import logging
 import json
+import queue
 import re
 import time
 
@@ -2796,6 +2797,78 @@ def _backfill_entity_embeddings(limit: int) -> int:
     return len(rows)
 
 
+# The turn backfill: how many turns one run may embed, how many go into one
+# request, and how long a request may take. A turn's text can be long and the
+# embedder serves one request at a time, so the requests are small (a chat turn's
+# own request waits behind one of them at most) and the wait is a background
+# job's, not a chat turn's.
+_TURN_EMBED_LIMIT = 200
+_TURN_EMBED_CHUNK = 16
+_TURN_EMBED_TIMEOUT_S = 120.0
+
+
+def _embed_turn_rows(embedder: Any, rows: list[Any]) -> list[dict[str, Any]]:
+    """``{id, user_id, embedding}`` for each of `rows` the embedder served: all of
+    them from one request, or, when that request is refused, those it takes one
+    by one. Empty when the request ran out of time: the texts are not asked for
+    again one by one then."""
+    def served(row: Any, vector: list[float]) -> dict[str, Any]:
+        return {"id": row["id"], "user_id": row.get("user_id"), "embedding": vector}
+
+    try:
+        vectors = embedder.embed([row["content"] for row in rows], timeout=_TURN_EMBED_TIMEOUT_S)
+        if len(vectors) == len(rows):
+            return [served(row, vector) for row, vector in zip(rows, vectors, strict=True)]
+        logger.warning(
+            f"Turn embedding backfill: {len(vectors)} vectors came back for {len(rows)} turns; "
+            "embedding them one by one"
+        )
+    except (TimeoutError, queue.Full) as e:
+        logger.warning(f"Turn embedding backfill: the embedder did not answer in time ({e!r})")
+        return []
+    except Exception as e:
+        logger.warning(
+            f"Turn embedding backfill: a request for {len(rows)} turns failed ({e}); "
+            "embedding them one by one"
+        )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            out.append(served(row, embedder.embed([row["content"]])[0]))
+        except Exception as e:
+            logger.warning(f"Turn embedding backfill: turn {row['id']} could not be embedded: {e}")
+    return out
+
+
+def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
+    """Embed turns that were stored without a vector (bounded per run, newest first).
+
+    A turn is stored whether or not the embedder could serve it
+    (``AgentMemory.store_turns``), and vector search passes over it until it has a
+    vector. This pass gives it one. The turns are embedded a few per request, and
+    each request's vectors are written as soon as they are back. A request the
+    embedder refuses is repeated text by text, so one text it cannot take does
+    not hold back the others. The pass ends early when a request yields no vector
+    at all; the next run starts again from the newest. Returns the number of
+    turns given a vector.
+    """
+    from ..memory.backend import cross_user_store
+
+    store = cross_user_store()
+    rows = store.turns_missing_embeddings(limit)
+    if not rows:
+        return 0
+    embedder = get_embedder()
+    embedded = 0
+    for start in range(0, len(rows), _TURN_EMBED_CHUNK):
+        items = _embed_turn_rows(embedder, rows[start:start + _TURN_EMBED_CHUNK])
+        if not items:
+            break
+        store.set_turn_embeddings(items)
+        embedded += len(items)
+    return embedded
+
+
 def link_facts_to_entities() -> dict[str, Any]:
     """
     Backfill: link orphaned facts (no ``ABOUT`` edge) to existing entities.
@@ -2809,17 +2882,31 @@ def link_facts_to_entities() -> dict[str, Any]:
     (bounded per run) so the write-time semantic band and ``--semantic`` dedupe
     can see pre-Slice-1 entities.
 
+    The job's cadence also carries the turn embedding backfill
+    (``_backfill_turn_embeddings``): turns stored without a vector are given one,
+    bounded per run. It is part of how a turn is stored, not of entity linking,
+    so it runs whether or not ``entity_linking_enabled`` is on.
+
     Returns:
         Dict with items_processed, links_created, facts_still_orphan,
-        embeddings_backfilled, errors.
+        embeddings_backfilled, turn_embeddings_backfilled, errors.
     """
     from ..memory.backend import cross_user_store
+
+    turn_embeddings_backfilled = 0
+    try:
+        turn_embeddings_backfilled = _backfill_turn_embeddings()
+        if turn_embeddings_backfilled:
+            logger.info(f"🔗 Backfilled {turn_embeddings_backfilled} turn embedding(s)")
+    except Exception as e:
+        logger.warning(f"Turn embedding backfill failed (will retry next run): {e}")
 
     settings = get_settings()
     if not settings.entity_linking_enabled:
         logger.debug("Entity linking is disabled")
         return {"items_processed": 0, "links_created": 0,
-                "facts_still_orphan": 0, "skipped": "disabled"}
+                "facts_still_orphan": 0, "skipped": "disabled",
+                "turn_embeddings_backfilled": turn_embeddings_backfilled}
 
     embeddings_backfilled = 0
     try:
@@ -2888,5 +2975,6 @@ def link_facts_to_entities() -> dict[str, Any]:
         "links_created": links_created,
         "facts_still_orphan": facts_still_orphan,
         "embeddings_backfilled": embeddings_backfilled,
+        "turn_embeddings_backfilled": turn_embeddings_backfilled,
         "errors": errors,
     }

@@ -4,9 +4,10 @@ Every other memory class works within a user (and usually a channel). Admin, eva
 and maintenance work needs the whole store: cluster snapshots and wipes, agent
 renames that reach every user's copy of an agent, and the scheduled consolidation
 maintenance (decay, archiving, promotion to ``_global``, pattern detection, the
-entity backfills). That work goes through here and nowhere else. Its PostgreSQL
-twin (``memory/postgres/cross_user.py``, Decisions.md ADR-21) is the only code that
-runs under the separate system role that row-level security lets past.
+entity backfills, the vectors of turns stored without one). That work goes
+through here and nowhere else. Its PostgreSQL twin
+(``memory/postgres/cross_user.py``, Decisions.md ADR-21) is the only code that runs
+under the separate system role that row-level security lets past.
 
 In PostgreSQL an id belongs to its user, so the twin has to know whose row a write
 is for. The reads here therefore return each row's ``user_id``, and the methods
@@ -581,6 +582,37 @@ class CrossUserStore:
             UNWIND $items AS item
             MATCH (e:Entity {id: item.id})
             SET e.embedding = item.embedding
+            """,
+                items=items,
+            ).consume()
+
+    def turns_missing_embeddings(self, limit: int) -> list[Any]:
+        """Up to `limit` turns that have text and were stored without an embedding,
+        newest first: ``id``, ``user_id``, ``content``. A turn is stored whether or
+        not it could be embedded; this is how it is found again to be given its
+        vector."""
+        with Neo4jConnection.session() as session:
+            return list(session.run(
+                """
+            MATCH (t:Turn)
+            WHERE t.embedding IS NULL AND trim(coalesce(t.content, '')) <> ''
+            RETURN t.id AS id, t.user_id AS user_id, t.content AS content
+            ORDER BY t.timestamp DESC
+            LIMIT $limit
+            """, limit=limit,
+            ))
+
+    def set_turn_embeddings(self, items: list[dict[str, Any]]) -> None:
+        """Write ``{id, embedding}`` pairs onto their turns, where a turn still has
+        no embedding. An item may also carry its turn's ``user_id``, which the
+        graph does not use."""
+        with Neo4jConnection.session() as session:
+            session.run(
+                """
+            UNWIND $items AS item
+            MATCH (t:Turn {id: item.id})
+            WHERE t.embedding IS NULL
+            SET t.embedding = item.embedding
             """,
                 items=items,
             ).consume()

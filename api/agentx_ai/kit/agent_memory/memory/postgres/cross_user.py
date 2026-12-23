@@ -330,6 +330,23 @@ _SET_ENTITY_VECTORS = text("""
      WHERE e.user_id = given.user_id AND e.id = given.id
 """)
 
+# Newest first: a turn stored a moment ago is the one a search is most likely to
+# want, and it is reached however many older ones are still waiting. A turn with
+# no text (nothing but whitespace) has nothing to embed and is left as it is.
+_TURNS_WITHOUT_VECTOR = text("""
+    SELECT user_id, id, content
+      FROM memory_turns
+     WHERE embedding IS NULL AND content ~ '\\S'
+     ORDER BY timestamp DESC, user_id, id
+     LIMIT :limit
+""")
+_SET_TURN_VECTORS = text("""
+    UPDATE memory_turns t
+       SET embedding = CAST(given.embedding AS vector), embedder = :embedder
+      FROM jsonb_to_recordset(CAST(:items AS jsonb)) AS given(user_id text, id text, embedding text)
+     WHERE t.user_id = given.user_id AND t.id = given.id AND t.embedding IS NULL
+""")
+
 # A live fact that is about no entity the user still has.
 _ORPHAN_FACTS = text("""
     SELECT f.id AS fact_id, f.claim, f.user_id, f.channel
@@ -700,6 +717,28 @@ class PgCrossUserStore(CrossUserStore):
             return
         with system_scope() as session:
             session.execute(_SET_ENTITY_VECTORS, {"items": json.dumps(given), "embedder": embedder_name()})
+
+    def turns_missing_embeddings(self, limit: int) -> list[Any]:
+        """Up to `limit` turns that have text and were stored without a vector,
+        newest first, each with its owner: ``user_id``, ``id``, ``content``. A
+        turn is stored whether or not it could be embedded; this is how it is
+        found again to be given its vector."""
+        with system_scope() as session:
+            return _rows(session, _TURNS_WITHOUT_VECTOR, {"limit": max(0, int(limit))})
+
+    def set_turn_embeddings(self, items: list[dict[str, Any]]) -> None:
+        """Write ``{user_id, id, embedding}`` rows onto their turns, where a turn
+        still has no vector, and name the model that made them. Every row names
+        its owner."""
+        given = [
+            {"user_id": require_user(item.get("user_id")), "id": item["id"],
+             "embedding": vector_literal(item["embedding"])}
+            for item in items
+        ]
+        if not given:
+            return
+        with system_scope() as session:
+            session.execute(_SET_TURN_VECTORS, {"items": json.dumps(given), "embedder": embedder_name()})
 
     def orphan_facts(self, cap: int) -> list[Any]:
         """Up to `cap` live facts that are about no entity, across all users:

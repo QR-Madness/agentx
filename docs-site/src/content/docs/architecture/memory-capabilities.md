@@ -14,7 +14,7 @@ each one and how it feeds the others.
 
 | Capability | Layer | Status | Entrypoint (code) | Channel scope |
 |------------|-------|--------|-------------------|---------------|
-| Conversation capture | episodic | shipped | `AgentMemory.store_turn` (`memory/episodic.py`) | active (+ `agent_id` on assistant turns) |
+| Conversation capture | episodic | shipped | `AgentMemory.store_turns` / `store_turn` (`memory/interface.py`); transcript row via `memory/turn_log.py`, then the projection (`memory/episodic.py`, `memory/postgres/episodic.py`) | active (+ `agent_id` on assistant turns) |
 | Semantic facts & entities | semantic | shipped | `learn_fact`, `upsert_entity` (`memory/semantic.py`) | per subject |
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
 | Procedural distillation + reflex core | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
@@ -41,6 +41,7 @@ each one and how it feeds the others.
 | Salience decay | lifecycle | shipped | decay job (`consolidation/`) | all |
 | Entity dedupe | lifecycle | shipped | `dedupe_entities` (mgmt cmd) | per/cross channel |
 | Deterministic link backfill | lifecycle | shipped | `link_facts_to_entities` (`entity_linking` job) | all |
+| Turn embedding backfill | lifecycle | shipped | `_backfill_turn_embeddings` (`entity_linking` job; `turns_missing_embeddings` / `set_turn_embeddings`) | all |
 | Manual fact↔entity link | lifecycle | shipped | `link_fact_to_entity` / `unlink_fact_from_entity` (`memory/semantic.py`); `POST/DELETE /api/memory/facts/{id}/entities` | per fact |
 | Agent-attribution backfill | lifecycle | shipped | `backfill_agent_attribution` (mgmt cmd) | `_self_{agent_id}` |
 | Portability (export/import) | ops | shipped | `MemoryExporter` / `MemoryImporter` (v3 envelope: + procedures, + entity relationships and mentions) | channel set / `_all` |
@@ -52,7 +53,8 @@ each one and how it feeds the others.
 ```mermaid
 graph TD
     WS[Project<br/>workspace membership] -->|"_project_&lt;ws_id&gt; = active channel"| T
-    T[Conversation turn<br/>store_turn] --> EP[(Episodic<br/>Neo4j + pgvector)]
+    T[Conversation turn<br/>store_turns] --> LOG[(Transcript<br/>conversation_logs)]
+    LOG -->|projection, best effort| EP[(Episodic<br/>Neo4j + pgvector)]
     EP -->|15-min sweep| CON[Consolidation]
     CON --> EX[Extraction<br/>relevance + facts + subject_agent]
     EX --> ATTR[Attribution<br/>name → agent_id]
@@ -159,9 +161,15 @@ double-compress the same content).
 ## Capabilities by area
 
 ### Storage layers
-- **Episodic** — every turn (`store_turn`) lands in Neo4j (graph) + pgvector (vectors) +
-  PostgreSQL (audit log). Assistant turns carry `agent_id` + `agent_name`; this is the
-  write-path contract the rest of attribution relies on. → feeds **Consolidation**.
+- **Episodic** — a turn (`store_turns` / `store_turn`) is stored when its transcript row
+  commits (`conversation_logs`, PostgreSQL on both stores): the row names its turn and its
+  user, and its position is allocated under the conversation's lock, one past the
+  conversation's last turn (the position a turn arrives with is ignored). Memory's projection
+  of the turn (a `Turn` node on Neo4j, a `memory_turns` row on PostgreSQL, each with its
+  vector) is written with it, best effort. A turn
+  the embedder could not serve is stored without a vector, passed over by vector search, and
+  given one by the turn embedding backfill. Assistant turns carry `agent_id` + `agent_name`;
+  this is the write-path contract the rest of attribution relies on. → feeds **Consolidation**.
 - **Semantic** — entities, facts, and relationships. Facts link to entities via `[:ABOUT]`;
   agents are first-class entities here (see **Multi-agent attribution**). → read by **Recall**.
 - **Procedural** — tool-usage trajectories and learned strategies (`detect_patterns`), plus

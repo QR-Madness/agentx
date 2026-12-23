@@ -5,10 +5,16 @@ what it does differently, it does on purpose (Decisions.md ADR-22):
 
 - **Every call names a user.** The graph took ``user_id=None`` to mean every
   user's turns. Here each call runs in that user's row-level-security scope.
-- **A turn position is stored once.** Storing a turn at an index that is taken
-  replaces it and keeps its id, so the facts drawn from it still point at it; the
-  graph added a second turn at the same position. If the text changed, or who
-  spoke it, the turn's consolidation mark is cleared, so it is read again.
+- **A turn's transcript row and its projection are written in one transaction**
+  (``store_turns``): the transcript rows first, then the conversation's row and
+  the projection in a savepoint. The graph class commits the transcript and
+  then writes the graph. On both, the transcript is what stores a turn, and a
+  projection that could not be written is logged and left for later.
+- **A turn position is stored once.** Writing a turn's projection at an index
+  that is taken (``store_turn``, ``project_turn``) replaces it and keeps its id,
+  so the facts drawn from it still point at it; the graph added a second turn at
+  the same position. If the text changed, or who spoke it, the turn's
+  consolidation mark is cleared, so it is read again.
 - **The roster is read from the turns.** The graph kept a node per agent and
   conversation; who spoke, and under which name last, is already in the turns.
 - **Search is scoped, and complete.** The graph ranked every user's turns and
@@ -18,21 +24,27 @@ what it does differently, it does on purpose (Decisions.md ADR-22):
 - **Rows come back without their vector.** Nothing downstream reads it, and it
   is most of a turn's bytes.
 
-``store_turn_log`` and ``get_conversation_agent_ids`` are inherited: they are the
-transcript (``conversation_logs``), which was always in PostgreSQL.
+``get_conversation_agent_ids`` is inherited: it reads the transcript
+(``conversation_logs``), which was always in PostgreSQL.
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from ...models import Turn
 from ...query_utils import SQLFilterBuilder, convert_all_datetimes, validate_time_window
+from .. import turn_log
 from ..episodic import EpisodicMemory
 from ..scope import user_scope
 from . import embedder_name, nearest_rows, require_user, similarity, vector_literal
+
+logger = logging.getLogger(__name__)
 
 # A turn as the graph returned it: `index`, not the column's name, and no vector.
 _TURN_COLUMNS = (
@@ -84,6 +96,9 @@ _ROSTER = text("""
 """)
 
 _COUNT_TURNS = text("SELECT count(*) FROM memory_turns WHERE conversation_id = :conversation_id")
+_HIGHEST_POSITION = text(
+    "SELECT MAX(turn_index) FROM memory_turns WHERE conversation_id = :conversation_id"
+)
 _DELETE_CONVERSATION = text(
     "DELETE FROM memory_conversations WHERE id = :conversation_id RETURNING id"
 )
@@ -93,39 +108,104 @@ def _row(mapping: Any) -> dict[str, Any]:
     return dict(mapping)
 
 
+def project_turn(session: Session, turn: Turn, *, user_id: str, channel: str) -> str:
+    """Write memory's projection of `turn`: its ``memory_turns`` row, for `user_id`
+    in `channel`, at the place the turn names (``turn.index``). Returns the id
+    the row has.
+
+    `session` is in the user's scope, and the conversation's row exists. The same
+    turn projected again writes the same row and keeps its id, whether the turn
+    was just stored or is read back out of the transcript, so a projection can be
+    written again in place. A place that holds another turn keeps that turn's id
+    and takes this one's content; the consolidation mark is cleared when the text
+    or the speaker changed.
+    """
+    return session.execute(_STORE_TURN, {
+        "user_id": user_id,
+        "id": turn.id,
+        "conversation_id": turn.conversation_id,
+        "turn_index": turn.index,
+        "timestamp": turn.timestamp,
+        "role": turn.role,
+        "content": turn.content,
+        "token_count": turn.token_count,
+        "channel": channel,
+        "agent_id": turn.agent_id,
+        "agent_name": (turn.metadata or {}).get("agent_name"),
+        "embedding": vector_literal(turn.embedding),
+        "embedder": embedder_name() if turn.embedding is not None else None,
+    }).scalar_one()
+
+
 class PgEpisodicMemory(EpisodicMemory):
     """Conversation history on PostgreSQL. See the module docstring for what
     differs from the graph on purpose."""
+
+    def store_turns(
+        self, turns: Sequence[Turn], user_id: str | None = None, channel: str = "_global",
+        agent_id: str | None = None,
+    ) -> list[Turn]:
+        """Store the turns of one conversation for `user_id` in `channel`: their
+        transcript rows and their projection, in one transaction.
+
+        The transcript rows are appended first (``turn_log.append``). The
+        conversation's row (created on first sight, its agent the first one
+        given) and one projection row per turn follow in a savepoint: if they
+        cannot be written, the savepoint is rolled back, the failure is logged,
+        and the transaction still commits the transcript rows. This raises only
+        when the transcript rows could not be committed, and then nothing was
+        written in either place.
+
+        **The position a turn arrives with is ignored.** Places are allocated
+        under the conversation's lock, after the highest the conversation holds
+        in the transcript or among the user's projected turns. Returns the turns,
+        each with its final ``index``.
+        """
+        user = require_user(user_id)
+        turns = list(turns)
+        if not turns:
+            return []
+        conversation = {"conversation_id": turns[0].conversation_id}
+        with user_scope(user) as session:
+            turn_log.append(
+                session, turns, user_id=user, channel=channel,
+                floor=lambda: session.execute(_HIGHEST_POSITION, conversation).scalar(),
+            )
+            try:
+                with session.begin_nested():
+                    session.execute(_ENSURE_CONVERSATION, {
+                        **conversation, "user_id": user, "channel": channel, "agent_id": agent_id,
+                    })
+                    for turn in turns:
+                        project_turn(session, turn, user_id=user, channel=channel)
+            except Exception as error:  # noqa: BLE001 — the turns are stored once their transcript rows commit
+                logger.error(
+                    "Turns %s (positions %s to %s of conversation %s) are in the transcript "
+                    "and were not projected into memory: %s",
+                    ", ".join(turn.id for turn in turns), turns[0].index, turns[-1].index,
+                    # The database's own words, without the statement and its values.
+                    turns[0].conversation_id, str(getattr(error, "orig", None) or error).strip(),
+                )
+        return turns
 
     def store_turn(
         self, turn: Turn, user_id: str | None = None, channel: str = "_global",
         agent_id: str | None = None,
     ) -> None:
-        """Store `turn` for `user_id` in `channel`, creating its conversation on
-        first sight (whose agent is the first one given). A turn already stored at
-        that position is replaced, and `turn.id` is set to the id that position
-        keeps."""
+        """Write `turn`'s projection for `user_id` in `channel`, at the position it
+        names (``turn.index``), creating its conversation on first sight (whose
+        agent is the first one given). A turn already held at that position is
+        replaced, and `turn.id` is set to the id that position keeps.
+
+        This is the projection alone: the transcript is not written, and no
+        position is allocated. `store_turns` is the way to store a turn."""
         user = require_user(user_id)
         with user_scope(user) as session:
             session.execute(_ENSURE_CONVERSATION, {
                 "user_id": user, "conversation_id": turn.conversation_id,
                 "channel": channel, "agent_id": agent_id,
             })
-            turn.id = session.execute(_STORE_TURN, {
-                "user_id": user,
-                "id": turn.id,
-                "conversation_id": turn.conversation_id,
-                "turn_index": turn.index,
-                "timestamp": turn.timestamp,
-                "role": turn.role,
-                "content": turn.content,
-                "token_count": turn.token_count,
-                "channel": channel,
-                "agent_id": turn.agent_id,
-                "agent_name": (turn.metadata or {}).get("agent_name"),
-                "embedding": vector_literal(turn.embedding),
-                "embedder": embedder_name() if turn.embedding is not None else None,
-            }).scalar_one()
+            turn.id = project_turn(session, turn, user_id=user, channel=channel)
 
     def get_conversation_roster(
         self, conversation_id: str, user_id: str | None = None,
