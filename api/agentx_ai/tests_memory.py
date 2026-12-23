@@ -1134,19 +1134,86 @@ class ConsolidationJobMetricsTest(TestCase):
             self.assertIsInstance(result, dict)
 
     def test_manage_audit_partitions_returns_metrics_dict(self) -> None:
-        """manage_audit_partitions() returns dict with partition info."""
+        """Each step runs in a session of its own, calls the schema's function with
+        the settings' values, and reports the counts the statements return; a step
+        that fails is reported and the other still runs."""
+        pinned = get_settings().model_copy(update={"audit_retention_days": 12, "audit_partition_ahead_days": 4})
 
-        mock_pg_session = create_mock_postgres_session()
-        mock_result = MagicMock()
-        mock_result.fetchall.return_value = []
-        mock_pg_session.execute.return_value = mock_result
+        def sessions(create_missing: int = 3, dropped: int = 2) -> tuple[MagicMock, MagicMock]:
+            # The create step reads the count of missing days, then creates them;
+            # the drop step reads the count the schema's function returns.
+            create, drop = create_mock_postgres_session(), create_mock_postgres_session()
+            create.execute.return_value.scalar.return_value = create_missing
+            drop.execute.return_value.scalar.return_value = dropped
+            return create, drop
 
-        with patch('agentx_ai.kit.agent_memory.connections.get_postgres_session') as mock_pg:
-            mock_pg.return_value = mock_pg_session
+        def run(create: MagicMock, drop: MagicMock) -> tuple[dict[str, Any], MagicMock]:
+            # The job looks the name up in its own module, so the patch goes there.
+            with pin_memory_settings(pinned), \
+                    patch.object(consolidation_jobs_module, "get_postgres_session",
+                                 side_effect=[create, drop]) as opened:
+                return manage_audit_partitions(), opened
 
+        def statements(session: MagicMock) -> list[tuple[str, dict[str, Any]]]:
+            return [(str(c.args[0]), c.args[1]) for c in session.execute.call_args_list]
+
+        create, drop = sessions()
+        result, opened = run(create, drop)
+        self.assertEqual(opened.call_count, 2)
+        self.assertEqual(result, {"items_processed": 5, "partitions_created": 3,
+                                  "partitions_dropped": 2, "errors": []})
+        (count_sql, count_params), (create_sql, create_params) = statements(create)
+        self.assertIn("to_regclass", count_sql)
+        self.assertIn("create_audit_partition(", create_sql)
+        self.assertEqual((count_params, create_params), ({"ahead": 4}, {"ahead": 4}))
+        [(drop_sql, drop_params)] = statements(drop)
+        self.assertIn("drop_old_audit_partitions(", drop_sql)
+        self.assertEqual(drop_params, {"days": 12})
+
+        # The create step's session raises: reported, and the drop step still runs.
+        create, drop = sessions()
+        create.execute.side_effect = RuntimeError("create refused")
+        result, _ = run(create, drop)
+        self.assertEqual(result["errors"], ["create:create refused"])
+        self.assertEqual((result["partitions_created"], result["partitions_dropped"]), (0, 2))
+        self.assertEqual(drop.execute.call_count, 1)
+
+        # The drop step's session raises: reported, and what the create step did stands.
+        create, drop = sessions()
+        drop.execute.side_effect = RuntimeError("drop refused")
+        result, _ = run(create, drop)
+        self.assertEqual(result["errors"], ["drop:drop refused"])
+        self.assertEqual((result["partitions_created"], result["partitions_dropped"]), (3, 0))
+        self.assertEqual(create.execute.call_count, 2)
+
+    def test_manage_audit_partitions_keeps_today_and_refuses_a_negative_retention(self) -> None:
+        """A negative look-ahead still covers today; a negative retention drops nothing and says so."""
+        pinned = get_settings().model_copy(update={"audit_retention_days": -3, "audit_partition_ahead_days": -2})
+        create = create_mock_postgres_session()
+        create.execute.return_value.scalar.return_value = 1
+        # One session only: a second call here would be the drop step opening one.
+        with pin_memory_settings(pinned), \
+                patch.object(consolidation_jobs_module, "get_postgres_session", side_effect=[create]) as opened:
             result = manage_audit_partitions()
 
-            self.assertIsInstance(result, dict)
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual([call.args[1] for call in create.execute.call_args_list], [{"ahead": 0}, {"ahead": 0}])
+        self.assertEqual((result["partitions_created"], result["partitions_dropped"]), (1, 0))
+        self.assertEqual(result["errors"], ["drop:audit_retention_days is negative (-3)"])
+
+        # A retention of 0 is a setting like any other (nothing before today is kept):
+        # the drop step runs with it.
+        pinned = get_settings().model_copy(update={"audit_retention_days": 0, "audit_partition_ahead_days": 0})
+        create, drop = create_mock_postgres_session(), create_mock_postgres_session()
+        create.execute.return_value.scalar.return_value = 0
+        drop.execute.return_value.scalar.return_value = 4
+        with pin_memory_settings(pinned), \
+                patch.object(consolidation_jobs_module, "get_postgres_session", side_effect=[create, drop]) as opened:
+            result = manage_audit_partitions()
+
+        self.assertEqual(opened.call_count, 2)
+        self.assertEqual(drop.execute.call_args.args[1], {"days": 0})
+        self.assertEqual((result["partitions_dropped"], result["errors"]), (4, []))
 
 
 @graph_store_only
@@ -15622,3 +15689,89 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual((summary["pg_tool_invocations"], self._audit_rows()), (0, 1))
         self.assertEqual(without_vectors(self._held()), without_vectors(before))
         self.assertTrue(all("embedding" in row for row in self._held()["entities"]))
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class AuditPartitionJobLiveTest(TestCase):
+    """The audit partition job on the real database, leaving the store as it found it.
+
+    The test makes one expired partition of its own, far in the past, and sets the
+    retention so that nothing else can qualify; it sets the look-ahead to the first day
+    that has no partition, so the job has exactly one day to add.
+    """
+
+    EXPIRED = "memory_audit_log_19990101"
+
+    @staticmethod
+    def _scalar(sql: str, params: dict[str, Any] | None = None) -> Any:
+        with get_postgres_session() as session:
+            return session.execute(text(sql), params or {}).scalar()
+
+    def _exists(self, name: str) -> bool:
+        return self._scalar("SELECT to_regclass(:name) IS NOT NULL", {"name": f"public.{name}"})
+
+    def _drop_if_exists(self, name: str) -> None:
+        # Names come from this class alone (a fixed one, or one the database listed).
+        with get_postgres_session() as session:
+            session.execute(text(f'DROP TABLE IF EXISTS "{name}"'))
+
+    @staticmethod
+    def _dated_partitions() -> set[str]:
+        with get_postgres_session() as session:
+            return {row[0] for row in session.execute(text("""
+                SELECT c.relname
+                FROM pg_class c
+                JOIN pg_inherits i ON i.inhrelid = c.oid
+                JOIN pg_class parent ON parent.oid = i.inhparent
+                WHERE parent.relname = 'memory_audit_log' AND c.relname ~ '^memory_audit_log_[0-9]{8}$'
+            """))}
+
+    def _drop_what_appeared(self, before: set[str]) -> None:
+        # A day added during the test goes if it is a future day, which holds no rows.
+        # Today's stays: the store needs it, and rows may already be in it.
+        today = self._scalar("SELECT to_char(CURRENT_DATE, 'YYYYMMDD')")
+        for name in sorted(self._dated_partitions() - before):
+            if name[-8:] > today:
+                self._drop_if_exists(name)
+
+    def test_job_adds_the_missing_day_and_drops_the_expired_partition(self) -> None:
+        """The job adds the one day that has no partition and drops the one past retention."""
+        before = self._dated_partitions()
+        # The first day from today on that has no partition, and how far ahead it is: with
+        # that look-ahead the job has one partition to add. The retention puts the cutoff
+        # at 1999-01-02, so only the partition this test makes is older.
+        with get_postgres_session() as session:
+            found = session.execute(text("""
+                SELECT n, to_char(CURRENT_DATE + n, 'YYYYMMDD'), CURRENT_DATE - DATE '1999-01-02'
+                FROM generate_series(0, 3660) AS day_offset(n)
+                WHERE to_regclass('public.memory_audit_log_' || to_char(CURRENT_DATE + n, 'YYYYMMDD')) IS NULL
+                ORDER BY n
+                LIMIT 1
+            """)).one_or_none()
+        if found is None:
+            self.skipTest("every day of the next ten years already has a partition")
+        ahead_days, stamp, retention_days = found
+        target = f"memory_audit_log_{stamp}"
+
+        # Registered before acting. A 1999 partition can only be this test's own: an
+        # audit row is stamped when it is written.
+        self.addCleanup(self._drop_what_appeared, before)
+        self.addCleanup(self._drop_if_exists, self.EXPIRED)
+        with get_postgres_session() as session:
+            session.execute(text("SELECT create_audit_partition(DATE '1999-01-01')"))
+        self.assertTrue(self._exists(self.EXPIRED))
+
+        pinned = get_settings().model_copy(update={
+            "audit_retention_days": retention_days,
+            "audit_partition_ahead_days": ahead_days,
+        })
+        with pin_memory_settings(pinned):
+            result = manage_audit_partitions()
+
+        added = self._dated_partitions() - before - {self.EXPIRED}
+        self.assertIn(target, added, f"{target} was not created: {result}")
+        self.assertFalse(self._exists(self.EXPIRED))
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["partitions_dropped"], 1)
+        # What the job reports is what it added: one day (two if midnight passed meanwhile).
+        self.assertEqual(result["partitions_created"], len(added))
