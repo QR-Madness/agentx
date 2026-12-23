@@ -561,8 +561,9 @@ token and sessions hard-expire hourly. Tests: `MCPDeadSessionTest`.
 is reactive, on first use of a dead session) — backlog.
 
 **Tool usage is recorded by the agent that made the call.** `ToolExecutor.execute` measures each
-call and returns it as `ToolResult.latency_ms` (None for a result made without reaching a
-session: server not connected, reconnect failed, sign-in needed). `Agent._execute_tool_calls`,
+call and returns it as `ToolResult.latency_ms` (None for a result made without a completed
+exchange with the server: server not connected, reconnect failed, sign-in needed, the
+connection died again after reconnecting). `Agent._execute_tool_calls`,
 the path every chat, streaming, plan, research and delegation run takes, then dispatches
 `on_tool_use(name, arguments, output, success, latency_ms, error)` to that agent's own hooks
 (`MemoryRecorder` → `record_tool_usage` on that agent's memory), once per call; a call that

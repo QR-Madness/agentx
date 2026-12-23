@@ -2216,6 +2216,41 @@ class AgentToolUsageRecordingTest(TestCase):
         self.assertIn("not connected", message.content)
         self.assertEqual(hook.uses, [])
 
+    def test_a_call_retried_after_a_dead_session_is_recorded_once(self) -> None:
+        from anyio import ClosedResourceError
+
+        agent, hook = self._agent()
+        dead = self.manager._active_connections[self.SERVER]
+        dead.name, dead.config = self.SERVER, SimpleNamespace(auth=None)  # type: ignore[attr-defined]
+        self.session.call_tool = AsyncMock(side_effect=ClosedResourceError())
+        fresh_session = MagicMock()
+        fresh_session.call_tool = AsyncMock(side_effect=self._answer)
+        fresh = SimpleNamespace(name=self.SERVER, session=fresh_session, tools=[])
+
+        async def reconnect(config, interactive_flow=None):
+            self.manager._active_connections[self.SERVER] = fresh  # type: ignore[assignment]
+            return fresh
+
+        with patch.object(self.manager, "_connect_persistent", side_effect=reconnect):
+            self._call(agent, "the committee")
+        self.assertEqual(fresh_session.call_tool.await_count, 1)
+        (use,) = hook.uses
+        self.assertEqual(use[:4], (
+            "search_minutes", {"topic": "the committee"},
+            [{"type": "text", "text": "minutes on the committee"}], True,
+        ))
+        self.assertIsInstance(use[4], int)
+
+    def test_the_use_is_recorded_when_what_follows_the_call_raises(self) -> None:
+        agent, hook = self._agent()
+        with patch("agentx_ai.mcp.media_passthrough.flatten_result_content",
+                   side_effect=RuntimeError("the transcript will not render")):
+            (message,) = self._call(agent, "the committee")
+        self.assertIn("the transcript will not render", message.content)
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[3]), ("search_minutes", True))
+        self.assertIsInstance(use[4], int)
+
     def test_an_internal_tool_is_not_recorded(self) -> None:
         from agentx_ai.mcp.internal_tools import INTERNAL_SERVER_NAME
         from agentx_ai.mcp.tool_executor import ToolResult, ToolInfo

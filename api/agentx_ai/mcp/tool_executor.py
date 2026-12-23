@@ -52,9 +52,11 @@ class ToolInfo:
 class ToolResult:
     """Result of executing an MCP tool.
 
-    ``latency_ms`` is set by ``ToolExecutor.execute`` when the call reached the
-    server's session; it stays None for a result made without one (server not
-    connected, reconnect failed, sign-in needed, an internal tool). The agent
+    ``latency_ms`` is set by ``ToolExecutor.execute`` when the call completed an
+    exchange with the server, and stays None for a result made without a
+    completed exchange with the server (server not connected, reconnect failed,
+    sign-in needed, the connection died again after reconnecting, an internal
+    tool). The agent
     that made the call records its usage from this result
     (``Agent._execute_tool_calls``); the executor records nothing.
     """
