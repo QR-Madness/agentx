@@ -11,8 +11,10 @@ This module provides common infrastructure for tests.py and tests_memory.py:
 import os
 import re
 import socket
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest import skipIf
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -148,6 +150,125 @@ def require_sterile_stores(*, graph: bool) -> None:
         )
 
 
+def _process_store() -> str:
+    from agentx_ai.kit.agent_memory.memory.backend import memory_store
+
+    return memory_store()
+
+
+# Decided once, when the test modules are imported, by the function the memory
+# classes are chosen by. Tests that clear its cache and pin another store do not
+# move it.
+_RUNS_ON_POSTGRES = _process_store() == "postgres"
+GRAPH_STORE_ONLY = (
+    "exercises the graph store itself (Neo4j classes, sessions or Cypher), and this "
+    "process runs on PostgreSQL (MEMORY_STORE=postgres); the run on the graph covers it"
+)
+
+
+def runs_on_postgres() -> bool:
+    """Whether this process runs on the PostgreSQL memory store, as decided at import."""
+    return _RUNS_ON_POSTGRES
+
+
+def memory_class_path(graph: str, twin: str) -> str:
+    """The dotted path of the memory class ``backend`` builds in this process: the graph
+    class (`graph`, under ``memory/``), or its PostgreSQL twin (`twin`, under
+    ``memory/postgres/``). For a test that patches the store its subject asks for, so
+    that it pins the same glue on either store."""
+    package = "agentx_ai.kit.agent_memory.memory"
+    return f"{package}.postgres.{twin}" if _RUNS_ON_POSTGRES else f"{package}.{graph}"
+
+
+def graph_store_only[T: Callable[..., Any]](test_item: T) -> T:
+    """Skip a test class or method when the process runs on PostgreSQL.
+
+    For tests that hold only on the graph store:
+
+    - a ``*Neo4jContractTest`` class;
+    - a test that mocks ``Neo4jConnection.session`` and asserts on Cypher or on the
+      calls the mock received;
+    - a test that isolates itself by mocking ``Neo4jConnection.session`` while its
+      subject asks ``memory.backend`` for a store: on PostgreSQL that subject gets the
+      twin and would read and write real rows, which the tripwire below refuses;
+    - a test that patches a graph memory class in place of the store its subject asks
+      the backend for (or patch the class ``memory_class_path`` names instead);
+    - a test that seeds or reads the graph directly, or pins what the graph answers.
+
+    CI runs the suite once on each store, so such a test still runs, on the graph. A
+    test that builds a graph class itself on a mocked session reaches no twin and runs
+    on both, harmlessly; it needs no mark.
+
+    Never for a test whose subject should behave the same on both stores and does
+    not: that is a defect of the twin or of its caller, and a skip would hide it.
+    Prefer marking the methods that need it to marking the whole class.
+    """
+    return skipIf(_RUNS_ON_POSTGRES, GRAPH_STORE_ONLY)(test_item)
+
+
+class GraphMockReachedPostgresStore(BaseException):
+    """A test mocked the graph session, and its subject then reached the PostgreSQL
+    memory store.
+
+    A ``BaseException``, not an ``Exception``, on purpose: the consolidation jobs and
+    many store callers catch ``Exception`` and return a result, which would swallow an
+    ordinary error and let the test pass after a real write. unittest still reports
+    it, as an error of that test, and goes on with the run.
+    """
+
+
+# What `memory/scope.py` opened its sessions with before the tripwire wrapped it
+# (None on the graph). Read at call time, so a test of the tripwire can replace it.
+_unguarded_postgres_session: Callable[[], Any] | None = None
+
+
+def _first_store_frame() -> str:
+    """Where in the memory store the attempt came from, for the message."""
+    import traceback
+
+    for frame in reversed(traceback.extract_stack()):
+        if "/memory/postgres/" in frame.filename.replace(os.sep, "/"):
+            return f"{frame.filename.rsplit('agentx_ai', 1)[-1]}:{frame.lineno} ({frame.name})"
+    return "outside memory/postgres/"
+
+
+def _install_postgres_tripwire() -> None:
+    """Keep a test that mocked the graph session off the PostgreSQL memory store.
+
+    On the graph such a test is isolated: its subject asks ``backend`` for a store,
+    gets a graph class, and that class talks to the mock. On PostgreSQL the same
+    subject gets a twin, and the twin would read and write real rows (a decay of
+    every user's memory, a promotion, a sweep). Every access to memory rows goes
+    through ``user_scope`` or ``system_scope``, and both open their session with
+    ``get_postgres_session`` as ``scope`` looks it up at call time; that name is
+    wrapped, so the check runs before any statement. Installed only when this
+    process runs on PostgreSQL: the graph run is untouched.
+    """
+    global _unguarded_postgres_session
+    from unittest.mock import NonCallableMock
+
+    from agentx_ai.kit.agent_memory.connections import Neo4jConnection
+    from agentx_ai.kit.agent_memory.memory import scope
+
+    def guarded_postgres_session() -> Any:
+        if isinstance(Neo4jConnection.session, NonCallableMock):
+            raise GraphMockReachedPostgresStore(
+                "this test mocks Neo4jConnection.session, and its subject reached the "
+                f"PostgreSQL memory store (from {_first_store_frame()}). Mark the test "
+                "test_utils.graph_store_only, or mock the store its subject asks "
+                "memory.backend for."
+            )
+        assert _unguarded_postgres_session is not None
+        return _unguarded_postgres_session()
+
+    _unguarded_postgres_session = scope.get_postgres_session
+    scope.get_postgres_session = guarded_postgres_session
+
+
+if _RUNS_ON_POSTGRES:
+    _install_postgres_tripwire()
+
+
 def has_configured_provider() -> bool:
     """Check if any model provider is configured."""
     return bool(
@@ -240,12 +361,26 @@ class MemoryTestBase(TestCase):
         self.test_conversation_id: str = str(uuid4())
 
 
+def forget_memory_rows(user_id: str) -> None:
+    """Delete every PostgreSQL memory row of `user_id`. The user's scope sees that
+    user's rows and no one else's (row-level security), so nothing else is touched."""
+    from sqlalchemy import text
+
+    from agentx_ai.kit.agent_memory.memory.scope import MEMORY_TABLES, user_scope
+
+    with user_scope(user_id) as session:
+        for table in reversed(MEMORY_TABLES):
+            session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — names from MEMORY_TABLES
+
+
 def forget_test_user(user_id: str, conversation_id: str) -> None:
     """Remove what a live test stored under the user and the conversation it minted.
 
-    ``AgentMemory`` writes in four places: the graph (the user, the conversation and
-    what hangs from them), the transcript, the audit log and Redis. A test that mints
-    a user and leaves it leaves all four behind, on whatever stores the run reaches.
+    ``AgentMemory`` writes in four places: the memory store (the graph, or the
+    PostgreSQL memory tables when the process runs on them), the transcript, the audit
+    log and Redis. A test that mints a user and leaves it leaves all four behind, on
+    whatever stores the run reaches. Both memory stores are cleared, whichever this
+    process runs on, since a test may write through a class of either.
     CI's are new each run; a developer's own are not. And what is left is not inert:
     the graph's turn search ranks every user's turns and only then keeps the asker's,
     so six leftover turns were enough to push a later test's own turn out of its
@@ -270,10 +405,10 @@ def forget_test_user(user_id: str, conversation_id: str) -> None:
         RedisConnection,
         get_postgres_session,
     )
-
     with Neo4jConnection.session() as session:
         session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
         session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
+    forget_memory_rows(user_id)
     with get_postgres_session() as session:
         session.execute(
             text("DELETE FROM conversation_logs WHERE conversation_id = :c"), {"c": conversation_id}

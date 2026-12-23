@@ -8,7 +8,8 @@ name: CI
 # `backend-live` runs the same suite again with real Neo4j, PostgreSQL and Redis
 # service containers and the cached embedding models (`task test:live`): the
 # database-backed tests that skip everywhere else run there, and a missing
-# database or model fails the job instead of skipping.
+# database or model fails the job instead of skipping. It runs the suite twice:
+# on the default memory store, then with `MEMORY_STORE=postgres`.
 
 on:
   push:
@@ -192,12 +193,31 @@ jobs:
             "CREATE CONSTRAINT agentx_sterile_test_store IF NOT EXISTS FOR (n:SterileTestStore) REQUIRE n.id IS UNIQUE"
 
       - name: Full suite against real databases (a missing database or model fails, never skips)
+        id: suite_on_graph
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
           # The run's word that the databases are thrown away with the job
           # (test_utils.sterile_store): half of the gate, the step above is the other.
           AGENTX_TEST_STERILE_STORE: "1"
+        run: task test:live
+
+      # The same suite again, with PostgreSQL as the memory store (ADR-21): every
+      # caller that asks memory.backend for a store gets the PostgreSQL twin. Tests
+      # of the graph store itself skip here (test_utils.graph_store_only); the step
+      # above ran them. A test that mocks the graph session and still reaches the
+      # PostgreSQL store fails (test_utils' tripwire). It runs on the databases as
+      # the step above leaves them, with no reset: that run leaves no PostgreSQL
+      # memory rows (Development-Notes, "On both memory stores"). It runs whenever
+      # the step above ran, so a failure there does not hide this result; its env
+      # is the step above's plus MEMORY_STORE (SterileStoreGateTest holds both).
+      - name: Full suite against real databases, PostgreSQL as the memory store
+        if: ${{ !cancelled() && steps.suite_on_graph.outcome != 'skipped' }}
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          AGENTX_TEST_STERILE_STORE: "1"
+          MEMORY_STORE: postgres
         run: task test:live
 
   client-tests:
