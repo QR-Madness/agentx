@@ -17,12 +17,16 @@
 ecosystem = "pypi"
 package = "transformers"
 ids = ["PYSEC-2025-217", "PYSEC-2026-2288", "PYSEC-2026-2289", "PYSEC-2026-2290",
-       "PYSEC-2026-3929", "PYSEC-2026-4174"]
+       "PYSEC-2026-3929", "PYSEC-2026-4174", "CVE-2026-145808", "GHSA-p9cj-vqc4-6qf6"]
 reason = """
 Fixed only in 5.x (a breaking major that sentence-transformers 5.7 hasn't
 moved to), or not fixed at all. AgX never trains, never
 calls save_pretrained or load_custom_generate, and loads none of the X-CLIP,
-GLM4 or LightGlue code. The live one is PYSEC-2026-2289 (a malicious
+GLM4 or LightGlue code. CVE-2026-145808 is in the `transformers serve` HTTP
+server, which AgX never starts: the image runs uvicorn (Dockerfile CMD), and
+transformers is reached only through sentence-transformers' SentenceTransformer
+and CrossEncoder (kit/agent_memory/embeddings.py, memory/retrieval.py);
+fixed in 5.25. The live one is PYSEC-2026-2289 (a malicious
 config.json in a loaded repo): AgX loads two operator-chosen repos (bge-m3
 and the reranker), so the exposure is a compromised
 upstream repo. Mitigation to do: pin model revisions. Leaves with the
@@ -65,6 +69,40 @@ Low severity, and it needs an existing prototype-pollution bug in the page to
 exploit. The fix is katex 0.18.2. The client's own katex (^0.19) and mermaid
 12's (^0.18) have it; the vulnerable 0.16 copy comes from rehype-katex and
 micromark-extension-math, which require ^0.16 and need upstream releases.
+"""
+review_by = 2027-01-31
+
+# --- Docs site ----------------------------------------------------------------
+
+[[advisory]]
+ecosystem = "npm"
+package = "css-what"
+ids = ["GHSA-2xp8-p559-r942", "GHSA-4x64-245j-54h4", "GHSA-9j36-46c5-8qff"]
+projects = ["docs-site"]
+reason = """
+Stack exhaustion on deeply nested selectors, and raw delimiters kept when a
+parsed selector is written back out. Fixed in css-what 8.1; it is installed
+only under astro > svgo 4.1, which requires ^7 itself and again through
+css-select 6 (css-select 7 takes 8, but no svgo release uses it yet). Astro
+calls svgo only for SVGs imported as components, and the site imports none
+(its SVGs are static files in public/); the site is static output
+(astro.config.mjs sets no adapter), so no selector reaches it at runtime.
+Clears when svgo takes css-what 8.
+"""
+review_by = 2027-01-31
+
+[[advisory]]
+ecosystem = "npm"
+package = "domutils"
+ids = ["GHSA-42h4-gpjh-8xhf", "GHSA-5pwf-qwq7-cwxj", "GHSA-67qx-9g9r-35qr",
+       "GHSA-f3vc-4w2g-4762", "GHSA-pvqx-4ghw-x6gp", "GHSA-qx47-vpjg-465w"]
+projects = ["docs-site"]
+reason = """
+CPU and stack exhaustion on deeply nested or very wide documents (and in
+getFeed). Fixed in domutils 4.1; it is installed only under astro > svgo 4.1
+> css-select 6, which requires ^3. As for css-what: svgo never runs on the
+site's own SVGs (none are imported as components) and nothing is parsed at
+runtime on a static site. Clears when svgo moves to css-select 7.
 """
 review_by = 2027-01-31
 
