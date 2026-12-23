@@ -21,7 +21,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 
 ### Highlights
 
-- **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; tools show plain names; emphasis is kept for what is selected, running or wrong.
+- **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; built-in tools show plain names; emphasis marks what is selected, running or wrong.
 - **Settings that explain themselves** — search jumps to any setting, **Overview** says what to set up first.
 - **Model Providers, rebuilt** — link OpenRouter in one click (balance and spend on the card) or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
 - **The whole organization on one chart** — **Open Organization** charts managers, teams and independents; drag to arrange, edit teams and roles in place.
@@ -33,7 +33,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 ### Fixes
 
 - **Claude works again via Anthropic** — no temperature is sent to models that reject it.
-- **Turns and plans are recorded reliably** — a turn is saved once its transcript row is written; a delegation's result takes the next free place; a plan closes its own goal.
-- **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists now save; no false "100% context" after a change.
-- **Memory moves are complete** — v3 exports add procedures and entity links; the audit log keeps 30 days.
+- **Turns and plans are recorded reliably** — a turn is saved once its transcript row is written; delegating no longer overwrites earlier turns; a plan closes its own goal.
+- **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists save; no false "100% context" after a change.
+- **Memory moves are complete** — v3 exports add procedures and entity links; audit entries older than 30 days are dropped.
 - **Security updates** — a critical DOMPurify bypass; Tauri, torch, Django, PyJWT and MCP OAuth fixes; manager image pinned, CLI on PATH.
