@@ -21,10 +21,10 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 
 ### Highlights
 
+- **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; tools show plain names; emphasis is kept for what is selected, running or wrong.
 - **Settings that explain themselves** — search jumps to any setting, **Overview** says what to set up first.
-- **Link OpenRouter in one click** — no key pasting; the card shows balance and spend, repairs renamed models.
-- **Model Providers, rebuilt** — connect any OpenAI-compatible endpoint as `yourid:model`. A **supply line** shows where turns go: provider, context, price, fallback.
-- **The whole organization on one chart** — **Open Organization** charts managers, teams, independents; drag to arrange, edit teams and roles in place, see what won't work.
+- **Model Providers, rebuilt** — link OpenRouter in one click (balance and spend on the card) or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
+- **The whole organization on one chart** — **Open Organization** charts managers, teams and independents; drag to arrange, edit teams and roles in place.
 - **Extract: move memory out, safely** — evict a channel to the server vault: export → verify → wipe → receipt; nothing is deleted unverified.
 - **Agents read the web more cheaply** — `web_extract` returns only the passages your query needs; per-turn budgets cap *calls and dollars*.
 - **The server image is CPU-only, ~85% smaller** — GPU hosts use `latest-gpu`; `docker run --gpus` users must switch tags; external Redis needs 6+.
@@ -33,8 +33,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 ### Fixes
 
 - **Claude works again via Anthropic** — no temperature is sent to models that reject it.
-- **Settings asks for a default model once a provider connects**; background runs use it, and chat without one links to Model Roles.
-- **No false "100% context" after a settings change; delegating no longer overwrites earlier turns.**
-- **Settings that claimed to save now do** — audio input, speech generation, Ambassador's voice and Web Search source-policy lists.
-- **Memory moves are complete** — v3 exports add procedures and entity links, Replace import resets the mirror; Consolidate reports dropped relationships.
+- **Turns and plans are recorded reliably** — a turn is saved once its transcript row is written; a delegation's result takes the next free place; a plan closes its own goal.
+- **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists now save; no false "100% context" after a change.
+- **Memory moves are complete** — v3 exports add procedures and entity links; the audit log keeps 30 days.
 - **Security updates** — a critical DOMPurify bypass; Tauri, torch, Django, PyJWT and MCP OAuth fixes; manager image pinned, CLI on PATH.
