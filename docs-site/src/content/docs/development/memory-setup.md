@@ -371,7 +371,7 @@ services:
       retries: 5
 
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg16
     container_name: agent-postgres
     ports:
       - "5432:5432"

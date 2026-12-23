@@ -1,11 +1,10 @@
 """
 Core Agent implementation.
 
-The Agent class orchestrates all AgentX capabilities:
-- Planning and task decomposition
-- Reasoning strategy selection
-- Tool execution via MCP
-- Context and memory management
+The Agent class carries a conversation's model, tools and memory:
+- Model resolution (``resolve_model``)
+- Tool execution via MCP (``_complete_with_tools``)
+- Context and memory management (``chat``)
 """
 
 import json
@@ -21,19 +20,15 @@ from pydantic import BaseModel
 from ..exceptions import ModelNotFoundError, NoModelChosenError, NoProviderConnectedError
 from ..providers.base import CompletionResult, Message, MessageRole, ModelProvider, ToolCall
 from ..providers.registry import get_registry, ProviderRegistry
-from ..reasoning import ReasoningOrchestrator
-from ..reasoning.orchestrator import OrchestratorConfig
-from ..reasoning.react import Tool
-from ..drafting import DraftingStrategy
-from ..drafting.speculative import SpeculativeDecoder, SpeculativeConfig
 from ..kit.memory_utils import get_agent_memory
 from ..kit.agent_memory.models import Turn
-from .hooks import AgentHooks, MemoryRecorder, TaskOutcome
+from .hooks import AgentHooks, MemoryRecorder
 from ..utils.async_bridge import run_coro_sync
 from .tool_output_compressor import get_compressor
 from .tool_output_storage import store_tool_output
 
 if TYPE_CHECKING:
+    from ..mcp.tool_executor import ToolResult
     from .models import AgentProfile
 
 logger = logging.getLogger(__name__)
@@ -92,12 +87,8 @@ def resolve_agent_model(
 class AgentStatus(str, Enum):
     """Status of an agent task."""
     IDLE = "idle"
-    PLANNING = "planning"
-    REASONING = "reasoning"
-    EXECUTING = "executing"
     COMPLETE = "complete"
     FAILED = "failed"
-    CANCELLED = "cancelled"
 
 
 class AgentResult(BaseModel):
@@ -105,6 +96,9 @@ class AgentResult(BaseModel):
     task_id: str
     status: AgentStatus
     answer: str
+    # The conversation the turns are stored under (`chat()` only): the session id
+    # given, else the UUID of the session it made.
+    session_id: str | None = None
     
     # Parsed output components
     thinking: str | None = None  # Extracted thinking/reasoning content
@@ -136,8 +130,6 @@ class AgentConfig:
     # model_is_floor, which is how the floor stays distinct from an explicit
     # choice of the same model.
     default_model: str = ""
-    reasoning_model: str | None = None
-    drafting_model: str | None = None
     # Set by __post_init__, never passed: True when default_model is the floor.
     model_is_floor: bool = field(default=False, init=False)
     
@@ -146,9 +138,6 @@ class AgentConfig:
     timeout_seconds: float = 300.0
     
     # Capabilities
-    enable_planning: bool = True
-    enable_reasoning: bool = True
-    enable_drafting: bool = False
     enable_memory: bool = True
     enable_tools: bool = True
     # Direct mode: send the model only the user message — no system prompt, no memory,
@@ -156,9 +145,6 @@ class AgentConfig:
     # streaming chat path). See AgentProfile.direct_mode.
     direct_mode: bool = False
 
-    # Reasoning settings
-    default_reasoning_strategy: str = "auto"  # "auto", "cot", "tot", "react", "reflection"
-    
     # Tool settings
     allowed_tools: list[str] | None = None
     blocked_tools: list[str] | None = None
@@ -201,16 +187,17 @@ class Agent:
     """
     AgentX Core Agent.
     
-    The Agent class is the central orchestrator that combines all AgentX
-    capabilities to solve complex tasks through planning, reasoning, and action.
-    
+    Holds one agent's model, tools and memory. The streaming chat path, plan
+    execution and Agent Teams specialists drive its pieces directly;
+    ``chat()`` is the non-streaming turn.
+
     Example usage:
         agent = Agent(AgentConfig(
             default_model="anthropic:claude-3-5-sonnet-latest",
             enable_tools=True,
         ))
-        
-        result = await agent.run("Analyze the codebase and suggest improvements")
+
+        result = agent.chat("Weigh two readings of the same evidence.")
     """
     
     def __init__(self, config: AgentConfig, *, registry: ProviderRegistry | None = None):
@@ -220,8 +207,6 @@ class Agent:
         # Core components (lazy-loaded). An injected registry takes precedence;
         # the `registry` property falls back to get_registry() when None.
         self._registry: ProviderRegistry | None = registry
-        self._reasoning: ReasoningOrchestrator | None = None
-        self._drafting: DraftingStrategy | None = None
         self._context_manager = None
         self._session_manager = None
         self._memory = None
@@ -229,13 +214,7 @@ class Agent:
         # Lifecycle subscribers (built lazily once memory resolves)
         self._hooks: list[AgentHooks] | None = None
 
-        # Runtime state
-        self._current_task_id: str | None = None
-        self._cancel_requested = False
-        
-        # Tool registry
-        self._tools: dict[str, Tool] = {}
-    
+
     @property
     def registry(self) -> ProviderRegistry:
         """Lazy-load the provider registry."""
@@ -264,33 +243,6 @@ class Agent:
                 ) from e
             raise NoModelChosenError(NO_MODEL_CHOSEN_MESSAGE, model=self.config.default_model) from e
 
-    @property
-    def reasoning(self) -> ReasoningOrchestrator:
-        """Lazy-load the reasoning orchestrator."""
-        if self._reasoning is None:
-            model = self.config.reasoning_model or self.config.default_model
-            
-            # Configure orchestrator with available tools
-            tools = list(self._tools.values()) if self.config.enable_tools else []
-            
-            self._reasoning = ReasoningOrchestrator(OrchestratorConfig(
-                default_model=model,
-                react_tools=tools,
-            ))
-        return self._reasoning
-    
-    @property
-    def drafting(self) -> DraftingStrategy | None:
-        """Lazy-load the drafting strategy."""
-        if self._drafting is None and self.config.enable_drafting:
-            model = self.config.drafting_model or self.config.default_model
-            # Default to speculative decoding with a fast/accurate pair
-            self._drafting = SpeculativeDecoder(SpeculativeConfig(
-                draft_model="gpt-3.5-turbo",
-                target_model=model,
-            ))
-        return self._drafting
-    
     @property
     def memory(self):
         """
@@ -330,19 +282,40 @@ class Agent:
 
     @property
     def mcp_client(self):
-        """Lazy-load the MCP client manager using the global singleton."""
+        """Lazy-load the MCP client manager using the global singleton.
+
+        The manager is shared by every agent in the process and holds no
+        reference to any of them: each agent records its own tool usage in
+        ``_execute_tool_calls``.
+        """
         if self._mcp_client is None and self.config.enable_tools:
             from ..mcp import get_mcp_manager
             self._mcp_client = get_mcp_manager()
-            
-            # Route tool-usage recording through the hook seam (MemoryRecorder
-            # subscribes when memory is available).
-            if self.hooks:
-                self._mcp_client.tool_executor.set_usage_recorder(
-                    lambda *a: self._dispatch("on_tool_use", *a)
-                )
 
         return self._mcp_client
+
+    def _record_tool_result(self, tc: ToolCall, result: ToolResult) -> None:
+        """Dispatch ``on_tool_use`` for an MCP tool call that returned.
+
+        Only a call that reached the server's session carries ``latency_ms``
+        (set by ``ToolExecutor.execute``); a result made without one (server
+        not connected, reconnect failed, sign-in needed) is not a tool use and
+        is not recorded. A call the executor caught raising carries its error
+        and no output.
+        """
+        latency_ms = result.latency_ms
+        if latency_ms is None:
+            return
+        error = result.error
+        self._dispatch(
+            "on_tool_use",
+            tc.name,
+            tc.arguments,
+            None if error is not None else result.content,
+            bool(result.success),
+            latency_ms,
+            error,
+        )
     
     # ──────────────────────────────────────────────
     #  Tool helpers
@@ -470,6 +443,10 @@ class Agent:
         
         Each tool call produces a Message with role=TOOL containing the result
         text, keyed by tool_call_id so the provider can match call → result.
+
+        Each MCP tool call is recorded once, by this agent, through its hooks
+        (``on_tool_use``: name, arguments, output, success, latency, error) —
+        never by the shared executor. Internal tools are not recorded.
         """
         results: list[Message] = []
 
@@ -486,6 +463,8 @@ class Agent:
                 for tc in tool_calls
             ]
 
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, is_internal_tool
+
         for tc in tool_calls:
             # Find which server owns this tool
             tool_info = mcp.tool_executor.find_tool(tc.name)
@@ -498,12 +477,19 @@ class Agent:
                 ))
                 continue
             
+            records_usage = not (
+                tool_info.server_name == INTERNAL_SERVER_NAME or is_internal_tool(tc.name)
+            )
+            tool_result = None
+            call_started = time.perf_counter()
             try:
                 tool_result = mcp.call_tool_sync(
                     tool_info.server_name,
                     tc.name,
                     tc.arguments,
                 )
+                if records_usage:
+                    self._record_tool_result(tc, tool_result)
                 # Flatten content blocks — text-only results are byte-identical to the
                 # legacy `.text`; image/audio blocks get stored + surfaced as served-blob
                 # refs (see mcp.media_passthrough). Errors from MCP tools ride content too.
@@ -521,6 +507,17 @@ class Agent:
             except Exception as e:
                 logger.error(f"Tool execution error for '{tc.name}': {e}")
                 content = json.dumps({"error": str(e)})
+                if records_usage and tool_result is None:
+                    # The call itself raised (e.g. no answer in time): a failure.
+                    self._dispatch(
+                        "on_tool_use",
+                        tc.name,
+                        tc.arguments,
+                        None,
+                        False,
+                        int((time.perf_counter() - call_started) * 1000),
+                        str(e),
+                    )
 
             content = self.handle_oversized_tool_output(
                 tool_call_id=tc.id,
@@ -711,262 +708,10 @@ class Agent:
         result = run_coro_sync(provider.complete(messages, model_id, **kwargs), timeout=600.0)
         return result, tools_used
 
-    def run(
-        self,
-        task: str,
-        context: list[Message] | None = None,
-        **kwargs: Any,
-    ) -> AgentResult:
-        """
-        Execute a task using the full agent pipeline.
-
-        Args:
-            task: The task description
-            context: Optional conversation context
-            **kwargs: Additional parameters
-
-        Returns:
-            AgentResult with the answer and execution details
-        """
-        task_id = str(uuid.uuid4())[:8]
-        self._current_task_id = task_id
-        self._cancel_requested = False
-
-        start_time = time.time()
-        trace = []
-
-        logger.info(f"Agent task {task_id}: {task[:50]}...")
-
-        # Retrieve relevant memories for task context
-        memory_bundle = None
-        if self.memory:
-            try:
-                memory_bundle = self.memory.recall(
-                    query=task,
-                    top_k=self.config.memory_top_k,
-                    time_window_hours=self.config.memory_time_window_hours,
-                )
-                trace.append({
-                    "phase": "memory_retrieval",
-                    "turns": len(memory_bundle.relevant_turns) if memory_bundle else 0,
-                    "facts": len(memory_bundle.facts) if memory_bundle else 0,
-                })
-            except Exception as e:
-                logger.warning(f"Failed to retrieve memories for task: {e}")
-
-        # Bound before the try so the except handler can reference it safely
-        # even if planning never ran.
-        plan = None
-        try:
-            # On the floor, check it can run before any step uses the model, so
-            # the task fails with NoModelChosenError rather than a provider error
-            # raised from inside planning or reasoning.
-            if self.config.model_is_floor:
-                self.resolve_model()
-
-            self.status = AgentStatus.PLANNING
-
-            # Step 1: Planning (if enabled)
-            from ..config import get_config_manager
-            _pcfg = get_config_manager()
-            if self.config.enable_planning and _pcfg.get("planner.enabled", True):
-                from .planner import TaskPlanner
-                planner = TaskPlanner(
-                    _pcfg.get("planner.model") or self.config.default_model,
-                    temperature=_pcfg.get("planner.temperature", 0.3),
-                    max_tokens=_pcfg.get("planner.max_tokens", 1000),
-                    prompt_override=_pcfg.get("planner.prompt_override", ""),
-                )
-                # plan() is async — bridge to sync context
-                plan = run_coro_sync(planner.plan(task, context, memory=self.memory))
-                trace.append({
-                    "phase": "planning",
-                    "steps": len(plan.steps) if plan else 0,
-                    "goal_id": plan.goal_id if plan else None,
-                })
-
-            if self._cancel_requested:
-                return self._cancelled_result(task_id, start_time)
-
-            # Step 1b: Plan execution for non-trivial plans
-            if plan and plan.complexity.value != "simple" and len(plan.steps) > 1:
-                from .plan_state import PlanStateStore
-                from .plan_executor import PlanExecutor
-
-                self.status = AgentStatus.EXECUTING
-                state_store = PlanStateStore(kwargs.get("session_id", "default"))
-                executor = PlanExecutor(self, state_store)
-                answer = executor.execute(plan, context)
-                tools_used = []
-                total_tokens = 0
-                models_used = [self.config.default_model]
-                total_time = (time.time() - start_time) * 1000
-                self.status = AgentStatus.COMPLETE
-
-                trace.append({"phase": "plan_execution", "steps": len(plan.steps)})
-
-                self._dispatch("on_task_complete", TaskOutcome(
-                    task_id=task_id,
-                    task=task,
-                    status="complete",
-                    answer=answer,
-                    total_tokens=total_tokens,
-                    total_time_ms=total_time,
-                    reasoning_steps=0,
-                    tools_used=tools_used,
-                    goal_id=plan.goal_id,
-                ))
-
-                return AgentResult(
-                    task_id=task_id,
-                    status=AgentStatus.COMPLETE,
-                    answer=answer,
-                    plan_steps=len(plan.steps),
-                    reasoning_steps=0,
-                    tools_used=list(set(tools_used)),
-                    models_used=list(set(models_used)),
-                    total_tokens=total_tokens,
-                    total_time_ms=total_time,
-                    trace=trace,
-                )
-
-            # Step 2: Reasoning (simple tasks / planning disabled)
-            self.status = AgentStatus.REASONING
-
-            reasoning_result = None
-            if self.config.enable_reasoning:
-                strategy = kwargs.get("reasoning_strategy", self.config.default_reasoning_strategy)
-
-                # Inject memories into context if available
-                reasoning_context = context
-                if memory_bundle and context:
-                    from .context import ContextManager, ContextConfig
-                    if self._context_manager is None:
-                        # ContextManager here is used only for inject_memory; the
-                        # legacy token-budget knobs were retired in Foundation #6.
-                        self._context_manager = ContextManager(ContextConfig())
-                    reasoning_context = self._context_manager.inject_memory(context, memory_bundle)
-
-                if strategy == "auto":
-                    reasoning_result = run_coro_sync(
-                        self.reasoning.reason(task, reasoning_context)
-                    )
-                else:
-                    reasoning_result = run_coro_sync(
-                        self.reasoning.reason(
-                            task, reasoning_context, strategy=strategy
-                        )
-                    )
-
-                trace.append({
-                    "phase": "reasoning",
-                    "strategy": reasoning_result.strategy if reasoning_result else None,
-                    "steps": reasoning_result.total_steps if reasoning_result else 0,
-                })
-
-            if self._cancel_requested:
-                return self._cancelled_result(task_id, start_time)
-
-            # Step 3: Generate final answer
-            self.status = AgentStatus.EXECUTING
-
-            if reasoning_result:
-                answer = reasoning_result.answer
-                total_tokens = reasoning_result.total_tokens
-                models_used = reasoning_result.models_used
-                reasoning_steps = reasoning_result.total_steps
-                tools_used = [
-                    s.action_name for s in reasoning_result.steps
-                    if s.action_name
-                ]
-            else:
-                # Direct completion without reasoning
-                provider, model_id, _ = self.resolve_model()
-
-                messages = [Message(role=MessageRole.USER, content=task)]
-                if context:
-                    messages = context + messages
-
-                # Inject memories if available
-                if memory_bundle:
-                    from .context import ContextManager, ContextConfig
-                    if self._context_manager is None:
-                        # ContextManager here is used only for inject_memory; the
-                        # legacy token-budget knobs were retired in Foundation #6.
-                        self._context_manager = ContextManager(ContextConfig())
-                    messages = self._context_manager.inject_memory(messages, memory_bundle)
-
-                # Get MCP tools for function calling
-                tools = self._get_tools_for_provider()
-
-                result, tools_used = self._complete_with_tools(
-                    provider,
-                    model_id,
-                    messages,
-                    tools,
-                    temperature=kwargs.get("temperature", 0.7),
-                    max_tokens=kwargs.get("max_tokens", 2000),
-                )
-
-                answer = result.content
-                total_tokens = result.usage.get("total_tokens", 0) if result.usage else 0
-                models_used = [self.config.default_model]
-                reasoning_steps = 0
-            
-            total_time = (time.time() - start_time) * 1000
-            self.status = AgentStatus.COMPLETE
-            
-            self._dispatch("on_task_complete", TaskOutcome(
-                task_id=task_id,
-                task=task,
-                status="complete",
-                answer=answer,
-                total_tokens=total_tokens,
-                total_time_ms=total_time,
-                reasoning_steps=reasoning_steps,
-                tools_used=tools_used,
-                goal_id=plan.goal_id if plan else None,
-            ))
-
-            return AgentResult(
-                task_id=task_id,
-                status=AgentStatus.COMPLETE,
-                answer=answer,
-                plan_steps=len(plan.steps) if plan else 0,
-                reasoning_steps=reasoning_steps,
-                tools_used=list(set(tools_used)),
-                models_used=list(set(models_used)),
-                total_tokens=total_tokens,
-                total_time_ms=total_time,
-                trace=trace,
-            )
-            
-        except Exception as e:
-            logger.error(f"Agent task {task_id} failed: {e}")
-            self.status = AgentStatus.FAILED
-
-            self._dispatch("on_task_error", TaskOutcome(
-                task_id=task_id,
-                task=task,
-                status="failed",
-                error=str(e),
-                goal_id=plan.goal_id if plan else None,
-            ))
-
-            return AgentResult(
-                task_id=task_id,
-                status=AgentStatus.FAILED,
-                answer=f"Task failed: {str(e)}",
-                trace=trace,
-            )
-        finally:
-            self._current_task_id = None
-    
     def chat(
         self,
         message: str,
         session_id: str | None = None,
-        simple_mode: bool = True,
         profile_id: str | None = None,
         **kwargs: Any,
     ) -> AgentResult:
@@ -978,7 +723,6 @@ class Agent:
         Args:
             message: The user message
             session_id: Optional session ID for context
-            simple_mode: If True, use direct completion without reasoning (default)
             profile_id: Optional prompt profile ID to use
             **kwargs: Additional parameters
 
@@ -1066,247 +810,180 @@ class Agent:
                 logger.warning(f"Failed to retrieve memories: {e}")
 
         try:
-            if simple_mode:
-                # Direct completion without planning/reasoning - best for chat
-                provider, model_id, _ = self.resolve_model()
+            provider, model_id, _ = self.resolve_model()
 
-                # Get system prompt from prompt manager
-                from ..prompts import get_prompt_manager
-                prompt_manager = get_prompt_manager()
-                system_prompt = prompt_manager.get_system_prompt(
-                    profile_id=profile_id or self.config.prompt_profile_id
+            # Get system prompt from prompt manager
+            from ..prompts import get_prompt_manager
+            prompt_manager = get_prompt_manager()
+            system_prompt = prompt_manager.get_system_prompt(
+                profile_id=profile_id or self.config.prompt_profile_id
+            )
+
+            # Budget-fit assembly (window-aware): this path previously dumped
+            # the ENTIRE rehydrated session into the prompt — a long resumed
+            # conversation could exceed the provider window outright. Resolve
+            # the model's real window (per-model overrides win, like the
+            # streaming path) and fit the recent verbatim tail; persisted
+            # compaction coverage (state digest / legacy summary) rides as a
+            # system block so aged-out turns stay represented.
+            from ..config import get_config_manager, get_context_limit_overrides
+            from ..providers.capabilities import CATALOG_WARM_TIMEOUT, warm_catalog_for
+
+            # Warm first, as the streaming path does: a registry reload leaves
+            # the catalog empty, and a cold read is the provider's fallback
+            # window (8192 for a 1M model), not the model's.
+            try:
+                run_coro_sync(
+                    warm_catalog_for(provider, model_id),
+                    timeout=CATALOG_WARM_TIMEOUT + 5.0,
                 )
+            except Exception as e:  # noqa: BLE001 — a cold catalog must never fail the chat
+                logger.debug(f"[chat] catalog warm skipped: {e}")
+            caps = provider.get_capabilities(model_id)
+            overrides = get_context_limit_overrides(model_id, provider.name)
+            context_window = overrides.get("context_window") or caps.context_window
+            max_tokens = kwargs.get("max_tokens", 2000)
 
-                # Budget-fit assembly (window-aware): this path previously dumped
-                # the ENTIRE rehydrated session into the prompt — a long resumed
-                # conversation could exceed the provider window outright. Resolve
-                # the model's real window (per-model overrides win, like the
-                # streaming path) and fit the recent verbatim tail; persisted
-                # compaction coverage (state digest / legacy summary) rides as a
-                # system block so aged-out turns stay represented.
-                from ..config import get_config_manager, get_context_limit_overrides
-                from ..providers.capabilities import CATALOG_WARM_TIMEOUT, warm_catalog_for
-
-                # Warm first, as the streaming path does: a registry reload leaves
-                # the catalog empty, and a cold read is the provider's fallback
-                # window (8192 for a 1M model), not the model's.
-                try:
-                    run_coro_sync(
-                        warm_catalog_for(provider, model_id),
-                        timeout=CATALOG_WARM_TIMEOUT + 5.0,
+            system_blocks = [Message(
+                role=MessageRole.SYSTEM,
+                content=system_prompt or "You are a helpful AI assistant.",
+            )]
+            try:
+                from .conversation_state_storage import render_state_block
+                coverage = render_state_block(conversation_id)
+                if coverage:
+                    system_blocks.append(
+                        Message(role=MessageRole.SYSTEM, content=coverage)
                     )
-                except Exception as e:  # noqa: BLE001 — a cold catalog must never fail the chat
-                    logger.debug(f"[chat] catalog warm skipped: {e}")
-                caps = provider.get_capabilities(model_id)
-                overrides = get_context_limit_overrides(model_id, provider.name)
-                context_window = overrides.get("context_window") or caps.context_window
-                max_tokens = kwargs.get("max_tokens", 2000)
-
-                system_blocks = [Message(
+            except Exception as st_err:  # pragma: no cover — Redis offline
+                logger.debug(f"State block skipped (chat path): {st_err}")
+            if session.summary:
+                system_blocks.append(Message(
                     role=MessageRole.SYSTEM,
-                    content=system_prompt or "You are a helpful AI assistant.",
-                )]
-                try:
-                    from .conversation_state_storage import render_state_block
-                    coverage = render_state_block(conversation_id)
-                    if coverage:
-                        system_blocks.append(
-                            Message(role=MessageRole.SYSTEM, content=coverage)
-                        )
-                except Exception as st_err:  # pragma: no cover — Redis offline
-                    logger.debug(f"State block skipped (chat path): {st_err}")
-                if session.summary:
-                    system_blocks.append(Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Earlier conversation summary: {session.summary}",
-                    ))
+                    content=f"Earlier conversation summary: {session.summary}",
+                ))
 
-                from .context import ContextManager, ContextConfig
-                if self._context_manager is None:
-                    self._context_manager = ContextManager(ContextConfig())
-                cfg_mgr = get_config_manager()
-                messages = self._context_manager.assemble_turn_context(
-                    system_blocks=system_blocks,
-                    history=context,
-                    new_message=Message(role=MessageRole.USER, content=message_for_context),
-                    context_window=context_window,
-                    reserved_tokens=max_tokens + 2000,
-                    verbatim_ratio=float(cfg_mgr.get("context.verbatim_budget_ratio", 0.9)),
-                    recent_floor=int(cfg_mgr.get("context.recent_floor", 4)),
+            from .context import ContextManager, ContextConfig
+            if self._context_manager is None:
+                self._context_manager = ContextManager(ContextConfig())
+            cfg_mgr = get_config_manager()
+            messages = self._context_manager.assemble_turn_context(
+                system_blocks=system_blocks,
+                history=context,
+                new_message=Message(role=MessageRole.USER, content=message_for_context),
+                context_window=context_window,
+                reserved_tokens=max_tokens + 2000,
+                verbatim_ratio=float(cfg_mgr.get("context.verbatim_budget_ratio", 0.9)),
+                recent_floor=int(cfg_mgr.get("context.recent_floor", 4)),
+            )
+
+            # Inject memories into context
+            if memory_bundle:
+                messages = self._context_manager.inject_memory(messages, memory_bundle)
+
+            logger.info(f"Agent chat {task_id} using {model_id}")
+
+            # Get MCP tools for function calling
+            tools = self._get_tools_for_provider()
+
+            result, tools_used = self._complete_with_tools(
+                provider,
+                model_id,
+                messages,
+                tools,
+                max_context_tokens=max(context_window - max_tokens - 2000, 4096),
+                temperature=kwargs.get("temperature", 0.7),
+                max_tokens=max_tokens,
+            )
+
+            # Parse output to extract thinking tags
+            from .output_parser import parse_output
+            parsed = parse_output(result.content)
+
+            answer = parsed.content
+            thinking = parsed.thinking
+            total_tokens = result.usage.get("total_tokens", 0) if result.usage else 0
+
+            # Add assistant response to session (store parsed content)
+            session.add_message(Message(role=MessageRole.ASSISTANT, content=answer))
+
+            # Post-turn compaction pre-warm — the SAME target gate as the
+            # streaming path — so background/queued conversations keep their
+            # digest fresh instead of growing until a later fit drops turns.
+            try:
+                from .session import compaction_uses_state
+                input_budget = min(
+                    int(context_window * float(
+                        cfg_mgr.get("context.verbatim_budget_ratio", 0.9))),
+                    context_window - (max_tokens + 2000),
                 )
+                threshold = int(input_budget * float(
+                    cfg_mgr.get("context.summary_trigger_ratio", 0.85)))
+                recent_floor = int(cfg_mgr.get("context.recent_floor", 4))
+                if threshold > 0:
+                    if compaction_uses_state(cfg_mgr):
+                        run_coro_sync(self._session_manager.maybe_compact_to_state(
+                            session.id, token_threshold=threshold,
+                            recent_floor=recent_floor,
+                        ))
+                    else:
+                        run_coro_sync(self._session_manager.maybe_update_summary(
+                            session.id, token_threshold=threshold,
+                            recent_floor=recent_floor,
+                        ))
+            except Exception as pw_err:  # noqa: BLE001 — never fail the turn
+                logger.debug(f"Compaction pre-warm skipped (chat path): {pw_err}")
 
-                # Inject memories into context
-                if memory_bundle:
-                    messages = self._context_manager.inject_memory(messages, memory_bundle)
+            total_time = (time.time() - start_time) * 1000
 
-                logger.info(f"Agent chat {task_id} using {model_id}")
-
-                # Get MCP tools for function calling
-                tools = self._get_tools_for_provider()
-
-                result, tools_used = self._complete_with_tools(
-                    provider,
-                    model_id,
-                    messages,
-                    tools,
-                    max_context_tokens=max(context_window - max_tokens - 2000, 4096),
-                    temperature=kwargs.get("temperature", 0.7),
-                    max_tokens=max_tokens,
+            # Store assistant turn in memory
+            if self.hooks:
+                assistant_turn = Turn(
+                    conversation_id=conversation_id,
+                    index=len(session.get_messages()) - 1,
+                    role="assistant",
+                    content=answer,
+                    token_count=total_tokens,
+                    agent_id=self.config.agent_id,
+                    metadata={
+                        "model": model_id,
+                        "latency_ms": total_time,
+                        "task_id": task_id,
+                        "agent_name": self.config.name,
+                    }
                 )
+                self._dispatch("on_turn", assistant_turn)
 
-                # Parse output to extract thinking tags
-                from .output_parser import parse_output
-                parsed = parse_output(result.content)
-
-                answer = parsed.content
-                thinking = parsed.thinking
-                total_tokens = result.usage.get("total_tokens", 0) if result.usage else 0
-
-                # Add assistant response to session (store parsed content)
-                session.add_message(Message(role=MessageRole.ASSISTANT, content=answer))
-
-                # Post-turn compaction pre-warm — the SAME target gate as the
-                # streaming path — so background/queued conversations keep their
-                # digest fresh instead of growing until a later fit drops turns.
-                try:
-                    from .session import compaction_uses_state
-                    input_budget = min(
-                        int(context_window * float(
-                            cfg_mgr.get("context.verbatim_budget_ratio", 0.9))),
-                        context_window - (max_tokens + 2000),
-                    )
-                    threshold = int(input_budget * float(
-                        cfg_mgr.get("context.summary_trigger_ratio", 0.85)))
-                    recent_floor = int(cfg_mgr.get("context.recent_floor", 4))
-                    if threshold > 0:
-                        if compaction_uses_state(cfg_mgr):
-                            run_coro_sync(self._session_manager.maybe_compact_to_state(
-                                session.id, token_threshold=threshold,
-                                recent_floor=recent_floor,
-                            ))
-                        else:
-                            run_coro_sync(self._session_manager.maybe_update_summary(
-                                session.id, token_threshold=threshold,
-                                recent_floor=recent_floor,
-                            ))
-                except Exception as pw_err:  # noqa: BLE001 — never fail the turn
-                    logger.debug(f"Compaction pre-warm skipped (chat path): {pw_err}")
-
-                total_time = (time.time() - start_time) * 1000
-
-                # Store assistant turn in memory
-                if self.hooks:
-                    assistant_turn = Turn(
-                        conversation_id=conversation_id,
-                        index=len(session.get_messages()) - 1,
-                        role="assistant",
-                        content=answer,
-                        token_count=total_tokens,
-                        agent_id=self.config.agent_id,
-                        metadata={
-                            "model": model_id,
-                            "latency_ms": total_time,
-                            "task_id": task_id,
-                            "agent_name": self.config.name,
-                        }
-                    )
-                    self._dispatch("on_turn", assistant_turn)
-
-                return AgentResult(
-                    task_id=task_id,
-                    status=AgentStatus.COMPLETE,
-                    answer=answer,
-                    thinking=thinking,
-                    has_thinking=parsed.has_thinking,
-                    tools_used=tools_used,
-                    models_used=[self.config.default_model],
-                    total_tokens=total_tokens,
-                    total_time_ms=total_time,
-                )
-            else:
-                # Full agent pipeline with reasoning
-                result = self.run(message, context=context, **kwargs)
-
-                # Add assistant response to session
-                session.add_message(Message(role=MessageRole.ASSISTANT, content=result.answer))
-
-                # Store assistant turn in memory
-                if self.hooks:
-                    assistant_turn = Turn(
-                        conversation_id=conversation_id,
-                        index=len(session.get_messages()) - 1,
-                        role="assistant",
-                        content=result.answer,
-                        token_count=result.total_tokens,
-                        agent_id=self.config.agent_id,
-                        metadata={
-                            "model": result.models_used[0] if result.models_used else self.config.default_model,
-                            "latency_ms": result.total_time_ms,
-                            "task_id": task_id,
-                            "reasoning_steps": result.reasoning_steps,
-                            "tools_used": result.tools_used,
-                            "agent_name": self.config.name,
-                        }
-                    )
-                    self._dispatch("on_turn", assistant_turn)
-
-                return result
+            return AgentResult(
+                task_id=task_id,
+                session_id=conversation_id,
+                status=AgentStatus.COMPLETE,
+                answer=answer,
+                thinking=thinking,
+                has_thinking=parsed.has_thinking,
+                tools_used=tools_used,
+                models_used=[self.config.default_model],
+                total_tokens=total_tokens,
+                total_time_ms=total_time,
+            )
 
         except Exception as e:
             logger.error(f"Agent chat {task_id} failed: {e}")
             return AgentResult(
                 task_id=task_id,
+                session_id=conversation_id,
                 status=AgentStatus.FAILED,
                 answer=f"Sorry, I encountered an error: {str(e)}",
                 total_time_ms=(time.time() - start_time) * 1000,
             )
-    
-    def cancel(self) -> bool:
-        """
-        Request cancellation of the current task.
-        
-        Returns:
-            True if a task was running and cancellation was requested
-        """
-        if self._current_task_id and self.status not in (AgentStatus.IDLE, AgentStatus.COMPLETE):
-            self._cancel_requested = True
-            return True
-        return False
-    
-    def _cancelled_result(self, task_id: str, start_time: float) -> AgentResult:
-        """Create a cancelled result."""
-        self.status = AgentStatus.CANCELLED
-        return AgentResult(
-            task_id=task_id,
-            status=AgentStatus.CANCELLED,
-            answer="Task was cancelled.",
-            total_time_ms=(time.time() - start_time) * 1000,
-        )
-    
-    def add_tool(self, tool: Tool) -> None:
-        """Add a tool to the agent."""
-        self._tools[tool.name] = tool
-        
-        # Update reasoning orchestrator if already initialized
-        if self._reasoning:
-            self._reasoning.add_react_tool(tool)
-    
-    def remove_tool(self, name: str) -> None:
-        """Remove a tool from the agent."""
-        self._tools.pop(name, None)
     
     def get_status(self) -> dict[str, Any]:
         """Get the current agent status."""
         return {
             "name": self.config.name,
             "status": self.status.value,
-            "current_task": self._current_task_id,
-            "tools_available": list(self._tools.keys()),
             "config": {
                 "default_model": self.config.default_model,
-                "enable_planning": self.config.enable_planning,
-                "enable_reasoning": self.config.enable_reasoning,
-                "enable_drafting": self.config.enable_drafting,
                 "enable_memory": self.config.enable_memory,
                 "enable_tools": self.config.enable_tools,
             },

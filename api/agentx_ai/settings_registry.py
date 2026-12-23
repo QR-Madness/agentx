@@ -957,7 +957,6 @@ UI_ONLY_SECTIONS: dict[str, str] = {
     "prompt-stack": "Prompts → System Prompt",
     "prompt-templates": "Prompts → Template Library",
     "memory-overview": "Memory → Overview",
-    "translation": "Tools → Translation",
     "appearance": "Interface → Appearance",
 }
 

@@ -9,7 +9,7 @@ AgentX is a two-tier system: a Django REST API backend and a Tauri desktop clien
 | **Frontend**    | Tauri v2 + React 19      | Desktop application shell                 |
 | **Build**       | Vite + TypeScript        | Fast development and bundling             |
 | **Backend**     | Django 5.2               | REST API framework                        |
-| **AI/ML**       | HuggingFace Transformers · sentence-transformers | Translation (NLLB-200) + local embeddings |
+| **AI/ML**       | HuggingFace Transformers · sentence-transformers | Local embeddings + reranking |
 | **Graph DB**    | Neo4j 5.15               | Entity relationships and knowledge graphs |
 | **Vector DB**   | PostgreSQL + pgvector    | Semantic search and episodic memory       |
 | **Cache**       | Redis 7                  | Working memory and session state          |
@@ -33,18 +33,9 @@ graph TB
         OP[OutputParser]
     end
 
-    subgraph Reasoning["Reasoning Framework"]
-        RO[Orchestrator]
-        CoT[Chain-of-Thought]
-        ToT[Tree-of-Thought]
-        ReAct[ReAct]
-        Ref[Reflection]
-    end
-
-    subgraph Drafting["Drafting Framework"]
-        Spec[Speculative]
-        Pipe[Pipeline]
-        Cand[Candidate]
+    subgraph Reasoning["Thinking Patterns"]
+        TPL[ThinkingPlan]
+        SEL[Auto selection]
     end
 
     subgraph Providers["Model Providers"]
@@ -91,26 +82,20 @@ graph TB
         Redis[("Redis")]
     end
 
-    TK[TranslationKit]
-
     V --> AC
-    V --> TK
     V --> MCM
     V --> PR
     V --> PM
     V --> MI
+    V --> TPL
 
-    AC --> RO
     AC --> TE
     AC --> PM
     AC --> CM
     AC --> MI
 
-    RO --> CoT & ToT & ReAct & Ref
-    RO --> PR
-
-    AC -.-> Spec & Pipe & Cand
-    Spec & Pipe & Cand --> PR
+    TPL --> SEL
+    TPL --> PR
 
     PR --> LMS & ANT & OAI & ORT & VRC
     MCM --> SR --> Transports
@@ -174,13 +159,12 @@ sequenceDiagram
 
 | Module | Path | Purpose | Init |
 |--------|------|---------|------|
-| Agent | `agent/core.py` | Orchestrates reasoning, tools, memory, prompts | Per-request |
+| Agent | `agent/core.py` | Carries a turn's model, tools, memory and prompts | Per-request |
 | TaskPlanner | `agent/planner.py` | Decomposes tasks into subtasks with goal tracking | Per-request |
 | SessionManager | `agent/session.py` | Maintains conversation context across messages | Lazy singleton |
 | ContextManager | `agent/context.py` | Token budgeting, memory injection, summarization | Per-request |
 | OutputParser | `agent/output_parser.py` | Extracts `<think>` tags from model output | Stateless |
-| Reasoning | `reasoning/orchestrator.py` | Selects and executes reasoning strategy | Per-request |
-| Drafting | `drafting/` | Speculative decoding, pipelines, candidates | Per-request |
+| Thinking patterns | `reasoning/chat_patterns.py` | Resolves the turn's thinking pattern (directives, pre-call, output floor) | Per-turn |
 | Providers | `providers/registry.py` | Model-to-provider resolution, model registry | Lazy singleton |
 | MCP | `mcp/client.py` | External tool server connections and execution | Lazy singleton |
 | Prompts | `prompts/manager.py` | System prompt composition from profiles + sections | Lazy singleton |
@@ -188,7 +172,6 @@ sequenceDiagram
 | RecallLayer | `kit/agent_memory/recall/layer.py` | Multi-strategy retrieval (hybrid, HyDE, entity-centric) | Per-query |
 | Extraction | `kit/agent_memory/extraction/service.py` | LLM-based entity/fact extraction | Per-consolidation |
 | Consolidation | `kit/agent_memory/consolidation/worker.py` | Background jobs for memory processing | Background thread |
-| Translation | `kit/translation.py` | NLLB-200 translation + language detection | Lazy singleton |
 | Config | `config.py` | Runtime config persistence to `data/config.json` | Lazy singleton |
 | Auth | `auth/` | Optional session auth (root user, bcrypt, Redis sessions) — Phase 17 | Lazy singleton |
 | Multi-Agent | `alloy/` | Supervisor + specialist workflow orchestration (Agent Alloy) | Per-request |
@@ -197,7 +180,7 @@ sequenceDiagram
 
 ## Design Decisions
 
-**Lazy singletons** — Heavy subsystems (TranslationKit, MCP, Providers, Prompts) use `@lazy_singleton` to defer initialization until first use. Health checks can probe without triggering model loads via `get_if_initialized()`.
+**Lazy singletons** — Heavy subsystems (MCP, Providers, Prompts) use `@lazy_singleton` to defer initialization until first use. Callers can probe without triggering initialization via `get_if_initialized()`.
 
 **Sync Django + async MCP** — Django runs synchronously. MCP client uses `asyncio` internally. The bridge is `MCPClientManager.call_tool_sync()`, which runs async tool calls on a background event loop thread. The streaming chat endpoint (`agent_chat_stream`) is the only async view.
 

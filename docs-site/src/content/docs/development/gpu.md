@@ -1,9 +1,8 @@
 # GPU Acceleration
 
-AgentX runs two on-device model workloads: the **local embedding model** (`BAAI/bge-m3` via
-`sentence-transformers`) and the **translation models** (NLLB-200 + language detection). Both honor a
-single compute-device setting, so enabling a GPU speeds up memory recall/consolidation **and**
-translation.
+AgentX's main on-device model workload is the **local embedding model** (`BAAI/bge-m3` via
+`sentence-transformers`). It honors a single compute-device setting, so enabling a GPU speeds up
+memory recall and consolidation.
 
 ## How device selection works
 
@@ -16,8 +15,7 @@ The device is resolved once at model load from the `AGENTX_DEVICE` environment v
 | `cuda` | Force GPU; falls back to CPU (with a warning) if unavailable |
 | `cuda:0` | A specific GPU index |
 
-The same resolved device is applied to the embedding model and to both translation models — there is
-no separate per-model knob.
+The resolved device is applied to the embedding model; there is no separate per-model knob.
 
 ## Verifying GPU use
 
@@ -33,7 +31,6 @@ The startup logs also print the resolved device for each model:
 ```
 INFO device Compute device resolved to 'cuda' (requested=auto, cuda_available=True).
 INFO embeddings Local embedding model 'BAAI/bge-m3' loaded on device 'cuda'.
-INFO translation TranslationKit models loaded on device 'cuda' (...).
 ```
 
 Low-level check:

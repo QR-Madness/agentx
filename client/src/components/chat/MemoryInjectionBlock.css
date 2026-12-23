@@ -1,47 +1,45 @@
 /**
- * MemoryInjectionBlock — recalled-context chip, in the tool-chip language.
+ * MemoryInjectionBlock — what memory supplied to a turn.
  *
- * Collapsed = a slim holographic pill: transparent surface with a faint
- * accent-gradient border (border-box gradient — rounds correctly on every
- * corner; replaces the old 3px left-border accent). Memory context is always
- * a settled state, so it recedes like a completed tool call and wakes on
- * hover. Expanded opens the quiet details panel inside the same container.
+ * Collapsed it is one quiet line on the text column, in the grammar of the
+ * reasoning row and the tool chips (icon, label, count, chevron). Memory
+ * context is always a settled state, so it takes no color. Expanded, the
+ * details open below as an indented aside, like the reasoning does.
+ *
+ * `.memory-header` and `.memory-content` are also named in
+ * styles/MemoryPanel.css, and `.section-header` in styles/base.css; the rules
+ * here are scoped to the block so those cannot leak in.
  */
 
 .memory-injection-block {
   margin: 0.2rem 0;
-  border-radius: 12px;
   position: relative;
-  border: 1px solid transparent;
-  background:
-    linear-gradient(var(--bg-secondary), var(--bg-secondary)) padding-box,
-    linear-gradient(120deg,
-      color-mix(in srgb, var(--accent-primary) 22%, transparent),
-      color-mix(in srgb, var(--accent-secondary) 22%, transparent) 60%,
-      color-mix(in srgb, var(--accent-primary) 10%, transparent)) border-box;
-  overflow: hidden;
-  opacity: 0.72;
-  transition: opacity 0.25s, background 0.25s;
 }
 
-.memory-injection-block:hover,
-.memory-injection-block:focus-within {
-  opacity: 1;
-}
-
-/* Header (the pill row) */
-.memory-header {
-  display: flex;
+/* Header (the row) */
+.memory-injection-block .memory-header {
+  display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.3rem 0.65rem;
+  /* The label sits on the text column; the hover surface reaches past it. */
+  margin: 0 0 0 -0.5rem;
+  padding: 0.25rem 0.5rem;
   min-height: 30px;
+  border-radius: 8px;
   cursor: pointer;
   transition: background 0.15s;
 }
 
-.memory-header:hover {
-  background: color-mix(in srgb, var(--accent-primary) 5%, transparent);
+.memory-injection-block .memory-header:hover {
+  background: var(--surface-hover);
+}
+
+/* Where a finger does the pointing, and at the width where base.css makes
+   every button 44px, this is as tall as any other button. */
+@media (pointer: coarse), (max-width: 640px) {
+  .memory-injection-block .memory-header {
+    min-height: 44px;
+  }
 }
 
 .memory-icon {
@@ -55,7 +53,6 @@
 }
 
 .memory-info {
-  flex: 1;
   min-width: 0;
   display: flex;
   align-items: baseline;
@@ -69,16 +66,7 @@
   flex-shrink: 0;
 }
 
-.memory-preview {
-  font-size: 0.75rem;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-/* ·-separated counts, mirroring .tool-execution-meta */
+/* ·-separated counts, the first dot parting them from the label */
 .memory-meta {
   display: flex;
   align-items: baseline;
@@ -89,16 +77,18 @@
   white-space: nowrap;
 }
 
-.memory-meta > span:not(:first-child)::before,
-.memory-preview + .memory-meta::before {
+.memory-meta > span::before {
   content: '·';
   margin-right: 0.5rem;
   color: var(--text-tertiary);
 }
 
+/* The whole row is the target, so the chevron stays small. */
 .memory-toggle {
   background: transparent;
   border: none;
+  min-width: 0;
+  min-height: 0;
   padding: 0.25rem;
   color: var(--text-tertiary);
   cursor: pointer;
@@ -113,24 +103,22 @@
   color: var(--text-secondary);
 }
 
-/* Expandable details */
-.memory-content {
-  padding: 0.75rem;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-secondary);
+/* Expandable details: an indented aside, not a card. */
+.memory-injection-block .memory-content {
+  margin: 0.25rem 0 0.5rem;
+  padding: 0.25rem 0 0.25rem 0.875rem;
+  border-left: 2px solid var(--border-emphasis);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  overflow: visible;
 }
 
 .memory-query {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 0.5rem;
   font-size: 0.75rem;
-  padding: 0.375rem 0.5rem;
-  background: var(--bg-tertiary);
-  border-radius: 6px;
 }
 
 .section-label {
@@ -151,9 +139,10 @@
   gap: 0.5rem;
 }
 
-.section-header {
+.memory-injection-block .section-header {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 0.375rem;
   font-size: 0.6875rem;
   font-weight: 600;
@@ -173,7 +162,6 @@
 
 .fact-item {
   padding: 0.5rem 0.625rem;
-  background: var(--bg-tertiary);
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
 }
@@ -194,7 +182,7 @@
   position: relative;
   width: 80px;
   height: 5px;
-  background: var(--bg-secondary);
+  background: var(--surface-overlay);
   border-radius: 3px;
   overflow: hidden;
   flex-shrink: 0;
@@ -228,7 +216,6 @@
   align-items: center;
   gap: 0.25rem;
   padding: 0.2rem 0.55rem;
-  background: var(--bg-tertiary);
   border: 1px solid currentColor;
   border-radius: 999px;
   font-size: 0.75rem;
@@ -256,7 +243,6 @@
 
 .turn-item {
   padding: 0.5rem 0.625rem;
-  background: var(--bg-tertiary);
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
 }

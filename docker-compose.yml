@@ -51,7 +51,13 @@ services:
       - production
 
   postgres:
-    image: pgvector/pgvector:pg16
+    # Named by version. The floating `pg16` tag moves under a database that already
+    # exists: in December 2026 it went to pgvector 1.0.0 on a newer Debian base. To change
+    # the version, change every place that names the image (DatabaseImagePinTest lists
+    # them) and add an Alembic revision that brings the extension to it, as 0014 does.
+    # AGENTX_POSTGRES_IMAGE is for a database that cannot run on this image: one created
+    # from a newer image stays on the image it was created from.
+    image: ${AGENTX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg16}
     container_name: ${AGENTX_CLUSTER_NAME:-agent}-postgres
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
@@ -159,7 +165,7 @@ services:
       - AGENTX_INIT_EXIT_GRACE=${AGENTX_INIT_EXIT_GRACE:-15}
     volumes:
       - ${AGENTX_CONFIG_DIR:-./data}:/app/data
-      # Persist HuggingFace model cache (BGE-M3 + NLLB-200 + detection, ~5G) so
+      # Persist HuggingFace model cache (BGE-M3 + the reranker, ~2.5G) so
       # models aren't re-downloaded on every container recreate.
       - ${AGENTX_DB_DIR:-./data}/hf-cache:/root/.cache/huggingface
     depends_on:
@@ -183,9 +189,9 @@ services:
     restart: unless-stopped
     deploy:
       resources:
-        # API hosts BGE-M3 (~2.5G) + NLLB-200 translation (~2.5G) + language
-        # detection (~200M) all loaded eagerly at startup, plus Django/uvicorn
-        # baseline and inference activation buffers. 8G limit gives headroom.
+        # API hosts BGE-M3 (~2.5G) + the cross-encoder reranker, plus the
+        # Django/uvicorn baseline and inference activation buffers. 8G limit
+        # gives headroom.
         limits:
           memory: 8G
           cpus: "4.0"

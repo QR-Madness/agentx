@@ -23,6 +23,43 @@
       (PostgreSQL or similar) and let the UI expand to the whole thing (lazy-loaded), beyond the
       streamed/truncated preview.
 
+- [x] **A calmer transcript** `[v0.21.327]` — shipped. Reasoning, memory and tool calls are quiet
+      inline rows on the answer's text column, and their details open as an indented aside. Emphasis
+      is kept for state (reasoning in flight, a tool running, a failed call), and the live
+      reasoning folds when the answer starts. Platform tools show display names
+      (`chat/toolDisplay.ts`), in their rows and in the line that says a tool is running. Rows and
+      actions are reachable by touch and keyboard.
+      Notes: [Development-Notes](../../Development-Notes.md) → Client Surface Map → Transcript rows.
+      Left for later, found on the way:
+  - [ ] **A failed turn has no place in the transcript** — the error is a toast only. The turn
+        should end in a row that says what failed and offers Retry.
+  - [ ] **One turn, one block** — a turn that calls tools is drawn as separate parts: the agent's
+        name appears above the tool rows and again above the answer. Draw the parts of a turn under
+        one name.
+  - [ ] **Reasoning and memory rows live only in the tab that ran the turn** — the stored turn keeps
+        a flag that the agent reasoned (`had_thinking`), not the text, and no record of what recall
+        supplied. Opening the conversation from the list replaces the tab with the server's copy
+        (`reconcileTabWithServer`), and both rows are gone. Decide whether to store them.
+  - [ ] **An internal tool's error can show as a success** — `execute_internal_tool` pretty-prints
+        the result, so a `{"error": …}` result never starts with `{"error"` (the test in
+        `streaming/tool_loop.py`), and `success` defaults to true. Seen with `read_stored_output`
+        on a key that does not exist.
+  - [ ] **Display names for connected servers' tools** — MCP's tool definition has an optional
+        `title` (display precedence: `title`, then `annotations.title`, then `name`). Carry it
+        through `ToolInfo` and the `tool_call` event so `toolLabelFor` can use it.
+  - [ ] **A fact's confidence is drawn where it cannot be seen** — `ConfidenceBar` puts the
+        percentage inside the 5px bar, which clips it. Read from the code: no fact was on screen
+        to confirm it.
+  - [ ] **Tokens and cost behind a disclosure** — the footer still gives four figures under every
+        answer; a per-turn inspector could hold them.
+  - [ ] **`ToolResultBlock` is rendered nowhere** — `chat/index.ts` re-exports it and nothing
+        draws it: a result row is a `ToolExecutionBlock`. Remove it and its stylesheet.
+  - [ ] **The transcript's icon-only buttons are hand-rolled** — the code block's copy button,
+        the message actions and the rows' toggles predate `IconButton`. Move them to it.
+  - [ ] **Undefined style variables outside the transcript** — 57 uses remain
+        (`styles/tokens.test.ts` → `KNOWN_UNDEFINED`); each is a background or a border that does
+        not paint.
+
 - [x] **`<think>` tags leak into the DOM on reasoning-model turns** `[v0.21.222]` — root-caused
       via the golden corpus: two unguarded cuts of the live buffer. (1) `flushLiveContent`/`onDone`
       stripped with `isStreaming=false`, so an **unclosed** think block (flushes fire mid-thought

@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: AgentX AI API
   description: >-
-    REST API for the AgentX AI platform — translation, agents, reasoning, MCP tools, model
+    REST API for the AgentX AI platform — agents, reasoning, MCP tools, model
     providers, prompts, multi-agent workflows, persistent memory, background jobs, and config.
 
 
@@ -28,8 +28,6 @@ tags:
     description: Health, version, and index.
   - name: Auth
     description: Optional single-user session authentication (Phase 17).
-  - name: Translation
-    description: Language detection and NLLB-200 translation.
   - name: MCP
     description: Model Context Protocol servers, tools, and resources.
   - name: Providers
@@ -282,90 +280,6 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-
-  /tools/language-detect-20:
-    get:
-      tags: [Translation]
-      operationId: languageDetectGet
-      summary: Detect language (query form)
-      parameters:
-        - name: text
-          in: query
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Detection result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LanguageDetectResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-    post:
-      tags: [Translation]
-      operationId: languageDetect
-      summary: Detect language of text
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text:
-                  type: string
-                  example: "Bonjour, comment allez-vous?"
-      responses:
-        '200':
-          description: Detection result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LanguageDetectResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-
-  /tools/translate:
-    post:
-      tags: [Translation]
-      operationId: translate
-      summary: Translate text (NLLB-200)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text, targetLanguage]
-              properties:
-                text:
-                  type: string
-                  example: "Hello, world!"
-                targetLanguage:
-                  type: string
-                  description: NLLB code (e.g. fra_Latn) or ISO 639-1 (e.g. fr).
-                  example: "fra_Latn"
-                sourceLanguage:
-                  type: string
-                  description: Optional; auto-detected if omitted.
-      responses:
-        '200':
-          description: Translation result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TranslateResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '405':
-          description: Method not allowed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
 
   /tools/search-health:
     get:
@@ -1429,32 +1343,6 @@ paths:
                     items:
                       type: string
 
-  /agent/run:
-    post:
-      tags: [Agent]
-      operationId: agentRun
-      summary: Execute a task (planning + reasoning)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [task]
-              properties:
-                task:
-                  type: string
-                reasoning_strategy:
-                  type: string
-                  enum: [auto, cot, tot, react, reflection]
-      responses:
-        '200':
-          description: Task result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentRunResult'
-
   /agent/chat:
     post:
       tags: [Agent]
@@ -1509,7 +1397,8 @@ paths:
         The `status` event (`{ phase, label, detail?, group?, progress? }`) is a coarse
         per-phase activity feed (`recalling`/`composing`/`thinking`/`running_tool`/`reading`)
         the client shows as a live line; it rides the run's event bus so it replays on
-        re-attach. The `steer` event (`{ id, message }`) echoes a user message folded into
+        re-attach. For `running_tool`, `detail` is the tool's function name, so a client
+        can show its own name for the tool. The `steer` event (`{ id, message }`) echoes a user message folded into
         the running turn via the steer endpoint (live steering).
         The `done` event carries context telemetry for the client's context chip:
         `context_window`/`context_used` (tokens), `context_summarized` (a rolling summary
@@ -1568,6 +1457,14 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '400':
+          description: >-
+            Missing message, invalid JSON, or a `session_id` that is no UUID — refused
+            with a flat `{ "error" }` body before a stream opens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /agent/chat/stream/attach:
     get:
@@ -2325,7 +2222,7 @@ paths:
               required: [conversation_id, text]
               properties:
                 conversation_id:
-                  type: string
+                  $ref: '#/components/schemas/ConversationId'
                 text:
                   type: string
                   description: The message to relay (becomes the user's turn).
@@ -2342,7 +2239,13 @@ paths:
                   job_id:
                     type: string
         '400':
-          description: conversation_id and text are required
+          description: >-
+            conversation_id and text are required, or conversation_id is no UUID
+            (refused before the conversation is looked up)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: No such conversation
   /agent/ambassador/dispatch:
@@ -2377,7 +2280,8 @@ paths:
                     The task — lands as your user turn (the new conversation's first,
                     or the next turn of an existing one).
                 conversation_id:
-                  type: string
+                  allOf:
+                    - $ref: '#/components/schemas/ConversationId'
                   description: >-
                     Run the task inside this existing conversation instead of minting
                     a new one.
@@ -2396,7 +2300,9 @@ paths:
                   job_id:
                     type: string
         '400':
-          description: agent_id and text are required, or no such worker agent
+          description: >-
+            agent_id and text are required, conversation_id is no UUID (refused before
+            the worker is looked up), or no such worker agent
         '404':
           description: conversation_id was passed but no such conversation exists
         '422':
@@ -2685,9 +2591,14 @@ paths:
               schema:
                 type: object
                 properties:
+                  name:
+                    type: string
                   status:
                     type: string
-                    enum: [idle, planning, reasoning, executing, complete, failed, cancelled]
+                    description: Always `idle`; the shared agent runs no task of its own.
+                  config:
+                    type: object
+                    additionalProperties: true
 
   /agent/plans/cancel:
     post:
@@ -2804,7 +2715,7 @@ paths:
               required: [session_id]
               properties:
                 session_id:
-                  type: string
+                  $ref: '#/components/schemas/ConversationId'
                 agent_profile_id:
                   type: string
                 model:
@@ -2823,7 +2734,13 @@ paths:
               schema:
                 type: string
         '400':
-          description: Missing session_id or invalid JSON
+          description: >-
+            Missing session_id, a session_id that is no UUID (refused before the plan
+            is read), or invalid JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: Plan not resumable (missing, expired, or already finished)
 
@@ -2867,7 +2784,7 @@ paths:
                 message:
                   type: string
                 session_id:
-                  type: string
+                  $ref: '#/components/schemas/ConversationId'
                 profile_id:
                   type: string
                 agent_profile_id:
@@ -4710,6 +4627,10 @@ paths:
       tags: [Memory]
       operationId: memoryChannelDelete
       summary: Delete a channel and its data
+      description: >-
+        Removes the channel's turns, entities, facts, strategies, goals, procedures
+        and conversations, then its transcript rows and cached keys. `deleted` in
+        the response counts each. The `_global` channel cannot be deleted.
       parameters:
         - $ref: '#/components/parameters/ChannelName'
       responses:
@@ -5488,8 +5409,15 @@ paths:
       description: >
         Serializes conversations/turns, facts/entities, strategies, procedures,
         goals and tool-invocations (plus the PostgreSQL audit mirror) keyed by
-        stable ids. Exports are text-only — embeddings are regenerated from
-        text on import, so files are small, deterministic and diffable.
+        stable ids, with two edge collections: `entity_relationships` (what
+        relates two entities) and `entity_mentions` (which conversations
+        mention one). An edge is exported when either of its ends is in the
+        channels the export names, and where `_global` rides along, when both
+        of its ends are in the file. The envelope is `schema_version` 3; a
+        build refuses
+        to import a version newer than its own. Exports are text-only —
+        embeddings are regenerated from text on import, so files are small,
+        deterministic and diffable.
       requestBody:
         required: false
         content:
@@ -5523,10 +5451,15 @@ paths:
       operationId: memoryImport
       summary: Import a memory export (idempotent MERGE-on-id)
       description: >
-        Restores an envelope produced by /memory/export. mode "merge" upserts
-        and leaves other data untouched; "replace" wipes the target channel for
-        the user first. Embeddings are restored verbatim when present and
-        dimension-compatible, else recomputed.
+        Restores an envelope produced by /memory/export, of this build's
+        `schema_version` or an older one. mode "merge" upserts and leaves
+        other data untouched; "replace" wipes the target channel for the user
+        first. Rows are written as exported (an entity keeps its type, and a
+        fact is forgotten or not as the file has it), and an edge is written
+        when both of its ends are the user's and its kind is a plain name
+        that is not one of the graph's own structural relationships.
+        Embeddings are recomputed from each row's text with this instance's
+        model.
       requestBody:
         required: true
         content:
@@ -5565,7 +5498,7 @@ paths:
                     type: object
                     additionalProperties: true
         '400':
-          description: Missing envelope, bad mode, or unsupported schema_version
+          description: Missing envelope, bad mode, or a schema_version newer than this build's
 
   /memory/extract:
     post:
@@ -5577,7 +5510,13 @@ paths:
         verifies the written artifact against the live stores, and only then
         wipes those channels (Neo4j + the PostgreSQL mirror), in the strict
         order export → write → verify → wipe → receipt. The export is
-        exact-channel (never includes _global). On any verify mismatch the
+        exact-channel (never includes _global), and holds every edge between
+        the user's own records that touches a node of those channels, since
+        the wipe takes them. The verify holds the artifact to what the wipe
+        takes, as read at the verify: each kind of record by its count, and
+        the transcript row for row (beside the graph, the tool-call audit rows
+        too, counted under each row's conversation, index and tool). On any
+        verify mismatch the
         artifact is kept and nothing is deleted. Channels are
         consolidation-frozen for the duration.
       requestBody:
@@ -6317,6 +6256,18 @@ components:
           type: string
           example: error
 
+    ConversationId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      example: 6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294
+      description: >-
+        A conversation id: a UUID in its canonical form (lower-case, 8-4-4-4-12
+        hexadecimal digits), used exactly as given. Leave the field out and the server
+        makes one where the endpoint allows it. Any other value, an upper-case digit
+        included, is refused with a 400 and a flat `{ "error" }` body before any work
+        starts; nothing is rewritten.
+
     HealthResponse:
       type: object
       properties:
@@ -6324,9 +6275,6 @@ components:
           type: string
           enum: [healthy, degraded, unhealthy]
         api:
-          type: object
-          additionalProperties: true
-        translation:
           type: object
           additionalProperties: true
         compute:
@@ -6394,30 +6342,6 @@ components:
         last_active:
           type: string
           format: date-time
-
-    LanguageDetectResult:
-      type: object
-      properties:
-        original:
-          type: string
-        detected_language:
-          type: string
-          description: ISO 639-1 code
-          example: fr
-        confidence:
-          type: number
-          format: float
-          example: 98.5
-
-    TranslateResult:
-      type: object
-      properties:
-        original:
-          type: string
-        translatedText:
-          type: string
-        targetLanguage:
-          type: string
 
     McpServer:
       type: object
@@ -6744,33 +6668,6 @@ components:
           format: float
           nullable: true
 
-    AgentRunResult:
-      type: object
-      properties:
-        task_id:
-          type: string
-        status:
-          type: string
-        answer:
-          type: string
-        plan_steps:
-          type: integer
-        reasoning_steps:
-          type: integer
-        tools_used:
-          type: array
-          items:
-            type: string
-        models_used:
-          type: array
-          items:
-            type: string
-        total_tokens:
-          type: integer
-        total_time_ms:
-          type: number
-          format: float
-
     ChatRequest:
       type: object
       required: [message]
@@ -6778,7 +6675,7 @@ components:
         message:
           type: string
         session_id:
-          type: string
+          $ref: '#/components/schemas/ConversationId'
         model:
           type: string
           description: >-
@@ -6869,7 +6766,12 @@ components:
         has_thinking:
           type: boolean
         session_id:
-          type: string
+          allOf:
+            - $ref: '#/components/schemas/ConversationId'
+          description: >-
+            The conversation the turns are stored under: the `session_id` given, else
+            the UUID of the session the server made. Send it back to continue the
+            conversation. `task_id` is the turn's own short id, not a session id.
         reasoning_steps:
           type: integer
         total_tokens:
@@ -6888,6 +6790,17 @@ components:
           enum: [queued, running, complete, failed]
         message:
           type: string
+        session_id:
+          oneOf:
+            - $ref: '#/components/schemas/ConversationId'
+            - type: string
+              enum: ['']
+          description: >-
+            The conversation the job's turns are stored under: the `session_id` it was
+            queued with. A job queued with no id holds an empty string until it is done,
+            then the UUID of the session the job made; a job that fails before a session
+            exists keeps the empty string. A non-empty value can be sent back as
+            `session_id` to continue the conversation.
         result:
           type: object
           nullable: true

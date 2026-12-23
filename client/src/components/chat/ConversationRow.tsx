@@ -13,7 +13,7 @@
 
 import { memo } from 'react';
 import {
-  MessageSquare, Download, Radio, Loader2, X, MoreHorizontal, Pin, PinOff, Archive,
+  MessageSquare, Radio, Loader2, X, MoreHorizontal, Pin, PinOff, Archive,
   ArchiveRestore, Pencil, Trash2, Palette, Image, FolderInput, FolderKanban, CheckSquare, Check,
   WandSparkles,
 } from 'lucide-react';
@@ -49,7 +49,8 @@ function ConversationRowImpl({
 
   const Icon = meta.icon ? getAvatarIcon(meta.icon)
     : item.isStreaming ? Radio
-    : item.kind === 'server' ? Download
+    // Open or stored, a conversation is a conversation. (Stored rows carried a
+    // download arrow, which reads as "export this" on every row of the history.)
     : MessageSquare;
 
   const onClick = () => {

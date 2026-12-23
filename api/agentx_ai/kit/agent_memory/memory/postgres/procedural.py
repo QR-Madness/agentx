@@ -33,7 +33,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from ...models import Procedure, Strategy
+from ...models import Procedure, Strategy, storable_json
 from ...query_utils import convert_all_datetimes
 from ..procedural import ProceduralMemory
 from ..scope import user_scope
@@ -159,6 +159,8 @@ class PgProceduralMemory(ProceduralMemory):
         that user's statistics for the tool. `turn_id` is accepted and not stored,
         as on the graph."""
         user = require_user(user_id)
+        # What the call was given and gave back is JSON here, which holds no NUL.
+        tool_input, tool_output = storable_json(tool_input), storable_json(tool_output)
         with user_scope(user) as session:
             session.execute(_ENSURE_CONVERSATION, {
                 "user_id": user, "conversation_id": conversation_id, "channel": channel,

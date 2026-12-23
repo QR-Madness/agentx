@@ -117,7 +117,7 @@ the "claude design" handoff):
 | Text | `--color-text` `#e6e8ee` · `--color-text-strong` `#ffffff` · `--color-text-muted` `#8b94a5` · `--color-text-dim` `#5a6478` | body / headings / secondary / faint |
 | Accent | `--color-accent` `#6366f1` · `--color-accent-hover` `#818cf8` · `--color-accent-subtle` `#1e1b4b` · `--color-accent-fg` `#fff` | brand, links, active states |
 | Status | `--color-ok` `#10b981` · `--color-warning` `#f59e0b` · `--color-danger` `#ef4444` | — |
-| Subsystem accents | `--c-agent` `--c-reasoning` `--c-drafting` `--c-mcp` `--c-providers` `--c-prompts` `--c-memory` `--c-translation` | dots/tags only; **plain vars** (no utilities), used via `var(--c-*)` — see nav.ts Features color dots & admonition `note` accent |
+| Subsystem accents | `--c-agent` `--c-reasoning` `--c-drafting` `--c-mcp` `--c-providers` `--c-prompts` `--c-memory` `--c-orchestration` | dots/tags only; **plain vars** (no utilities), used via `var(--c-*)` — see nav.ts Features color dots & admonition `note` accent |
 | Type | `--font-sans` / `--font-display` (Geist) · `--font-mono` (Geist Mono) | `font-sans` / `font-display` / `font-mono` |
 | Shape | `--radius-card` `0.75rem` · `--radius-sm` `0.375rem` · `--radius-pill` `999px` | `rounded-card` / `-sm` / `-pill` |
 | Layout | `--layout-sidebar-width` `17rem` · `--layout-toc-width` `14rem` · `--layout-docs-max` `90rem` · `--layout-article-max` `47.5rem` · `--layout-content-max` `72rem` | *(no utilities — see below)* |

@@ -5,7 +5,12 @@ Extracted from the inline `_store_turns` closure in `views.py` so the shaping
 logic — turn ordering/indexing, the steer metadata, and the skip-empty assistant
 rule — is unit-testable and shared by both the normal-completion and the
 hard-stop (cancel) persistence paths. These functions do **no** I/O: they return
-`Turn` objects the caller persists via `AgentMemory.store_turn`.
+`Turn` objects the caller persists via `AgentMemory.store_turns`.
+
+The `index` each builder takes says where a turn stands within the exchange
+being built (callers number from 0). It is not the turn's position in the
+conversation: the store ignores the index a turn arrives with and allocates the
+position when the turns are stored, in the order they are handed over.
 """
 
 from __future__ import annotations
@@ -16,7 +21,9 @@ from typing import Any
 
 
 def _turn_id(conv_id: str, suffix: str) -> str:
-    return f"{conv_id}-{uuid.uuid4().hex[:8]}-{suffix}"
+    # A turn's id is its key in the transcript and in memory, so it carries a
+    # whole random UUID: no two turns of a conversation share one.
+    return f"{conv_id}-{uuid.uuid4().hex}-{suffix}"
 
 
 def build_user_turn(

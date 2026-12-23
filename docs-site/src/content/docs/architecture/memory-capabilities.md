@@ -14,12 +14,12 @@ each one and how it feeds the others.
 
 | Capability | Layer | Status | Entrypoint (code) | Channel scope |
 |------------|-------|--------|-------------------|---------------|
-| Conversation capture | episodic | shipped | `AgentMemory.store_turn` (`memory/episodic.py`) | active (+ `agent_id` on assistant turns) |
+| Conversation capture | episodic | shipped | `AgentMemory.store_turns` / `store_turn` (`memory/interface.py`); transcript row via `memory/turn_log.py`, then the projection (`memory/episodic.py`, `memory/postgres/episodic.py`) | active (+ `agent_id` on assistant turns) |
 | Semantic facts & entities | semantic | shipped | `learn_fact`, `upsert_entity` (`memory/semantic.py`) | per subject |
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
 | Procedural distillation + reflex core | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
 | Working memory | working | shipped | `WorkingMemory` (Redis, TTL) | active |
-| Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` | active, conversation-scoped |
+| Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` (records the channel a plan's goals were opened on) | active, conversation-scoped |
 | Relevance + extraction | extraction | shipped | `ExtractionService.check_relevance_and_extract[_assistant]` | — |
 | Consolidation (episodic→semantic) | jobs | shipped | `consolidate_episodic_to_semantic()` (15-min) | global sweep |
 | Subject-aware attribution | extraction/jobs | shipped | `_resolve_agent_attribution`, `_resolve_subject_channel` | routes to subject's channel |
@@ -41,9 +41,10 @@ each one and how it feeds the others.
 | Salience decay | lifecycle | shipped | decay job (`consolidation/`) | all |
 | Entity dedupe | lifecycle | shipped | `dedupe_entities` (mgmt cmd) | per/cross channel |
 | Deterministic link backfill | lifecycle | shipped | `link_facts_to_entities` (`entity_linking` job) | all |
+| Turn embedding backfill | lifecycle | shipped | `_backfill_turn_embeddings` (`entity_linking` job; `turns_missing_embeddings` / `set_turn_embeddings`) | all |
 | Manual fact↔entity link | lifecycle | shipped | `link_fact_to_entity` / `unlink_fact_from_entity` (`memory/semantic.py`); `POST/DELETE /api/memory/facts/{id}/entities` | per fact |
 | Agent-attribution backfill | lifecycle | shipped | `backfill_agent_attribution` (mgmt cmd) | `_self_{agent_id}` |
-| Portability (export/import) | ops | shipped | `MemoryExporter` / `MemoryImporter` (v2 envelope: + procedures) | channel set / `_all` |
+| Portability (export/import) | ops | shipped | `MemoryExporter` / `MemoryImporter` (v3 envelope: + procedures, + entity relationships and mentions) | channel set / `_all` |
 | Extract (verified deletion) | ops | shipped | `extract_memory` (`portability/extract.py`); `POST /api/memory/extract` | exact channel set (never `_global`) |
 | Debug harness | ops | shipped | `debug_attribution` (mgmt cmd) | scenario-scoped |
 
@@ -52,7 +53,8 @@ each one and how it feeds the others.
 ```mermaid
 graph TD
     WS[Project<br/>workspace membership] -->|"_project_&lt;ws_id&gt; = active channel"| T
-    T[Conversation turn<br/>store_turn] --> EP[(Episodic<br/>Neo4j + pgvector)]
+    T[Conversation turn<br/>store_turns] --> LOG[(Transcript<br/>conversation_logs)]
+    LOG -->|projection, best effort| EP[(Episodic<br/>Neo4j + pgvector)]
     EP -->|15-min sweep| CON[Consolidation]
     CON --> EX[Extraction<br/>relevance + facts + subject_agent]
     EX --> ATTR[Attribution<br/>name → agent_id]
@@ -159,9 +161,15 @@ double-compress the same content).
 ## Capabilities by area
 
 ### Storage layers
-- **Episodic** — every turn (`store_turn`) lands in Neo4j (graph) + pgvector (vectors) +
-  PostgreSQL (audit log). Assistant turns carry `agent_id` + `agent_name`; this is the
-  write-path contract the rest of attribution relies on. → feeds **Consolidation**.
+- **Episodic** — a turn (`store_turns` / `store_turn`) is stored when its transcript row
+  commits (`conversation_logs`, PostgreSQL on both stores): the row names its turn and its
+  user, and its position is allocated under the conversation's lock, one past the
+  conversation's last turn (the position a turn arrives with is ignored). Memory's projection
+  of the turn (a `Turn` node on Neo4j, a `memory_turns` row on PostgreSQL, each with its
+  vector) is written with it, best effort. A turn
+  the embedder could not serve is stored without a vector, passed over by vector search, and
+  given one by the turn embedding backfill. Assistant turns carry `agent_id` + `agent_name`;
+  this is the write-path contract the rest of attribution relies on. → feeds **Consolidation**.
 - **Semantic** — entities, facts, and relationships. Facts link to entities via `[:ABOUT]`;
   agents are first-class entities here (see **Multi-agent attribution**). → read by **Recall**.
 - **Procedural** — tool-usage trajectories and learned strategies (`detect_patterns`), plus
@@ -171,7 +179,7 @@ double-compress the same content).
   duplicated), and the **reflex core** (`get_reflex_procedures`) injects the top-strength ones into
   every prompt. → feeds the **Agent prompt** directly.
 - **Working** — short-lived Redis context with TTL refresh.
-- **Goals** — `add_goal`/`complete_goal`, linked from `TaskPlanner` so plans track intent. Each goal is stamped with the `conversation_id` that opened it, so `get_goals_for_conversation` attributes goals per conversation (surfaced in the ambassador's cross-conversation survey). Forward-looking: goals created before this carry no `conversation_id`.
+- **Goals** — `add_goal`/`complete_goal`, linked from `TaskPlanner` so plans track intent. A plan opens a goal for itself and one for each step; the plan executor closes a step's goal when the step ends and the plan's own goal when the plan ends (`completed`, `blocked` when no step completed, `abandoned` when the plan is cancelled, or stopped while steps are still to run). Each goal is stamped with the `conversation_id` that opened it, so `get_goals_for_conversation` attributes goals per conversation (surfaced in the ambassador's cross-conversation survey). Forward-looking: goals created before this carry no `conversation_id`.
 
 ### Extraction & consolidation
 - **Extraction** turns raw text into candidate entities/facts in one LLM call
@@ -198,9 +206,14 @@ double-compress the same content).
   (`_global → user → project → _self_ → conversation`). Knowledge learned inside a project
   stays with it; recall still layers `_self_` + `_global`, and **cross-channel promotion**
   lifts durable facts to `_global` over time. Precedence: workflow shared channel > project
-  channel > profile channel; the reserved Home media space never scopes memory. Opt-out:
+  channel > `_default`; the reserved Home media space never scopes memory. Opt-out:
   config `memory.project_channels`. Resolution is best-effort
   (`_resolve_project_channel_workspace`) — memory scoping can never fail a turn.
+- **One memory object per run** — each agent run builds its `AgentMemory` for its own user,
+  channel, agent and conversation (`kit/memory_utils.get_agent_memory` returns a new object
+  per call); a delegation's specialist works on the executor's channel within the delegating
+  run's conversation, and a resumed plan runs on the channel its goals were opened on
+  (`TaskPlan.memory_channel`), so it closes them there.
 
 ### Verification (interconnect: extraction → semantic)
 - **3-layer fact verification** gates every new fact: claim-hash → semantic-duplicate →
@@ -214,7 +227,7 @@ double-compress the same content).
   so an agent sees the user's context, its own self-knowledge, and global facts together.
 - **Two-stage rerank** (default-ON): stage 1 over-fetches a ~50-candidate pool
   (`recall_candidate_pool`); stage 2 reranks the fused pool with a cross-encoder
-  (`cross-encoder/ms-marco-MiniLM-L-6-v2`, lazy-loaded, failure-safe) and cuts back to top-k.
+  (`cross-encoder/ms-marco-MiniLM-L-6-v2`, loaded once per process and shared, failure-safe) and cuts back to top-k.
   The encoder promotes freely but demotes a fused candidate at most `recall_ce_max_demotion`
   (2) positions — a hedge against encoder blind spots. Eval: +20pp MRR on the `eval_recall`
   golden set. A first-person attribution guard exists behind `recall_first_person_guard`
@@ -239,21 +252,29 @@ double-compress the same content).
 
 ### Lifecycle & operations
 - **Promotion** raises high-value facts to `_global`; **decay** ages salience; **dedupe**
-  collapses duplicate entities (never agents — keyed by `agent_id`); **link backfill** repairs
+  collapses duplicate entities (never agents — keyed by `agent_id` — and never a promoted
+  `_global` copy, which stays promotion's), and the survivor keeps every distinct relationship
+  its duplicates had; **link backfill** repairs
   orphaned fact→entity edges; **agent-attribution backfill** renames legacy generic "Agent …"
-  facts to the agent's name. **Portability** round-trips a user's memory as JSON — the v2
-  envelope carries every node family *including distilled procedures*, and exports/wipes
-  accept a channel **set** (the substrate for Memory Cores). **Extract** takes a channel set
-  *out* of the live system: export to the vault → verify the artifact → only then wipe
-  (Neo4j + PG mirror together), with the channels consolidation-frozen for the duration. The
+  facts to the agent's name. **Portability** round-trips a user's memory as JSON — the v3
+  envelope carries every node family *including distilled procedures*, plus what relates two
+  entities and which conversations mention one (an edge travels when either end is in the
+  channels an export names, so entities come back related), and exports/wipes accept a channel
+  **set** (the substrate for Memory Cores). A build refuses an envelope newer than its own
+  rather than drop what it cannot hold. **Extract** takes a channel set
+  *out* of the live system: export to the vault → verify the artifact (each kind of record
+  by its count, the transcript row for row) → only then wipe (Neo4j + PG mirror together),
+  with the channels consolidation-frozen for the duration. The
   **debug harness** (below) drives the whole pipeline end-to-end.
 
 ### Debug harness
 - `python manage.py debug_attribution --scenario directive --agents "Mobius,Jeff"` seeds a
   scripted multi-agent conversation, runs **real** consolidation, and reports which channel
-  every fact landed in (+ `[:ABOUT]` links) with pass/fail expectations. Non-destructive by
-  default (throwaway user, scoped cleanup); `--isolate` snapshots+wipes+restores for a sterile
-  read. See [Task Commands](../development/tasks.md).
+  every fact landed in (+ `[:ABOUT]` links) with pass/fail expectations. It seeds under a
+  throwaway user (`debug-` and eight hex digits) and wipes that user's memory when the run
+  ends (the scripted transcript and its audit rows stay); `--keep` leaves it to inspect. A
+  `--user-id` of any other shape is never wiped, and the scenario stays under it. See
+  [Task Commands](../development/tasks.md#debug-attribution).
 
 ## Maintaining this manifest
 

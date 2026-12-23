@@ -4,7 +4,10 @@
 .relay-menu {
   width: 384px;
   max-width: calc(100vw - 24px);
-  max-height: 68vh;
+  /* As tall as the room above the composer (DropdownPortal measures it), so
+     an ordinary window shows every tile; at a fixed share of the viewport the
+     last row was cut through. 68vh where the variable is absent. */
+  max-height: var(--dropdown-room, 68vh);
   overflow-y: auto;
   background: var(--glass-bg, var(--bg-elevated, rgba(20, 18, 36, 0.96)));
   border: 1px solid var(--border-default, var(--accent-tint-medium));
@@ -99,6 +102,14 @@
   cursor: not-allowed;
 }
 
+/* Locked is not unavailable: the setting holds, it can only no longer change.
+   The tile keeps its strength and its state color and says "Locked" where an
+   armed one says "Armed". */
+.relay-tile.locked:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
 .relay-tile.on {
   background: var(--accent-tint-soft);
   border-color: var(--accent-tint-medium);
@@ -153,11 +164,11 @@
 }
 
 .relay-tile.warn .relay-tile-icon svg,
-.relay-tile:disabled .relay-tile-icon svg {
+.relay-tile:disabled:not(.locked) .relay-tile-icon svg {
   stroke: currentColor;
 }
 
-.relay-tile:disabled .relay-tile-icon {
+.relay-tile:disabled:not(.locked) .relay-tile-icon {
   color: var(--text-muted);
 }
 
@@ -178,6 +189,15 @@
 .relay-tile.on .relay-tile-pill {
   background: var(--accent-tint-medium);
   color: var(--text-primary);
+}
+
+/* "Locked" is a fact about the tile, not a second thing switched on: its pill
+   stays plain, also on a tile that is on. The hairline keeps it a chip there,
+   where a plain fill all but disappears into the tile's own tint. */
+.relay-tile.locked .relay-tile-pill {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-color);
+  color: var(--text-secondary);
 }
 
 .relay-tile-label {
@@ -587,15 +607,18 @@
   flex-shrink: 0;
 }
 
-/* The Orbit icon is accent-tinted and gently *breathes* a glow at rest so it
-   reads as the live hub — not a static grey icon. The breath escalates into
-   purposeful, ambient status: a stronger violet pulse when the next send is
-   armed for the background, an amber pulse when the inbox has unread runs.
-   Idle uses the theme glow token, so flat/light themes (NO_GLOW → a faint grey)
-   stay tasteful; the armed/amber states are deliberately vivid. */
+/* The Orbit icon is accent-tinted and carries a steady glow at rest, so it
+   reads as the live hub and not as a static grey icon, without moving beside
+   the text being written. (It used to breathe at rest, every 3.2 seconds.)
+   The glow breathes under the pointer and while the menu is open, and
+   escalates into purposeful, ambient status: a stronger violet pulse when the
+   next send is armed for the background, an amber pulse when the inbox has
+   unread runs. The resting glow uses the theme glow token, so flat/light
+   themes (NO_GLOW → a faint grey) stay tasteful; the armed/amber states are
+   deliberately vivid. */
 .relay-trigger svg {
   color: var(--cosmic-violet, var(--accent-primary));
-  animation: relay-glow-idle 3.2s ease-in-out infinite;
+  filter: drop-shadow(0 0 3px var(--border-glow, transparent));
   transition: transform 0.2s ease;
 }
 
@@ -603,10 +626,18 @@
   background: var(--bg-hover, rgba(255, 255, 255, 0.06));
 }
 
-/* Livelier on hover / when the menu is open. */
-.relay-trigger:hover svg,
+/* Alive when the menu is open, and under the pointer on a device whose pointer
+   can hover (a phone or a tablet leaves :hover on the last thing tapped; so
+   does a tap on a touch-screen laptop, which this cannot tell from its
+   trackpad). */
 .relay-trigger.active svg {
-  animation-duration: 1.6s;
+  animation: relay-glow-idle 1.6s ease-in-out infinite;
+}
+
+@media (any-hover: hover) {
+  .relay-trigger:hover svg {
+    animation: relay-glow-idle 1.6s ease-in-out infinite;
+  }
 }
 
 .relay-trigger.active {
@@ -622,8 +653,9 @@
   animation: relay-glow-amber 1.7s ease-in-out infinite;
 }
 
-/* Idle breath — theme-aware via --border-glow (violet in cosmic, faint grey in
-   flat/light). Amplitude is high enough to actually read as a glow. */
+/* The breath under the pointer — theme-aware via --border-glow (violet in
+   cosmic, faint grey in flat/light). Amplitude is high enough to actually read
+   as a glow. */
 @keyframes relay-glow-idle {
   0%, 100% { filter: drop-shadow(0 0 2px var(--border-glow, transparent)); }
   50% { filter: drop-shadow(0 0 7px var(--border-glow, transparent)); transform: scale(1.04); }

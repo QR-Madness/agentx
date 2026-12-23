@@ -10,6 +10,7 @@ from typing import Any
 from collections.abc import Callable
 import json
 import logging
+import re
 
 from django.http import JsonResponse, HttpRequest
 
@@ -273,6 +274,37 @@ def require_field(
         )
 
     return None
+
+
+# A conversation id is a UUID in its canonical form: lower-case, hyphenated,
+# 8-4-4-4-12 hexadecimal digits. The transcript (`conversation_logs.conversation_id`)
+# answers a conversation's id in this form, and other stores key the conversation
+# by the text given, so this one spelling is the only one accepted.
+_CONVERSATION_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+
+
+def is_conversation_id(value: object) -> bool:
+    """True when ``value`` is a string holding a canonical UUID and nothing else."""
+    return isinstance(value, str) and _CONVERSATION_ID.fullmatch(value) is not None
+
+
+def refuse_conversation_id(value: object, field_name: str) -> JsonResponse | None:
+    """Refuse a request whose conversation id cannot key a stored turn.
+
+    ``None`` and the empty string mean no id was given: the view makes one, so
+    nothing is refused. A UUID in its canonical form (lower-case, hyphenated) is
+    accepted, and the view uses it exactly as given. Anything else, an upper-case
+    digit included, returns a 400 with the flat error body, for the view to return
+    before it starts any work; nothing is rewritten.
+    """
+    if value is None or value == "" or is_conversation_id(value):
+        return None
+    return json_error(
+        f"{field_name} must be a UUID in its canonical form"
+        " (lower-case, 8-4-4-4-12 hexadecimal digits)"
+    )
 
 
 def require_methods(*methods: str) -> Callable:

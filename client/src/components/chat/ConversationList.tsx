@@ -6,7 +6,7 @@
  * input. All logic lives in `useConversationList`.
  */
 
-import { useState, useRef, useEffect, useCallback, type CSSProperties } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Search, X, Loader2, Radio, ChevronDown, ChevronRight,
   Pin, Archive, Trash2, CheckSquare, Star, FolderKanban, PanelRight, RefreshCw, XCircle,
@@ -223,7 +223,6 @@ export function ConversationList({ onActivated, autoFocusSearch = true }: Conver
           {c.openCount > 1 && (
             <button
               className="conv-close-others"
-              style={{ '--close-intensity': Math.min(1, (c.openCount - 1) / 6) } as CSSProperties}
               onClick={c.closeOthers}
               title="Close all conversations except this one"
             >

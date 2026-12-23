@@ -81,8 +81,8 @@ const REASONING_SEGMENTS: { value: ReasoningStrategy; label: string; icon: React
 ];
 
 const LEGACY_SEGMENTS: { value: ReasoningStrategy; label: string; icon: ReactNode; title: string }[] = [
-  { value: 'tot', label: 'ToT', icon: <GitBranch size={13} />, title: 'Tree of Thought (offline tasks; chat runs step-by-step)' },
-  { value: 'react', label: 'ReAct', icon: <Repeat2 size={13} />, title: 'ReAct (offline tasks; chat tools already reason+act)' },
+  { value: 'tot', label: 'ToT', icon: <GitBranch size={13} />, title: 'Tree of Thought (legacy; chat runs step-by-step)' },
+  { value: 'react', label: 'ReAct', icon: <Repeat2 size={13} />, title: 'ReAct (legacy; chat tools already reason+act)' },
 ];
 
 /** Temperature → a human label that tracks the value. */

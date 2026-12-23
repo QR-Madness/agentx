@@ -25,7 +25,7 @@ GET /api/health
 GET /api/health?include_memory=true
 ```
 
-Returns API, compute device, translation, embedding engine, and (optionally) memory system health.
+Returns API, compute device, embedding engine, and (optionally) memory system health.
 
 **Response:**
 ```json
@@ -33,13 +33,6 @@ Returns API, compute device, translation, embedding engine, and (optionally) mem
   "status": "healthy",
   "api": {"status": "healthy"},
   "compute": {"device": "cuda", "cuda_available": true},
-  "translation": {
-    "status": "healthy",
-    "models": {
-      "language_detection": "eleldar/language-detection",
-      "translation": "facebook/nllb-200-distilled-600M"
-    }
-  },
   "embeddings": {"provider": "local", "model": "BAAI/bge-m3", "dimensions": 1024},
   "memory": {
     "neo4j": {"status": "healthy"},
@@ -49,59 +42,11 @@ Returns API, compute device, translation, embedding engine, and (optionally) mem
 }
 ```
 
-Translation status is `"not_loaded"` if models haven't been initialized yet. `compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
+`compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
 
 ---
 
-## Translation
-
-### Language Detection
-
-```
-GET  /api/tools/language-detect-20
-POST /api/tools/language-detect-20
-```
-
-**Request (POST):**
-```json
-{"text": "Bonjour, comment allez-vous?"}
-```
-
-**Response:**
-```json
-{
-  "original": "Bonjour, comment allez-vous?",
-  "detected_language": "fr",
-  "confidence": 98.5
-}
-```
-
-GET accepts `?text=...` query parameter.
-
-### Translation
-
-```
-POST /api/tools/translate
-```
-
-**Request:**
-```json
-{
-  "text": "Hello, world!",
-  "targetLanguage": "fra_Latn"
-}
-```
-
-Uses NLLB-200 language codes (e.g., `eng_Latn`, `fra_Latn`, `deu_Latn`, `spa_Latn`).
-
-**Response:**
-```json
-{
-  "original": "Hello, world!",
-  "translatedText": "Bonjour, monde!",
-  "targetLanguage": "fra_Latn"
-}
-```
+## Tools
 
 ### Search-backend health
 
@@ -608,42 +553,6 @@ Resets the memory **consolidation** stage models (extraction, relevance, contrad
 
 ## Agent
 
-### Run Task
-
-```
-POST /api/agent/run
-```
-
-Execute a task using the full agent pipeline (planning + reasoning).
-
-**Request:**
-```json
-{
-  "task": "Analyze the sentiment of this text: I love this product!",
-  "reasoning_strategy": "chain_of_thought"
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `task` | string | yes | Task description |
-| `reasoning_strategy` | string | no | `"auto"`, `"cot"`, `"tot"`, `"react"`, `"reflection"` |
-
-**Response:**
-```json
-{
-  "task_id": "a1b2c3d4",
-  "status": "complete",
-  "answer": "The sentiment is positive...",
-  "plan_steps": 2,
-  "reasoning_steps": 3,
-  "tools_used": [],
-  "models_used": ["llama3.2"],
-  "total_tokens": 450,
-  "total_time_ms": 1234.5
-}
-```
-
 ### Chat
 
 ```
@@ -667,7 +576,7 @@ Conversational interaction with session management.
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `message` | string | yes | — | User message |
-| `session_id` | string | no | auto-generated | Session ID for continuity |
+| `session_id` | string | no | auto-generated | Conversation id for continuity: a UUID in its canonical form (lower-case, 8-4-4-4-12 hexadecimal digits), used exactly as given. Left out (an empty string counts as left out), the server makes one. Any other value, an upper-case digit included, is refused with `400` and a flat `{"error": "…"}` body before an agent is built, a stream opens or anything is stored |
 | `model` | string | no | Global Default Model | Model to use (`provider:model`). Unset: the Global Default Model, else the LM Studio floor; endpoints that take `agent_profile_id` try that profile's model first |
 | `profile_id` | string | no | `"default"` | Prompt profile ID |
 | `temperature` | float | no | `0.7` | Sampling temperature |
@@ -691,13 +600,15 @@ Conversational interaction with session management.
 }
 ```
 
+`session_id` in the response is the conversation the turns are stored under: the `session_id` sent, else the UUID of the session the server made. Send it back to continue the conversation. `task_id` is the turn's own short id, not a session id.
+
 ### Chat (Streaming)
 
 ```
 POST /api/agent/chat/stream
 ```
 
-Same request body as `/agent/chat`. Optional extras: `workflow_id` (run an Agent Alloy workflow — a "Team" in the UI), `target_agent_id` (route this turn to a specific agent by its Docker-style `agent_id`), `disable_delegation` (Solo mode — suppress ad-hoc delegation for this turn: no `delegate_to` tool, no roster prompt; ignored when `workflow_id` is set), `research_mode` (Research Mode — elevated per-turn search budget + a rigorous, evidence-grounded, self-reviewing research prompt that lands a durable cited report in the attached Project; forces the flat single-agent path; gated server-side by `research.enabled`), `thinking_pattern` (Thinking Patterns — per-turn override: `native` | `cot` | `step_back` | `reflection` | `deep_reflection` | `self_consistency`, legacy `tot`/`react` degrade honestly; unset ⇒ profile/auto chain; gated by `reasoning.chat_patterns_enabled`), `workspace_id` (attach a document workspace), `images` (**vision input** — an array of `{workspace_id, doc_id, media_type}` refs to images already uploaded via `POST /agent/chat/images`; a vision-capable model receives them as image blocks, a non-vision model gets the text only with a `status` notice), and `audio` (**audio input** — the same ref shape plus an optional cached `transcript`; capability-driven dual path: an audio-capable model hears natively-accepted containers ≤10MB as `input_audio` blocks, anything else is transcribed server-side via the shared Ambassador STT seam and inlined as a labeled transcript with `status: transcribing`/`audio_fallback` notices — the transcript persists onto the turn's metadata and is honored on resend, so a regenerate never re-transcribes). A media-only turn may send an empty `message`. Routing priority: `workflow_id` > `target_agent_id` > `agent_profile_id` > default; an unknown `target_agent_id` yields an `error` event. Returns Server-Sent Events (SSE).
+Same request body as `/agent/chat`. Optional extras: `workflow_id` (run an Agent Alloy workflow — a "Team" in the UI), `target_agent_id` (route this turn to a specific agent by its Docker-style `agent_id`), `disable_delegation` (Solo mode — suppress ad-hoc delegation for this turn: no `delegate_to` tool, no roster prompt; ignored when `workflow_id` is set), `research_mode` (Research Mode — elevated per-turn search budget + a rigorous, evidence-grounded, self-reviewing research prompt that lands a durable cited report in the attached Project; forces the flat single-agent path; gated server-side by `research.enabled`), `thinking_pattern` (Thinking Patterns — per-turn override: `native` | `cot` | `step_back` | `reflection` | `deep_reflection` | `self_consistency`, legacy `tot`/`react` degrade honestly; unset ⇒ profile/auto chain; gated by `reasoning.chat_patterns_enabled`), `workspace_id` (attach a document workspace), `images` (**vision input** — an array of `{workspace_id, doc_id, media_type}` refs to images already uploaded via `POST /agent/chat/images`; a vision-capable model receives them as image blocks, a non-vision model gets the text only with a `status` notice), and `audio` (**audio input** — the same ref shape plus an optional cached `transcript`; capability-driven dual path: an audio-capable model hears natively-accepted containers ≤10MB as `input_audio` blocks, anything else is transcribed server-side via the shared Ambassador STT seam and inlined as a labeled transcript with `status: transcribing`/`audio_fallback` notices — the transcript persists onto the turn's metadata and is honored on resend, so a regenerate never re-transcribes). A media-only turn may send an empty `message`. Routing priority: `workflow_id` > `target_agent_id` > `agent_profile_id` > default; an unknown `target_agent_id` yields an `error` event. A `session_id` that is no UUID is refused with `400` (flat error body) before the run starts, as on `/agent/chat`. Returns Server-Sent Events (SSE).
 
 **Response:** `Content-Type: text/event-stream`
 
@@ -708,7 +619,7 @@ SSE events in order:
 | `run_started` | `{"run_id": "..."}` | First event — identifies the detached run for re-attach |
 | `start` | `{"task_id": "...", "model": "..."}` | Generation begins |
 | `chunk` | `{"content": "token text"}` | Each token |
-| `status` | `{"phase": "running_tool", "label": "Running web_search…", "detail"?, "group"?, "progress"?}` | Coarse per-phase activity (`recalling`/`composing`/`thinking`/`running_tool`/`reading`) for a live status line; rides the run bus, so it replays on re-attach |
+| `status` | `{"phase": "running_tool", "label": "Running web_search…", "detail": "web_search", "group"?, "progress"?}` | Coarse per-phase activity (`recalling`/`composing`/`thinking`/`running_tool`/`reading`) for a live status line; rides the run bus, so it replays on re-attach. `detail` is optional; for `running_tool` it is the tool's function name, so a client can show its own name for the tool |
 | `steer` | `{"id": "...", "message": "..."}` | A user steered the running turn (folded in as a fresh user turn at the next safe boundary); echoed so every client shows the steer bubble inline |
 | `tool_call` | `{"tool": "name", "arguments": {...}}` | Tool invocation starts |
 | `tool_result` | `{"tool": "name", "content": "..."}` | Tool result (truncated to 500 chars) |
@@ -793,8 +704,8 @@ The **Ambassador** (Phase 16.6/16.7, v3) is a dedicated agent that runs *paralle
 - **`POST /brief-turn`** — body `{conversation_id, message_id, assistant_text, user_text?, agent_name?, artifacts?}`. Starts a parallel briefing of one turn and returns `{run_id}`. The run is detached and **un-indexed** (`indexed=false`), so it never appears in `/agent/chat/runs`. It reads conversation context read-only and writes only to a Redis **sidecar** (the `ambassador:` key prefix) — never `conversation_logs` or the rolling summary, so nothing it produces re-enters the main agent's context. `agent_name` lets the briefing speak of the agent by name; `artifacts` (`{tools?, sources?, exhibits?}`, gathered + compacted client-side) carries what the agent actually *did* this turn so the briefing grounds on the turn's substance, not just its prose.
 - **`POST /ask`** — body `{conversation_id, qa_id, question, agent_name?, artifacts?}`. Ask the ambassador a free-form question about the conversation; returns `{run_id, qa_id}`. Same detached/un-indexed/sidecar machinery as `brief-turn`, persisting under the `qa:` key family so Q&A replays independently of per-turn briefings. The answer is grounded only in the conversation (read-only).
 - **`POST /draft`** — body `{conversation_id, intent, agent_name?, artifacts?, fresh?}`. The **outbound relay** (you → agent): the ambassador shapes a rough intent into a clear, first-person message and returns `{draft}` for you to review/edit. The client then relays it into the conversation as a real *user* turn (or steers the running turn) — the ambassador never speaks into the transcript itself, so the no-pollution invariant holds. With `fresh: true` (dispatch) the draft is a **self-contained task** for a worker (`agent_name`) to start cold — no `conversation_id` required. Degrades to the raw intent when no provider is configured.
-- **`POST /dispatch`** — body `{agent_id, text, conversation_id?}`. The ambassador **write-side** (hand a task to a worker): runs the chosen worker (resolved by `agent_id`, agents only) **headless** on `text` as a **user** turn (`enqueue_background_chat`). By default a **brand-new conversation** is minted; pass `conversation_id` to run the task inside an existing conversation instead (unknown id → `404`, the relay guard). Returns `{ok, conversation_id, job_id}` so the client opens + watches it — the client echoes the task into the tab **immediately** (a seeded user bubble; the worker's reply lands on reload). You authored the task — the ambassador never speaks into the transcript as itself (INV-2). Gated by `config.ambassador.dispatch.enabled` (default on; `422` when off); unknown/non-worker `agent_id` → `400`. Confirm-first, reached two ways: the composer's dispatch mode (you pick the worker + send) or confirming an ambassador-filed `dispatch_task` proposal.
-- **`POST /relay`** — body `{conversation_id, text}`. Deliver a relayed message into **any** conversation as a real **user** turn — even one with no open client tab — by running its agent **headless** via the background-chat worker (warm-hydrates, appends the user turn + the agent's reply to the durable history). The person is the author; the ambassador never speaks into the transcript. The target agent is recovered from the conversation's most recent stamped turn (`latest_agent_name` → `get_profile_by_name`), else the default profile. Returns `{ok, job_id}`; unknown conversation → `404`. The client (`lib/ambassadorRelay.ts::planRelay`) prefers the live in-tab handler when the target is the active tab and uses this endpoint otherwise (command deck, off-tab focus).
+- **`POST /dispatch`** — body `{agent_id, text, conversation_id?}`. The ambassador **write-side** (hand a task to a worker): runs the chosen worker (resolved by `agent_id`, agents only) **headless** on `text` as a **user** turn (`enqueue_background_chat`). By default a **brand-new conversation** is minted; pass `conversation_id` (a UUID) to run the task inside an existing conversation instead (unknown id → `404`, the relay guard; an id that is no UUID → `400`, before the worker is looked up). Returns `{ok, conversation_id, job_id}` so the client opens + watches it — the client echoes the task into the tab **immediately** (a seeded user bubble; the worker's reply lands on reload). You authored the task — the ambassador never speaks into the transcript as itself (INV-2). Gated by `config.ambassador.dispatch.enabled` (default on; `422` when off); unknown/non-worker `agent_id` → `400`. Confirm-first, reached two ways: the composer's dispatch mode (you pick the worker + send) or confirming an ambassador-filed `dispatch_task` proposal.
+- **`POST /relay`** — body `{conversation_id, text}`. Deliver a relayed message into **any** conversation as a real **user** turn — even one with no open client tab — by running its agent **headless** via the background-chat worker (warm-hydrates, appends the user turn + the agent's reply to the durable history). The person is the author; the ambassador never speaks into the transcript. The target agent is recovered from the conversation's most recent stamped turn (`latest_agent_name` → `get_profile_by_name`), else the default profile. Returns `{ok, job_id}`; unknown conversation → `404`; a `conversation_id` that is no UUID → `400`, before the conversation is looked up. The client (`lib/ambassadorRelay.ts::planRelay`) prefers the live in-tab handler when the target is the active tab and uses this endpoint otherwise (command deck, off-tab focus).
 - **`GET /threads`** / **`POST /threads`** — the **command deck's** standalone Inquiries. `GET` lists the user's threads newest-first (`{threads: [{thread_id, title, created_at?, updated_at?}], deck_thread_id}` — the home `deck:{user}` thread is always present and pinned first); `POST` mints + registers a new standalone Inquiry (`inq:{user}:{uuid}`) → `{thread_id}` (titled later via `PATCH /thread/{id}` or auto-titled from its first question). Chat-bound Inquiries are reached through their conversation id, not here. Backed by a per-user Redis registry (`amb_user:{user}:threads`, self-healing).
 - **`POST /voice-command`** — body `{conversation_id, transcript, agent_name?, artifacts?}`. **Voice-mode intent routing:** the ambassador interprets a spoken command and returns `{action: "answer"|"relay"|"tool", text, qa_id?, tool?}` — a question it answers (spoken; persisted to the `qa:` sidecar so the Text tab shows it), an instruction it drafts as a first-person **relay** the user reviews and sends into the conversation as a real user turn (never auto-sent), or a conversation-management / dispatch command (rename/archive/delete, or "have the researcher dig into…") it files as a **`tool` proposal** (`tool: {proposal_id, action, conversation_id?, title?, agent_id?, agent_name?, task?}`, `action` now including `dispatch`) the user confirms on screen — nothing executes here; the client applies a confirmed proposal via `PATCH /api/memory/conversations/{id}/meta`, the conversation DELETE, or `POST /dispatch` for a dispatch. Never fails the call (degrades to a spoken notice; an unknown tool or invalid args degrade to an `answer`). `text` for a `relay` is shaped via the draft persona; the JSON is forward-compatible with a `target` for future cross-agent delegation.
 - **`POST /speak`** — body `{text, agent_profile_id?, voice?, model?}`. **Voice (TTS):** synthesizes spoken audio for a briefing summary or Q&A answer via the ambassador's speech model (OpenRouter `/audio/speech`) and returns the raw **MP3** bytes (`audio/mpeg`). Model/voice precedence: request override → the ambassador profile's `speech_model`/`voice` → `config.ambassador.*` → shipped default (`microsoft/mai-voice-2`); the speech model resolves strictly (no chat fallback). Stateless — the client already holds the text, so nothing is written to the transcript or sidecar. Degrades to a structured `422 {error, code}` (e.g. `voice_unconfigured` when no OpenRouter key is set) rather than failing. Played by the client's `SpeechPlayer` (synthesized once, cached for replay); opted-in ambassadors get an immersive **voice mode** that auto-speaks new briefings.
@@ -811,7 +722,7 @@ The **Ambassador** (Phase 16.6/16.7, v3) is a dedicated agent that runs *paralle
 GET /api/agent/status
 ```
 
-Returns current agent status (`idle`, `planning`, `reasoning`, `executing`, `complete`, `failed`, `cancelled`).
+Returns the shared agent's `name`, `status` and `config` (default model, memory and tools flags). `status` is always `idle`: the shared agent runs no task of its own.
 
 ### Cancel Plan
 
@@ -849,6 +760,8 @@ resumable (missing, expired, or already finished).
 
 Body: `{ "session_id": str, "agent_profile_id"?: str, "model"?: str, "temperature"?: number, "use_memory"?: bool }`
 
+`session_id` is required and must be a UUID (the conversation the synthesis is stored in); one that is no UUID is refused with `400` before the plan is read.
+
 ---
 
 ## Background Chat
@@ -863,11 +776,13 @@ DELETE /api/chat/background/{job_id}   # dismiss from the inbox
 ```
 
 **Request (POST):** `message` is required; the rest mirror `/agent/chat`. With no `model`, the job
-runs on the agent profile's model, then the Global Default Model, then the LM Studio floor.
+runs on the agent profile's model, then the Global Default Model, then the LM Studio floor. A
+`session_id`, when given, must be a UUID, as on `/agent/chat`; one that is not is refused with `400`
+before the job is queued.
 ```json
 {
   "message": "Summarize today's research notes",
-  "session_id": "optional",
+  "session_id": "550e8400-e29b-41d4-a716-446655440000",
   "agent_profile_id": "optional",
   "workflow_id": "optional",
   "model": "optional",
@@ -880,7 +795,7 @@ runs on the agent profile's model, then the Global Default Model, then the LM St
 { "job_id": "a1b2c3d4", "status": "queued" }
 ```
 
-Poll `GET /api/chat/background/{job_id}` for the job record (status + result once complete);
+Poll `GET /api/chat/background/{job_id}` for the job record (status + result once complete; its `session_id` is the conversation the job's turns are stored under — the one queued with; for a job queued with no id, an empty string until the job is done, then the UUID of the session it made (a job that fails before a session exists keeps the empty string) — and a non-empty value is accepted back as `session_id`);
 `404` if unknown.
 
 ---
@@ -1435,7 +1350,7 @@ POST /api/memory/channels
 DELETE /api/memory/channels/{name}
 ```
 
-Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis. Cannot delete `_global`.
+Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis: its turns, entities, facts, strategies, goals, procedures and conversations. Cannot delete `_global`.
 
 **Response:**
 ```json
@@ -1443,7 +1358,7 @@ Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis. C
   "message": "Channel 'my-project' deleted successfully",
   "deleted": {
     "turns": 10, "entities": 5, "facts": 8,
-    "strategies": 1, "goals": 0, "conversations": 2,
+    "strategies": 1, "goals": 0, "procedures": 1, "conversations": 2,
     "postgres_rows": 15, "redis_keys": 3
   }
 }
@@ -1670,7 +1585,7 @@ When `delete_memories` is true, also deletes all entities, facts, and strategies
 POST /api/memory/export
 ```
 
-Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
+Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
 
 **Request (optional):**
 ```json
@@ -1679,7 +1594,9 @@ Serializes the user's memory graph (conversations/turns, facts/entities, strateg
 
 `channel` defaults to `"_all"` (every channel); pass `"channels": ["_self_x", "_project_y"]` instead to export a channel set (it wins over `channel`). Exports are **text-only** — embeddings are regenerated from text on import, so files are small, deterministic, git-diffable, and portable across embedding models.
 
-**Response:** `{"export": { ...envelope... }}` — `schema_version`, `embedder` (provenance), and per-type node collections.
+**Response:** `{"export": { ...envelope... }}` — `schema_version` (`3`), `embedder` (provenance), the per-type node collections, and two edge collections: `entity_relationships` (`source_id`, `target_id`, `rel`, plus the relationship's own properties such as `type` and `confidence`) and `entity_mentions` (`conversation_id`, `entity_id`). An edge is exported when either of its ends is in the channels the export names (both ends being the user's own), so the export of one channel also holds the edges that leave it. Where `_global` rides along with a named channel, what relates two `_global` records is exported too; what relates a `_global` record to a channel the export did not name is not.
+
+The version says what an envelope can hold: version 2 added procedures, version 3 the two edge collections. A build imports its own version and every older one, and refuses a newer one rather than drop what it does not know.
 
 Scriptable equivalent: `task memory:export -- --channel _global`.
 
@@ -1701,6 +1618,8 @@ Restores an export idempotently by `MERGE`-ing each node on its stable id. Embed
 
 **Response:** `{"imported": {"mode", "channel", "recomputed_embeddings", "imported": {<type>: {"created", "total"}}, ...}}`. Returns `400` for a missing envelope, bad `mode`, or an unsupported (newer) `schema_version`. Replace mode also resets the PostgreSQL audit mirror for the wiped channel(s) (`pg_wiped` in the summary).
 
+Rows are written as exported: an entity keeps its type even when the `entity_types` setting does not list it, and a fact is forgotten or not as the file has it (a forgotten fact stays forgotten; a file made before a fact was forgotten restores that fact). An edge is written when both of its ends are the user's after the import, and a relationship whose `rel` is not a plain name, or is one of the graph's own structural relationships (`HAS_ENTITY`, `MENTIONS`, `ABOUT` and the like), is left out. So `total` for `entity_relationships` and `entity_mentions` counts the rows written, which can be fewer than the file holds.
+
 Scriptable equivalent: `task memory:import -- --input snapshot.json --mode replace --channel _global`.
 
 ### Extract Memory
@@ -1709,7 +1628,7 @@ Scriptable equivalent: `task memory:import -- --input snapshot.json --mode repla
 POST /api/memory/extract
 ```
 
-**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live stores, and only then wipes those channels from Neo4j **and** the PostgreSQL mirror — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`), so the artifact equals the wiped set. On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
+**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live stores, and only then wipes those channels from Neo4j **and** the PostgreSQL mirror — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`). The verify holds the artifact to what the wipe takes, as read at the verify: each kind of record by its count, and the transcript row for row (beside the graph, the tool-call audit rows too, counted under each row's conversation, index and tool). On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
 
 **Request:**
 ```json
@@ -1720,7 +1639,7 @@ POST /api/memory/extract
 - `confirm`: must be `true` for a real run (`400` otherwise).
 - `dry_run`: report counts + the prospective vault path; write and wipe nothing (no `confirm` needed).
 
-**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically).
+**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically). `counts` and `wiped_counts` include the two edge families: the artifact holds every edge between the user's own records that touches a wiped node, including the ones that cross into another channel, and the wipe counts those same edges.
 
 Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (preview with `--dry-run`). Client: Memory Workbench header → **Extract** (enabled when a specific channel is selected; shows the dry-run counts before confirming).
 

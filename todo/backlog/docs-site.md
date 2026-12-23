@@ -78,7 +78,8 @@ Never describe a hosted backend before one exists.
       fixed: Authentication's opener said auth was off by default; it is on.
 - [ ] **5b · Feature pages lead with usage**
   - [x] Thinking Patterns (#157): the user guide first, then a "For developers" section with
-        the offline kit, config keys and the drafting schema.
+        the offline kit, config keys and the drafting schema (the kit and drafting sections left
+        with the code on 2026-12-22).
   - [x] Agent Teams: a plain-language intro and Ambassador section. The history, API fields,
         data model, runtime, streaming events, storage and status move to Architecture → Agent
         Teams Internals.

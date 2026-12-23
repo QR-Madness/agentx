@@ -17,9 +17,16 @@
  * `top` / `bottom` (with flip) and one of `left` / `right` (alignment),
  * then let the consumer's CSS size the panel. No collision-aware width
  * clamping yet — add it if/when a future panel needs it.
+ *
+ * Height: the wrapper carries `--dropdown-room`, the free height on the side
+ * the panel opened on. A panel that should use that room rather than guess a
+ * share of the viewport sets `max-height: var(--dropdown-room, <fallback>)`.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  useEffect, useLayoutEffect, useRef, useState,
+  type CSSProperties, type ReactNode, type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 export type DropdownSide = 'top' | 'bottom';
@@ -47,7 +54,14 @@ interface ComputedPosition {
   bottom?: number;
   left?: number;
   right?: number;
+  /** Free height on the chosen side, in px (published as `--dropdown-room`). */
+  room?: number;
 }
+
+/** Kept clear between the panel and the viewport's edge. */
+const EDGE_MARGIN = 8;
+/** Never report less room than this: a panel sized by it must stay usable. */
+const MIN_ROOM = 160;
 
 export function DropdownPortal({
   isOpen,
@@ -87,8 +101,10 @@ export function DropdownPortal({
       const next: ComputedPosition = {};
       if (side === 'bottom') {
         next.top = rect.bottom + gap;
+        next.room = Math.max(MIN_ROOM, roomBelow - gap - EDGE_MARGIN);
       } else {
         next.bottom = Math.max(8, window.innerHeight - rect.top + gap);
+        next.room = Math.max(MIN_ROOM, roomAbove - gap - EDGE_MARGIN);
       }
       if (align === 'start') {
         next.left = rect.left;
@@ -136,11 +152,19 @@ export function DropdownPortal({
 
   if (!isOpen) return null;
 
+  const { room, ...edges } = position;
+  const style = {
+    position: 'fixed',
+    zIndex: 1000,
+    ...edges,
+    '--dropdown-room': room === undefined ? undefined : `${room}px`,
+  } as CSSProperties;
+
   return createPortal(
     <div
       ref={wrapperRef}
       className={className}
-      style={{ position: 'fixed', zIndex: 1000, ...position }}
+      style={style}
     >
       {children}
     </div>,

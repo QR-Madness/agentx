@@ -31,7 +31,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowRight, Boxes, Cpu, Key, Languages, Plus, Server, Upload,
+  AlertTriangle, ArrowRight, Boxes, Cpu, Key, Plus, Server, Upload,
 } from 'lucide-react';
 import { useServer } from '../../../contexts/ServerContext';
 import { useNotify } from '../../../contexts/NotificationContext';
@@ -335,10 +335,6 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
   const embeddingModel = health?.embeddings?.model ?? 'BAAI/bge-m3';
   const embeddingProvider = health?.embeddings?.provider ?? 'local';
   const embeddingDims = health?.embeddings?.dimensions;
-  const translationModel =
-    (health?.translation?.models?.translation as string | undefined) ??
-    'facebook/nllb-200-distilled-600M';
-  const translationLoaded = health?.translation?.status === 'healthy';
 
   const onDeviceCard = (
     title: string,
@@ -502,7 +498,7 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
           <SectionHeader
             icon={<Cpu size={20} />}
             title="On-device processing"
-            description="Local embedding and translation engines. Locked models; they run on GPU when CUDA is available."
+            description="The local embedding engine. A locked model; it runs on GPU when CUDA is available."
           />
           <div className="providers-list">
             {onDeviceCard(
@@ -517,17 +513,6 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
                   ? ([['Dimensions', embeddingDims]] as [string, string | number][])
                   : []),
                 ['Device', device],
-              ]
-            )}
-            {onDeviceCard(
-              'Translation',
-              <Languages size={20} />,
-              'NLLB-200 distilled — 200+ languages.',
-              'Cloud translation to be decided.',
-              [
-                ['Model', translationModel],
-                ['Device', device],
-                ['Status', translationLoaded ? 'loaded' : 'loads on first use'],
               ]
             )}
           </div>

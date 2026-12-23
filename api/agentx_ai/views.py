@@ -24,7 +24,6 @@ from .streaming import (
 )
 from .streaming.status import emit_status
 from .utils.decorators import lazy_singleton
-from .kit.translation import get_translation_kit  # shared lazy singleton (HTTP + internal tools)
 from .exceptions import AgentXError
 # Secret classification lives in the settings registry so the config redactor,
 # the settings manifest, and the generated docs all agree on what counts as a
@@ -37,6 +36,7 @@ from .utils.responses import (
     json_error,
     json_success,
     parse_json_body,
+    refuse_conversation_id,
     require_methods,
     stream_error_payload,
 )
@@ -110,6 +110,57 @@ def _resolve_project_channel_workspace(workspace_id, session_id):
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Project channel resolution skipped: {e}")
         return None
+
+
+def _project_memory_channel(workspace_id, session_id):
+    """The project memory channel (``_project_{ws_id}``) for this conversation,
+    or None when it belongs to no project. Resolution as in
+    :func:`_resolve_project_channel_workspace`."""
+    project_ws = _resolve_project_channel_workspace(workspace_id, session_id)
+    return f"_project_{project_ws}" if project_ws else None
+
+
+def _resume_config_kwargs(plan, session_id, agent_profile, *, model, use_memory) -> dict:
+    """The ``AgentConfig`` keyword arguments a plan resume builds its agent with.
+
+    Model: request > profile > global default (settings) > the floor, the shared
+    agent chain (see agent_chat_stream: without the settings default an unset
+    profile falls to the LM Studio floor, and ``resolve_model`` to
+    NoModelChosenError). Tools and agent id come from the profile. The memory
+    channel is the plan's (:func:`_resume_memory_channel`), so the run closes
+    the plan's goals on the channel they were opened on.
+    """
+    from .agent import resolve_agent_model
+
+    config_kwargs: dict = {"enable_memory": use_memory}
+    resolved_model = resolve_agent_model(model, agent_profile)
+    if resolved_model:
+        config_kwargs["default_model"] = resolved_model
+    if agent_profile is not None:
+        if agent_profile.allowed_tools is not None:
+            config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
+        if agent_profile.blocked_tools:
+            config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
+        if agent_profile.agent_id:
+            config_kwargs.setdefault("agent_id", agent_profile.agent_id)
+    resume_channel = _resume_memory_channel(plan, session_id)
+    if resume_channel:
+        config_kwargs["memory_channel"] = resume_channel
+    return config_kwargs
+
+
+def _resume_memory_channel(plan, session_id):
+    """The memory channel a resumed plan runs on, or None for the config default.
+
+    The channel the plan's goals were opened on (``TaskPlan.memory_channel``)
+    wins, so the resumed run closes them and stores its synthesis on the
+    channel of the run that composed the plan. A plan that records none falls back to the
+    conversation's project channel, then to the default.
+    """
+    recorded = getattr(plan, "memory_channel", None)
+    if recorded:
+        return recorded
+    return _project_memory_channel(None, session_id)
 
 
 def _resolve_turn_workspace(workspace_id, conv_id):
@@ -574,6 +625,100 @@ def _stamp_cost_meta(meta: dict, cost_meta: dict) -> None:
         meta["tokens_reasoning"] = cost_meta["tokens_reasoning"]
 
 
+# How often an exchange's turns are handed to the store, and the pause before the
+# second and the third try. The caller is a background thread, so it can wait.
+_TURN_STORE_TRIES = 3
+_TURN_STORE_PAUSES = (0.5, 1.5)
+
+
+def _persist_exchange(
+    mem, conv_id: str, turns: list, *, asst, asst_metadata: dict, model, agent_id,
+) -> bool:
+    """Store one exchange's turns, then record what the assistant's turn cost.
+    Returns whether the turns were stored.
+
+    The turns go to the store in one call (`AgentMemory.store_turns`), which
+    appends them to the transcript together and allocates their positions: the
+    positions the turns arrive with are ignored. A call that raises is tried
+    again, up to three times, unless it refused the turns as they are (a
+    `ValueError`, or the database's `DataError`), which no further try changes.
+    A try that follows one whose commit went through unacknowledged finds the
+    turns in the transcript and reports them stored, at the places they hold,
+    with nothing written twice. When the last try fails, one error names the
+    conversation and the number of turns, and the turns are written nowhere else.
+
+    The cost ledger keys a turn's spend by the turn's position, so it is written
+    after the store, with the position the store gave the assistant's turn
+    (`asst`, one of `turns`, or None). Turns that could not be stored have no
+    position: their spend is recorded without a key, which no stored turn's row
+    can share.
+    """
+    import time
+
+    from sqlalchemy.exc import DataError
+
+    stored = False
+    for attempt in range(1, _TURN_STORE_TRIES + 1):
+        try:
+            mem.store_turns(turns)
+            stored = True
+            break
+        except Exception as store_err:
+            if attempt == _TURN_STORE_TRIES or isinstance(store_err, (ValueError, DataError)):
+                logger.error(
+                    "The %d turn(s) of an exchange in conversation %s could not be stored "
+                    "(%d of %d tries): %s",
+                    len(turns), conv_id, attempt, _TURN_STORE_TRIES, store_err,
+                )
+                break
+            logger.warning(
+                "Storing %d turn(s) of conversation %s failed (try %d of %d): %s",
+                len(turns), conv_id, attempt, _TURN_STORE_TRIES, store_err,
+            )
+            time.sleep(_TURN_STORE_PAUSES[attempt - 1])
+
+    if asst is not None:
+        try:
+            from .agent.usage_ledger import record_usage, turn_ref
+            _ti = asst_metadata.get("tokens_input") or 0
+            _to = asst_metadata.get("tokens_output") or 0
+            _cost = None
+            if "cost_estimate" in asst_metadata:
+                _cost = {
+                    "cost_total": asst_metadata.get("cost_estimate"),
+                    "currency": asst_metadata.get("cost_currency", "USD"),
+                    "pricing_snapshot": asst_metadata.get("pricing_snapshot"),
+                }
+            record_usage(
+                source="chat",
+                model=model,
+                provider=asst_metadata.get("provider"),
+                conversation_id=conv_id,
+                agent_id=agent_id,
+                units={"tokens_in": _ti, "tokens_out": _to, "tokens_total": _ti + _to},
+                cost=_cost,
+                ref=turn_ref(conv_id, asst.index if stored else None),
+            )
+        except Exception as _uerr:  # pragma: no cover - best-effort
+            logger.debug(f"chat usage-ledger record skipped: {_uerr}")
+    return stored
+
+
+def _persist_resumed_plan_turn(
+    memory, conv_id: str, content: str, *, metadata: dict, model, agent_id,
+) -> None:
+    """Store a resumed plan's synthesis as one assistant turn of the conversation
+    (none for blank content that carries no plan card). The store allocates the
+    turn's position, after the conversation's last turn."""
+    from .streaming.persistence import build_assistant_turn
+
+    turn = build_assistant_turn(
+        conv_id, content, 0, metadata=metadata, model=model, agent_id=agent_id,
+    )
+    if turn is not None:
+        memory.store_turn(turn)
+
+
 def _append_coverage_read_blocks(blocks: list, session) -> None:
     """Register the read-back coverage blocks: the legacy prose summary (older
     conversations / state-compaction-off installs) and the rehydration-overflow
@@ -988,20 +1133,9 @@ def health(request):
 
     Returns status of:
     - API server (always healthy if responding)
-    - Translation models (loaded or not)
     - Memory system connections (neo4j, postgres, redis)
     - Storage metrics (postgres size, neo4j size, redis memory) when include_storage=true
     """
-    # Check translation kit (don't initialize just for health check)
-    kit = get_translation_kit.get_if_initialized()
-    translation_status = {
-        "status": "healthy" if kit else "not_loaded",
-        "models": {
-            "language_detection": kit.language_detection_model_name if kit else None,
-            "translation": kit.level_ii_translation_model_name if kit else None,
-        }
-    }
-
     # Check memory system (lazy - only if explicitly requested)
     include_memory = request.GET.get('include_memory', 'false').lower() == 'true'
     include_storage = request.GET.get('include_storage', 'false').lower() == 'true'
@@ -1042,7 +1176,6 @@ def health(request):
         "cluster": getattr(settings, 'AGENTX_CLUSTER_NAME', 'default'),
         "api": {"status": "healthy"},
         "compute": compute_status,
-        "translation": translation_status,
         "embeddings": embeddings_status,
     }
 
@@ -1093,8 +1226,8 @@ def _get_storage_metrics() -> dict:
 
     # Neo4j store size (the JMX counter, else an estimate from the node count)
     try:
-        from .kit.agent_memory.memory.cross_user import CrossUserStore
-        storage["neo4j_size_mb"] = CrossUserStore().graph_size_mb()
+        from .kit.agent_memory.memory.backend import cross_user_store
+        storage["neo4j_size_mb"] = cross_user_store().graph_size_mb()
     except Exception:
         pass
 
@@ -1108,42 +1241,6 @@ def _get_storage_metrics() -> dict:
         pass
 
     return storage
-
-
-@csrf_exempt
-@require_methods("POST")
-def translate(request):
-    """Translate text to a target language."""
-    data, error = parse_json_body(request)
-    if error:
-        return error
-    assert data is not None  # Type narrowing for pyright
-
-    logger.info(f"Translation request received, body size: {len(request.body)}")
-
-    text = data.get("text")
-    # Accept both camelCase and snake_case for compatibility
-    target_language = data.get("targetLanguage") or data.get("target_language")
-
-    if not text:
-        return json_error("Missing required field: text")
-    if not target_language:
-        return json_error("Missing required field: targetLanguage or target_language")
-
-    logger.debug(f"Translation request: target={target_language}, text_length={len(text)}")
-
-    try:
-        translated_text = get_translation_kit().translate_text(text, target_language, target_language_level=2)
-    except ValueError as e:
-        return json_error(str(e))
-    except Exception as e:
-        logger.exception("Translation error")
-        return json_error(f"Translation failed: {str(e)}", status=500)
-
-    return json_success({
-        "original": text,
-        "translatedText": str(translated_text),
-    })
 
 
 @csrf_exempt
@@ -1212,41 +1309,6 @@ def search_health(request):
         "count": healthy["count"] if healthy else 0,
         "error": None if healthy else "no backend answered",
         "backends": backends,
-    })
-
-
-@csrf_exempt
-def language_detect(request):
-    # Handle CORS preflight
-    if request.method == 'OPTIONS':
-        return JsonResponse({}, status=200)
-
-    # Accept both GET (for backwards compatibility) and POST
-    if request.method == 'POST':
-        try:
-            content = request.body.decode('utf-8')
-            if not content:
-                return JsonResponse({'error': 'No content provided'}, status=400)
-            data = json.loads(content)
-            unclassified_text = data.get("text")
-            if not unclassified_text:
-                return JsonResponse({'error': 'Missing required field: text'}, status=400)
-        except json.JSONDecodeError as e:
-            return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
-    elif request.method == 'GET':
-        # Backwards compatibility: use query param or default text
-        unclassified_text = request.GET.get('text', "Hello, AgentX AI, this is a language test to detect the spoken language!")
-    else:
-        return JsonResponse({'error': 'Only GET or POST requests allowed'}, status=405)
-
-    logger.info(f"Language detection request, text_length: {len(unclassified_text)}")
-
-    detected_language, confidence = get_translation_kit().detect_language_level_i(unclassified_text)
-
-    return JsonResponse({
-        'original': unclassified_text,
-        'detected_language': detected_language,
-        'confidence': confidence
     })
 
 
@@ -2384,64 +2446,20 @@ async def openrouter_model_endpoints(request, author: str, slug: str):
 
 @lazy_singleton
 def get_agent():
-    """Get or create Agent instance lazily."""
+    """The shared Agent whose status ``GET /api/agent/status`` reports."""
     import os
     from .agent import Agent, AgentConfig, resolve_agent_model
-    from .config import get_config_manager
 
     # Model: the shared agent chain, with the DEFAULT_MODEL env var in the request
     # slot (this singleton serves no request model or agent profile): DEFAULT_MODEL
     # env > configured global default (Settings) > the floor (LM Studio, offline-first
     # last resort). Empty when neither is set: AgentConfig then applies the floor and
-    # marks it, so a task on an install without LM Studio fails with NoModelChosenError.
+    # marks it (``model_is_floor``).
     agent = Agent(AgentConfig(
         default_model=resolve_agent_model(os.environ.get("DEFAULT_MODEL")) or "",
-        enable_planning=True,
-        enable_reasoning=True,
-        # The global default strategy (Settings) was previously dead config —
-        # wire it so /agent/run without an explicit strategy honors it.
-        default_reasoning_strategy=(
-            get_config_manager().get("preferences.default_reasoning_strategy", "auto")
-            or "auto"
-        ),
     ))
     logger.info(f"Agent initialized with model: {agent.config.default_model}")
     return agent
-
-
-@csrf_exempt
-@require_methods("POST")
-def agent_run(request):
-    """Execute a task using the agent."""
-    data, error = parse_json_body(request)
-    if error:
-        return error
-    assert data is not None  # Type narrowing for pyright
-
-    task = data.get("task")
-    if not task:
-        return json_error("Missing required field: task")
-
-    reasoning_strategy = data.get("reasoning_strategy")
-
-    agent = get_agent()
-
-    kwargs = {}
-    if reasoning_strategy:
-        kwargs["reasoning_strategy"] = reasoning_strategy
-    result = agent.run(task, **kwargs)
-
-    return json_success({
-        "task_id": result.task_id,
-        "status": result.status.value,
-        "answer": result.answer,
-        "plan_steps": result.plan_steps,
-        "reasoning_steps": result.reasoning_steps,
-        "tools_used": result.tools_used,
-        "models_used": result.models_used,
-        "total_tokens": result.total_tokens,
-        "total_time_ms": result.total_time_ms,
-    })
 
 
 @csrf_exempt
@@ -2468,6 +2486,11 @@ def agent_chat(request):
     except json.JSONDecodeError as e:
         return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
 
+    # The turns are stored under the session id: one that is no UUID is refused here.
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
+
     # Get agent, optionally with custom model and settings
     from .agent import Agent, AgentConfig, resolve_agent_model
     config_kwargs = {"enable_memory": use_memory}
@@ -2492,7 +2515,8 @@ def agent_chat(request):
         "answer": result.answer,
         "thinking": result.thinking,  # Extracted thinking content
         "has_thinking": result.has_thinking,
-        "session_id": session_id or result.task_id,  # Return session ID for continuity
+        # The conversation the turns are stored under: sending it back continues it.
+        "session_id": result.session_id or session_id,
         "reasoning_trace": result.reasoning_steps,
         "reasoning_steps": result.reasoning_steps,
         "tokens_used": result.total_tokens,
@@ -2580,6 +2604,12 @@ async def agent_chat_stream(request):
 
     except json.JSONDecodeError as e:
         return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
+
+    # The session id is the conversation id the turns are stored under: one that
+    # is no UUID is refused here, before the run starts.
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
 
     # Effective Research Mode for this turn (requested AND enabled in config).
     # Computed once here; read-only inside generate_sse (closure capture).
@@ -2752,9 +2782,9 @@ async def agent_chat_stream(request):
             # `_global`, and consolidation promotion lifts durable facts out.
             # Mirrors the workflow override above (workflow wins); Home is a
             # media space, never a project; opt-out: memory.project_channels.
-            project_ws = _resolve_project_channel_workspace(workspace_id, session_id)
-            if project_ws:
-                config_kwargs["memory_channel"] = f"_project_{project_ws}"
+            project_channel = _project_memory_channel(workspace_id, session_id)
+            if project_channel:
+                config_kwargs["memory_channel"] = project_channel
 
         logger.debug(f"Agent config_kwargs: {config_kwargs}")
         agent = Agent(AgentConfig(**config_kwargs))
@@ -3359,27 +3389,15 @@ async def agent_chat_stream(request):
                         mem = agent.memory
                         if mem is None:
                             return
-                        from .kit.agent_memory.connections import get_postgres_session
-                        from sqlalchemy import text as sa_text
                         from .streaming.persistence import (
                             build_user_turn, build_tool_turns,
                             build_steer_turns, build_assistant_turn,
                             build_work_order_report_turns,
                         )
 
-                        # Max existing turn_index for this conversation (avoid collisions).
-                        next_index = 0
-                        try:
-                            with get_postgres_session() as pg:
-                                row = pg.execute(
-                                    sa_text("SELECT COALESCE(MAX(turn_index), -1) FROM conversation_logs WHERE conversation_id = :cid"),
-                                    {"cid": conv_id},
-                                ).scalar()
-                                next_index = (row or 0) + 1
-                        except Exception:
-                            pass
-
-                        idx = next_index
+                        # The turns are numbered from 0 to say their order within the
+                        # exchange: the store allocates their positions.
+                        idx = 0
                         # Persist the attached media (refs) on the user turn so it
                         # re-renders on the bubble after reload and can be re-fed to a
                         # capable model on later turns. Full set regardless of whether the
@@ -3420,64 +3438,15 @@ async def agent_chat_stream(request):
                         )
                         if asst is not None:
                             turns.append(asst)
-                        # Persist each turn independently and durably. `store_turn`
-                        # embeds, then writes Neo4j→PG, re-raising on ANY failure —
-                        # so a single failing shared resource (the embedder, or
-                        # Neo4j) drops the PostgreSQL `conversation_logs` row that
-                        # restore reads, leaving the conversation un-openable (404).
-                        # On failure, fall back to writing the conversation_logs row
-                        # directly (no embedding/graph needed) so restore always has
-                        # the user + assistant turns. Isolate failures per turn.
-                        stored = 0
-                        for t in turns:
-                            try:
-                                mem.store_turn(t)
-                                stored += 1
-                            except Exception as turn_err:
-                                logger.warning(
-                                    "store_turn failed for %s turn (idx %s) in %s: %s; "
-                                    "falling back to direct conversation_logs write",
-                                    t.role, t.index, conv_id, turn_err,
-                                )
-                                try:
-                                    mem.episodic.store_turn_log(t, channel=mem.channel)
-                                    stored += 1
-                                except Exception as log_err:
-                                    logger.error(
-                                        "Durable conversation_logs write also failed for "
-                                        "%s turn (idx %s) in %s: %s",
-                                        t.role, t.index, conv_id, log_err,
-                                    )
-                        logger.debug(f"Stored {stored}/{len(turns)} turns in memory for conversation {conv_id}")
-
-                        # Cost ledger (Foundation #5): record this turn's spend
-                        # keyed by the assistant turn_index so the history backfill
-                        # upserts the same row (no double-count). Mirrors the cost
-                        # already written into the assistant turn's metadata.
-                        if asst is not None:
-                            try:
-                                from .agent.usage_ledger import record_usage, turn_ref
-                                _ti = asst_metadata.get("tokens_input") or 0
-                                _to = asst_metadata.get("tokens_output") or 0
-                                _cost = None
-                                if "cost_estimate" in asst_metadata:
-                                    _cost = {
-                                        "cost_total": asst_metadata.get("cost_estimate"),
-                                        "currency": asst_metadata.get("cost_currency", "USD"),
-                                        "pricing_snapshot": asst_metadata.get("pricing_snapshot"),
-                                    }
-                                record_usage(
-                                    source="chat",
-                                    model=model,
-                                    provider=asst_metadata.get("provider"),
-                                    conversation_id=conv_id,
-                                    agent_id=agent_id,
-                                    units={"tokens_in": _ti, "tokens_out": _to, "tokens_total": _ti + _to},
-                                    cost=_cost,
-                                    ref=turn_ref(conv_id, asst.index),
-                                )
-                            except Exception as _uerr:  # pragma: no cover - best-effort
-                                logger.debug(f"chat usage-ledger record skipped: {_uerr}")
+                        # One store for the exchange, then the cost ledger (Foundation
+                        # #5), keyed by the assistant turn's allocated position so the
+                        # history backfill upserts the same row (no double-count). It
+                        # mirrors the cost already written into that turn's metadata.
+                        if _persist_exchange(
+                            mem, conv_id, turns, asst=asst, asst_metadata=asst_metadata,
+                            model=model, agent_id=agent_id,
+                        ):
+                            logger.debug(f"Stored {len(turns)} turns in memory for conversation {conv_id}")
 
                         # Procedural memory — encode loop (Slice 0): stage the
                         # highest-signal candidates from this turn. Corrections
@@ -4067,6 +4036,10 @@ def ambassador_relay(request):
     except (ValueError, TypeError) as e:
         return JsonResponse({"error": f"Invalid JSON: {e}"}, status=400)
 
+    # The relayed turn is stored under the conversation id.
+    refused = refuse_conversation_id(data.get("conversation_id"), "conversation_id")
+    if refused is not None:
+        return refused
     conversation_id = (data.get("conversation_id") or "").strip()
     text = (data.get("text") or "").strip()
     if not conversation_id or not text:
@@ -4122,6 +4095,10 @@ def ambassador_dispatch(request):
     text = (data.get("text") or "").strip()
     if not agent_id or not text:
         return JsonResponse({"error": "agent_id and text are required"}, status=400)
+    # A task sent into an existing conversation is stored under its id.
+    refused = refuse_conversation_id(data.get("conversation_id"), "conversation_id")
+    if refused is not None:
+        return refused
 
     from .agent.profiles import get_profile_manager
     from .background import enqueue_background_chat
@@ -4926,6 +4903,10 @@ async def agent_plan_resume(request, plan_id):
     session_id = data.get("session_id")
     if not session_id:
         return JsonResponse({'error': 'session_id required'}, status=400)
+    # The synthesis is stored as a turn of this conversation.
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
     agent_profile_id = data.get("agent_profile_id")
     model = data.get("model")
     temperature = data.get("temperature")
@@ -4967,24 +4948,9 @@ async def agent_plan_resume(request, plan_id):
                 else profile_manager.get_default_profile()
             )
 
-            config_kwargs: dict = {"enable_memory": use_memory}
-            # request > profile > global default (settings) > the floor, the shared
-            # agent chain — see agent_chat_stream: without the settings default an
-            # unset profile falls to the LM Studio floor (and resolve_model below to
-            # NoModelChosenError).
-            from .agent import resolve_agent_model
-            resolved_model = resolve_agent_model(model, agent_profile)
-            if resolved_model:
-                config_kwargs["default_model"] = resolved_model
-            if agent_profile is not None:
-                if agent_profile.allowed_tools is not None:
-                    config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
-                if agent_profile.blocked_tools:
-                    config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
-                if agent_profile.agent_id:
-                    config_kwargs.setdefault("agent_id", agent_profile.agent_id)
-                config_kwargs["memory_channel"] = agent_profile.memory_channel
-
+            config_kwargs = _resume_config_kwargs(
+                plan, session_id, agent_profile, model=model, use_memory=use_memory,
+            )
             agent = Agent(AgentConfig(**config_kwargs))
             agent._session_manager = get_session_manager()
             session = agent._session_manager.get_or_create(session_id)
@@ -5025,21 +4991,6 @@ async def agent_plan_resume(request, plan_id):
             full_content = result.full_content
             if use_memory and agent.memory and full_content.strip():
                 try:
-                    from .streaming.persistence import build_assistant_turn
-                    from .kit.agent_memory.connections import get_postgres_session
-                    from sqlalchemy import text as sa_text
-
-                    next_index = 0
-                    try:
-                        with get_postgres_session() as pg:
-                            row = pg.execute(
-                                sa_text("SELECT COALESCE(MAX(turn_index), -1) FROM conversation_logs WHERE conversation_id = :cid"),
-                                {"cid": conv_id},
-                            ).scalar()
-                            next_index = (row or 0) + 1
-                    except Exception:
-                        pass
-
                     asst_meta = {
                         "model": model_id,
                         "provider": provider.name,
@@ -5050,14 +5001,12 @@ async def agent_plan_resume(request, plan_id):
                     _an = getattr(agent_profile, "name", None)
                     if _an:
                         asst_meta["agent_name"] = _an
-                    turn = build_assistant_turn(
-                        conv_id, full_content, next_index,
+                    _persist_resumed_plan_turn(
+                        agent.memory, conv_id, full_content,
                         metadata=asst_meta,
                         model=model_id,
                         agent_id=getattr(agent_profile, "agent_id", None),
                     )
-                    if turn is not None:
-                        agent.memory.store_turn(turn)
                 except Exception as _pe:
                     logger.warning(f"Resume persist failed: {_pe}")
 
@@ -5136,6 +5085,10 @@ def chat_background(request):
     message = data.get("message")
     if not message or not message.strip():
         return JsonResponse({"error": "Missing required field: message"}, status=400)
+    # The job stores its turns under the session id.
+    refused = refuse_conversation_id(data.get("session_id"), "session_id")
+    if refused is not None:
+        return refused
 
     job_id = enqueue_background_chat(
         user_id=_bg_user_id(request),
@@ -6103,14 +6056,14 @@ def memory_channels(request):
     GET: List all channels with item counts
     POST: Create a new named channel
     """
-    from .kit.agent_memory.memory.cross_user import CrossUserStore
+    from .kit.agent_memory.memory.backend import cross_user_store
 
     if request.method == 'GET':
         # List all channels with item counts
         try:
             channels = []
 
-            for row in CrossUserStore().list_channels():
+            for row in cross_user_store().list_channels(user_id=DEFAULT_USER_ID):
                 channels.append({
                     "name": row["channel"],
                     "is_default": row["channel"] == "_global",
@@ -6160,7 +6113,7 @@ def memory_channels(request):
                 }, status=400)
 
             # Check if channel already exists
-            if CrossUserStore().channel_exists(channel_name):
+            if cross_user_store().channel_exists(channel_name, user_id=DEFAULT_USER_ID):
                 return JsonResponse({
                     "error": f"Channel '{channel_name}' already exists"
                 }, status=409)
@@ -6589,7 +6542,7 @@ def memory_channel_delete(request, name):
     DELETE: Remove the channel and all associated data
     """
     from .kit.agent_memory.connections import PostgresConnection, RedisConnection
-    from .kit.agent_memory.memory.cross_user import CrossUserStore
+    from .kit.agent_memory.memory.backend import cross_user_store
 
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
@@ -6610,13 +6563,14 @@ def memory_channel_delete(request, name):
             "facts": 0,
             "strategies": 0,
             "goals": 0,
+            "procedures": 0,
             "conversations": 0,
             "postgres_rows": 0,
             "redis_keys": 0,
         }
 
-        # Delete from Neo4j
-        deleted_counts.update(CrossUserStore().delete_channel(name))
+        # Delete from the memory store
+        deleted_counts.update(cross_user_store().delete_channel(name, user_id=DEFAULT_USER_ID))
 
         # Delete from PostgreSQL
         try:
@@ -7265,9 +7219,9 @@ def memory_stats(request):
         return JsonResponse({'error': 'GET only'}, status=405)
 
     try:
-        from .kit.agent_memory.memory.overview import MemoryOverview
+        from .kit.agent_memory.memory.backend import memory_overview
 
-        totals, by_channel = MemoryOverview().counts(DEFAULT_USER_ID)
+        totals, by_channel = memory_overview().counts(DEFAULT_USER_ID)
 
         # Procedural-memory candidates staged but not yet distilled (Slice 0).
         try:

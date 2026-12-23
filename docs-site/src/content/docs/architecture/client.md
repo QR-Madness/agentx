@@ -28,8 +28,7 @@ client/
 │   │   └── VersionMismatchPage.tsx  # Shown when client/API protocol versions differ
 │   ├── components/
 │   │   ├── chat/              # Chat panel, message bubbles, input
-│   │   ├── panels/            # Settings, Memory, Tools (drawer content)
-│   │   └── modals/            # Translation, Prompt Library (modal content)
+│   │   └── modals/            # Prompt Library and other modal content
 │   ├── contexts/              # React contexts
 │   │   ├── ServerContext.tsx   # Multi-server state
 │   │   ├── ConversationContext.tsx  # Tab management + message state (split into conversation/ hooks)
@@ -69,7 +68,7 @@ client and API protocol versions are incompatible).
 - **TopBar** provides page nav pills (left), conversation tab bar (center), and toolbar icons (right)
 - **Conversation tabs** are browser-style: add, close, switch, rename, reorder
 - **Drawer panels** slide in from the right for Settings, Memory, and Tools (triggered from toolbar)
-- **Modal dialogs** for Translation and Prompt Library (triggered from toolbar)
+- **Modal dialogs** for the Prompt Library and other surfaces (triggered from toolbar)
 
 ### State Management
 

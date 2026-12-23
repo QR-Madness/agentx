@@ -68,6 +68,7 @@ export const MessageActions: React.FC<MessageActionsProps> = ({
           className="message-action-btn"
           onClick={handleCopy}
           title={copied ? 'Copied!' : 'Copy message'}
+          data-copied={copied || undefined}
         >
           {copied ? <Check size={14} /> : <Copy size={14} />}
         </button>

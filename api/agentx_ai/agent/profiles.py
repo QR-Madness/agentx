@@ -30,12 +30,12 @@ def _propagate_agent_rename(agent_id: str, old_name: str, new_name: str) -> None
     ``agent:{agent_id}`` entity, so it goes through the cross-user store.
     """
     try:
-        from ..kit.agent_memory.memory.cross_user import CrossUserStore
+        from ..kit.agent_memory.memory.backend import cross_user_store
     except Exception as e:  # noqa: BLE001
         logger.debug(f"agent rename propagation skipped (no memory layer): {e}")
         return
     try:
-        CrossUserStore().rename_agent_entities(agent_id, old_name, new_name)
+        cross_user_store().rename_agent_entities(agent_id, old_name, new_name)
     except Exception as e:  # noqa: BLE001 — a rename must never break profile save
         logger.warning(f"Failed to propagate agent rename for {agent_id}: {e}")
 

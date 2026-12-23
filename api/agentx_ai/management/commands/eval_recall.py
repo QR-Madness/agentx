@@ -195,21 +195,26 @@ class Command(BaseCommand):
 
     def _reset_access_stats(self):
         """Zero the access reinforcement recall writes as a side effect (D4)."""
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        CrossUserStore().eval_harness().reset_access_stats(EVAL_USER)
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+        cross_user_store().eval_harness().reset_access_stats(EVAL_USER)
 
     def _cleanup(self):
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from sqlalchemy import text
-        harness = CrossUserStore().eval_harness()
+        harness = cross_user_store().eval_harness()
         harness.wipe_user(EVAL_USER)
         harness.wipe_channel_prefix(CHANNEL_PREFIX)
         try:
             with get_postgres_session() as ses:
-                for tbl in ("conversation_logs", "memory_audit_log"):
-                    ses.execute(text(f"DELETE FROM {tbl} WHERE channel LIKE :p"),
-                                {"p": CHANNEL_PREFIX + "%"})
+                # starts_with, not LIKE: in a LIKE pattern each "_" of the prefix
+                # matches any character. The audit log names its channel
+                # `source_channel`; asked for `channel`, the statement failed, the
+                # session rolled back and neither table was ever cleaned.
+                for tbl, column in (("conversation_logs", "channel"),
+                                    ("memory_audit_log", "source_channel")):
+                    ses.execute(text(f"DELETE FROM {tbl} WHERE starts_with({column}, :p)"),
+                                {"p": CHANNEL_PREFIX})
         except Exception:
             pass
 
