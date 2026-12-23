@@ -85,8 +85,9 @@ def wipe_pg_mirror(
 
 # A transcript row is the file's at its place, with two exceptions: another user's
 # row is left as it is, and a turn the importer's own row already names stays
-# named. A row of no user becomes the importer's and takes the file's turn (a turn
-# is a key only beside its user). A row left as it is returns nothing.
+# named. A row of no user becomes the importer's and takes the file's turn, or
+# none where the file has none there (a turn is a key only beside its user). A row
+# left as it is returns nothing.
 _UPSERT_LOG = text("""
     INSERT INTO conversation_logs
     (conversation_id, turn_index, timestamp, role, content, content_hash,

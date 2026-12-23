@@ -16489,9 +16489,13 @@ class PortabilityContract:
         # The row of no user names a turn that a row of Ada's names at another place.
         self._say(self.conversation, 5, "The motion carries.", user=self.ada, turn=self._turn_id("carried"))
         self._say(self.conversation, 0, "An unsigned remark.", turn=self._turn_id("carried"))
-        self._import(self._minutes((0, "asked", "Who chairs the committee?")))
+        self._say(self.conversation, 1, "Another unsigned remark.", turn=self._turn_id("noted"))
+        self._import(self._minutes(
+            (0, "asked", "Who chairs the committee?"), (1, None, "A remark with no turn in the file."),
+        ))
         self.assertEqual(self._stamps(self.conversation), [
             (0, self.ada, self._turn_id("asked"), "Who chairs the committee?"),
+            (1, self.ada, None, "A remark with no turn in the file."),  # the file has no turn there
             (5, self.ada, self._turn_id("carried"), "The motion carries."),
         ])
 
