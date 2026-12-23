@@ -19,6 +19,7 @@ This file contains comprehensive tests for the memory system fixes and features:
 import asyncio
 import inspect
 import json
+import os
 import re
 import tempfile
 from datetime import datetime, timedelta, UTC
@@ -5295,9 +5296,10 @@ class MemoryPortabilityTest(MemoryTestBase):
 
     Runs against the live cluster — tearDown removes everything the test
     seeded (the user's memory on the store the process runs on, the PG mirror
-    by seeded conversation ids) so repeated runs leave no residue. The tests
-    that count or read the graph back carry graph_store_only; the PostgreSQL
-    run's round trip is PortabilityPostgresContractTest.
+    by seeded conversation ids) so repeated runs leave no residue. `_count` and
+    `_column` read the store the process runs on; the tests that read the graph's
+    edges or embeddings back carry graph_store_only, and the PostgreSQL run's
+    round trip of those is PortabilityPostgresContractTest.
     """
 
     def setUp(self):
@@ -5351,14 +5353,37 @@ class MemoryPortabilityTest(MemoryTestBase):
         )
         return memory, {"turn": turn.id, "entity": entity.id, "fact": fact.id}
 
+    # Where each kind is kept when the process runs on PostgreSQL.
+    _TABLES = {
+        "Fact": "memory_facts", "Entity": "memory_entities", "Turn": "memory_turns",
+        "Procedure": "memory_procedures",
+    }
+
     def _count(self, user_id, label):
         # label is from a fixed internal set — safe to interpolate.
+        if runs_on_postgres():
+            return len(self._column(user_id, label, "id"))
         with Neo4jConnection.session() as session:
             rec = session.run(
                 f"MATCH (n:{label}) WHERE n.user_id = $uid RETURN count(n) AS c",
                 uid=user_id,
             ).single()
             return rec["c"] if rec else 0
+
+    def _column(self, user_id, label, column):
+        """One property of every `label` the user holds, on the store this process
+        runs on (the user's scope sees that user's rows only)."""
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        if runs_on_postgres():
+            with user_scope(user_id) as session:
+                return list(session.execute(text(f"SELECT {column} FROM {self._TABLES[label]}")).scalars())  # noqa: S608 — names from _TABLES and the tests
+        with Neo4jConnection.session() as session:
+            rec = session.run(
+                f"MATCH (n:{label}) WHERE n.user_id = $uid RETURN collect(n.{column}) AS v",
+                uid=user_id,
+            ).single()
+            return list(rec["v"]) if rec else []
 
     def _delete_user(self, user_id):
         with Neo4jConnection.session() as session:
@@ -5395,7 +5420,6 @@ class MemoryPortabilityTest(MemoryTestBase):
             ).single()
             self.assertIsNotNone(rec)
 
-    @graph_store_only
     def test_merge_is_idempotent(self):
         """Re-importing an export the user already has creates nothing new."""
         if not embeddings_compatible():
@@ -5409,7 +5433,6 @@ class MemoryPortabilityTest(MemoryTestBase):
         # Node count unchanged after a second import.
         self.assertEqual(self._count(self.test_user_id, "Fact"), 1)
 
-    @graph_store_only
     def test_replace_wipes_stray_nodes(self):
         """replace mode drops channel data not present in the export."""
         if not embeddings_compatible():
@@ -5536,9 +5559,10 @@ class MemoryPortabilityTest(MemoryTestBase):
 
     def _seed_procedure(self, scope, trigger="when presenting a recommendation",
                         conversation_ids=None):
-        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+        # The class the backend builds, so the procedure lands on the store the import wipes.
+        from agentx_ai.kit.agent_memory.memory.backend import procedural_memory
 
-        return ProceduralMemory().learn_procedure(
+        return procedural_memory().learn_procedure(
             trigger=trigger,
             body="give options with rationales",
             rationale="the user prefers to weigh alternatives",
@@ -5589,7 +5613,6 @@ class MemoryPortabilityTest(MemoryTestBase):
             self.assertEqual(rec["scope"], "_self_test_agent")
             self.assertIn(self.test_conversation_id, rec["conv_ids"])
 
-    @graph_store_only
     def test_replace_wipes_procedures_by_scope(self):
         """Replace-mode wipe removes procedures in the target channel only."""
         from agentx_ai.kit.agent_memory.portability.schema import (
@@ -5608,14 +5631,9 @@ class MemoryPortabilityTest(MemoryTestBase):
         )
         memory.import_memory(empty, mode="replace", channel="chan_drop")
 
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                "MATCH (p:Procedure) WHERE p.user_id = $uid "
-                "RETURN collect(p.id) AS ids",
-                uid=self.test_user_id,
-            ).single()
-            self.assertEqual(rec["ids"], [keep.id])
-            self.assertNotIn(drop.id, rec["ids"])
+        ids = self._column(self.test_user_id, "Procedure", "id")
+        self.assertEqual(ids, [keep.id])
+        self.assertNotIn(drop.id, ids)
 
     def test_multi_channel_export_selects_exactly(self):
         """`channels` exports the named set (+_global by default) and nothing else."""
@@ -5639,7 +5657,6 @@ class MemoryPortabilityTest(MemoryTestBase):
         conv_chans = {c["channel"] for c in export.conversations}
         self.assertNotIn("chan_c", conv_chans)
 
-    @graph_store_only
     def test_replace_with_channels_wipes_exactly_those(self):
         """Replace with a channel set wipes exactly those channels."""
         from uuid import uuid4
@@ -5661,18 +5678,12 @@ class MemoryPortabilityTest(MemoryTestBase):
         )
         memory.import_memory(empty, mode="replace", channel=["chan_a", "chan_b"])
 
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                "MATCH (f:Fact) WHERE f.user_id = $uid "
-                "RETURN collect(DISTINCT f.channel) AS chans",
-                uid=self.test_user_id,
-            ).single()
-            self.assertNotIn("chan_a", rec["chans"])
-            self.assertNotIn("chan_b", rec["chans"])
-            self.assertIn("chan_c", rec["chans"])
+        chans = set(self._column(self.test_user_id, "Fact", "channel"))
+        self.assertNotIn("chan_a", chans)
+        self.assertNotIn("chan_b", chans)
+        self.assertIn("chan_c", chans)
 
 
-@graph_store_only
 @skipUnless(docker_services_running(), "Docker services not running")
 class MemoryExtractTest(MemoryTestBase):
     """Extract — export with verified deletion (portability.extract).
@@ -5682,8 +5693,13 @@ class MemoryExtractTest(MemoryTestBase):
 
     Channel names are static, and the PG mirror has no user column — so these
     tests scrub their channels in BOTH setUp and tearDown (live-cluster
-    integration tests must not accumulate residue across runs).
+    integration tests must not accumulate residue across runs). The helpers
+    read and clean the memory store this process runs on, so every test here
+    holds on both.
     """
+
+    # Where each kind is kept when the process runs on PostgreSQL.
+    _TABLES = {"Fact": "memory_facts", "Entity": "memory_entities", "Turn": "memory_turns"}
 
     _CHANNELS = (
         "chan_ext_a", "chan_ext_b", "chan_ext_corrupt", "chan_ext_dry",
@@ -5706,15 +5722,20 @@ class MemoryExtractTest(MemoryTestBase):
 
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
         try:
-            with Neo4jConnection.session() as session:
-                session.run(
-                    "MATCH (n) WHERE n.channel IN $chans DETACH DELETE n",
-                    chans=list(self._CHANNELS),
-                ).consume()
-                session.run(
-                    "MATCH (n) WHERE n.user_id = $uid DETACH DELETE n",
-                    uid=self.test_user_id,
-                ).consume()
+            if runs_on_postgres():
+                # A user's rows are reachable only through that user's scope, and
+                # every test here mints its own user, so the user is the whole residue.
+                forget_memory_rows(self.test_user_id)
+            else:
+                with Neo4jConnection.session() as session:
+                    session.run(
+                        "MATCH (n) WHERE n.channel IN $chans DETACH DELETE n",
+                        chans=list(self._CHANNELS),
+                    ).consume()
+                    session.run(
+                        "MATCH (n) WHERE n.user_id = $uid DETACH DELETE n",
+                        uid=self.test_user_id,
+                    ).consume()
             with get_postgres_session() as session:
                 for table in ("conversation_logs", "tool_invocations"):
                     session.execute(
@@ -5750,6 +5771,14 @@ class MemoryExtractTest(MemoryTestBase):
                 "entity": entity.id, "fact": fact.id, "memory": memory}
 
     def _count_channel(self, label, channel):
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        if runs_on_postgres():
+            with user_scope(self.test_user_id) as session:
+                return int(session.execute(
+                    text(f"SELECT count(*) FROM {self._TABLES[label]} WHERE channel = :chan"),  # noqa: S608 — names from _TABLES
+                    {"chan": channel},
+                ).scalar_one())
         with Neo4jConnection.session() as session:
             rec = session.run(
                 f"MATCH (n:{label}) WHERE n.user_id = $uid AND n.channel = $chan "
@@ -5819,22 +5848,45 @@ class MemoryExtractTest(MemoryTestBase):
         import tempfile
         from pathlib import Path
 
+        from agentx_ai.kit.agent_memory.memory.backend import semantic_memory
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
         from agentx_ai.kit.agent_memory.portability import MemoryExport, extract_memory
 
         if not embeddings_compatible():
             self.skipTest("Embedding dimensions mismatch")
         here, there = self._seed_channel("chan_ext_a"), self._seed_channel("chan_ext_b")
-        SemanticMemory().create_relationship(
+        semantic_memory().create_relationship(
             here["entity"], there["entity"], "RELATES_TO", {"type": "feeds", "confidence": 0.6},
             user_id=self.test_user_id, channel="chan_ext_a",
         )
-        with Neo4jConnection.session() as session:
-            session.run(
-                "MATCH (c:Conversation {id: $c}), (e:Entity {id: $e}) MERGE (c)-[:MENTIONS]->(e)",
-                c=there["conversation"], e=here["entity"],
-            ).consume()
+        # A conversation in the other channel that mentions this channel's entity, written
+        # into the store this process runs on directly. On PostgreSQL the edge carries the
+        # entity's channel, as the consolidation store writes it.
+        ends = {"a": here["entity"], "b": there["entity"], "c": there["conversation"]}
+        if runs_on_postgres():
+            with user_scope(self.test_user_id) as session:
+                session.execute(text(
+                    "INSERT INTO memory_edges (user_id, src_type, src_id, rel, dst_type, dst_id, channel) "
+                    "VALUES (:u, 'conversation', :c, 'MENTIONS', 'entity', :a, 'chan_ext_a')"
+                ), {"u": self.test_user_id, **ends})
+        else:
+            with Neo4jConnection.session() as session:
+                session.run(
+                    "MATCH (c:Conversation {id: $c}), (e:Entity {id: $e}) MERGE (c)-[:MENTIONS]->(e)",
+                    c=there["conversation"], e=here["entity"],
+                ).consume()
 
         def crossing() -> tuple[int, int]:
+            if runs_on_postgres():
+                with user_scope(self.test_user_id) as session:
+                    row = session.execute(text(
+                        "SELECT count(*) FILTER (WHERE src_type = 'entity' AND src_id = :a AND rel = 'RELATES_TO'"
+                        "                        AND predicate = 'feeds' AND dst_type = 'entity' AND dst_id = :b) AS related,"
+                        "       count(*) FILTER (WHERE src_type = 'conversation' AND src_id = :c AND rel = 'MENTIONS'"
+                        "                        AND dst_type = 'entity' AND dst_id = :a) AS mentioned "
+                        "FROM memory_edges"
+                    ), ends).one()
+                return row.related, row.mentioned
             with Neo4jConnection.session() as session:
                 rec = session.run(
                     """
@@ -9014,16 +9066,16 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
                  self.assertRaisesRegex(RuntimeError, "the store is down"):
                 detect_patterns()
 
-    @graph_store_only  # its middle step pins the graph's answer for an ownerless conversation
     def test_a_conversations_owner_is_the_one_the_store_names(self):
         resolve = consolidation_jobs_module._resolve_user_for_conversation
         backend = 'agentx_ai.kit.agent_memory.memory.backend'
         with patch(f'{self.CU}.owner_of_conversation', return_value="u7") as owner:
             self.assertEqual(resolve(42), "u7")
         owner.assert_called_once_with("42")
-        # The graph may hold a conversation with no owner: the default user's, as it always was.
+        # The graph may hold a conversation with no owner: the default user's, as it always
+        # was. The store this process runs on decides which answer an ownerless one gets.
         with patch(f'{self.CU}.owner_of_conversation', return_value=None):
-            self.assertEqual(resolve("c1"), "default")
+            self.assertEqual(resolve("c1"), None if runs_on_postgres() else "default")
         # On PostgreSQL every row has an owner, so nobody can be named.
         nobody = MagicMock()
         nobody.owner_of_conversation.return_value = None
@@ -12799,6 +12851,21 @@ class GraphMockTripwireTest(TestCase):
 
         self.assertIs(self.scope.get_postgres_session, connections.get_postgres_session)
         self.assertIsNone(self.test_utils._unguarded_postgres_session)
+
+    def test_the_run_is_on_the_store_its_environment_names(self):
+        # CI's second step sets MEMORY_STORE=postgres and counts on it: were the variable
+        # lost on the way to the settings, that step would run the graph again and pass.
+        from agentx_ai.kit.agent_memory.memory import backend
+
+        named = os.environ.get("MEMORY_STORE", "").strip().lower()
+        if not named:
+            return  # nothing named, nothing to disagree with
+        built = type(backend.cross_user_store()).__module__
+        self.assertEqual(
+            (self.test_utils._process_store(), runs_on_postgres(), ".memory.postgres." in built),
+            (named, named == backend.POSTGRES, named == backend.POSTGRES),
+            f"MEMORY_STORE={named}, but this process runs on another store",
+        )
 
 
 class SterileStoreGateTest(TestCase):

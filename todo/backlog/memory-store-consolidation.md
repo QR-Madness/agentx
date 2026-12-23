@@ -305,7 +305,7 @@ runs the suite against both backends.
           scans and the merge behind `dedupe_entities`) and `PgEvalHarness` (the seeding, readouts
           and wipes of the eval commands), opened through the cross-user twin's two doors. Every
           class but `PortabilityStore` has a twin.
-  - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract), in two parts. The
+  - [x] **3e — portability**: `PortabilityStore` (export, import, Extract), in two parts. The
         format changes first and on the graph, because the file made before the cut is the one
         that crosses it.
     - [x] **3e-1 — the envelope, version 3** (2026-12-22): an export carries what relates two
@@ -331,7 +331,8 @@ runs the suite against both backends.
           that run; a test that mocks the graph session and still reaches the PostgreSQL
           store fails on a tripwire in `test_utils`; `forget_test_user` clears the PostgreSQL
           memory tables too, and the live tests that read the store back (the mutation
-          endpoints, the eval snapshot) read the one the process runs on.
+          endpoints, the eval snapshot, Extract, the portability counts) read the one the process
+          runs on.
     - [ ] **3f-2 — the log-first turn write**: `conversation_logs` gains `turn_id` and
           `user_id`, the transcript and the projection are written in one transaction, and the
           fallback in `views.py` goes.
