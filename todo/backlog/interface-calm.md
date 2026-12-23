@@ -1,0 +1,154 @@
+# A calmer interface
+
+> Part of the AgentX TODO — index: [Todo.md](../../Todo.md)
+
+---
+
+### The audit (2026-12-21)
+
+**The brief:** make the interface more professional, better tuned, and less overwhelming to look at.
+
+**How it was done:** a scratch instance on made-up data (six conversations, 46 facts, 10 entities),
+walked at 1440×900 and at phone width: Start, Dashboard, the chat page, the composer's Relay,
+Memory, Settings, Connectors & Tools and the command palette.
+
+**The finding in one line:** no surface is badly built. What tires the eye is that almost
+everything is emphasized at once, so nothing is. The accent color, a tinted tile, a border, a
+gradient or a glow appears on things that are at rest, and the one thing that is selected,
+running or in need of attention has nothing left to stand out with.
+
+**The rule this track applies:** emphasis is for state. A thing at rest is plain: neutral text,
+no fill, no accent. The accent is spent only on what is selected, on, running, or wrong. Chrome
+that a control needs to read as a control (the field and chip borders) stays.
+
+#### What overwhelms, ranked
+
+| # | Surface | What the eye meets | Why it costs | Size of the fix |
+|---|---|---|---|---|
+| 1 | Chat: conversation sidebar | Every row had a tinted icon tile, up to five lines of text, and a meta line that broke after "3 days"; section names sat in boxed bars | The list is on screen for every message sent, and competes with the transcript beside it | Small. **Done here** |
+| 2 | Chat: composer row | Five chips, each with a violet icon whether on or off, above a composer that has its own accent button | An accent on every chip says nothing about which are on | Small. **Icons done here**; see below for the rest |
+| 3 | Settings: navigation | Each row's icon and label were centered in the column, so every label began at a different place | A list is read down its left edge; a ragged one has to be read row by row | One line. **Done here** (it was a fault: the base button style centers content, and the row never said otherwise) |
+| 4 | Chat: the Relay | Fourteen tiles of equal weight in two columns, with unavailable ones dimmed among the rest; four of them repeat the chips beside the composer | A control center with no grouping is a menu to be read in full each time | Medium. Group under three headings (this conversation · attach · tools), and decide which of chip or tile owns each of the four repeated controls |
+| 5 | Titles of the full-screen surfaces | "Settings" and "Connectors & Tools" are set in a blue-to-violet gradient at display size | The largest, most colorful text on the screen is a label the user already chose | Small. Plain text at a heading size; keep the gradient for the brand mark and the Start greeting |
+| 6 | Memory: header | Six actions in a row, one of them a wide gradient button (Consolidate) | The loudest control is one used rarely; Export, Import and Extract are rarer still | Small. Consolidate as an ordinary primary button; the three transfers behind one "Transfer" menu |
+| 7 | Settings: Overview | Two search fields on one screen (the navigation's and the Overview's) | Two ways to do one thing, side by side, ask the user to choose | Small. One field; the navigation's filters the list as it does today |
+| 8 | Top bar | Six pills, with the chat page called "Agents" there and "Chat" in the palette | One place, two names | Trivial once a name is chosen |
+| 9 | Start, Dashboard, Connectors & Tools, the palette | Nothing that needs attention | — | — |
+
+#### In this change
+
+- [x] **Conversation rows are plain at rest.** A quiet glyph, no tile; the filled accent tile is
+      kept for the row in use, and the tint for a conversation that is running. The meta line
+      stays on one line. The preview is one line at rest and two on the row in use. Titles keep
+      their two lines.
+- [x] **Section names are labels,** in the sidebar's own color, not bars. They still stick and
+      still hide the rows that scroll beneath them. *Desktop sidebar only:* the phone drawer keeps
+      its bar. A drawer's surface carries its theme's texture (`styles/expression.css`: a glass
+      tint in Cosmic, scanlines in Ugentx, a dot grid in Blackhawk), and a flat strip in "the
+      surface's color" shows on it as a faint band. Found by looking at the drawer in the dark
+      theme, where the first attempt did exactly that.
+- [x] **A composer chip's icon takes the chip's color;** the accent is kept for a chip that is on.
+      The chips keep their borders and fill (a control without chrome reads as washed out).
+- [x] **Settings navigation starts every row at the left edge.**
+
+#### The second round (2026-12-22): the composer, the sidebar, the top bar
+
+**How it was done:** the chat page was photographed at 1440×900 and at phone width, dark and
+light, at rest, focused, drafting and while an answer streamed (42 pictures). The pictures were
+evaluated independently of the author, the same views were taken again after the change, and
+the pairs were evaluated once more.
+
+**The rule, extended to motion:** at rest nothing moves on its own. Motion is spent on a change
+of state, once, or on the pointer.
+
+- [x] **One focus ring on the composer.** The container draws it. The global field ring drew a
+      second one inside, around the text alone.
+- [x] **A one-line draft sits on the buttons' center line.** The text box is as tall as the
+      buttons beside it (36 px, 44 px on a phone) and padded evenly, so the text does not shift
+      when a second line arrives.
+- [x] **The line under the composer says nothing about a draft until there is one.** The draft's
+      size and the key hint arrive with the first character; context usage and the conversation's
+      state, when there are any, are there throughout. The row is one line at every width, so
+      nothing above it moves: in a narrow column the hint is cut short first, then the figures.
+      The placeholder says who is addressed and nothing about keys.
+- [x] **The send button is a plain tile while there is nothing to send.** The gradient arrives
+      with the draft, which is the state it reports.
+- [x] **A locked Memory chip reads as a fact, not as switched off:** full strength, with a lock.
+      Its Relay tile likewise, with a plain "Locked" pill (a hairline keeps it a chip on a tile
+      that is on, where a plain fill disappears into the tile's own tint).
+- [x] **The Relay menu is as tall as the room above the composer allows,** so its last row is no
+      longer cut through on a 900 px window. `DropdownPortal` publishes that room as
+      `--dropdown-room`, for any panel to use.
+- [x] **"Close others" is plain at rest.** The error color arrives on hover or keyboard focus.
+- [x] **A stored conversation shows the conversation glyph,** not a download arrow.
+- [x] **A row's actions show when the keyboard focus is inside the row,** not for the pointer
+      only.
+- [x] **On a phone:** the expand handle is a larger chevron with no empty capsule around it, the
+      jump-to-latest button is solid, and the dock's search button takes no accent.
+
+**Four calls on things that were built to move.** Each was a deliberate delight, and each is one
+rule in one stylesheet if it is wanted back:
+
+| What | Before | Now | Where |
+|---|---|---|---|
+| The active page's sheen | Swept every 4 s | Sweeps once, as the page becomes active | `layouts/TopBar.css`, `.nav-pill.active::after` |
+| The galaxy and Memory glyphs in the top bar | Moved always, the galaxy faster on its own page | Still; they move under a pointer or keyboard focus. The galaxy stops where it is. The Memory glyph rests in one still form instead (stopped mid-twinkle, its four synapses stand at four strengths). On a phone or a tablet they stay still | `layouts/TopBar.css`, "Galaxy and Memory glyphs" |
+| The Relay icon | Breathed every 3.2 s | A steady glow; breathes under the pointer or while its menu is open. The armed and unread pulses are unchanged | `chat/relay/RelayMenu.css`, `.relay-trigger svg` |
+| The send button | Drifted and glowed for as long as a draft existed | Does so once, as a draft makes it able to send | `chat/ChatPanel.css`, `send-ready` |
+
+A fifth call is not about motion: **"Close others" no longer grows redder with the number of open
+conversations.** The count beside it says how many are open, and open conversations are not a
+fault.
+
+**Still moving at rest, deliberately:** the faint background stars (still for someone who
+prefers reduced motion), and the orb of an empty conversation's welcome.
+
+**One known limit of the pointer's rules:** they apply where a pointer can hover
+(`any-hover: hover`). A laptop with a touch screen has such a pointer, and a tap there cannot be
+told from its trackpad in a stylesheet, so a tap can leave a glyph or the Relay icon moving until
+the next tap. Telling them apart needs the pointer's type from script; not done for a glyph.
+
+**Looked at and left alone:**
+
+- *The chips keep their chrome, and none is hidden in its default state.* A control without
+  chrome reads as washed out, and a chip that shows only when it differs from the default would
+  move the others.
+- *The red Stop button.* It reports that something is running.
+- *The welcome's starters keep their gradient icons.* It is the one screen with nothing else on it.
+- *"0% context" on a new conversation stays.* The figure is shown whenever the model's window is
+  known, by design (`lib/contextChip.ts`).
+- *The Relay menu may cover the conversation's title on a short window.* The alternative is the
+  cut-through last row this round removed. Hiding the menu's empty section (below) would end the
+  overlap at 900 px.
+
+#### Next, in the order recommended
+
+- [ ] **The Relay, grouped** (item 4). The largest single reduction left on the chat page. It
+      needs one decision first: for thinking mode, memory, team and model, is the chip or the tile
+      the control, and the other a shortcut to it?
+- [ ] **Surface titles in plain text** (item 5), and **Memory's header** (item 6).
+- [ ] **One search field in Settings** (item 7), and **one name for the chat page** (item 8).
+- [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
+      and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
+      top bar's active pill (fill and underline). One mark each would do; which one is a choice.
+- [ ] **The Relay's empty "Background runs" section.** It is shown every time the menu opens, to
+      say there are none.
+- [ ] **One language for "on" between a chip and its Relay tile.** The Memory chip is plain when
+      memory is on and warns when it is off; its tile is filled when on. Part of the decision
+      item 4 needs. The Relay's wording, tile by tile, belongs to the same pass.
+- [ ] **A pass on the same rule in the transcript:** tool-call cards, step groups and the metadata
+      bar, with real traffic on screen. Not looked at here: the made-up data had no tool calls.
+- [ ] **Type scale.** Meta text is 11 px in several places. Worth a look on a phone, where it is
+      the same 11 px.
+- [ ] **Section names in the phone drawer.** To lose the bar there too, the label has to stop
+      being an opaque strip: either it stops sticking in the drawer (plain text on the surface,
+      at the cost of the orientation a stuck label gives a long list), or the drawer's list
+      gets a flat surface of its own. A choice, not a fix.
+
+#### How to check a change in this track
+
+The scratch-instance recipe (developer notes, the client surface map) with the built-in recall
+corpus as data. Look at each surface at rest first: if anything on it is colored, filled or
+glowing, ask what state that reports. Motion does not show in a still: ask the page
+(`document.getAnimations()`, filtered to `playState === 'running'`) at rest and again under the
+pointer.

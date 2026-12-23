@@ -3,60 +3,18 @@
  */
 
 import { useState } from 'react';
-import {
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Search,
-  Globe,
-  Flag,
-  StickyNote,
-  History,
-  MessageSquare,
-  Languages,
-  Brain,
-  Trash2,
-  LayoutGrid,
-  FileText,
-  Users,
-  Wrench,
-  type LucideIcon,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { useModal } from '../../contexts/ModalContext';
 import { UserHistoryView } from '../memory/UserHistoryView';
 import type { UserHistoryFact, UserHistoryTurn } from '../../lib/api';
+import { toolIconFor, toolLabelFor } from './toolDisplay';
 import './ToolExecutionBlock.css';
-
-/** Lead icon per internal tool — a glanceable type cue on the collapsed row. */
-const TOOL_ICONS: Record<string, LucideIcon> = {
-  web_search: Search,
-  web_research: Globe,
-  web_extract: Globe,
-  web_map: Globe,
-  web_crawl: Globe,
-  checkpoint: Flag,
-  scratchpad_note: StickyNote,
-  recall_user_history: History,
-  read_user_message: MessageSquare,
-  translate_text: Languages,
-  detect_language: Languages,
-  remember_this: Brain,
-  forget: Trash2,
-  present_exhibit: LayoutGrid,
-  read_stored_output: FileText,
-  list_stored_outputs: FileText,
-  tool_output_query: FileText,
-  tool_output_section: FileText,
-  tool_output_path: FileText,
-  delegate_to: Users,
-};
-
-export function toolIconFor(toolName: string): LucideIcon {
-  return TOOL_ICONS[toolName] ?? Wrench;
-}
 
 /** Tools whose `query` arg is the meaningful preview (shown verbatim, quoted). */
 const QUERY_TOOLS = new Set(['web_search', 'web_research']);
+
+/** How much of an argument's value the collapsed row shows. */
+const PREVIEW_CHARS = 40;
 
 /** The single most informative arg to show on the collapsed row. */
 function primaryPreview(toolName: string, args: Record<string, unknown>): string {
@@ -66,7 +24,9 @@ function primaryPreview(toolName: string, args: Record<string, unknown>): string
   const entries = Object.entries(args);
   if (entries.length === 0) return '';
   const [k, v] = entries[0];
-  return `${k}: ${JSON.stringify(v).slice(0, 40)}`;
+  const text = JSON.stringify(v) ?? '';
+  // A value that is cut says so.
+  return `${k}: ${text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text}`;
 }
 
 /** Result count for a web_search/web_research result, or null when unparseable. */
@@ -145,6 +105,10 @@ export function ToolExecutionBlock({
   const [expanded, setExpanded] = useState(false);
   const { openModal } = useModal();
   const statusInfo = STATUS_CONFIG[status];
+  // A conversation shows the display name; the function name stays one step
+  // away, as the row's tooltip and in its details.
+  const label = toolLabelFor(toolName);
+  const ToolIcon = toolIconFor(toolName);
 
   // Render `recall_user_history` results as a readable card rather than a raw
   // JSON blob. Falls through to the generic block on parse failure.
@@ -158,10 +122,10 @@ export function ToolExecutionBlock({
       <div className="tool-execution-block status-completed tool-recall-card">
         <div className="tool-execution-header" onClick={() => setExpanded(!expanded)}>
           <div className="tool-execution-icon">
-            <History size={14} />
+            <ToolIcon size={14} />
           </div>
           <div className="tool-execution-info">
-            <span className="tool-execution-name">User history recall</span>
+            <span className="tool-execution-name" title={toolName}>{label}</span>
             <span className="tool-execution-meta">
               <span>
                 {userHistory.turns.length} message{userHistory.turns.length === 1 ? '' : 's'}
@@ -169,8 +133,13 @@ export function ToolExecutionBlock({
               {userHistory.facts.length > 0 && <span>{userHistory.facts.length} facts</span>}
             </span>
           </div>
-          <button className="tool-execution-toggle">
-            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <button
+            type="button"
+            className="tool-execution-toggle"
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Hide the recalled history' : 'Show the recalled history'}
+          >
+            {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           </button>
         </div>
         {expanded && (
@@ -189,7 +158,6 @@ export function ToolExecutionBlock({
   }
 
   const preview = primaryPreview(toolName, args);
-  const ToolIcon = toolIconFor(toolName);
   const isActive = status === 'pending' || status === 'running';
   const results = QUERY_TOOLS.has(toolName) ? resultCount(result?.content) : null;
   const contentSize = result?.content ? formatBytes(result.content.length) : null;
@@ -218,7 +186,7 @@ export function ToolExecutionBlock({
           <ToolIcon size={14} className={isActive ? 'animate-pulse' : undefined} />
         </div>
         <div className="tool-execution-info">
-          <span className="tool-execution-name">{toolName}</span>
+          <span className="tool-execution-name" title={toolName}>{label}</span>
           {preview && <span className="tool-execution-preview">{preview}</span>}
           <span className="tool-execution-meta">
             {isActive && <span>{statusInfo.label}</span>}
@@ -227,13 +195,22 @@ export function ToolExecutionBlock({
             {result?.durationMs !== undefined && <span>{formatDuration(result.durationMs)}</span>}
           </span>
         </div>
-        <button className="tool-execution-toggle">
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <button
+          type="button"
+          className="tool-execution-toggle"
+          aria-expanded={expanded}
+          aria-label={expanded ? `Hide the details of ${label}` : `Show the details of ${label}`}
+        >
+          {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         </button>
       </div>
 
       {expanded && (
         <div className="tool-execution-details">
+          <div className="tool-execution-id">
+            <span className="label">Tool:</span>
+            <code>{toolName}</code>
+          </div>
           <div className="tool-execution-id">
             <span className="label">Call ID:</span>
             <code>{toolCallId.slice(0, 16)}...</code>

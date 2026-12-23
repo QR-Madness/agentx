@@ -233,6 +233,9 @@
 .nav-item {
   display: flex;
   align-items: center;
+  /* base.css centers every button's content. A nav list reads down its left
+     edge, so start each row there; centered, every label began somewhere else. */
+  justify-content: flex-start;
   gap: 12px;
   width: 100%;
   padding: 12px 16px;

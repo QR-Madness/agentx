@@ -1,10 +1,12 @@
 """Agent lifecycle hooks — a seam between the agent and side-effecting consumers.
 
-The agent emits lifecycle events (task complete/error, turn stored, tool used)
-and subscribers react. Today the only subscriber is ``MemoryRecorder``, which
+The agent emits lifecycle events (turn stored, tool used, goal complete) and
+subscribers react. Today the only subscriber is ``MemoryRecorder``, which
 performs the memory writes that used to be scattered (with their own try/except)
-through ``Agent.run()``/``Agent.chat()``. Moving them here lets a second agent —
-or a future telemetry/cost consumer — subscribe without editing the agent core.
+through the agent. Moving them here lets a second agent — or a future
+telemetry/cost consumer — subscribe without editing the agent core. The task
+complete/error events have no emitter since ``/api/agent/run`` was removed; the
+seam keeps them for a task runner.
 
 Note: retrieval (``memory.recall(...)``) is an active query whose result the
 agent uses, not a fire-and-forget event, so it stays a direct call in the agent.
@@ -127,6 +129,8 @@ class MemoryRecorder(AgentHooks):
                 logger.warning(f"Failed to update goal status: {e}")
 
     def on_turn(self, turn: Turn) -> None:
+        """Store the turn. The position it arrives with (``turn.index``) is
+        ignored: the store appends it after the conversation's last turn."""
         try:
             self._memory.store_turn(turn)
         except Exception as e:

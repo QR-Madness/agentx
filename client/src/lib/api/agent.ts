@@ -1,7 +1,5 @@
 import { request as apiRequest } from './core';
 import type {
-  AgentRunRequest,
-  AgentRunResponse,
   ChatImageRef,
   ChatRequest,
   ChatResponse,
@@ -10,13 +8,6 @@ import type {
 
 export const agentApi = {
   // === Agent ===
-
-  async runAgent(request: AgentRunRequest): Promise<AgentRunResponse> {
-    return apiRequest('/api/agent/run', {
-      method: 'POST',
-      body: JSON.stringify(request),
-    });
-  },
 
   /**
    * Upload a media file (image for vision input, audio for audio input) to the

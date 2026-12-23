@@ -215,8 +215,8 @@ overwritten — fixes the original lost-on-restart durability bug. **Source:** T
 `resolve_with_fallback` / `complete_with_fallback` so a missing/unhealthy provider never hard-fails the
 turn — including the main chat path, which now falls back **but emits a `model_fallback` status notice**
 so the swap is visible rather than silent. Strict-by-design exceptions (a generic chat fallback would be
-*wrong*): speculative-decoding draft/target, ambassador TTS/STT, and explicit availability probes
-(`validate()`, cost estimation). Kill-switch: `models.fallback_enabled`. *(Supersedes the original
+*wrong*): ambassador TTS/STT and explicit availability probes (`validate()`, cost estimation); the
+speculative-decoding draft/target pair left with `drafting/` (removed 2026-12-22). Kill-switch: `models.fallback_enabled`. *(Supersedes the original
 "chat stays strict" decision — surfacing the swap resolved the "silent swap is worse" concern.)*
 **Boundary (v0.21.297):** the chain only ever reaches models someone chose. When nothing chose one and
 the LM Studio floor can't run, the turn stops with `NoModelChosenError` (where to choose) rather than
@@ -230,7 +230,15 @@ addresses the original objection. An unchosen cloud model would spend the user's
 memory are **rebuildable projections**. "No Memorization" = log without projection.
 **Why:** the dual-write gap already bit us once (the 15.10 restore-404). This is the spine of
 Memory-Roadmap §1.1; recorded here as the *intended* direction so new write paths don't deepen the
-dual-write coupling. **Status:** aspirational — not yet the implemented write path.
+dual-write coupling. **Status:** the implemented write path for turns (memory store plan, Slice
+3f-2): a turn is stored when its `conversation_logs` row commits, the row names its turn and its
+user (`turn_id`, `user_id`; Alembic `0015`), positions are allocated under the conversation's lock,
+and the projection, working memory and the turn's event follow best effort
+([Development-Notes](Development-Notes.md), "A turn is stored when its transcript row commits").
+A conversation id is a canonical lower-case UUID at every door that stores turns, checked by
+`utils/responses.py::refuse_conversation_id` (guard: `ConversationIdCheckTest`, the per-view
+`*ConversationIdTest` classes).
+Not part of it: "No Memorization" (log without projection) and rebuilding the projection from the log.
 
 ### ADR-7 — Ruff is configured lean; rules that fight our idioms are off by design
 **Decision:** `[tool.ruff.lint]` selects a *curated* set (`E4/E7/E9,F,B,C4,PIE,UP,ASYNC,S`), not
@@ -390,6 +398,14 @@ reconcile against the live stores; any mismatch keeps the artifact and deletes *
 (`verified: false` on the receipt). Three invariants make the verify meaningful:
 1. **Artifact ≡ wiped set.** The export runs exact-channel (`include_global=False`) — the plain
    export's inclusive default would make the artifact a superset the counts could never reconcile.
+   The edge collections (envelope v3) keep the rule from the wipe's side: deleting a node takes
+   every edge that touches it, so an edge is in a scope when **either** end is, and the export,
+   the count Extract verifies and the count the wipe reports are of those same edges
+   (`PortabilityContract`). *Those* are the edges between the user's own records: the graph's
+   sweep finds entities by id alone, so it can relate two users' entities, and such an edge
+   goes with either end while being in nobody's artifact or count (the PostgreSQL store cannot
+   hold one). A plain export, where `_global` rides along, adds the edges between two records
+   that both ride, and nothing that relates `_global` to a channel it did not name.
 2. **Cross-store together.** The wipe covers Neo4j **and** the PostgreSQL mirror
    (`wipe_pg_mirror`); replace-mode import adopts the same PG wipe (its Neo4j-only wipe was a
    latent asymmetry).
@@ -561,8 +577,8 @@ bucket b below); the **ambassador aide is a member** (`fast_utility`).
 **Coverage invariant (v0.21.176):** every general-purpose LLM feature-model setting must resolve
 through a family — a `ROLE_MEMBERS` source, OR one of two documented lists in `model_roles.py`:
 `INHERITS_AGENT_MODEL` (bucket b — falls through to the calling agent's own model) or
-`EXEMPT_SPECIALIZED` (bucket c — embeddings/reranker/image-gen/TTS-STT + the speculative
-draft↔target matched pair). A `*_model` with no bucket fails the guard. Consolidation stage defaults
+`EXEMPT_SPECIALIZED` (bucket c — embeddings/reranker/image-gen/TTS-STT; the speculative
+draft↔target pair left with `drafting/`, removed 2026-12-22). A `*_model` with no bucket fails the guard. Consolidation stage defaults
 flipped `lmstudio:…` → `"inherit"` (they were shadowing a set role); an **explicit, user-initiated**
 `POST /api/models/roles/adopt` clears an existing install's concrete stage overrides so they follow
 the role — distinct from role-setting (user-triggered, clears-to-inherit, never writes a role's value
@@ -614,8 +630,14 @@ Options weighed and declined (with the reason, so they don't return as "good ide
   a stored copy can contradict it (Repo-Questions Q1).
 - **Deriving bitemporal `valid_to` from `expected_stability`** — invents world-time data and
   silently re-ranks recall (Repo-Questions Q4).
+- **A bundled translation model (the NLLB-200 Translation kit, removed 2026-12-22)** — NLLB-200's
+  weights are licensed CC-BY-NC 4.0 (non-commercial) and V2 keeps to licenses that allow commercial
+  use; once loaded the kit held 3.03 GB resident (measured, phase-19) for something the chat model
+  already does. Translation is a chat request; any future translation feature rides the model
+  providers, not an on-device model.
 
-> Source: Fable's "Considered and rejected" list (Repo-Questions) + the Q1–Q4 resolutions.
+> Source: Fable's "Considered and rejected" list (Repo-Questions) + the Q1–Q4 resolutions; the
+> translation entry comes from the V2 scope cut of 2026-12-22.
 
 ---
 
@@ -715,9 +737,15 @@ already are one.
 revisions; the Neo4j runner lives until the cut).
 **Status:** in progress. Slices 0 (live-database tests in CI), 1 (one door: every Cypher query
 behind the memory classes) and 2 (the schema: ten tables with forced row-level security, Alembic
-`0009` and `0010`) have shipped, and Slice 3 has begun: `memory/backend.py` picks the store once
-per process from `MEMORY_STORE` and refuses `postgres` until every class has a twin
-(`TWINS_MISSING`); episodic, semantic, procedural and goal memory have theirs. The cut happens only after the recall-parity
+`0009` and `0010`) have shipped, and Slice 3 is down to its last step: `memory/backend.py` picks
+the store once per process from `MEMORY_STORE`, and every memory class has its PostgreSQL twin:
+episodic, semantic, procedural and goal memory, the consolidation sweep's store, the memory
+overview, the cross-user store and the two classes behind its doors (entity maintenance, the
+eval harness), and the store of export, import and Extract (whose envelope gained what relates
+entities, version 3, on the graph first, since the file made before the cut is the one that
+crosses it). `postgres` can therefore be selected, as a development seam and no more: the
+application runs on Neo4j until the transcript and the turn are written together (3f), and a
+class added without a twin is refused again (`TWINS_MISSING`). The cut happens only after the recall-parity
 gate (`eval_recall` on both backends); if parity cannot be reached, the work stops before it with
 Neo4j in place and nothing lost.
 **Row-level security, as built (Slice 2):** memory queries run as one of two roles that cannot log

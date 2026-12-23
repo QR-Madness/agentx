@@ -8,9 +8,11 @@ import asyncio
 import json
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta, UTC
+from types import SimpleNamespace
 from unittest import skipUnless
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.test import TestCase, override_settings
 
@@ -27,10 +29,6 @@ from agentx_ai.agent.tool_output_compressor import (
     ToolOutputCompressor,
     get_compressor,
 )
-from agentx_ai.drafting.base import DraftingConfig, DraftResult, DraftStatus
-from agentx_ai.drafting.candidate import Candidate, CandidateConfig, ScoringMethod
-from agentx_ai.drafting.pipeline import PipelineConfig, PipelineStage, StageRole
-from agentx_ai.drafting.speculative import SpeculativeConfig
 from agentx_ai.kit.agent_memory.audit import (
     AuditLogLevel,
     MemoryAuditLogger,
@@ -60,23 +58,11 @@ from agentx_ai.kit.agent_memory.memory.retrieval import (
     RetrievalWeights,
 )
 from agentx_ai.kit.agent_memory.memory.working import WorkingMemory
-from agentx_ai.kit.translation import LanguageLexicon
 from agentx_ai.mcp import ServerConfig, ServerRegistry
 from agentx_ai.mcp.internal_tools import execute_internal_tool, get_internal_tools, is_retrieval_tool
 from agentx_ai.mcp.server_registry import TransportType
 from agentx_ai.providers.base import CompletionResult, Message, MessageRole
 from agentx_ai.providers.registry import get_registry
-from agentx_ai.reasoning.base import (
-    ReasoningConfig,
-    ReasoningResult,
-    ReasoningStatus,
-    ThoughtStep,
-    ThoughtType,
-)
-from agentx_ai.reasoning.chain_of_thought import CoTConfig
-from agentx_ai.reasoning.react import ReActConfig, Tool
-from agentx_ai.reasoning.reflection import ReflectionConfig, Revision
-from agentx_ai.reasoning.tree_of_thought import ToTConfig, TreeNode
 from agentx_ai.streaming.trajectory_compression import (
     compress_trajectory,
     identify_tool_rounds,
@@ -89,59 +75,9 @@ from agentx_ai.test_utils import (
     MockRedisTestBase,
     docker_services_running,
     has_configured_provider,
-    translation_models_available,
 )
 
 import agentx_ai.agent.tool_output_compressor as _compressor_mod
-
-_NO_TRANSLATION_MODELS = "translation models not cached and HF is offline"
-
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-class TranslationKitTest(APITestBase):
-
-    @skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-    def test_language_detect_post(self) -> None:
-        """Test that the language detection API works with POST."""
-        response = self.client.post(
-            "/api/tools/language-detect-20",
-            data={"text": "Bonjour, comment allez-vous?"},
-            content_type="application/json"
-        )
-        data = response.json()  # type: ignore[union-attr]
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        self.assertIn('detected_language', data)
-        self.assertIn('confidence', data)
-        self.assertEqual(data['detected_language'], 'fr')
-
-    @skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-    def test_language_detect_get(self) -> None:
-        """Test backwards compatibility with GET request."""
-        response = self.client.get("/api/tools/language-detect-20")
-        data = response.json()  # type: ignore[union-attr]
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        self.assertIn('detected_language', data)
-        # Default text is English
-        self.assertEqual(data['detected_language'], 'en')
-
-    def test_lexicon_convert_level_i_to_level_ii(self) -> None:
-        """Test that the lexicon converts level I language codes to level II language codes."""
-        lexicon = LanguageLexicon(verbose=True)
-        level_i_language = "en"
-        level_ii_language = lexicon.convert_level_i_detection_to_level_ii(level_i_language)
-        self.assertEqual(level_ii_language, "eng_Latn")
-        self.assertTrue(level_ii_language in lexicon.level_ii_languages)
-
-    @skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-    def test_translate_to_french(self) -> None:
-        """Test that the translation API works."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello, AgentX AI!", "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-
 
 class HealthCheckTest(APITestBase):
 
@@ -152,7 +88,8 @@ class HealthCheckTest(APITestBase):
         self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
         self.assertIn('status', data)
         self.assertIn('api', data)
-        self.assertIn('translation', data)
+        # The Translation kit is gone; health no longer reports it.
+        self.assertNotIn('translation', data)
         self.assertEqual(data['api']['status'], 'healthy')
 
     @skipUnless(docker_services_running(), "Docker services not running")
@@ -1447,417 +1384,6 @@ class MCPServerRegistryTest(TestCase):
 
 
 # =============================================================================
-# Phase 10: Translation Tests
-# =============================================================================
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-@skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-class TranslationLanguagePairsTest(APITestBase):
-    """Test translation across multiple language pairs."""
-
-    def test_translate_english_to_spanish(self) -> None:
-        """Test English to Spanish translation."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello, how are you?", "targetLanguage": "spa_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-        self.assertTrue(len(data['translatedText']) > 0)
-
-    def test_translate_english_to_german(self) -> None:
-        """Test English to German translation."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Good morning", "targetLanguage": "deu_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-
-    def test_translate_english_to_japanese(self) -> None:
-        """Test English to Japanese translation."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Thank you", "targetLanguage": "jpn_Jpan"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-class TranslationErrorHandlingTest(APITestBase):
-    """Test translation error handling."""
-
-    def test_translate_invalid_language_code(self) -> None:
-        """Test translation with invalid language code."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello", "targetLanguage": "invalid_code"},
-            content_type="application/json"
-        )
-        self.assertIn(response.status_code, [400, 500])  # type: ignore[union-attr]
-
-    def test_translate_empty_text(self) -> None:
-        """Test translation with empty text."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "", "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertIn(response.status_code, [200, 400])  # type: ignore[union-attr]
-
-    def test_translate_missing_target_language(self) -> None:
-        """Test translation with missing target language."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hello"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 400)  # type: ignore[union-attr]
-
-
-@override_settings(AGENTX_AUTH_ENABLED=False)
-@skipUnless(translation_models_available(), _NO_TRANSLATION_MODELS)
-class TranslationLongTextTest(APITestBase):
-    """Test translation with various text lengths."""
-
-    def test_translate_short_text(self) -> None:
-        """Test translation of short text."""
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": "Hi", "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-
-    def test_translate_paragraph(self) -> None:
-        """Test translation of a paragraph."""
-        text = (
-            "The quick brown fox jumps over the lazy dog. "
-            "This is a test of the translation system. "
-            "It should handle multiple sentences correctly."
-        )
-        response = self.client.post(
-            "/api/tools/translate",
-            data={"text": text, "targetLanguage": "fra_Latn"},
-            content_type="application/json"
-        )
-        self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
-        data = response.json()  # type: ignore[union-attr]
-        self.assertIn('translatedText', data)
-        self.assertTrue(len(data['translatedText']) > 20)
-
-
-# =============================================================================
-# Phase 10: Reasoning Framework Tests
-# =============================================================================
-
-class ReasoningBaseTest(TestCase):
-    """Test reasoning framework base classes."""
-
-    def test_reasoning_status_enum(self) -> None:
-        """Test ReasoningStatus enum values."""
-        self.assertEqual(ReasoningStatus.PENDING, "pending")
-        self.assertEqual(ReasoningStatus.THINKING, "thinking")
-        self.assertEqual(ReasoningStatus.COMPLETE, "complete")
-        self.assertEqual(ReasoningStatus.FAILED, "failed")
-
-    def test_thought_type_enum(self) -> None:
-        """Test ThoughtType enum values."""
-        self.assertEqual(ThoughtType.OBSERVATION, "observation")
-        self.assertEqual(ThoughtType.REASONING, "reasoning")
-        self.assertEqual(ThoughtType.ACTION, "action")
-        self.assertEqual(ThoughtType.CONCLUSION, "conclusion")
-
-    def test_thought_step_creation(self) -> None:
-        """Test ThoughtStep model creation."""
-        step = ThoughtStep(
-            step_number=1,
-            thought_type=ThoughtType.REASONING,
-            content="First, let's analyze the problem.",
-            confidence=0.9
-        )
-        
-        self.assertEqual(step.step_number, 1)
-        self.assertEqual(step.thought_type, ThoughtType.REASONING)
-        self.assertEqual(step.content, "First, let's analyze the problem.")
-        self.assertEqual(step.confidence, 0.9)
-    
-    def test_reasoning_result_creation(self) -> None:
-        """Test ReasoningResult model creation."""
-        result = ReasoningResult(
-            answer="The answer is 42.",
-            strategy="cot",
-            status=ReasoningStatus.COMPLETE,
-            total_steps=3,
-            total_tokens=150,
-        )
-        
-        self.assertEqual(result.answer, "The answer is 42.")
-        self.assertEqual(result.strategy, "cot")
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-    
-    def test_reasoning_config_creation(self) -> None:
-        """Test ReasoningConfig creation (max_steps was removed — never read)."""
-        config = ReasoningConfig(
-            name="test-cot",
-            strategy_type="cot",
-            model="llama3.2",
-            temperature=0.7,
-            timeout_seconds=60.0,
-        )
-
-        self.assertEqual(config.name, "test-cot")
-        self.assertEqual(config.strategy_type, "cot")
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.timeout_seconds, 60.0)
-
-
-class ChainOfThoughtTest(TestCase):
-    """Test Chain-of-Thought reasoning components."""
-    
-    def test_cot_config_creation(self) -> None:
-        """Test CoTConfig creation with defaults."""
-        config = CoTConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.mode, "zero_shot")
-        self.assertEqual(config.thinking_prompt, "Let's think step by step.")
-        self.assertTrue(config.extract_steps)
-    
-    def test_cot_config_few_shot_mode(self) -> None:
-        """Test CoTConfig with few-shot mode."""
-        examples = [
-            {"question": "2+2?", "reasoning": "Add 2 and 2", "answer": "4"}
-        ]
-        config = CoTConfig(
-            model="llama3.2",
-            mode="few_shot",
-            examples=examples
-        )
-        
-        self.assertEqual(config.mode, "few_shot")
-        self.assertEqual(len(config.examples), 1)  # type: ignore[arg-type]
-    
-    def test_step_extraction_pattern(self) -> None:
-        """Test that step extraction regex works correctly."""
-        # Simulate the step extraction pattern
-        step_prefix = "Step"
-        response = """Step 1: First, identify the numbers.
-Step 2: Add them together: 2 + 2 = 4.
-Step 3: Verify the result.
-Answer: The answer is 4."""
-        
-        step_pattern = rf"{step_prefix}\s*(\d+)[:\.]?\s*(.+?)(?=(?:{step_prefix}\s*\d+|Answer:|Final|$))"
-        matches = re.findall(step_pattern, response, re.IGNORECASE | re.DOTALL)
-        
-        self.assertEqual(len(matches), 3)
-        self.assertEqual(matches[0][0], "1")
-        self.assertIn("identify", matches[0][1])
-
-
-class TreeOfThoughtTest(TestCase):
-    """Test Tree-of-Thought reasoning components."""
-    
-    def test_tree_node_creation(self) -> None:
-        """Test TreeNode creation."""
-        root = TreeNode(
-            id="root",
-            content="Initial problem state",
-            depth=0,
-            score=1.0,
-        )
-        
-        self.assertEqual(root.id, "root")
-        self.assertEqual(root.depth, 0)
-        self.assertEqual(root.score, 1.0)
-        self.assertEqual(len(root.children), 0)
-    
-    def test_tot_config_defaults(self) -> None:
-        """Test ToT configuration defaults."""
-        config = ToTConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.search_method, "bfs")
-        self.assertEqual(config.max_depth, 4)
-        self.assertEqual(config.branching_factor, 3)
-
-
-class ReActTest(TestCase):
-    """Test ReAct reasoning components."""
-    
-    def test_tool_creation(self) -> None:
-        """Test Tool creation."""
-        tool = Tool(
-            name="search",
-            description="Search for information",
-            parameters={"query": "string"},
-            execute=lambda x: "result"
-        )
-        
-        self.assertEqual(tool.name, "search")
-        self.assertEqual(tool.description, "Search for information")
-    
-    def test_react_config_defaults(self) -> None:
-        """Test ReAct configuration defaults."""
-        config = ReActConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.max_iterations, 10)
-        self.assertEqual(config.thought_prefix, "Thought:")
-        self.assertEqual(config.action_prefix, "Action:")
-
-
-class ReflectionTest(TestCase):
-    """Test Reflection reasoning components."""
-    
-    def test_revision_creation(self) -> None:
-        """Test Revision model creation."""
-        revision = Revision(
-            version=1,
-            content="Improved response",
-            critique="The original lacked examples.",
-            score=0.85,
-            improvements=["Added examples"]
-        )
-        
-        self.assertEqual(revision.version, 1)
-        self.assertEqual(revision.score, 0.85)
-        self.assertIn("Added examples", revision.improvements)
-    
-    def test_reflection_config_defaults(self) -> None:
-        """Test ReflectionConfig defaults."""
-        config = ReflectionConfig(model="llama3.2")
-        
-        self.assertEqual(config.model, "llama3.2")
-        self.assertEqual(config.max_revisions, 3)
-
-
-# =============================================================================
-# Phase 10: Drafting Framework Tests
-# =============================================================================
-
-class DraftingBaseTest(TestCase):
-    """Test drafting framework base classes."""
-    
-    def test_draft_status_enum(self) -> None:
-        """Test DraftStatus enum values."""
-        self.assertEqual(DraftStatus.PENDING, "pending")
-        self.assertEqual(DraftStatus.DRAFTING, "drafting")
-        self.assertEqual(DraftStatus.COMPLETE, "complete")
-        self.assertEqual(DraftStatus.FAILED, "failed")
-    
-    def test_draft_result_creation(self) -> None:
-        """Test DraftResult model creation."""
-        result = DraftResult(
-            content="Generated draft content",
-            strategy="speculative",
-            total_tokens=50,
-        )
-        
-        self.assertEqual(result.content, "Generated draft content")
-        self.assertEqual(result.strategy, "speculative")
-        self.assertEqual(result.total_tokens, 50)
-    
-    def test_drafting_config_creation(self) -> None:
-        """Test DraftingConfig creation."""
-        config = DraftingConfig(
-            name="test-speculative",
-            strategy_type="speculative",
-        )
-        
-        self.assertEqual(config.name, "test-speculative")
-        self.assertEqual(config.strategy_type, "speculative")
-        self.assertEqual(config.temperature, 0.7)
-
-
-class SpeculativeDecodingTest(TestCase):
-    """Test speculative decoding components."""
-    
-    def test_speculative_config_defaults(self) -> None:
-        """Test SpeculativeConfig defaults."""
-        config = SpeculativeConfig(
-            draft_model="llama3.2:1b",
-            target_model="llama3.2"
-        )
-        
-        self.assertEqual(config.draft_model, "llama3.2:1b")
-        self.assertEqual(config.target_model, "llama3.2")
-        self.assertEqual(config.draft_tokens, 20)
-        self.assertEqual(config.acceptance_threshold, 0.8)
-
-
-class PipelineTest(TestCase):
-    """Test multi-model pipeline components."""
-    
-    def test_stage_role_enum(self) -> None:
-        """Test StageRole enum values."""
-        self.assertEqual(StageRole.ANALYZE, "analyze")
-        self.assertEqual(StageRole.DRAFT, "draft")
-        self.assertEqual(StageRole.REVIEW, "review")
-        self.assertEqual(StageRole.REFINE, "refine")
-    
-    def test_pipeline_stage_creation(self) -> None:
-        """Test PipelineStage creation."""
-        stage = PipelineStage(
-            name="draft-stage",
-            model="llama3.2",
-            role=StageRole.DRAFT,
-        )
-        
-        self.assertEqual(stage.name, "draft-stage")
-        self.assertEqual(stage.model, "llama3.2")
-        self.assertEqual(stage.role, StageRole.DRAFT)
-    
-    def test_pipeline_config_creation(self) -> None:
-        """Test PipelineConfig creation."""
-        stages = [
-            PipelineStage(name="analyze", model="llama3.2", role=StageRole.ANALYZE),
-            PipelineStage(name="draft", model="llama3.2", role=StageRole.DRAFT),
-        ]
-        config = PipelineConfig(name="test-pipeline", stages=stages)
-        
-        self.assertEqual(config.name, "test-pipeline")
-        self.assertEqual(len(config.stages), 2)
-
-
-class CandidateGenerationTest(TestCase):
-    """Test candidate generation components."""
-    
-    def test_scoring_method_enum(self) -> None:
-        """Test ScoringMethod enum values."""
-        self.assertEqual(ScoringMethod.MAJORITY_VOTE, "majority_vote")
-        self.assertEqual(ScoringMethod.VERIFIER, "verifier")
-        self.assertEqual(ScoringMethod.LENGTH_PREFERENCE, "length_preference")
-    
-    def test_candidate_creation(self) -> None:
-        """Test Candidate model creation."""
-        candidate = Candidate(
-            content="This is a candidate response.",
-            score=0.85,
-            model="llama3.2",
-            index=0,
-        )
-        
-        self.assertEqual(candidate.content, "This is a candidate response.")
-        self.assertEqual(candidate.score, 0.85)
-        self.assertEqual(candidate.index, 0)
-    
-    def test_candidate_config_defaults(self) -> None:
-        """Test CandidateConfig defaults."""
-        config = CandidateConfig(name="test-gen", models=["llama3.2"])
-        
-        self.assertEqual(config.candidates_per_model, 1)
-        self.assertEqual(config.scoring_method, ScoringMethod.MAJORITY_VOTE)
-
-
-# =============================================================================
 # Phase 10: Provider Tests
 # =============================================================================
 
@@ -2533,10 +2059,6 @@ class MCPSdkModelReadTest(TestCase):
         from agentx_ai.mcp.tool_executor import ToolExecutor
 
         executor = ToolExecutor()
-        recorded: list[bool] = []
-        executor.set_usage_recorder(
-            lambda _name, _args, _out, success, _ms, _err: recorded.append(success)
-        )
         session = MagicMock()
         session.call_tool = AsyncMock(return_value=CallToolResult(
             content=[TextContent(type="text", text="the ledger is locked")], isError=True,
@@ -2551,8 +2073,9 @@ class MCPSdkModelReadTest(TestCase):
         posted = asyncio.run(executor.execute(session, "post_entry", {}))
         self.assertFalse(posted.is_error)
         self.assertTrue(posted.success)
-        # The usage recorder is told the same thing, in order.
-        self.assertEqual(recorded, [False, True])
+        # Both calls reached the session, so both carry their measured latency.
+        self.assertIsInstance(failed.latency_ms, int)
+        self.assertIsInstance(posted.latency_ms, int)
 
     def test_discovered_resources_keep_their_mime_type(self) -> None:
         from mcp.types import ListResourcesResult, Resource
@@ -2570,6 +2093,245 @@ class MCPSdkModelReadTest(TestCase):
             [(r.uri, r.description, r.mime_type) for r in resources],
             [("file:///minutes.md", "Minutes of the last meeting", "text/markdown")],
         )
+
+
+class AgentToolUsageRecordingTest(TestCase):
+    """A tool call's usage is recorded by the agent whose run made it. The MCP
+    manager is a real `MCPClientManager` shared by every agent, as the process
+    singleton is; its one server's session is a mock, so no server runs."""
+
+    SERVER = "minutes"
+
+    class _Hook:
+        def __init__(self):
+            self.uses: list[tuple] = []
+
+        def __getattr__(self, event):
+            # Every lifecycle event but `on_tool_use` is a no-op.
+            return lambda *args: None
+
+        def on_tool_use(self, *args):
+            self.uses.append(args)
+
+    def setUp(self) -> None:
+        from agentx_ai.mcp.client import MCPClientManager
+        from agentx_ai.mcp.tool_executor import ToolInfo
+
+        self.manager = MCPClientManager(registry=MagicMock())
+        self.session = MagicMock()
+        self.session.call_tool = AsyncMock(side_effect=self._answer)
+        self.manager._active_connections[self.SERVER] = SimpleNamespace(session=self.session, tools=[])  # type: ignore[assignment]
+        self.manager.tool_executor._tool_cache[self.SERVER] = [
+            ToolInfo(name=n, description="", input_schema={}, server_name=self.SERVER)
+            for n in ("search_minutes", "book_room")
+        ]
+        patcher = patch("agentx_ai.mcp.get_mcp_manager", return_value=self.manager)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        loop = self.manager._loop
+        if loop is not None:
+            loop.call_soon_threadsafe(loop.stop)
+
+    @staticmethod
+    async def _answer(name, arguments):
+        from mcp.types import CallToolResult, TextContent
+
+        if name == "book_room":
+            return CallToolResult(content=[TextContent(type="text", text="the room is taken")], isError=True)
+        return CallToolResult(content=[TextContent(type="text", text=f"minutes on {arguments['topic']}")])
+
+    def _agent(self, name="agent"):
+        from agentx_ai.agent.core import Agent, AgentConfig
+
+        agent = Agent(AgentConfig(name=name, enable_memory=False, enable_tools=True))
+        hook = self._Hook()
+        agent._hooks = [hook]  # type: ignore[list-item]
+        return agent, hook
+
+    @staticmethod
+    def _call(agent, topic, name="search_minutes"):
+        from agentx_ai.providers.base import ToolCall
+
+        return agent._execute_tool_calls([ToolCall(id=f"tc-{topic}", name=name, arguments={"topic": topic})])
+
+    def test_each_agent_records_its_own_calls_whichever_touched_the_manager_last(self) -> None:
+        chair, chair_hook = self._agent("chair")
+        clerk, clerk_hook = self._agent("clerk")
+        self.assertIs(chair.mcp_client, self.manager)
+        self.assertIs(clerk.mcp_client, self.manager)  # the clerk touched the shared manager last
+        self._call(chair, "the committee")
+        self._call(clerk, "the schedule")
+        late, late_hook = self._agent("late")
+        self.assertIs(late.mcp_client, self.manager)
+        self._call(chair, "the quorum")
+        self.assertEqual([u[1]["topic"] for u in chair_hook.uses], ["the committee", "the quorum"])
+        self.assertEqual([u[1]["topic"] for u in clerk_hook.uses], ["the schedule"])
+        self.assertEqual(late_hook.uses, [])
+
+    def test_a_successful_call_is_recorded_once_with_its_latency(self) -> None:
+        agent, hook = self._agent()
+        clock = MagicMock(side_effect=[100.0, 100.25])
+        with patch("agentx_ai.mcp.tool_executor.time", SimpleNamespace(time=clock)):
+            self._call(agent, "the committee")
+        self.assertEqual(hook.uses, [(
+            "search_minutes", {"topic": "the committee"},
+            [{"type": "text", "text": "minutes on the committee"}], True, 250, None,
+        )])
+
+    def test_a_failing_result_is_recorded_once_as_a_failure(self) -> None:
+        agent, hook = self._agent()
+        self._call(agent, "the schedule", name="book_room")
+        (use,) = hook.uses
+        self.assertEqual(use[:4], (
+            "book_room", {"topic": "the schedule"},
+            [{"type": "text", "text": "the room is taken"}], False,
+        ))
+        self.assertIsInstance(use[4], int)
+        self.assertIsNone(use[5])
+
+    def test_a_call_the_session_raises_on_is_recorded_once_as_a_failure(self) -> None:
+        agent, hook = self._agent()
+        self.session.call_tool = AsyncMock(side_effect=RuntimeError("the archive is closed"))
+        self._call(agent, "the proof")
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[1], use[2], use[3], use[5]),
+                         ("search_minutes", {"topic": "the proof"}, None, False, "the archive is closed"))
+        self.assertIsInstance(use[4], int)
+
+    def test_a_call_that_raises_to_the_agent_is_recorded_once_as_a_failure(self) -> None:
+        agent, hook = self._agent()
+        with patch.object(self.manager, "call_tool_sync", side_effect=TimeoutError("no answer in time")):
+            (message,) = self._call(agent, "the proof")
+        self.assertIn("no answer in time", message.content)
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[1], use[2], use[3], use[5]),
+                         ("search_minutes", {"topic": "the proof"}, None, False, "no answer in time"))
+        self.assertIsInstance(use[4], int)
+
+    def test_a_call_that_never_reached_a_server_is_not_recorded(self) -> None:
+        agent, hook = self._agent()
+        del self.manager._active_connections[self.SERVER]
+        (message,) = self._call(agent, "the committee")
+        self.assertIn("not connected", message.content)
+        self.assertEqual(hook.uses, [])
+
+    def test_a_call_retried_after_a_dead_session_is_recorded_once(self) -> None:
+        from anyio import ClosedResourceError
+
+        agent, hook = self._agent()
+        dead = self.manager._active_connections[self.SERVER]
+        dead.name, dead.config = self.SERVER, SimpleNamespace(auth=None)  # type: ignore[attr-defined]
+        self.session.call_tool = AsyncMock(side_effect=ClosedResourceError())
+        fresh_session = MagicMock()
+        fresh_session.call_tool = AsyncMock(side_effect=self._answer)
+        fresh = SimpleNamespace(name=self.SERVER, session=fresh_session, tools=[])
+
+        async def reconnect(config, interactive_flow=None):
+            self.manager._active_connections[self.SERVER] = fresh  # type: ignore[assignment]
+            return fresh
+
+        with patch.object(self.manager, "_connect_persistent", side_effect=reconnect):
+            self._call(agent, "the committee")
+        self.assertEqual(fresh_session.call_tool.await_count, 1)
+        (use,) = hook.uses
+        self.assertEqual(use[:4], (
+            "search_minutes", {"topic": "the committee"},
+            [{"type": "text", "text": "minutes on the committee"}], True,
+        ))
+        self.assertIsInstance(use[4], int)
+
+    def test_the_use_is_recorded_when_what_follows_the_call_raises(self) -> None:
+        agent, hook = self._agent()
+        with patch("agentx_ai.mcp.media_passthrough.flatten_result_content",
+                   side_effect=RuntimeError("the transcript will not render")):
+            (message,) = self._call(agent, "the committee")
+        self.assertIn("the transcript will not render", message.content)
+        (use,) = hook.uses
+        self.assertEqual((use[0], use[3]), ("search_minutes", True))
+        self.assertIsInstance(use[4], int)
+
+    def test_an_internal_tool_is_not_recorded(self) -> None:
+        from agentx_ai.mcp.internal_tools import INTERNAL_SERVER_NAME
+        from agentx_ai.mcp.tool_executor import ToolResult, ToolInfo
+
+        agent, hook = self._agent()
+        self.manager.tool_executor._tool_cache[INTERNAL_SERVER_NAME] = [
+            ToolInfo(name="tally_votes", description="", input_schema={}, server_name=INTERNAL_SERVER_NAME)
+        ]
+        with patch("agentx_ai.mcp.client.execute_internal_tool",
+                   return_value=ToolResult(success=True, content=[{"type": "text", "text": "5 to 2"}])):
+            self._call(agent, "the motion", name="tally_votes")
+        with patch("agentx_ai.mcp.client.execute_internal_tool", side_effect=RuntimeError("no ballots")):
+            self._call(agent, "the motion", name="tally_votes")
+        self.assertEqual(hook.uses, [])
+
+    def test_the_shared_manager_holds_no_agent(self) -> None:
+        import gc
+        import weakref
+
+        agent, _hook = self._agent()
+        self.assertIs(agent.mcp_client, self.manager)
+        self._call(agent, "the committee")
+        ref = weakref.ref(agent)
+        del agent
+        gc.collect()
+        self.assertIsNone(ref())
+
+    def test_after_a_delegation_the_supervisors_next_call_is_its_own(self) -> None:
+        from agentx_ai.agent.core import Agent as RealAgent
+        from agentx_ai.alloy.executor import AlloyExecutor
+        from agentx_ai.alloy.models import MemberRole, Workflow, WorkflowMember
+
+        supervisor, supervisor_hook = self._agent("chair")
+        supervisor.config.user_id = "u"
+        supervisor.config.default_model = "m"
+        self.assertIs(supervisor.mcp_client, self.manager)
+        self._call(supervisor, "the agenda")
+
+        provider = SimpleNamespace(get_capabilities=lambda mid: object())
+        registry = SimpleNamespace(resolve_with_fallback=lambda m, **kw: (provider, "m", None))
+        specialist_hooks: list = []
+
+        def build(config):
+            agent = RealAgent(config, registry=registry)  # type: ignore[arg-type]
+            hook = self._Hook()
+            agent._hooks = [hook]  # type: ignore[list-item]
+            specialist_hooks.append(hook)
+            return agent
+
+        async def fake_stream(provider, model_id, messages, tools, specialist, **kwargs):
+            self.assertIs(specialist.mcp_client, self.manager)
+            self._call(specialist, "the minority report")
+            self._call(specialist, "the dissent")
+            kwargs["result"].content = "the premises hold"
+            yield 'event: chunk\ndata: {"content": "the premises hold"}\n\n'
+
+        workflow = Workflow(id="wf", name="WF", supervisor_agent_id="sup", members=[
+            WorkflowMember(agent_id="sup", role=MemberRole.SUPERVISOR),
+            WorkflowMember(agent_id="spec", role=MemberRole.SPECIALIST),
+        ])
+        executor = AlloyExecutor(supervisor, SimpleNamespace(id="sess"), workflow=workflow, max_delegation_depth=3)
+        profile = SimpleNamespace(
+            name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
+            enable_memory=False, enable_tools=True, temperature=0.5, system_prompt=None,
+        )
+        with patch("agentx_ai.alloy.executor.get_profile_manager",
+                   return_value=SimpleNamespace(list_profiles=lambda: [profile])), \
+             patch("agentx_ai.agent.core.Agent", side_effect=build), \
+             patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", fake_stream), \
+             patch("agentx_ai.prompts.get_prompt_manager",
+                   return_value=SimpleNamespace(get_system_prompt=lambda **k: "sys")), \
+             patch("agentx_ai.providers.pricing.estimate_cost", return_value=None):
+            asyncio.run(AlloyDelegationMetricsTest._drain(
+                executor.delegate("spec", "weigh the objections", tool_call_id="outer")
+            ))
+        self._call(supervisor, "the vote")
+
+        (specialist_hook,) = specialist_hooks
+        self.assertEqual([u[1]["topic"] for u in specialist_hook.uses], ["the minority report", "the dissent"])
+        self.assertEqual([u[1]["topic"] for u in supervisor_hook.uses], ["the agenda", "the vote"])
 
 
 class MemoryRecorderTest(TestCase):
@@ -3115,6 +2877,24 @@ class WorkingMemoryUnitTest(MockRedisTestBase):
         self.mock_redis.lpush.assert_called_once()
         call_args = self.mock_redis.lpush.call_args
         self.assertEqual(call_args[0][0], wm.turns_key)
+
+    def test_the_same_turn_added_again_is_held_once(self):
+        """add_turn removes the turn's earlier entry before it pushes the turn."""
+        wm = WorkingMemory(user_id="user1", channel="_global", conversation_id="conv1")
+        turn = MagicMock(id="turn-1", index=3, role="user", content="Who chairs the committee?",
+                         timestamp=datetime(2026, 1, 5, 9, 0, tzinfo=UTC))
+
+        wm.add_turn(turn)
+        wm.add_turn(turn)
+
+        pushed = [args[1] for args, _ in self.mock_redis.lpush.call_args_list]
+        self.assertEqual(pushed[0], pushed[1])
+        self.assertEqual(self.mock_redis.mock_calls[:2], [
+            call.lrem(wm.turns_key, 0, pushed[0]), call.lpush(wm.turns_key, pushed[0]),
+        ])
+        self.assertEqual(
+            [args for args, _ in self.mock_redis.lrem.call_args_list], [(wm.turns_key, 0, pushed[0])] * 2,
+        )
 
     def test_add_turn_trims_to_max_items(self):
         """add_turn LTRIMs list to max_working_memory_items."""
@@ -4731,9 +4511,11 @@ class StreamingToolLoopTest(TestCase):
             )
         phases = [call.args[0] for call in mock_status.call_args_list]
         self.assertEqual(phases, ["thinking", "running_tool", "reading", "thinking"])
-        # running_tool carries the tool name in its label.
+        # running_tool carries the tool name in its label, and by itself in
+        # `detail`, so a client can show its own name for the tool.
         running = next(c for c in mock_status.call_args_list if c.args[0] == "running_tool")
         self.assertIn("search", running.kwargs.get("label", ""))
+        self.assertEqual(running.kwargs.get("detail"), "search")
 
     def test_steer_folds_at_tool_boundary(self) -> None:
         """A steer drained after a tool round is folded in as a USER message."""
@@ -5480,6 +5262,248 @@ class SteerPersistenceTest(TestCase):
         self.assertEqual(turns[1].metadata["success"], True)
 
 
+class _StandInTranscript:
+    """The transcript as `turn_log.append` sees it, in memory: a session takes the
+    conversation's rows, refuses a second row for a user's turn as the unique
+    index does, and keeps its rows when it ends. A session can be made to commit
+    and then raise, as a commit that went through unacknowledged does."""
+
+    def __init__(self, conversation: str, held_before: int = 0):
+        self.conversation = conversation
+        # (user, turn id) -> (conversation, place, role, text); earlier turns of the conversation first.
+        self.rows: dict[tuple[str, str], tuple[str, int, str, str]] = {
+            ("ada", f"earlier-{n}"): (conversation, n, "user", f"Earlier remark {n}.") for n in range(held_before)
+        }
+
+    def places(self) -> dict[str, int]:
+        return {
+            turn_id: place for (_, turn_id), (conversation, place, _, _) in self.rows.items()
+            if conversation == self.conversation and not turn_id.startswith("earlier-")
+        }
+
+    def memory(self, unacknowledged: int = 0) -> MagicMock:
+        """A memory whose store appends to this transcript; its first
+        `unacknowledged` stores commit and then raise."""
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        left = [unacknowledged]
+
+        def store_turns(turns):
+            failing = left[0] > 0
+            left[0] -= 1
+            try:
+                with self._session(commit_then_raise=failing) as session:
+                    turn_log.append(session, turns, user_id="ada", channel="_global")
+            except RuntimeError:
+                for offset, turn in enumerate(turns):
+                    turn.index = 900 + offset  # what a failed try left on the turns is not relied on
+                raise
+            return turns
+
+        memory = MagicMock()
+        memory.store_turns.side_effect = store_turns
+        return memory
+
+    @contextmanager
+    def _session(self, *, commit_then_raise: bool):
+        from sqlalchemy.exc import IntegrityError
+
+        pending: dict[tuple[str, str], tuple[str, int, str, str]] = {}
+
+        def execute(statement, params):
+            sql = " ".join(str(statement).split())
+            result = MagicMock()
+            if sql.startswith("SELECT MAX(turn_index)"):
+                places = [place for conversation, place, _, _ in [*self.rows.values(), *pending.values()]
+                          if conversation == params["conversation_id"]]
+                result.scalar.return_value = max(places, default=None)
+            elif "turn_id = ANY" in sql:
+                result.all.return_value = [
+                    (turn_id, place, conversation == params["conversation_id"], role, text)
+                    for (user, turn_id), (conversation, place, role, text) in self.rows.items()
+                    if user == params["user_id"] and turn_id in params["turn_ids"]
+                ]
+            elif sql.startswith("INSERT INTO conversation_logs"):
+                key = (params["user_id"], params["turn_id"])
+                if key in self.rows or key in pending:
+                    raise IntegrityError(sql, params, Exception("duplicate key value violates idx_logs_user_turn"))
+                pending[key] = (params["conversation_id"], params["turn_index"], params["role"], params["content"])
+            return result
+
+        session = MagicMock()
+        session.execute.side_effect = execute
+        yield session
+        self.rows.update(pending)
+        if commit_then_raise:
+            raise RuntimeError("the connection closed before the commit was acknowledged")
+
+
+class ExchangePersistenceTest(TestCase):
+    """views._persist_exchange and views._persist_resumed_plan_turn: an exchange's
+    turns go to the store in one call, which is tried again when it fails, and the
+    cost ledger is keyed by the position the store gave the assistant's turn."""
+
+    CONVERSATION = "3d0c5a9e-7b1f-4a52-9c1e-2f6f0a1b8c44"
+    META = {
+        "provider": "a-provider", "tokens_input": 20, "tokens_output": 10, "cost_estimate": 0.004,
+        "cost_currency": "USD", "pricing_snapshot": {"input": 1.0},
+    }
+
+    def _exchange(self):
+        """A user turn, a tool call and its result, and the assistant's turn,
+        numbered from 0 as the chat stream numbers them."""
+        from agentx_ai.streaming.persistence import build_assistant_turn, build_tool_turns, build_user_turn
+
+        tool_data = [
+            {"type": "tool_call", "tool": "calendar", "tool_call_id": "t1", "arguments": {"of": "committee"}},
+            {"type": "tool_result", "tool": "calendar", "tool_call_id": "t1", "content": "Tuesdays", "success": True},
+        ]
+        user = build_user_turn(self.CONVERSATION, "When does the committee meet?", 0)
+        tools, next_index = build_tool_turns(self.CONVERSATION, tool_data, 1)
+        asst = build_assistant_turn(
+            self.CONVERSATION, "On Tuesdays.", next_index, metadata=dict(self.META), token_count=30,
+            model="a-model", agent_id="ash",
+        )
+        return [user, *tools, asst], asst
+
+    @staticmethod
+    def _memory(first: int, failures: int = 0) -> MagicMock:
+        """A memory whose store fails `failures` times and then gives the turns
+        consecutive positions from `first`."""
+        left = [failures]
+
+        def store_turns(turns):
+            if left[0]:
+                left[0] -= 1
+                for offset, turn in enumerate(turns):
+                    turn.index = 900 + offset  # a try that failed had numbered the turns
+                raise RuntimeError("the transcript is away")
+            for offset, turn in enumerate(turns):
+                turn.index = first + offset
+            return turns
+
+        memory = MagicMock()
+        memory.store_turns.side_effect = store_turns
+        return memory
+
+    def _persist(self, memory, turns, asst):
+        from agentx_ai import views
+
+        with patch("time.sleep") as sleep, patch("agentx_ai.agent.usage_ledger.record_usage") as record:
+            stored = views._persist_exchange(
+                memory, self.CONVERSATION, turns, asst=asst, asst_metadata=dict(self.META),
+                model="a-model", agent_id="ash",
+            )
+        return stored, sleep, record
+
+    def test_an_exchange_is_stored_in_one_call_and_its_cost_is_keyed_by_the_allocated_position(self):
+        turns, asst = self._exchange()
+        self.assertEqual([turn.index for turn in turns], [0, 1, 2, 3])  # their order, not their place
+        memory = self._memory(first=11)
+        stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertTrue(stored)
+        memory.store_turns.assert_called_once_with(turns)
+        sleep.assert_not_called()
+        record.assert_called_once()
+        self.assertEqual(record.call_args.kwargs, {
+            "source": "chat", "model": "a-model", "provider": "a-provider",
+            "conversation_id": self.CONVERSATION, "agent_id": "ash",
+            "units": {"tokens_in": 20, "tokens_out": 10, "tokens_total": 30},
+            "cost": {"cost_total": 0.004, "currency": "USD", "pricing_snapshot": {"input": 1.0}},
+            "ref": f"{self.CONVERSATION}:14",
+        })
+
+    def test_a_store_that_fails_twice_and_then_succeeds_stores_the_exchange_once(self):
+        turns, asst = self._exchange()
+        memory = self._memory(first=11, failures=2)
+        with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+            stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertTrue(stored)
+        # The same turns each time, and nothing else asked of the memory.
+        self.assertEqual(memory.mock_calls, [call.store_turns(turns)] * 3)
+        self.assertEqual([waited.args[0] for waited in sleep.call_args_list], [0.5, 1.5])
+        self.assertEqual([record_.levelname for record_ in logged.records], ["WARNING", "WARNING"])
+        self.assertEqual(record.call_args.kwargs["ref"], f"{self.CONVERSATION}:14")
+
+    def test_a_store_that_fails_three_times_is_reported_once_and_nothing_else_is_written(self):
+        turns, asst = self._exchange()
+        memory = self._memory(first=11, failures=3)
+        with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+            stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertFalse(stored)
+        self.assertEqual(memory.mock_calls, [call.store_turns(turns)] * 3)  # no other way in is tried
+        self.assertEqual(len(sleep.call_args_list), 2)  # none after the last try
+        self.assertEqual([record_.levelname for record_ in logged.records], ["WARNING", "WARNING", "ERROR"])
+        report = logged.records[-1].getMessage()
+        self.assertIn(f"conversation {self.CONVERSATION}", report)
+        self.assertIn("4 turn(s)", report)
+        # The spend happened, so it is recorded; the turn has no position, so under no key.
+        self.assertEqual(asst.index, 903)
+        record.assert_called_once()
+        self.assertIsNone(record.call_args.kwargs["ref"])
+
+    def test_a_store_that_refuses_the_turns_as_they_are_is_not_tried_again(self):
+        from sqlalchemy.exc import DataError
+
+        refusals = (
+            ValueError("turns of 2 conversations cannot be appended together"),
+            DataError("SELECT pg_advisory_xact_lock(…)", {}, Exception("invalid input syntax for type uuid")),
+        )
+        for refusal in refusals:
+            turns, asst = self._exchange()
+            memory = MagicMock()
+            memory.store_turns.side_effect = refusal
+            with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+                stored, sleep, record = self._persist(memory, turns, asst)
+            self.assertFalse(stored)
+            memory.store_turns.assert_called_once_with(turns)  # another try would be refused the same way
+            sleep.assert_not_called()
+            self.assertEqual([record_.levelname for record_ in logged.records], ["ERROR"])
+            self.assertIn("4 turn(s)", logged.records[0].getMessage())
+            self.assertIsNone(record.call_args.kwargs["ref"])
+
+    def test_a_try_whose_commit_went_through_unacknowledged_is_followed_by_one_that_finds_the_turns(self):
+        transcript = _StandInTranscript(self.CONVERSATION, held_before=11)
+        turns, asst = self._exchange()
+        memory = transcript.memory(unacknowledged=1)
+        with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+            stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertTrue(stored)
+        self.assertEqual(memory.mock_calls, [call.store_turns(turns)] * 2)
+        self.assertEqual([waited.args[0] for waited in sleep.call_args_list], [0.5])
+        self.assertEqual([record_.levelname for record_ in logged.records], ["WARNING"])
+        # Stored once, at the places the first try's commit gave the turns.
+        self.assertEqual(transcript.places(), {turn.id: 11 + n for n, turn in enumerate(turns)})
+        self.assertEqual([turn.index for turn in turns], [11, 12, 13, 14])
+        self.assertEqual(record.call_args.kwargs["ref"], f"{self.CONVERSATION}:14")
+
+    def test_an_exchange_without_an_assistant_turn_records_no_cost(self):
+        turns, _ = self._exchange()
+        stored, _, record = self._persist(self._memory(first=0), turns[:1], None)
+        self.assertTrue(stored)
+        record.assert_not_called()
+
+    def test_a_resumed_plans_synthesis_is_stored_as_one_assistant_turn(self):
+        from agentx_ai import views
+
+        memory = MagicMock()
+        views._persist_resumed_plan_turn(
+            memory, self.CONVERSATION, "The committee meets on Tuesdays.",
+            metadata={"model": "a-model", "resumed": True}, model="a-model", agent_id="ash",
+        )
+        (stored,) = memory.store_turn.call_args.args
+        self.assertEqual(memory.mock_calls, [call.store_turn(stored)])  # the store gives it its position
+        self.assertEqual(
+            (stored.conversation_id, stored.role, stored.content, stored.model, stored.agent_id, stored.metadata),
+            (self.CONVERSATION, "assistant", "The committee meets on Tuesdays.", "a-model", "ash",
+             {"model": "a-model", "resumed": True}),
+        )
+        # Nothing to say and no plan card: nothing is stored.
+        blank = MagicMock()
+        views._persist_resumed_plan_turn(blank, self.CONVERSATION, "  ", metadata={}, model="a-model", agent_id="ash")
+        blank.store_turn.assert_not_called()
+
+
 class StatusEmitterTest(TestCase):
     """Unit tests for the run-scoped status emitter (streaming/status.py)."""
 
@@ -6061,6 +6085,458 @@ class SubtaskGoalTrackingTest(TestCase):
         ex._complete_subtask_goal(subtask, "completed", "done")
 
         agent._dispatch.assert_not_called()
+
+
+class PlanGoalLifecycleTest(TestCase):
+    """The memory goals of a plan over a streaming run.
+
+    The executor closes the plan's own goal and the goal of each step through the
+    agent hook seam on every way the run ends: the step loop ending, a cooperative
+    cancel, and the generator being closed before the loop ended. A mocked agent
+    and plan state stand in for memory and Redis.
+    """
+
+    STEPS = (
+        "set out the premises of the argument",
+        "weigh the strongest objection to it",
+        "say which reading of the passage it supports",
+    )
+    INTERRUPTED = "[INTERRUPTED: plan stopped before it finished]"
+    CANCELLED = "[ABANDONED: plan cancelled]"
+    # The one event a step streams before it waits (see `_loop`).
+    MID_STEP = 'event: chunk\ndata: {"content": "a first thought"}\n\n'
+
+    @classmethod
+    def _plan(cls, *dependencies, goals=True):
+        """A plan with one step per entry of `dependencies` (the step ids that
+        step waits for). With `goals`, the plan and every step carry a goal id."""
+        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan
+
+        steps = [
+            Subtask(
+                id=i, description=cls.STEPS[i], type=SubtaskType.ANALYSIS,
+                dependencies=list(waits_for), goal_id=f"g-{i}" if goals else None,
+            )
+            for i, waits_for in enumerate(dependencies)
+        ]
+        return TaskPlan(
+            task="decide which of two readings of a passage an argument supports",
+            complexity=TaskComplexity.COMPLEX, steps=steps,
+            goal_id="g-main" if goals else None,
+        )
+
+    @staticmethod
+    def _executor():
+        from agentx_ai.agent.plan_executor import PlanExecutor
+
+        agent = MagicMock()
+        agent._active_alloy_executor = None
+        state = MagicMock()
+        state.is_cancel_requested.return_value = False
+        return PlanExecutor(agent, state), agent, state
+
+    @classmethod
+    def _answer(cls, step_id):
+        """What `_loop` has a step answer."""
+        return f"answer: {cls.STEPS[step_id]}"
+
+    @classmethod
+    def _loop(cls, *, fail=(), wait=()):
+        """A stand-in for the streaming tool loop. A step in `fail` raises, a step
+        in `wait` streams one chunk and then waits, any other step answers."""
+        failing = {cls.STEPS[i] for i in fail}
+        waiting = {cls.STEPS[i] for i in wait}
+
+        async def fake_loop(provider, model_id, messages, tools, ag, *, result=None,
+                            task_context=None, **kw):
+            if task_context in failing:
+                raise RuntimeError("the passage could not be read")
+            if task_context in waiting:
+                yield cls.MID_STEP
+                await asyncio.Event().wait()  # suspended until the run is closed
+            if result is not None:
+                result.final_content = f"answer: {task_context}"
+
+        return fake_loop
+
+    @staticmethod
+    def _goal_updates(agent):
+        """The goal updates dispatched so far, in order, as (goal_id, status,
+        result). The executor dispatches nothing else through the hook seam."""
+        calls = agent._dispatch.call_args_list
+        assert all(call.args[0] == "on_goal_complete" for call in calls), calls
+        return [call.args[1:] for call in calls]
+
+    class _Provider:
+        """The synthesis provider. It notes which goal updates were already
+        dispatched when the answer starts streaming."""
+
+        def __init__(self, agent=None, chunks=("the conclusion",)):
+            self.agent = agent
+            self.chunks = chunks
+            self.stream_calls = 0
+            self.goal_updates_at_stream = None
+
+        async def stream(self, messages, model_id, **kw):
+            from types import SimpleNamespace
+
+            self.stream_calls += 1
+            if self.agent is not None and self.goal_updates_at_stream is None:
+                self.goal_updates_at_stream = PlanGoalLifecycleTest._goal_updates(self.agent)
+            for chunk in self.chunks:
+                yield SimpleNamespace(content=chunk)
+
+    @staticmethod
+    def _names(events):
+        return [event.split("\n", 1)[0].removeprefix("event: ") for event in events]
+
+    def _run(self, ex, plan, provider, loop, **kwargs):
+        """Drive the run to its end. Returns the names of the events it emitted."""
+        from agentx_ai.agent.plan_executor import PlanResult
+
+        events: list[str] = []
+
+        async def _drive():
+            async for event in ex.execute_streaming(
+                plan, provider, "m", None, result=PlanResult(), **kwargs,
+            ):
+                events.append(event)
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
+            asyncio.run(_drive())
+        return self._names(events)
+
+    def _run_until(self, ex, plan, provider, loop, marker, *, occurrence=1, **kwargs):
+        """Drive the run until the `occurrence`-th event containing `marker` arrives,
+        and close the generator there, as a hard Stop does. Returns the names of the
+        events seen."""
+        from agentx_ai.agent.plan_executor import PlanResult
+
+        events: list[str] = []
+
+        async def _drive():
+            run = ex.execute_streaming(
+                plan, provider, "m", None, result=PlanResult(), **kwargs,
+            )
+            seen = 0
+            async for event in run:
+                events.append(event)
+                if marker in event:
+                    seen += 1
+                    if seen == occurrence:
+                        await run.aclose()
+                        break
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
+            asyncio.run(_drive())
+        self.assertIn(marker, events[-1], "the run ended before the stop point")
+        self.assertEqual(sum(marker in event for event in events), occurrence)
+        return self._names(events)
+
+    def test_a_finished_plan_completes_its_goal_before_the_answer_streams(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, _ = self._executor()
+        provider = self._Provider(agent)
+
+        events = self._run(ex, plan, provider, self._loop())
+
+        updates = [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "2/2 steps completed"),
+        ]
+        # The plan's goal is settled once, and it already was when the synthesis began.
+        self.assertEqual(self._goal_updates(agent), updates)
+        self.assertEqual(provider.goal_updates_at_stream, updates)
+        self.assertEqual(events, [
+            "plan_start", "subtask_start", "subtask_complete",
+            "subtask_start", "subtask_complete", "chunk", "plan_complete",
+        ])
+
+    def test_a_plan_with_a_failed_step_and_a_completed_one_completes_its_goal(self) -> None:
+        plan = self._plan([], [])  # two independent steps
+        ex, agent, _ = self._executor()
+
+        self._run(ex, plan, self._Provider(), self._loop(fail=[0]))
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "1/2 steps completed"),
+        ])
+
+    def test_a_plan_with_no_completed_step_blocks_its_goal(self) -> None:
+        plan = self._plan([], [0])  # the second step needs the first
+        ex, agent, _ = self._executor()
+
+        self._run(ex, plan, self._Provider(), self._loop(fail=[0]))
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "abandoned", "[SKIPPED: all dependencies failed]"),
+            ("g-main", "blocked", "[FAILED: no step of the plan completed]"),
+        ])
+
+    def test_a_step_the_loop_ends_without_running_has_its_goal_abandoned(self) -> None:
+        # The last two steps wait for each other, so neither becomes runnable.
+        plan = self._plan([], [2], [1])
+        ex, agent, _ = self._executor()
+
+        events = self._run(ex, plan, self._Provider(), self._loop())
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", "[SKIPPED: plan ended before this step ran]"),
+            ("g-2", "abandoned", "[SKIPPED: plan ended before this step ran]"),
+            ("g-main", "completed", "1/3 steps completed"),
+        ])
+        # Only the goals are closed: the steps keep no outcome, and the run ends as usual.
+        self.assertEqual([step.completed for step in plan.steps], [True, False, False])
+        self.assertEqual(events[-2:], ["chunk", "plan_complete"])
+
+    def test_a_cancelled_plan_abandons_its_goal_and_its_pending_steps(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+        state.is_cancel_requested.side_effect = [False, True]  # seen before the second step
+        provider = self._Provider()
+
+        events = self._run(ex, plan, provider, self._loop())
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.CANCELLED),
+            ("g-main", "abandoned", self.CANCELLED),
+        ])
+        self.assertEqual(events[-1], "plan_cancelled")
+        self.assertEqual(provider.stream_calls, 0)  # a cancelled plan has no synthesis
+
+    def test_a_stop_mid_step_abandons_the_open_goals_and_keeps_the_steps_pending(self) -> None:
+        plan = self._plan([], [0], [1])
+        ex, agent, state = self._executor()
+
+        self._run_until(ex, plan, self._Provider(), self._loop(wait=[1]), self.MID_STEP)
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-2", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        # The steps themselves stay pending, for a resume to run them.
+        self.assertEqual([step.completed for step in plan.steps], [True, False, False])
+        self.assertEqual([step.result for step in plan.steps[1:]], [None, None])
+        state.update_subtask.assert_any_call(ex.plan_id, 1, "pending")
+        state.mark_interrupted.assert_called_once_with(ex.plan_id)
+
+    def test_a_stop_between_steps_abandons_the_open_goals(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        events = self._run_until(
+            ex, plan, self._Provider(), self._loop(), "event: subtask_complete",
+        )
+
+        self.assertEqual(events, ["plan_start", "subtask_start", "subtask_complete"])
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        # No step was in flight, so the plan state in Redis is left as it is.
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_at_the_last_steps_completion_settles_the_plan_goal(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        events = self._run_until(
+            ex, plan, self._Provider(), self._loop(), "event: subtask_complete", occurrence=2,
+        )
+
+        self.assertEqual(events[-1], "subtask_complete")
+        # Every step has its outcome, so nothing is left for a resume: the plan's
+        # goal is settled as it is when the loop ends.
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "2/2 steps completed"),
+        ])
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_at_the_last_steps_failure_blocks_the_plan_goal(self) -> None:
+        plan = self._plan([], [])  # two independent steps
+        ex, agent, _ = self._executor()
+
+        self._run_until(
+            ex, plan, self._Provider(), self._loop(fail=[0, 1]), "event: subtask_failed",
+            occurrence=2,
+        )
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-main", "blocked", "[FAILED: no step of the plan completed]"),
+        ])
+
+    def test_a_stop_after_a_failed_step_leaves_that_steps_goal_as_it_was_closed(self) -> None:
+        plan = self._plan([], [])  # two independent steps
+        ex, agent, _ = self._executor()
+
+        self._run_until(ex, plan, self._Provider(), self._loop(fail=[0], wait=[1]), self.MID_STEP)
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+
+    def test_a_cancelled_task_closes_the_open_goals(self) -> None:
+        """A run whose task is cancelled while a step waits closes the open goals
+        as a closed generator does."""
+        from agentx_ai.agent.plan_executor import PlanResult
+
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        async def _drive():
+            waiting = asyncio.Event()
+
+            async def consume():
+                async for event in ex.execute_streaming(
+                    plan, self._Provider(), "m", None, result=PlanResult(),
+                ):
+                    if self.MID_STEP in event:
+                        waiting.set()
+
+            task = asyncio.ensure_future(consume())
+            await waiting.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", self._loop(wait=[0])):
+            asyncio.run(_drive())
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "abandoned", self.INTERRUPTED),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        state.update_subtask.assert_any_call(ex.plan_id, 0, "pending")
+        state.mark_interrupted.assert_called_once_with(ex.plan_id)
+
+    def test_a_stop_at_plan_start_abandons_every_goal(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        events = self._run_until(ex, plan, self._Provider(), self._loop(), "event: plan_start")
+
+        self.assertEqual(events, ["plan_start"])
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "abandoned", self.INTERRUPTED),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        self.assertEqual([step.completed for step in plan.steps], [False, False])
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_during_the_answer_leaves_the_plan_goal_completed(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+        provider = self._Provider(chunks=("The first reading holds.", " The second does not."))
+
+        events = self._run_until(ex, plan, provider, self._loop(), "The first reading holds.")
+
+        self.assertEqual(events[-1], "chunk")
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "2/2 steps completed"),
+        ])
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_resumed_plan_settles_the_goals_of_the_steps_it_runs_and_its_own(self) -> None:
+        plan = self._plan([], [0], [1])
+        plan.steps[0].completed = True  # as rebuilt from the plan state for a resume
+        plan.steps[0].result = "the premises, set out in the earlier run"
+        ex, agent, _ = self._executor()
+
+        events = self._run(
+            ex, plan, self._Provider(), self._loop(), resume_plan_id="resumed-id",
+        )
+
+        self.assertEqual(events[0], "plan_resumed")
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-1", "completed", self._answer(1)),
+            ("g-2", "completed", self._answer(2)),
+            ("g-main", "completed", "3/3 steps completed"),
+        ])
+
+    def test_a_plan_without_goals_dispatches_nothing(self) -> None:
+        for ending in ("finished", "cancelled", "stopped mid-step", "stopped at plan start"):
+            with self.subTest(ending=ending):
+                plan = self._plan([], [0], goals=False)
+                ex, agent, state = self._executor()
+                if ending == "finished":
+                    self._run(ex, plan, self._Provider(), self._loop())
+                elif ending == "cancelled":
+                    state.is_cancel_requested.side_effect = [False, True]
+                    self._run(ex, plan, self._Provider(), self._loop())
+                elif ending == "stopped mid-step":
+                    self._run_until(
+                        ex, plan, self._Provider(), self._loop(wait=[0]), self.MID_STEP,
+                    )
+                else:
+                    self._run_until(
+                        ex, plan, self._Provider(), self._loop(), "event: plan_start",
+                    )
+                agent._dispatch.assert_not_called()
+
+    def test_a_stop_through_an_outer_generator_closes_the_goals_before_the_loop_exits(self) -> None:
+        """The chat stream iterates the executor from inside its own async
+        generator, and a Stop closes that outer generator. By the time the event
+        loop has exited, the executor has put the in-flight step back to pending,
+        marked the plan interrupted and closed the open goals."""
+        from agentx_ai.agent.plan_executor import PlanResult
+        from agentx_ai.agent.planner import build_plan_card
+
+        plan = self._plan([], [0], [1])
+        ex, agent, state = self._executor()
+        provider = self._Provider()
+        cards_at_stop: list[dict] = []
+
+        async def outer():
+            try:
+                async for event in ex.execute_streaming(
+                    plan, provider, "m", None, result=PlanResult(),
+                ):
+                    yield event
+            except GeneratorExit:
+                # Where the chat stream builds the interrupted plan card.
+                cards_at_stop.append(build_plan_card(plan, ex.plan_id, "interrupted"))
+                raise
+
+        async def _drive():
+            stream = outer()
+            async for event in stream:
+                if self.MID_STEP in event:
+                    await stream.aclose()
+                    break
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", self._loop(wait=[1])):
+            asyncio.run(_drive())
+
+        state.update_subtask.assert_any_call(ex.plan_id, 1, "pending")
+        state.mark_interrupted.assert_called_once_with(ex.plan_id)
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-2", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        # The plan reads the same after the executor has closed as it did at the stop.
+        self.assertEqual(len(cards_at_stop), 1)
+        self.assertEqual(build_plan_card(plan, ex.plan_id, "interrupted"), cards_at_stop[0])
 
 
 class PlanSerializationTest(TestCase):
@@ -6676,105 +7152,6 @@ class MemorySettingsEndpointTest(TestCase):
 
 
 # Phase 11.8+ tests moved to tests_memory.py
-
-
-class ReasoningAsyncRegressionTest(TestCase):
-    """Regression: the reasoning strategies and orchestrator were sync methods
-    that called the async ``provider.complete()`` without awaiting it, then read
-    ``.content``/``.usage`` on the resulting coroutine. The orchestrator's broad
-    ``except`` swallowed the ``AttributeError``, so CoT/ToT/ReAct/Reflection
-    silently always returned ``status=FAILED``.
-
-    These tests use an ``AsyncMock`` provider so the coroutine path is real: if a
-    strategy fails to await, ``complete`` is never awaited (await_count 0) and
-    the result is FAILED. Asserting it was awaited + not-FAILED locks the fix."""
-
-    def _fake_registry(self):
-        from agentx_ai.providers.base import CompletionResult
-
-        provider = MagicMock()
-        provider.complete = AsyncMock(return_value=CompletionResult(
-            content="1. First approach\n2. Second approach\nThe answer is 42. Score: 0.8",
-            finish_reason="stop",
-            usage={"total_tokens": 10},
-            model="model-x",
-        ))
-        registry = MagicMock()
-        # Reasoning strategies resolve via resolve_with_fallback -> (provider,
-        # model_id, notice); a bare MagicMock fails 3-unpacking and the strategy
-        # lands in its FAILED path — stub the production call shape.
-        registry.resolve_with_fallback.return_value = (provider, "model-x", None)
-        registry.get_provider_for_model.return_value = (provider, "model-x")
-        return registry, provider
-
-    def test_chain_of_thought_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.chain_of_thought import ChainOfThought, CoTConfig
-
-        strategy = ChainOfThought(CoTConfig(model="model-x"))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("What is 6 times 7?"))
-
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_reflection_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner, ReflectionConfig
-
-        strategy = ReflectiveReasoner(ReflectionConfig(model="model-x", max_revisions=1))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("Write an intro."))
-
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_tree_of_thought_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.tree_of_thought import TreeOfThought, ToTConfig
-
-        strategy = TreeOfThought(ToTConfig(model="model-x", max_depth=1, branching_factor=2))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("Plan a launch."))
-
-        # ToT always returns COMPLETE absent an exception; the regression is that
-        # the provider is actually awaited rather than the coroutine path failing.
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_react_awaits_provider(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.react import ReActAgent, ReActConfig
-
-        strategy = ReActAgent(ReActConfig(model="model-x", max_iterations=1))
-        registry, provider = self._fake_registry()
-        strategy._registry = registry
-
-        result = asyncio.run(strategy.reason("Capital of France?"))
-
-        self.assertNotEqual(result.status, ReasoningStatus.FAILED)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
-
-    def test_orchestrator_awaits_strategy(self) -> None:
-        from agentx_ai.reasoning.base import ReasoningStatus
-        from agentx_ai.reasoning.orchestrator import ReasoningOrchestrator, OrchestratorConfig
-
-        registry, provider = self._fake_registry()
-        orchestrator = ReasoningOrchestrator(OrchestratorConfig())
-
-        # The orchestrator builds the strategy internally; patch the module-level
-        # get_registry the ChainOfThought strategy resolves at call time.
-        with patch("agentx_ai.reasoning.chain_of_thought.get_registry", return_value=registry):
-            result = asyncio.run(orchestrator.reason("What is 6 times 7?", strategy="cot"))
-
-        self.assertEqual(result.status, ReasoningStatus.COMPLETE)
-        self.assertGreaterEqual(provider.complete.await_count, 1)
 
 
 @override_settings(AGENTX_AUTH_ENABLED=False)
@@ -7761,18 +8138,6 @@ class NoModelChosenTest(StubModelConfigMixin, TestCase):
         provider, model_id, note = agent.resolve_model()
         self.assertEqual((provider, model_id), ("<provider:openrouter>", "acme/model"))
         self.assertIsNotNone(note)
-
-    def test_task_on_an_unrunnable_floor_fails_before_planning(self):
-        """/agent/run checks the floor first: the planner and reasoning would
-        otherwise each raise their own provider error from deep inside a step."""
-        from unittest.mock import patch
-        from agentx_ai.agent.core import AgentStatus
-        agent = self._agent(configured=["openrouter"])
-        with patch("agentx_ai.agent.planner.TaskPlanner") as planner:
-            result = agent.run("Weigh two readings of the same evidence.")
-        planner.assert_not_called()
-        self.assertEqual(result.status, AgentStatus.FAILED)
-        self.assertIn(self.NO_MODEL, result.answer)
 
     def test_chat_stream_error_event_says_where_to_choose(self):
         """The walkthrough turn end to end: no model on the request, no agent
@@ -10411,16 +10776,16 @@ class AdhocDelegationTest(TestCase):
 
     # ---- multimodality: exhibits produced inside a delegation ----
 
-    def _delegate_with_stream(self, fake_stream, profile_extra: dict | None = None):
+    def _delegate_with_stream(self, fake_stream, profile_extra: dict | None = None, ex=None, times: int = 1):
         """Drive delegate() with a fake specialist stream; return (events, done)."""
         from types import SimpleNamespace
-        ex = self._make_executor()
+        ex = ex or self._make_executor()
         profile = SimpleNamespace(
             name="Beta", default_model="m", agent_id="beta-agent", prompt_profile_id=None,
             enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
             **(profile_extra or {}),
         )
-        fake_provider = SimpleNamespace(get_capabilities=lambda mid: object())
+        fake_provider = SimpleNamespace(get_capabilities=lambda mid: object(), name="fake")
         fake_specialist = SimpleNamespace(
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
@@ -10432,6 +10797,7 @@ class AdhocDelegationTest(TestCase):
             list_profiles=lambda: [profile],
         )
         captured_configs: list = []
+        events: list = []
 
         def record_agent(config):
             captured_configs.append(config)
@@ -10443,9 +10809,58 @@ class AdhocDelegationTest(TestCase):
              patch("agentx_ai.prompts.get_prompt_manager",
                    return_value=SimpleNamespace(get_system_prompt=lambda **k: "sys")), \
              patch("agentx_ai.providers.pricing.estimate_cost", return_value=None):
-            events = asyncio.run(self._drain(
-                ex.delegate("beta-agent", "draw it", tool_call_id="t")))
+            for _ in range(times):
+                events = asyncio.run(self._drain(
+                    ex.delegate("beta-agent", "draw it", tool_call_id="t")))
         return events, self._parse_complete(events), captured_configs
+
+    @staticmethod
+    async def _one_line_stream(*args, **kwargs):
+        kwargs["result"].content = "done"
+        yield 'event: chunk\ndata: {"content": "done"}\n\n'
+
+    @staticmethod
+    def _storing_memory(*positions: int) -> MagicMock:
+        """A supervisor's memory whose store gives each turn the next of `positions`
+        and returns the turn, as the store does when it allocates a position."""
+        allocated = iter(positions)
+
+        def store_turn(turn):
+            turn.index = next(allocated)
+            return turn
+
+        memory = MagicMock()
+        memory.store_turn.side_effect = store_turn
+        return memory
+
+    def test_a_delegations_result_takes_the_position_the_store_gives_it(self):
+        """The result is one more turn of the supervisor's conversation. The store
+        appends it and says where it went, and the cost is keyed to that position."""
+        ex = self._make_executor()
+        ex.supervisor.memory = self._storing_memory(7, 12)
+        recorded = []
+        with patch("agentx_ai.agent.usage_ledger.record_usage", side_effect=lambda **kw: recorded.append(kw["ref"])):
+            _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex, times=2)
+        self.assertEqual(done["status"], "success")
+        stored = [call.args[0] for call in ex.supervisor.memory.store_turn.call_args_list]
+        self.assertEqual(
+            [(turn.conversation_id, turn.role, turn.agent_id) for turn in stored],
+            [("sess", "assistant", "beta-agent")] * 2,
+        )
+        self.assertEqual(recorded, ["sess:7", "sess:12"])
+        self.assertEqual(len(ex.history), 2)
+
+    def test_a_delegation_whose_turn_cannot_be_stored_still_returns_its_result(self):
+        ex = self._make_executor()
+        ex.supervisor.memory = MagicMock()
+        ex.supervisor.memory.store_turn.side_effect = RuntimeError("the transcript is away")
+        with patch("agentx_ai.agent.usage_ledger.record_usage") as record, \
+             self.assertLogs("agentx_ai.alloy.executor", level="WARNING"):
+            _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex)
+        ex.supervisor.memory.store_turn.assert_called_once()
+        self.assertEqual(done["status"], "success")  # the supervisor still gets the result
+        # The spend is still recorded, under no position: the turn has none.
+        self.assertIsNone(record.call_args.kwargs["ref"])
 
     def test_delegate_forwards_exhibit_top_level_and_reports_wires(self):
         """Specialist exhibit/workspace_attached events pass through TOP-LEVEL
@@ -10566,91 +10981,87 @@ class AdhocDelegationTest(TestCase):
         self.assertNotIn("exhibits", dlg_results[0]["delegation"])
 
 
-class TranslationInternalToolsTest(TestCase):
-    """detect_language + translate_text internal tools (kit mocked — no model load)."""
+class RemovedTranslationToolsTest(APITestBase):
+    """The Translation kit is gone. A profile list, a stored transcript or an old
+    client that still names its tools or routes must load and run without them."""
 
-    def test_tools_registered(self) -> None:
-        from agentx_ai.mcp.internal_tools import is_internal_tool, get_internal_tools
+    _REMOVED = ("translate_text", "detect_language")
 
-        self.assertTrue(is_internal_tool("detect_language"))
-        self.assertTrue(is_internal_tool("translate_text"))
-        names = {t.name for t in get_internal_tools()}
-        self.assertIn("detect_language", names)
-        self.assertIn("translate_text", names)
+    def test_tools_not_registered_or_offered(self) -> None:
+        from agentx_ai.mcp.internal_tools import find_internal_tool, get_internal_tools, is_internal_tool
 
-    def test_detect_language(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        offered = {t.name for t in get_internal_tools()}
+        for name in self._REMOVED:
+            self.assertFalse(is_internal_tool(name))
+            self.assertIsNone(find_internal_tool(name))
+            self.assertNotIn(name, offered)
 
-        kit = MagicMock()
-        kit.detect_language_level_i.return_value = ("fr", 98.5)
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.detect_language("Bonjour tout le monde")
+    def test_executing_a_removed_tool_is_an_error_result_not_a_crash(self) -> None:
+        from agentx_ai.mcp.internal_tools import execute_internal_tool
 
-        self.assertTrue(result["success"])
-        self.assertEqual(result["language"], "fr")
-        self.assertEqual(result["confidence"], 98.5)
+        tr = execute_internal_tool("translate_text", {"text": "Hello", "target_language": "fr"})
+        self.assertFalse(tr.success)
+        self.assertTrue(tr.is_error)
+        self.assertIn("not found", tr.error or "")
 
-    def test_detect_language_empty(self) -> None:
-        from agentx_ai.mcp import internal_tools
+    def test_profile_naming_removed_tools_loads(self) -> None:
+        import tempfile
+        from pathlib import Path
 
-        result = internal_tools.detect_language("   ")
-        self.assertFalse(result["success"])
+        import yaml
 
-    def test_translate_level_1_for_bare_code(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        from agentx_ai.agent.profiles import ProfileManager
 
-        kit = MagicMock()
-        kit.translate_text.return_value = "Bonjour"
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.translate_text("Hello", "fr")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "profiles.yaml"
+            path.write_text(yaml.safe_dump({"profiles": [{
+                "id": "polyglot",
+                "name": "Polyglot",
+                "allowed_tools": ["_internal.translate_text", "_internal.checkpoint"],
+                "blocked_tools": ["_internal.detect_language"],
+            }]}))
+            profile = ProfileManager(config_path=path).get_profile("polyglot")
+        self.assertIsNotNone(profile)
+        assert profile is not None
+        self.assertIn("_internal.translate_text", profile.allowed_tools or [])
 
-        self.assertTrue(result["success"])
-        self.assertEqual(result["translated_text"], "Bonjour")
-        # Bare code → level 1
-        _, kwargs = kit.translate_text.call_args
-        self.assertEqual(kwargs["target_language_level"], 1)
+    def test_allow_list_naming_removed_tools_offers_only_what_exists(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.mcp.tool_executor import ToolInfo
 
-    def test_translate_level_2_for_nllb_code(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        def exposed(allowed: list[str]) -> list[str] | None:
+            agent = Agent(AgentConfig(enable_tools=True, allowed_tools=allowed, blocked_tools=[]))
+            client = MagicMock()
+            client.list_tools = MagicMock(return_value=[
+                ToolInfo(name="checkpoint", description="ck", input_schema={}, server_name="_internal"),
+            ])
+            client.list_connections = MagicMock(return_value=[])
+            client.registry.list = MagicMock(return_value=[])
+            agent._mcp_client = client
+            tools = agent._get_tools_for_provider()
+            return None if tools is None else [t["function"]["name"] for t in tools]
 
-        kit = MagicMock()
-        kit.translate_text.return_value = "Hallo"
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.translate_text("Hello", "deu_Latn")
+        self.assertEqual(exposed(["_internal.translate_text", "_internal.checkpoint"]), ["checkpoint"])
+        # A list that named only the removed tool now offers none (no crash, no tools).
+        self.assertIsNone(exposed(["_internal.translate_text"]))
 
-        self.assertTrue(result["success"])
-        _, kwargs = kit.translate_text.call_args
-        self.assertEqual(kwargs["target_language_level"], 2)
+    def test_shipped_skills_do_not_promise_translation(self) -> None:
+        from pathlib import Path
 
-    def test_translate_unsupported_lists_supported(self) -> None:
-        from agentx_ai.mcp import internal_tools
+        import yaml
 
-        kit = MagicMock()
-        kit.translate_text.side_effect = ValueError("Language xx not supported")
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            result = internal_tools.translate_text("Hello", "xx")
+        from agentx_ai.agent.skills import _ONE_TIME_SEEDS
 
-        self.assertFalse(result["success"])
-        self.assertIn("supported", result)
-        self.assertIn("french", result["supported"])  # level_i_languages map
+        for seed in _ONE_TIME_SEEDS.values():
+            self.assertNotIn("translation", seed.body.lower(), seed.id)
+        cluster_copy = Path(__file__).resolve().parents[1] / "defaults" / "skills.yaml"
+        for skill in yaml.safe_load(cluster_copy.read_text())["skills"]:
+            self.assertNotIn("translation", skill["body"].lower(), skill["id"])
 
-    def test_translate_missing_args(self) -> None:
-        from agentx_ai.mcp import internal_tools
-
-        self.assertFalse(internal_tools.translate_text("", "fr")["success"])
-        self.assertFalse(internal_tools.translate_text("hi", "")["success"])
-
-    def test_execute_internal_tool_wraps_result(self) -> None:
-        from agentx_ai.mcp import internal_tools
-
-        kit = MagicMock()
-        kit.translate_text.return_value = "Hola"
-        with patch("agentx_ai.kit.translation.get_translation_kit", return_value=kit):
-            tr = internal_tools.execute_internal_tool(
-                "translate_text", {"text": "Hello", "target_language": "es"}
-            )
-        self.assertTrue(tr.success)
-        self.assertIn("Hola", tr.content[0]["text"])
+    @override_settings(AGENTX_AUTH_ENABLED=False)
+    def test_routes_are_gone(self) -> None:
+        self.assertEqual(self.client.post("/api/tools/translate", data={}, content_type="application/json").status_code, 404)  # type: ignore[union-attr]
+        self.assertEqual(self.client.get("/api/tools/language-detect-20").status_code, 404)  # type: ignore[union-attr]
 
 
 class TaskPlannerNormalizationTest(TestCase):
@@ -11367,6 +11778,70 @@ class PresentExhibitToolTest(TestCase):
         self.assertEqual(_emit_exhibit_event(tc), [])
 
 
+class InternalToolDisplayNamesTest(TestCase):
+    """Every tool the platform provides has a display name in the client.
+
+    A conversation shows a tool by its display name ("Working note"), never by
+    its function name (``scratchpad_note``). The names live with the client, in
+    ``client/src/components/chat/toolDisplay.ts``. This test reads that file,
+    so a tool registered here cannot ship without a name a person can read.
+    """
+
+    # One entry per line: `function_name: { label: '…', icon: … },`
+    ENTRY = re.compile(r"^\s+([a-z][a-z0-9_]*):\s*\{\s*label:\s*'([^']*)'", re.MULTILINE)
+    # One former name per line: `old_name: 'current_name',`
+    LEGACY = re.compile(r"^\s+([a-z][a-z0-9_]*):\s*'([a-z][a-z0-9_]*)',\s*$", re.MULTILINE)
+
+    @staticmethod
+    def _registry() -> str:
+        from pathlib import Path
+
+        registry = Path(__file__).resolve().parents[2] / "client/src/components/chat/toolDisplay.ts"
+        return registry.read_text(encoding="utf-8")
+
+    @classmethod
+    def _entries(cls) -> dict[str, str]:
+        return dict(cls.ENTRY.findall(cls._registry()))
+
+    @staticmethod
+    def _platform_tools() -> set[str]:
+        from agentx_ai.alloy.delegation_tool import DELEGATION_TOOL_NAME
+        from agentx_ai.mcp.internal_tools import _INTERNAL_TOOLS
+
+        # The delegation tool is built per team, outside the internal registry.
+        return set(_INTERNAL_TOOLS) | {DELEGATION_TOOL_NAME}
+
+    def test_every_platform_tool_has_a_display_name(self):
+        missing = sorted(self._platform_tools() - set(self._entries()))
+        self.assertEqual(
+            missing, [],
+            "These tools would be shown by their function name. Give each an entry in "
+            "client/src/components/chat/toolDisplay.ts.",
+        )
+
+    def test_no_display_name_outlives_its_tool(self):
+        stale = sorted(set(self._entries()) - self._platform_tools())
+        self.assertEqual(stale, [], "No tool has these names any more: remove their entries from toolDisplay.ts.")
+
+    def test_a_renamed_tool_is_still_named(self):
+        """A stored conversation holds a tool's former name; the client must know it."""
+        from agentx_ai.mcp.internal_tools import _TOOL_ALIASES
+
+        self.assertEqual(
+            dict(self.LEGACY.findall(self._registry())), dict(_TOOL_ALIASES),
+            "LEGACY_NAMES in toolDisplay.ts must list the same former names as _TOOL_ALIASES.",
+        )
+
+    def test_a_display_name_is_not_a_function_name(self):
+        entries = self._entries()
+        self.assertGreater(len(entries), 30, "the registry was not read: has its entry shape changed?")
+        for name, label in entries.items():
+            with self.subTest(tool=name):
+                self.assertTrue(label and label[0].isupper(), label)
+                self.assertNotIn("_", label)
+                self.assertNotEqual(label, name)
+
+
 class CapabilitySeamBoundaryTest(TestCase):
     """ADR-11 enforcement: capabilities live in neutral modules; surfaces consume,
     never own. Core packages must NOT import the Ambassador family — when a core
@@ -11376,7 +11851,7 @@ class CapabilitySeamBoundaryTest(TestCase):
 
     # Packages that must stay ambassador-free (capability + infrastructure layers).
     CORE_PACKAGES = (
-        "streaming", "providers", "kit", "mcp", "alloy", "drafting",
+        "streaming", "providers", "kit", "mcp", "alloy",
         "reasoning", "prompts", "logging_kit",
     )
     # The ambassador family itself (surface-side; free to import its own modules).
@@ -11593,6 +12068,18 @@ class NestedLeadDelegationTest(TestCase):
             supervisor, SimpleNamespace(id="sess"),  # type: ignore[arg-type]
             channel="_global", delegator_agent_id=delegator, **kwargs,
         )
+
+    def test_a_nested_executor_stores_into_its_parents_conversation(self):
+        # Its results are turns of the same conversation, in the same channel: the
+        # store orders them with the parent's, wherever each one comes from.
+        from types import SimpleNamespace
+        ex = self._executor()
+        with self._patched_org():
+            _desc, nested = ex._chain_nesting_for(
+                SimpleNamespace(), "l1-aa", depth=0, path=("m-aa",), delegation_id="d1")
+        self.assertIsNotNone(nested)
+        self.assertIs(nested.session, ex.session)
+        self.assertEqual(nested.channel, ex.channel)
 
     def test_nesting_for_lead_specialist(self):
         from types import SimpleNamespace
@@ -12924,8 +13411,8 @@ class ModelFallbackTest(TestCase):
     A feature whose configured model is unavailable (provider unconfigured or
     unreachable) must fall back to the active/default model instead of crashing
     the turn. Foundation #4 extends this from the Ambassador to every feature
-    site (chat path, reasoning, drafting, planner, alloy); specialized model
-    roles (speculative draft/target pair, TTS/STT) and the explicit availability
+    site (chat path, planner, alloy); specialized model
+    roles (TTS/STT) and the explicit availability
     probes (`validate()`, cost estimation) intentionally stay strict.
     """
 
@@ -13057,32 +13544,6 @@ class ModelFallbackTest(TestCase):
         ))
         self.assertEqual(result, "OK")
         self.assertEqual(calls, ["openai"])
-
-    def test_reasoning_site_routes_through_fallback(self):
-        """A reasoning strategy (representative feature site) resolves via
-        resolve_with_fallback, so an unavailable sub-model degrades to the
-        fallback model rather than hard-failing the turn."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock
-        from agentx_ai.reasoning.chain_of_thought import ChainOfThought, CoTConfig
-
-        reasoner = ChainOfThought(CoTConfig(model="lmstudio:gemma", extract_steps=False))
-
-        completion = MagicMock(content="Answer: 42", usage={"total_tokens": 7})
-        fake_provider = MagicMock(complete=AsyncMock(return_value=completion))
-        reg = MagicMock()
-        # The configured sub-model is "unavailable" → resolver substitutes the default.
-        reg.resolve_with_fallback.return_value = (fake_provider, "claude-haiku-4-5", "substituted")
-        reasoner._registry = reg
-
-        result = asyncio.run(reasoner.reason("what is 6 * 7?"))
-
-        # Routed through the fallback resolver with the configured model...
-        reg.resolve_with_fallback.assert_called_once_with("lmstudio:gemma")
-        reg.get_provider_for_model.assert_not_called()
-        # ...and ran against the substituted model, not the unavailable one.
-        self.assertEqual(fake_provider.complete.await_args.args[1], "claude-haiku-4-5")
-        self.assertEqual(result.answer, "42")
 
     def test_stage_model_inheritance(self):
         from unittest.mock import MagicMock, patch
@@ -13280,8 +13741,8 @@ class ModelFamilyCoverageTest(TestCase):
             f"model_roles.py): {sorted(unclassified)}")
 
     def test_config_kind_and_agent_settings_are_classified(self):
-        """Non-memory model settings (ConfigManager dot-paths + AgentConfig/
-        SpeculativeConfig fields) are enumerated here — kept in sync by hand
+        """Non-memory model settings (ConfigManager dot-paths) are
+        enumerated here — kept in sync by hand
         since there's no single registry to introspect."""
         family, inherits, exempt = self._buckets()
         classified = family | inherits | exempt
@@ -13291,7 +13752,6 @@ class ModelFamilyCoverageTest(TestCase):
             "trajectory_compression.model", "prompt_enhancement.model",
             "ambassador.aide.model", "ambassador.model", "planner.model",
             "preferences.default_model", "images.default_model",
-            "reasoning_model", "drafting_model", "draft_model", "target_model",
         }
         unclassified = known - classified
         self.assertEqual(
@@ -17078,6 +17538,9 @@ class AmbassadorRelayEndpointTest(TestCase):
     """POST /api/agent/ambassador/relay — delivers a relay into any conversation as a real
     user turn via the background-chat worker (the headless path; the user is the author)."""
 
+    CONV = "5d0c3a7e-2b9f-4c61-8e14-a7f3b2c9d046"
+    GHOST = "0f6e2d91-7c4a-4b3e-9a58-d1c7e6b4f203"
+
     def _post(self, body: dict):
         return self.client.post(
             "/api/agent/ambassador/relay", data=json.dumps(body), content_type="application/json"
@@ -17085,11 +17548,11 @@ class AmbassadorRelayEndpointTest(TestCase):
 
     def test_requires_conversation_id_and_text(self):
         self.assertEqual(self._post({"text": "hi"}).status_code, 400)
-        self.assertEqual(self._post({"conversation_id": "c1"}).status_code, 400)
+        self.assertEqual(self._post({"conversation_id": self.CONV}).status_code, 400)
 
     def test_unknown_conversation_is_rejected(self):
         with patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns", return_value=[]):
-            res = self._post({"conversation_id": "ghost", "text": "hello"})
+            res = self._post({"conversation_id": self.GHOST, "text": "hello"})
         self.assertEqual(res.status_code, 404)
         self.assertFalse(res.json()["ok"])
 
@@ -17103,14 +17566,14 @@ class AmbassadorRelayEndpointTest(TestCase):
              patch("agentx_ai.agent.conversation_history.latest_agent_name", return_value="Atlas"), \
              patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm), \
              patch("agentx_ai.background.enqueue_background_chat", return_value="job-1") as enq:
-            res = self._post({"conversation_id": "c1", "text": "use metric units"})
+            res = self._post({"conversation_id": self.CONV, "text": "use metric units"})
 
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"ok": True, "job_id": "job-1"})
         # Real user turn into the target conversation, run by the conversation's own agent.
         enq.assert_called_once()
         kw = enq.call_args.kwargs
-        self.assertEqual(kw["session_id"], "c1")
+        self.assertEqual(kw["session_id"], self.CONV)
         self.assertEqual(kw["message"], "use metric units")
         self.assertEqual(kw["agent_profile_id"], "prof-atlas")
 
@@ -17124,7 +17587,7 @@ class AmbassadorRelayEndpointTest(TestCase):
              patch("agentx_ai.agent.conversation_history.latest_agent_name", return_value=""), \
              patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm), \
              patch("agentx_ai.background.enqueue_background_chat", return_value="job-2") as enq:
-            res = self._post({"conversation_id": "c1", "text": "hello"})
+            res = self._post({"conversation_id": self.CONV, "text": "hello"})
 
         self.assertEqual(res.status_code, 200)
         pm.get_profile_by_name.assert_not_called()  # no name → straight to default
@@ -17135,6 +17598,9 @@ class AmbassadorRelayEndpointTest(TestCase):
 class AmbassadorDispatchEndpointTest(TestCase):
     """POST /api/agent/ambassador/dispatch — the write-side: hand a task to a chosen worker
     by minting a NEW conversation and running it headless (the user is the author; INV-2)."""
+
+    CONV = "8a41c6f2-93d7-4e05-b2a8-6c1f0e9d7b35"
+    GHOST = "c37b9e04-1d6a-4f82-8e3c-5b2a7d9f0e61"
 
     def _post(self, body: dict):
         return self.client.post(
@@ -17199,10 +17665,10 @@ class AmbassadorDispatchEndpointTest(TestCase):
                    return_value=[("user", "hi", "")]), \
              patch("agentx_ai.background.enqueue_background_chat", return_value="job-3") as enq:
             res = self._post({"agent_id": "bold-atlas", "text": "keep going",
-                              "conversation_id": "c77"})
+                              "conversation_id": self.CONV})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["conversation_id"], "c77")  # reused, not minted
-        self.assertEqual(enq.call_args.kwargs["session_id"], "c77")
+        self.assertEqual(res.json()["conversation_id"], self.CONV)  # reused, not minted
+        self.assertEqual(enq.call_args.kwargs["session_id"], self.CONV)
 
     def test_dispatch_into_unknown_conversation_is_404(self):
         # The relay guard: never spawn turns into a phantom conversation id.
@@ -17216,7 +17682,7 @@ class AmbassadorDispatchEndpointTest(TestCase):
                    return_value=[]), \
              patch("agentx_ai.background.enqueue_background_chat") as enq:
             res = self._post({"agent_id": "bold-atlas", "text": "task",
-                              "conversation_id": "ghost"})
+                              "conversation_id": self.GHOST})
         self.assertEqual(res.status_code, 404)
         enq.assert_not_called()
 
@@ -21212,50 +21678,6 @@ class ThinkTagSanitizerTest(TestCase):
         self.assertEqual(strip_thinking(""), "")
 
 
-class OrchestratorSelectionDelegationTest(TestCase):
-    """The offline orchestrator delegates classification + aliases chat values."""
-
-    def test_classification_parity(self):
-        from agentx_ai.reasoning.orchestrator import ReasoningOrchestrator, OrchestratorConfig
-        from agentx_ai.reasoning.selection import classify_task_type
-
-        orch = ReasoningOrchestrator(OrchestratorConfig())
-        for msg in ("calculate 3+4", "write a poem", "plan my week",
-                    "analyze this dataset", "hello there"):
-            self.assertEqual(orch._classify_task(msg), classify_task_type(msg), msg)
-
-    def test_chat_values_alias_to_kit_strategies(self):
-        from agentx_ai.reasoning.chain_of_thought import ChainOfThought
-        from agentx_ai.reasoning.orchestrator import ReasoningOrchestrator, OrchestratorConfig
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner
-
-        orch = ReasoningOrchestrator(OrchestratorConfig())
-        self.assertIsInstance(orch._get_strategy("native", "prov:m"), ChainOfThought)
-        self.assertIsInstance(orch._get_strategy("deep_reflection", "prov:m"),
-                              ReflectiveReasoner)
-
-
-class ReflectionTemplateTest(TestCase):
-    """The kit's reflection stages consume the YAML templates (were dead)."""
-
-    def test_yaml_templates_used_when_config_empty(self):
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner, ReflectionConfig
-
-        r = ReflectiveReasoner(ReflectionConfig(model="prov:m"))
-        critique = r._prompt("critique", r.ref_config.critique_prompt)
-        revision = r._prompt("revision", r.ref_config.revision_prompt)
-        self.assertIn("critically", critique)
-        self.assertIn("revise", revision.lower())
-
-    def test_explicit_override_wins(self):
-        from agentx_ai.reasoning.reflection import ReflectiveReasoner, ReflectionConfig
-
-        r = ReflectiveReasoner(ReflectionConfig(model="prov:m",
-                                                critique_prompt="MY CRITIQUE"))
-        self.assertEqual(r._prompt("critique", r.ref_config.critique_prompt),
-                         "MY CRITIQUE")
-
-
 @override_settings(AGENTX_AUTH_ENABLED=False)
 class ThinkingConfigEndpointTest(TestCase):
     """/api/config/update accepts the allowlisted reasoning.* keys only."""
@@ -22860,3 +23282,1110 @@ class WorkflowHygieneTest(TestCase):
                     if risky.search(str(step.get("run", ""))):
                         offenders.append(f"{path.name}: {job_name}: {step.get('name', '(unnamed step)')}")
         self.assertEqual(offenders, [], "Move the value into the step's or the job's `env:` and read it as a variable.")
+
+
+class DatabaseImagePinTest(TestCase):
+    """The PostgreSQL image decides which pgvector every database runs. Named by a
+    floating tag, it moves under databases that already exist: `pg16` went to pgvector
+    1.0.0 on a new Debian base in December 2026, while CI, which pulls fresh on every
+    run, tested a version the development database did not hold. So the tag names a
+    version, every place that names the image names the same one, and a revision brings
+    the extension in a database that exists to that version. `AGENTX_POSTGRES_IMAGE` is
+    for the database that cannot run on the named image; an example of setting it names
+    another image on purpose and is not counted as the stack's."""
+
+    PLACES = (
+        "docker-compose.yml",
+        ".github/workflows/ci.yml",
+        "docs-site/src/content/docs/development/memory-setup.md",
+        "docs-site/src/content/docs/deployment/production.md",
+        "docs-site/src/content/docs/deployment/self-hosting.md",
+    )
+    ANY_IMAGE = r"pgvector/pgvector:[\w.-]+"
+    STACK_IMAGE = r"(?<!AGENTX_POSTGRES_IMAGE=)" + ANY_IMAGE
+
+    @staticmethod
+    def _root():
+        from pathlib import Path
+
+        return Path(__file__).resolve().parents[2]
+
+    def _named(self, pattern: str = STACK_IMAGE) -> dict[str, set[str]]:
+        return {
+            place: set(re.findall(pattern, (self._root() / place).read_text(encoding="utf-8")))
+            for place in self.PLACES
+        }
+
+    def test_every_place_names_the_same_image(self):
+        named = self._named()
+        self.assertEqual(
+            [place for place, images in named.items() if not images], [],
+            "A place that named the database image no longer does. If the name moved, "
+            "list its new place in PLACES.",
+        )
+        self.assertEqual(
+            len(set().union(*named.values())), 1,
+            f"The database image is named differently from place to place: {named}. CI has "
+            "to test the image a database runs, and the docs have to tell an operator which. "
+            "(An example of the override is written AGENTX_POSTGRES_IMAGE=<image>.)",
+        )
+
+    def test_the_tag_names_a_pgvector_version(self):
+        for place, images in self._named(self.ANY_IMAGE).items():
+            for image in images:
+                with self.subTest(place=place):
+                    self.assertRegex(
+                        image, r"\Apgvector/pgvector:\d+\.\d+\.\d+-pg\d+(-[a-z]+)?\Z",
+                        "Name the image by its pgvector version (0.8.7-pg16), not by a tag "
+                        "that moves (pg16).",
+                    )
+
+    def test_a_revision_brings_the_extension_to_the_named_version(self):
+        from agentx_ai.test_utils import named_pgvector_version
+
+        named = named_pgvector_version()
+        brought_to: set[str] = set()
+        for revision in (self._root() / "alembic" / "versions").glob("*.py"):
+            brought_to.update(
+                re.findall(
+                    r"^\s*named CONSTANT text DEFAULT '([\d.]+)';$",
+                    revision.read_text(encoding="utf-8"), flags=re.M,
+                )
+            )
+        self.assertIn(
+            named, brought_to,
+            f"docker-compose.yml names pgvector {named}, and no Alembic revision brings the "
+            "extension in a database that exists to it. A new image changes the library the "
+            "server loads, not the extension in a database's catalog: add a revision like "
+            "0014_pgvector_extension_update.",
+        )
+
+
+class MemoryAccessorScopeTest(TestCase):
+    """`kit/memory_utils.get_agent_memory` builds a memory for the scope it is asked for."""
+
+    def setUp(self) -> None:
+        from agentx_ai.kit import memory_utils
+
+        self.memory_utils = memory_utils
+        saved = memory_utils._last_error_text
+        memory_utils._last_error_text = None
+        self.addCleanup(setattr, memory_utils, "_last_error_text", saved)
+
+    def test_each_call_builds_a_memory_that_carries_the_scope_it_names(self) -> None:
+        committee = self.memory_utils.get_agent_memory(
+            user_id="u-ada", conversation_id="conv-committee", channel="committee", agent_id="ash",
+        )
+        schedule = self.memory_utils.get_agent_memory(
+            user_id="u-grace", conversation_id="conv-schedule", channel="schedule", agent_id="kim",
+        )
+        assert committee is not None and schedule is not None
+        self.assertIsNot(committee, schedule)
+        self.assertEqual(
+            (committee.user_id, committee.channel, committee.agent_id, committee.self_channel,
+             committee.conversation_id),
+            ("u-ada", "committee", "ash", "_self_ash", "conv-committee"),
+        )
+        self.assertEqual(
+            (schedule.user_id, schedule.channel, schedule.agent_id, schedule.self_channel,
+             schedule.conversation_id),
+            ("u-grace", "schedule", "kim", "_self_kim", "conv-schedule"),
+        )
+
+    def test_the_same_scope_asked_twice_gives_two_objects(self) -> None:
+        scope = {"user_id": "u-ada", "conversation_id": "conv-proof", "channel": "proofs", "agent_id": "ash"}
+        first = self.memory_utils.get_agent_memory(**scope)
+        second = self.memory_utils.get_agent_memory(**scope)
+        assert first is not None and second is not None
+        self.assertIsNot(first, second)
+        second.conversation_id = "conv-another-proof"
+        self.assertEqual(first.conversation_id, "conv-proof")
+
+    def test_a_construction_that_raises_returns_none_and_a_later_call_builds_the_memory(self) -> None:
+        built = MagicMock(name="memory")
+        down = RuntimeError("the store is down")
+        failing = MagicMock(side_effect=[down, down, built, down])
+        with patch("agentx_ai.kit.agent_memory.memory.interface.AgentMemory", failing), \
+                self.assertLogs("agentx_ai.kit.memory_utils", level="DEBUG") as logs:
+            first = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+            second = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+            third = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+            fourth = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        self.assertIs(third, built)
+        self.assertIsNone(fourth)
+        self.assertEqual(failing.call_count, 4)
+        # ERROR when a failure begins, DEBUG while it lasts, ERROR again after a call that built one.
+        self.assertEqual(
+            [record.levelname for record in logs.records if "the store is down" in record.getMessage()],
+            ["ERROR", "DEBUG", "ERROR"],
+        )
+
+
+class AgentMemoryScopeTest(TestCase):
+    """Each `Agent` holds a memory built from its own config: channel, agent and the
+    conversation it is running, whatever other agents the process holds. The stores
+    are replaced by recorders, so nothing is written."""
+
+    @staticmethod
+    def _agent(channel: str, agent_id: str):
+        from agentx_ai.agent import Agent, AgentConfig
+
+        return Agent(AgentConfig(
+            default_model="m", memory_channel=channel, agent_id=agent_id,
+            user_id="u-ada", enable_tools=False,
+        ))
+
+    @staticmethod
+    def _recording(memory):
+        """Replace what `memory` reaches beyond itself with recorders."""
+        memory.episodic = MagicMock()
+        memory.episodic.store_turns.side_effect = lambda turns, **kwargs: list(turns)
+        memory.goal = MagicMock()
+        from agentx_ai.kit.agent_memory.models import MemoryBundle
+
+        memory.recall_layer = MagicMock()
+        memory.recall_layer.recall.return_value = MemoryBundle()
+        memory._after_turns_stored = MagicMock()
+        memory._audit_logger = MagicMock()
+        memory.embedder = MagicMock()
+        return memory
+
+    def test_each_agents_memory_carries_its_own_channel_and_agent(self) -> None:
+        from agentx_ai.kit.agent_memory.models import Goal, Turn
+
+        committee = self._agent("committee", "ash")
+        schedule = self._agent("schedule", "kim")
+        first, second = committee.memory, schedule.memory
+        self.assertIsNot(first, second)
+        memory = self._recording(second)
+
+        memory.store_turns([Turn(
+            conversation_id="conv-schedule", index=0, role="user",
+            content="Which rooms are free on Thursday?", embedding=[0.1],
+        )])
+        stored = memory.episodic.store_turns.call_args.kwargs
+        self.assertEqual((stored["channel"], stored["agent_id"], stored["user_id"]), ("schedule", "kim", "u-ada"))
+
+        memory.add_goal(Goal(description="Settle the Thursday schedule", embedding=[0.1]))
+        self.assertEqual(memory.goal.add_goal.call_args.kwargs["channel"], "schedule")
+
+        memory.recall("Thursday rooms", include_procedural=False)
+        self.assertEqual(
+            memory.recall_layer.recall.call_args.kwargs["channels"], ["schedule", "_self_kim", "_global"],
+        )
+        self.assertEqual((first.channel, first.agent_id, first.self_channel), ("committee", "ash", "_self_ash"))
+
+    def test_agents_on_two_threads_each_recall_with_their_own_conversation(self) -> None:
+        import threading
+
+        committee = self._agent("committee", "ash")
+        schedule = self._agent("schedule", "kim")
+        memories = {"committee": self._recording(committee.memory), "schedule": self._recording(schedule.memory)}
+        committee_set, schedule_set = threading.Event(), threading.Event()
+        failures: list[BaseException] = []
+
+        def committee_run() -> None:
+            try:
+                memories["committee"].conversation_id = "conv-committee"
+                committee_set.set()
+                self.assertTrue(schedule_set.wait(5))  # the other run has set its id since
+                memories["committee"].recall("who chairs the committee", include_procedural=False)
+            except BaseException as error:  # noqa: BLE001 — reported on the main thread
+                failures.append(error)
+
+        def schedule_run() -> None:
+            try:
+                self.assertTrue(committee_set.wait(5))
+                memories["schedule"].conversation_id = "conv-schedule"
+                schedule_set.set()
+                memories["schedule"].recall("which rooms are free", include_procedural=False)
+            except BaseException as error:  # noqa: BLE001 — reported on the main thread
+                failures.append(error)
+
+        threads = [threading.Thread(target=committee_run), threading.Thread(target=schedule_run)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(failures, [])
+        self.assertEqual(
+            memories["committee"].recall_layer.recall.call_args.kwargs["conversation_id"], "conv-committee",
+        )
+        self.assertEqual(
+            memories["schedule"].recall_layer.recall.call_args.kwargs["conversation_id"], "conv-schedule",
+        )
+
+
+class InternalToolMemoryScopeTest(MockRedisTestBase):
+    """The internal memory tools build their memory from the tool context: its user,
+    conversation, channel and agent."""
+
+    SCOPE = {"user_id": "u-ada", "conversation_id": "conv-proof", "channel": "_project_ws7", "agent_id": "ash"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        from agentx_ai.mcp.internal_context import InternalToolContext, set_context
+
+        self._ctx_token = set_context(InternalToolContext(**self.SCOPE))
+
+    def tearDown(self) -> None:
+        from agentx_ai.mcp.internal_context import reset_context
+
+        reset_context(self._ctx_token)
+        super().tearDown()
+
+    def _scope_asked(self, run) -> dict:
+        with patch("agentx_ai.kit.memory_utils.get_agent_memory", return_value=None) as accessor:
+            run()
+        accessor.assert_called_once()
+        return dict(accessor.call_args.kwargs)
+
+    def test_recall_user_history_asks_for_the_contexts_scope(self) -> None:
+        from agentx_ai.mcp.internal_tools import recall_user_history
+
+        self.assertEqual(self._scope_asked(lambda: recall_user_history(topic="the proof")), self.SCOPE)
+
+    def test_the_scratchpad_read_back_asks_for_the_contexts_scope(self) -> None:
+        from agentx_ai.mcp.internal_tools import scratchpad_note
+
+        self.mock_redis.lrange.return_value = []
+        self.assertEqual(self._scope_asked(lambda: scratchpad_note(read=True)), self.SCOPE)
+
+    def test_the_fact_tools_ask_for_the_contexts_scope(self) -> None:
+        from agentx_ai.mcp.internal_tools import forget, read_thread, remember_this
+
+        for name, run in (
+            ("remember_this", lambda: remember_this(fact_id="f1")),
+            ("forget", lambda: forget(fact_id="f1")),
+            ("read_thread", lambda: read_thread(conversation_id="conv-earlier")),
+        ):
+            with self.subTest(tool=name):
+                self.assertEqual(self._scope_asked(run), self.SCOPE)
+
+
+class PlanMemoryChannelTest(TestCase):
+    """A plan records the channel of the memory its goals were opened on, and a
+    resumed plan's agent is built on that channel."""
+
+    @staticmethod
+    def _plan(memory_channel=None):
+        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan
+
+        return TaskPlan(
+            task="decide which of two readings of a passage an argument supports",
+            complexity=TaskComplexity.COMPLEX,
+            steps=[
+                Subtask(id=0, description="set out the premises", type=SubtaskType.ANALYSIS),
+                Subtask(id=1, description="weigh the strongest objection", type=SubtaskType.ANALYSIS,
+                        dependencies=[0]),
+            ],
+            memory_channel=memory_channel,
+        )
+
+    def test_a_plan_round_trips_its_memory_channel(self) -> None:
+        from agentx_ai.agent.planner import TaskPlan
+
+        plan = self._plan("_project_ws7")
+        stored = json.loads(json.dumps(plan.to_dict()))
+        self.assertEqual(stored["memory_channel"], "_project_ws7")
+        self.assertEqual(TaskPlan.from_dict(stored).memory_channel, "_project_ws7")
+        del stored["memory_channel"]
+        self.assertIsNone(TaskPlan.from_dict(stored).memory_channel)
+
+    def test_the_planner_records_the_channel_of_the_memory_it_opened_goals_on(self) -> None:
+        from agentx_ai.agent.planner import TaskPlanner
+
+        memory = MagicMock(channel="_project_ws7")
+        plan = TaskPlanner()._create_goal_for_plan(self._plan(), memory)
+        self.assertEqual(memory.add_goal.call_count, 3)
+        self.assertIsNotNone(plan.goal_id)
+        self.assertEqual(plan.memory_channel, "_project_ws7")
+
+    def test_a_composed_plan_records_the_channel_of_its_memory(self) -> None:
+        from agentx_ai.agent.planner import TaskPlanner
+
+        content = json.dumps({"plan": [
+            {"description": "set out the premises", "type": "analysis"},
+            {"description": "weigh the strongest objection", "type": "analysis", "depends": [0]},
+        ]})
+        memory = MagicMock(channel="committee")
+        plan = asyncio.run(TaskPlanner(max_subtasks=6).compose_with_model(
+            PlannerComposeTest._FakeProvider(content), "m", [], "the task", memory=memory,
+        ))
+        assert plan is not None
+        self.assertEqual(plan.memory_channel, "committee")
+
+    def test_a_plan_that_opened_no_goal_records_no_channel(self) -> None:
+        from agentx_ai.agent.planner import TaskPlanner
+
+        self.assertIsNone(TaskPlanner()._create_goal_for_plan(self._plan(), None).memory_channel)
+        refusing = MagicMock(channel="committee")
+        refusing.add_goal.side_effect = RuntimeError("the store is down")
+        plan = TaskPlanner()._create_goal_for_plan(self._plan(), refusing)
+        self.assertIsNone(plan.goal_id)
+        self.assertIsNone(plan.memory_channel)
+
+    @staticmethod
+    def _profile():
+        return MagicMock(
+            allowed_tools=None, blocked_tools=[], agent_id="ash",
+            memory_channel="_profile_channel", default_model=None,
+        )
+
+    def _resume_kwargs(self, plan, project_ws):
+        from agentx_ai import views
+
+        with patch.object(views, "_resolve_project_channel_workspace", return_value=project_ws) as resolver:
+            kwargs = views._resume_config_kwargs(plan, "conv-proof", self._profile(), model="m", use_memory=True)
+        return kwargs, resolver
+
+    def test_a_resumed_plan_runs_on_the_channel_it_recorded(self) -> None:
+        kwargs, _ = self._resume_kwargs(self._plan("committee"), project_ws="ws9")
+        self.assertEqual(kwargs["memory_channel"], "committee")
+        self.assertEqual((kwargs["agent_id"], kwargs["default_model"]), ("ash", "m"))
+
+    def test_a_plan_with_no_recorded_channel_runs_on_its_conversations_project_channel(self) -> None:
+        kwargs, resolver = self._resume_kwargs(self._plan(), project_ws="ws9")
+        self.assertEqual(kwargs["memory_channel"], "_project_ws9")
+        resolver.assert_called_once_with(None, "conv-proof")
+
+    def test_with_neither_a_resumed_plan_runs_on_the_default_channel(self) -> None:
+        from agentx_ai.agent import AgentConfig
+
+        kwargs, _ = self._resume_kwargs(self._plan(), project_ws=None)
+        self.assertNotIn("memory_channel", kwargs)
+        self.assertEqual(AgentConfig(**kwargs).memory_channel, "_default")
+
+    def test_a_resumed_plan_never_runs_on_the_profiles_channel(self) -> None:
+        for recorded, project_ws in (("committee", None), (None, "ws9"), (None, None)):
+            with self.subTest(recorded=recorded, project=project_ws):
+                kwargs, _ = self._resume_kwargs(self._plan(recorded), project_ws=project_ws)
+                self.assertNotEqual(kwargs.get("memory_channel"), "_profile_channel")
+
+
+class DelegationSpecialistMemoryTest(TestCase):
+    """A delegation's specialist is a real `Agent` whose memory is built on the
+    executor's channel and carries the conversation of the run that delegates.
+    The memory's store calls are replaced by recorders, so nothing is written."""
+
+    def _delegate(self, executor, nested=None):
+        """Run one delegation to `spec`; returns the specialists built, in order.
+        With `nested`, the specialist's tool loop runs a delegation of its own
+        through that executor, as a lead's nested executor does."""
+        from types import SimpleNamespace
+        from agentx_ai.agent.core import Agent as RealAgent
+
+        provider = SimpleNamespace(get_capabilities=lambda mid: object())
+        registry = SimpleNamespace(resolve_with_fallback=lambda m, **kw: (provider, "m", None))
+        built: list = []
+
+        def build(config):
+            agent = RealAgent(config, registry=registry)  # type: ignore[arg-type]
+            memory = agent.memory
+            assert memory is not None
+            memory.recall = MagicMock(return_value=None)  # type: ignore[method-assign]
+            memory.procedural = MagicMock()
+            memory._audit_logger = MagicMock()
+            built.append(agent)
+            return agent
+
+        async def fake_stream(*args, **kwargs):
+            if nested is not None and len(built) == 1:
+                async for _ in nested.delegate("spec", "weigh the objection", tool_call_id="inner"):
+                    pass
+            kwargs["result"].content = "the premises hold"
+            yield 'event: chunk\ndata: {"content": "the premises hold"}\n\n'
+
+        profile = SimpleNamespace(
+            name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
+            enable_memory=True, enable_tools=False, temperature=0.5, system_prompt=None,
+        )
+        with patch("agentx_ai.alloy.executor.get_profile_manager",
+                   return_value=SimpleNamespace(list_profiles=lambda: [profile])), \
+             patch("agentx_ai.agent.core.Agent", side_effect=build), \
+             patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", fake_stream), \
+             patch("agentx_ai.prompts.get_prompt_manager",
+                   return_value=SimpleNamespace(get_system_prompt=lambda **k: "sys")), \
+             patch("agentx_ai.providers.pricing.estimate_cost", return_value=None):
+            asyncio.run(AlloyDelegationMetricsTest._drain(
+                executor.delegate("spec", "set out the premises", tool_call_id="outer")
+            ))
+        return built
+
+    def test_the_specialists_memory_carries_the_delegating_conversation_and_the_executors_channel(self):
+        from agentx_ai.mcp.internal_context import InternalToolContext, reset_context, set_context
+
+        executor = AlloyDelegationMetricsTest()._make_executor()
+        token = set_context(InternalToolContext(user_id="u", channel="committee", conversation_id="conv-outer"))
+        try:
+            (specialist,) = self._delegate(executor)
+        finally:
+            reset_context(token)
+        memory = specialist.memory
+        self.assertEqual((memory.conversation_id, memory.channel, memory.agent_id),
+                         ("conv-outer", executor.channel, "spec"))
+        memory.record_tool_usage("search_minutes", {"query": "committee"}, {"hits": 2}, True, 40)
+        memory.procedural.record_invocation.assert_called_once()
+        recorded = memory.procedural.record_invocation.call_args.kwargs
+        self.assertEqual((recorded["conversation_id"], recorded["channel"]), ("conv-outer", executor.channel))
+
+    def test_without_a_tool_context_the_specialist_takes_the_sessions_conversation(self):
+        executor = AlloyDelegationMetricsTest()._make_executor()
+        (specialist,) = self._delegate(executor)
+        self.assertEqual(specialist.memory.conversation_id, "sess")
+
+    def test_a_specialists_own_specialist_works_in_the_same_conversation(self):
+        from types import SimpleNamespace
+        from agentx_ai.mcp.internal_context import InternalToolContext, reset_context, set_context
+
+        executor = AlloyDelegationMetricsTest()._make_executor()
+        nested = AlloyDelegationMetricsTest()._make_executor()
+        nested.session = SimpleNamespace(id="another-session")
+        token = set_context(InternalToolContext(user_id="u", channel="committee", conversation_id="conv-outer"))
+        try:
+            lead, member = self._delegate(executor, nested=nested)
+        finally:
+            reset_context(token)
+        self.assertEqual([lead.memory.conversation_id, member.memory.conversation_id],
+                         ["conv-outer", "conv-outer"])
+
+
+class RecallCacheKeyTest(TestCase):
+    """The recall cache is keyed by the conversation as well as the user, channels
+    and query: a cached bundle holds its conversation's always-included turns. A
+    dict stands in for Redis."""
+
+    ARGS = {"query": "who chairs the committee", "user_id": "u-ada", "channels": ["committee", "_global"],
+            "top_k": 10, "include_episodic": True, "include_semantic": True, "include_procedural": True}
+
+    def _key(self, conversation_id=None) -> str:
+        from agentx_ai.kit.agent_memory.memory.retrieval import MemoryRetriever
+
+        return MemoryRetriever(MagicMock())._get_cache_key(**self.ARGS, conversation_id=conversation_id)
+
+    def test_each_conversation_has_its_own_key(self) -> None:
+        first, second, none = self._key("conv-committee"), self._key("conv-schedule"), self._key()
+        self.assertEqual(len({first, second, none}), 3)
+        self.assertEqual(self._key("conv-committee"), first)
+        # The id is hashed into the parameters: the key keeps its shape and length.
+        self.assertEqual([len(part) for part in first.split(":")], [len(part) for part in none.split(":")])
+        self.assertNotIn("conv-committee", first)
+
+    def test_a_bundle_cached_for_one_conversation_is_not_served_to_another(self) -> None:
+        from agentx_ai.kit.agent_memory.config import pin_memory_settings
+        from agentx_ai.kit.agent_memory.memory.retrieval import MemoryRetriever
+        from agentx_ai.kit.agent_memory.models import MemoryBundle
+
+        store: dict = {}
+        redis = MagicMock()
+        redis.set.side_effect = lambda key, value, **kw: store.__setitem__(key, value)
+        redis.get.side_effect = store.get
+        retriever = MemoryRetriever(MagicMock())
+        with patch("agentx_ai.kit.agent_memory.connections.get_redis_client", return_value=redis), \
+                pin_memory_settings(get_settings().model_copy(update={"retrieval_cache_enabled": True})):
+            retriever._set_cached(self._key("conv-committee"), MemoryBundle(
+                relevant_turns=[{"id": "t1", "content": "The committee meets on Tuesdays", "always_include": True}],
+            ))
+            self.assertIsNone(retriever._get_cached(self._key("conv-schedule")))
+            self.assertIsNone(retriever._get_cached(self._key()))
+            served = retriever._get_cached(self._key("conv-committee"))
+        assert served is not None
+        self.assertEqual(served.relevant_turns[0]["id"], "t1")
+
+
+class _AgentBuilt(Exception):
+    """Raised by a stand-in `Agent` once a view has built its config: ends the run."""
+
+
+class ViewAgentChannelTest(TestCase):
+    """The chat stream and plan resume build their agent on the channel they resolve.
+    A stand-in `Agent` records the config and ends the run; the detached runner is
+    replaced by one that hands the run back to the test."""
+
+    CONV = "3e9b7c12-6f4d-4a80-b1e5-92c8d0a7f6b4"
+
+    def _built_config(self, view_call, *patches):
+        """Run `view_call()` (a coroutine), then the run it starts; returns the
+        `AgentConfig` the run built its agent with."""
+        from contextlib import ExitStack
+
+        captured: dict = {}
+
+        def hand_back(factory, **kwargs) -> str:
+            captured["factory"] = factory
+            return "run-1"
+
+        def record_agent(config, **kwargs):
+            captured["config"] = config
+            raise _AgentBuilt
+
+        async def drain():
+            try:
+                return [chunk async for chunk in captured["factory"]()]
+            except _AgentBuilt:
+                return []
+
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        with ExitStack() as stack:
+            for p in (
+                patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=hand_back),
+                patch("agentx_ai.agent.Agent", side_effect=record_agent),
+                patch("agentx_ai.config.get_config_manager", return_value=cfg),
+                *patches,
+            ):
+                stack.enter_context(p)
+            asyncio.run(view_call())
+            asyncio.run(drain())
+        return captured["config"]
+
+    @staticmethod
+    def _post(path: str, body: dict):
+        from django.test import RequestFactory
+
+        return RequestFactory().post(path, data=json.dumps(body), content_type="application/json")
+
+    def test_plan_resume_builds_its_agent_on_the_channel_the_plan_recorded(self) -> None:
+        from agentx_ai import views
+
+        plan = PlanMemoryChannelTest._plan("committee")
+        store = MagicMock()
+        store.return_value.load_plan.return_value = plan
+        profiles = MagicMock()
+        profiles.get_default_profile.return_value = PlanMemoryChannelTest._profile()
+        request = self._post("/api/agent/plans/p1/resume", {"session_id": self.CONV, "model": "m"})
+        config = self._built_config(
+            lambda: views.agent_plan_resume(request, "p1"),
+            patch("agentx_ai.agent.plan_state.PlanStateStore", store),
+            patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles),
+        )
+        self.assertEqual(config.memory_channel, "committee")
+        self.assertEqual(config.agent_id, "ash")
+
+    def _stream_config(self, body: dict):
+        from agentx_ai import views
+
+        request = self._post("/api/agent/chat/stream", {"message": "Who chairs the committee?", **body})
+        return self._built_config(
+            lambda: views.agent_chat_stream(request),
+            patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()),
+            patch("agentx_ai.views._resolve_turn_workspace", return_value=(body.get("workspace_id"), False)),
+            patch("agentx_ai.kit.workspaces.repository.get_conversation_workspace", return_value=None),
+        )
+
+    def test_a_stream_attached_to_a_project_builds_its_agent_on_the_projects_channel(self) -> None:
+        self.assertEqual(self._stream_config({"workspace_id": "ws7"}).memory_channel, "_project_ws7")
+
+    def test_a_stream_in_no_project_builds_its_agent_on_the_default_channel(self) -> None:
+        self.assertEqual(self._stream_config({"session_id": self.CONV}).memory_channel, "_default")
+
+
+class ConversationIdCheckTest(TestCase):
+    """`refuse_conversation_id`: a conversation id is a UUID in its canonical form
+    (lower-case, hyphenated), used exactly as given; no id (None or empty) is left to
+    the view to make one."""
+
+    LOWER = "6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294"
+
+    def test_accepts_a_canonical_uuid(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
+
+        for value in (self.LOWER, "00000000-0000-0000-0000-000000000000"):
+            with self.subTest(value=value):
+                self.assertTrue(is_conversation_id(value))
+                self.assertIsNone(refuse_conversation_id(value, "session_id"))
+
+    def test_no_id_is_not_refused(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
+
+        for value in (None, ""):
+            with self.subTest(value=value):
+                self.assertFalse(is_conversation_id(value))
+                self.assertIsNone(refuse_conversation_id(value, "session_id"))
+
+    def test_refuses_every_other_form_with_a_flat_400(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id, refuse_conversation_id
+
+        refused = {
+            "upper case": self.LOWER.upper(),
+            "mixed case": "6B1F8C3E-4d2a-4E97-a0b5-C8D3E7F1A294",
+            "one upper-case digit": self.LOWER[:-1] + "A",
+            "no hyphens": self.LOWER.replace("-", ""),
+            "braces": "{" + self.LOWER + "}",
+            "urn prefix": "urn:uuid:" + self.LOWER,
+            "35 characters": self.LOWER[:-1],
+            "37 characters": self.LOWER + "a",
+            "a digit that is not hexadecimal": "g" + self.LOWER[1:],
+            "hyphens out of place": "6b1f8c3e4-d2a-4e97-a0b5-c8d3e7f1a294",
+            "surrounding space": " " + self.LOWER + " ",
+            "a trailing newline": self.LOWER + "\n",
+            "a word": "minutes-of-the-meeting",
+            "whitespace only": " ",
+            "an integer": 42,
+            "a list": [self.LOWER],
+            "a mapping": {"id": self.LOWER},
+        }
+        for label, value in refused.items():
+            with self.subTest(label):
+                self.assertFalse(is_conversation_id(value))
+                response = refuse_conversation_id(value, "conversation_id")
+                assert response is not None
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    json.loads(response.content),
+                    {"error": "conversation_id must be a UUID in its canonical form"
+                              " (lower-case, 8-4-4-4-12 hexadecimal digits)"},
+                )
+
+
+# Session ids that are not a canonical UUID, for the view tests below.
+_NOT_CONVERSATION_IDS = (
+    "D4E8A1C7-3B6F-4F20-9C5E-7A1B8D2F0E63",
+    "d4e8a1c7-3B6F-4f20-9c5e-7a1b8d2f0e63",
+    "minutes-of-the-meeting",
+    "6b1f8c3e4d2a4e97a0b5c8d3e7f1a294",
+    "{6b1f8c3e-4d2a-4e97-a0b5-c8d3e7f1a294}",
+    42,
+)
+# Canonical: accepted, and passed on exactly as given.
+_CONVERSATION_ID = "d4e8a1c7-3b6f-4f20-9c5e-7a1b8d2f0e63"
+
+
+class _ConversationIdViewMixin:
+    """Shared assertions for the views that store turns under a given id."""
+
+    def assert_refused(self, response, field_name: str) -> None:
+        self.assertEqual(response.status_code, 400)  # type: ignore[attr-defined]
+        self.assertEqual(  # type: ignore[attr-defined]
+            json.loads(response.content),
+            {"error": f"{field_name} must be a UUID in its canonical form"
+                      " (lower-case, 8-4-4-4-12 hexadecimal digits)"},
+        )
+
+
+class _SessionKeyed(Exception):
+    """Raised by a stand-in session manager once a run has keyed its session: ends the run."""
+
+
+class ChatStreamConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/chat/stream refuses a session id that is no UUID before the run
+    starts; a UUID keys the run's session exactly as given; no id gets a server UUID."""
+
+    def _run(self, body: dict):
+        """Call the view and drain any run it started up to the moment it keys its
+        session. Returns (response, start_chat_run mock, Agent mock, session key)."""
+        from contextlib import ExitStack
+
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+
+        captured: dict = {}
+
+        def hand_back(factory, **kwargs) -> str:
+            captured["factory"] = factory
+            return "run-1"
+
+        def key_session(session_id=None, **kwargs):
+            captured["session_key"] = session_id
+            raise _SessionKeyed
+
+        async def drain():
+            try:
+                return [chunk async for chunk in captured["factory"]()]
+            except _SessionKeyed:
+                return []
+
+        sessions = MagicMock()
+        sessions.get_or_create.side_effect = key_session
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        request = RequestFactory().post(
+            "/api/agent/chat/stream",
+            data=json.dumps({"message": "Who chairs the committee?", **body}),
+            content_type="application/json",
+        )
+        with ExitStack() as stack:
+            start = stack.enter_context(
+                patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=hand_back))
+            agent = stack.enter_context(patch("agentx_ai.agent.Agent"))
+            for p in (
+                patch("agentx_ai.config.get_config_manager", return_value=cfg),
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()),
+                patch("agentx_ai.agent.session.get_session_manager", return_value=sessions),
+                patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)),
+                patch("agentx_ai.kit.workspaces.repository.get_conversation_workspace",
+                      return_value=None),
+            ):
+                stack.enter_context(p)
+            response = asyncio.run(views.agent_chat_stream(request))
+            if "factory" in captured:
+                asyncio.run(drain())
+        return response, start, agent, captured.get("session_key")
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_run_starts(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, start, agent, _ = self._run({"session_id": value})
+                self.assert_refused(response, "session_id")
+                start.assert_not_called()
+                agent.assert_not_called()
+
+    def test_a_uuid_keys_the_session_exactly_as_given(self) -> None:
+        response, start, agent, key = self._run({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response["Content-Type"], "text/event-stream")
+        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
+        agent.assert_called_once()
+        self.assertEqual(key, _CONVERSATION_ID)
+
+    def test_no_id_runs_under_a_uuid_the_server_makes(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id
+
+        for body in ({}, {"session_id": ""}, {"session_id": None}):
+            with self.subTest(body=body):
+                response, start, _, key = self._run(body)
+                self.assertEqual(response["Content-Type"], "text/event-stream")
+                self.assertTrue(is_conversation_id(key), key)
+
+
+class AgentChatConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/chat refuses a session id that is no UUID before an agent is built."""
+
+    def _post(self, body: dict):
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+
+        result = SimpleNamespace(
+            task_id="a1b2c3d4", status=SimpleNamespace(value="complete"), answer="Tuesday.",
+            # As `Agent.chat` answers: the id given, else the session it made.
+            session_id=body.get("session_id") or "9f2c6e1a-7b4d-4c38-a5e0-3d8b1f6c2a97",
+            thinking=None, has_thinking=False, reasoning_steps=[], total_tokens=0,
+            total_time_ms=0.0,
+        )
+        request = RequestFactory().post(
+            "/api/agent/chat",
+            data=json.dumps({"message": "When does the committee meet?", "use_memory": False,
+                             **body}),
+            content_type="application/json",
+        )
+        with patch("agentx_ai.agent.Agent") as agent, \
+                patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
+            agent.return_value.chat.return_value = result
+            return views.agent_chat(request), agent
+
+    def test_an_id_that_is_no_uuid_is_refused_before_an_agent_is_built(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, agent = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                agent.assert_not_called()
+
+    def test_a_uuid_is_used_exactly_as_given(self) -> None:
+        response, agent = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            agent.return_value.chat.call_args.kwargs["session_id"], _CONVERSATION_ID)
+        self.assertEqual(json.loads(response.content)["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_reaches_the_agent_as_none(self) -> None:
+        response, agent = self._post({})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(agent.return_value.chat.call_args.kwargs["session_id"])
+
+
+class PlanResumeConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/plans/<id>/resume refuses a session id that is no UUID before
+    the plan is read or a run starts."""
+
+    def _post(self, body: dict):
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+
+        request = RequestFactory().post(
+            "/api/agent/plans/p1/resume", data=json.dumps(body), content_type="application/json",
+        )
+        store = MagicMock()
+        store.return_value.load_plan.return_value.is_complete.return_value = False
+        with patch("agentx_ai.agent.plan_state.PlanStateStore", store), \
+                patch("agentx_ai.streaming.chat_run.start_chat_run", return_value="run-1") as start:
+            response = asyncio.run(views.agent_plan_resume(request, "p1"))
+        return response, store, start
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_plan_is_read(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, store, start = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                store.assert_not_called()
+                start.assert_not_called()
+
+    def test_a_uuid_is_used_exactly_as_given(self) -> None:
+        response, store, start = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response["Content-Type"], "text/event-stream")
+        store.assert_called_once_with(_CONVERSATION_ID)
+        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_still_required(self) -> None:
+        response, store, _ = self._post({})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.content), {"error": "session_id required"})
+        store.assert_not_called()
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint test; don't gate on local .env auth
+class BackgroundChatConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/chat/background refuses a session id that is no UUID before a job is queued."""
+
+    def _post(self, body: dict):
+        with patch("agentx_ai.background.enqueue_background_chat", return_value="job-1") as enq:
+            response = self.client.post(
+                "/api/chat/background",
+                data=json.dumps({"message": "Summarise the committee's decisions.", **body}),
+                content_type="application/json",
+            )
+        return response, enq
+
+    def test_an_id_that_is_no_uuid_is_refused_before_a_job_is_queued(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, enq = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                enq.assert_not_called()
+
+    def test_a_uuid_is_queued_exactly_as_given(self) -> None:
+        response, enq = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_queued_as_today(self) -> None:
+        response, enq = self._post({})
+        self.assertEqual(response.status_code, 202)
+        self.assertIsNone(enq.call_args.kwargs["session_id"])
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class AmbassadorRelayConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/ambassador/relay refuses a conversation id that is no UUID before
+    the conversation is looked up or a job is queued."""
+
+    def _post(self, body: dict):
+        pm = MagicMock()
+        pm.get_profile_by_name.return_value = SimpleNamespace(id="prof-atlas")
+        with patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns",
+                   return_value=[("assistant", "prior", "Atlas")]) as lookup, \
+                patch("agentx_ai.agent.conversation_history.latest_agent_name",
+                      return_value="Atlas"), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm), \
+                patch("agentx_ai.background.enqueue_background_chat",
+                      return_value="job-1") as enq:
+            response = self.client.post(
+                "/api/agent/ambassador/relay",
+                data=json.dumps({"text": "Use the revised agenda.", **body}),
+                content_type="application/json",
+            )
+        return response, lookup, enq
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_lookup(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, lookup, enq = self._post({"conversation_id": value})
+                self.assert_refused(response, "conversation_id")
+                lookup.assert_not_called()
+                enq.assert_not_called()
+
+    def test_a_uuid_is_relayed_exactly_as_given(self) -> None:
+        response, lookup, enq = self._post({"conversation_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(lookup.call_args.args[0], _CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_still_required(self) -> None:
+        response, lookup, enq = self._post({})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "conversation_id and text are required"})
+        enq.assert_not_called()
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class AmbassadorDispatchConversationIdTest(_ConversationIdViewMixin, TestCase):
+    """POST /api/agent/ambassador/dispatch refuses a conversation id that is no UUID before
+    the worker is looked up or a job is queued; with no id it mints a UUID as today."""
+
+    def _post(self, body: dict):
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        pm = MagicMock()
+        pm.get_profile_by_agent_id.return_value = SimpleNamespace(
+            id="prof-atlas", agent_id="bold-atlas")
+        with patch("agentx_ai.config.get_config_manager", return_value=cfg), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=pm) as pms, \
+                patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns",
+                      return_value=[("user", "hi", "")]) as lookup, \
+                patch("agentx_ai.background.enqueue_background_chat",
+                      return_value="job-1") as enq:
+            response = self.client.post(
+                "/api/agent/ambassador/dispatch",
+                data=json.dumps({"agent_id": "bold-atlas", "text": "Compare the two proposals.",
+                                 **body}),
+                content_type="application/json",
+            )
+        return response, pms, lookup, enq
+
+    def test_an_id_that_is_no_uuid_is_refused_before_the_worker_is_looked_up(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, pms, lookup, enq = self._post({"conversation_id": value})
+                self.assert_refused(response, "conversation_id")
+                pms.assert_not_called()
+                lookup.assert_not_called()
+                enq.assert_not_called()
+
+    def test_a_uuid_is_dispatched_into_exactly_as_given(self) -> None:
+        response, _, _, enq = self._post({"conversation_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["conversation_id"], _CONVERSATION_ID)
+        self.assertEqual(enq.call_args.kwargs["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_mints_a_uuid(self) -> None:
+        from agentx_ai.utils.responses import is_conversation_id
+
+        for body in ({}, {"conversation_id": ""}):
+            with self.subTest(body=body):
+                response, _, lookup, enq = self._post(body)
+                self.assertEqual(response.status_code, 200)
+                minted = response.json()["conversation_id"]
+                self.assertTrue(is_conversation_id(minted), minted)
+                self.assertEqual(enq.call_args.kwargs["session_id"], minted)
+                lookup.assert_not_called()
+
+
+class AnsweredSessionIdTest(TestCase):
+    """The `session_id` the non-streaming chat answers, and the one a background job
+    records, is the conversation `Agent.chat` stored the turns under: with no id given,
+    the UUID of the session it made. Sending it back is accepted and reaches that session.
+
+    `Agent.chat` runs for real on a fresh session manager, for a turn that completes
+    (the model call is stubbed at `_complete_with_tools`) and for one that fails
+    (`resolve_model` raises, which `chat` answers as a failed turn after the user's
+    turn is in the session)."""
+
+    MESSAGE = "Weigh the two readings of the minutes."
+
+    def _patches(self, sessions, *, completes: bool):
+        from contextlib import ExitStack
+
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.session import SessionManager
+
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        stack = ExitStack()
+        for p in (
+            patch("agentx_ai.config.get_config_manager", return_value=cfg),
+            patch("agentx_ai.agent.session.get_session_manager", return_value=sessions),
+            patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"),
+        ):
+            stack.enter_context(p)
+        if not completes:
+            stack.enter_context(patch.object(
+                Agent, "resolve_model", side_effect=RuntimeError("no model in this test")))
+            return stack
+        provider = MagicMock()
+        provider.name = "stub"
+        provider.get_capabilities.return_value = SimpleNamespace(context_window=32_000)
+        prompts = MagicMock()
+        prompts.get_system_prompt.return_value = "You weigh evidence."
+        reply = SimpleNamespace(content="The second reading holds.", usage={"total_tokens": 9})
+        for p in (
+            patch.object(Agent, "resolve_model", return_value=(provider, "acme/model", None)),
+            patch.object(Agent, "_get_tools_for_provider", return_value=[]),
+            patch.object(Agent, "_complete_with_tools", return_value=(reply, [])),
+            patch("agentx_ai.prompts.get_prompt_manager", return_value=prompts),
+            patch("agentx_ai.providers.capabilities.warm_catalog_for", new_callable=AsyncMock),
+            patch("agentx_ai.agent.conversation_state_storage.render_state_block",
+                  return_value=""),
+            patch.object(SessionManager, "maybe_compact_to_state", new_callable=AsyncMock),
+            patch.object(SessionManager, "maybe_update_summary", new_callable=AsyncMock),
+        ):
+            stack.enter_context(p)
+        return stack
+
+    def _assert_one_session_with_both_turns(self, sessions, session_id) -> None:
+        from agentx_ai.utils.responses import is_conversation_id
+
+        self.assertTrue(is_conversation_id(session_id), session_id)
+        self.assertEqual(list(sessions.sessions), [session_id])
+        user_turns = [m for m in sessions.get(session_id).get_messages()
+                      if m.role.value == "user"]
+        self.assertEqual(len(user_turns), 2)
+
+    def _agent_chat_round_trip(self, *, completes: bool, status: str) -> None:
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+        from agentx_ai.agent.session import SessionManager
+
+        def post(**body):
+            request = RequestFactory().post(
+                "/api/agent/chat",
+                data=json.dumps({"message": self.MESSAGE, "use_memory": False, **body}),
+                content_type="application/json",
+            )
+            return views.agent_chat(request)
+
+        sessions = SessionManager()
+        with self._patches(sessions, completes=completes), \
+                patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
+            first = json.loads(post().content)
+            self.assertEqual(first["status"], status, first)
+            self.assertNotEqual(first["session_id"], first["task_id"])
+            again = post(session_id=first["session_id"])
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(json.loads(again.content)["session_id"], first["session_id"])
+        self._assert_one_session_with_both_turns(sessions, first["session_id"])
+
+    def _background_round_trip(self, *, completes: bool) -> None:
+        from agentx_ai.agent.session import SessionManager
+        from agentx_ai.background import chat_jobs
+        from agentx_ai.utils.responses import refuse_conversation_id
+
+        def run(job_id, session_id=""):
+            record = {
+                "job_id": job_id, "message": self.MESSAGE, "model": "openrouter:acme/model",
+                "profile_id": "", "agent_profile_id": "", "session_id": session_id,
+                "use_memory": "0",
+            }
+            with patch.object(chat_jobs, "_update_job") as update:
+                chat_jobs._run_job(record)
+            done = update.call_args_list[-1].kwargs
+            self.assertEqual(done["status"], "done", update.call_args_list)
+            return done["session_id"]
+
+        sessions = SessionManager()
+        with self._patches(sessions, completes=completes), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()):
+            recorded = run("job-1")
+            # The recorded id is accepted where a job is queued.
+            self.assertIsNone(refuse_conversation_id(recorded, "session_id"))
+            self.assertEqual(run("job-2", session_id=recorded), recorded)
+        self._assert_one_session_with_both_turns(sessions, recorded)
+        if completes:
+            replies = [m for m in sessions.get(recorded).get_messages()
+                       if m.role.value == "assistant"]
+            self.assertEqual(len(replies), 2)
+
+    def test_agent_chat_answers_the_session_its_turns_are_stored_under(self) -> None:
+        self._agent_chat_round_trip(completes=True, status="complete")
+
+    def test_agent_chat_answers_the_session_of_a_failed_turn(self) -> None:
+        self._agent_chat_round_trip(completes=False, status="failed")
+
+    def test_a_background_job_records_the_session_its_turns_are_stored_under(self) -> None:
+        self._background_round_trip(completes=True)
+
+    def test_a_background_job_records_the_session_of_a_failed_turn(self) -> None:
+        self._background_round_trip(completes=False)

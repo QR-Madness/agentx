@@ -196,6 +196,14 @@ image) recreates whichever services actually changed. Dashboard **Up**/
 Schema migrations re-apply automatically on boot (idempotent). Your config and
 data persist under `./data`.
 
+The compose file names the database image by its pgvector version. A database
+created from the floating `pg16` tag, pulled on or after 2026-12-08, holds a
+newer one (pgvector 1.0.0) and cannot run on the named image: the API stops at
+boot and says so. Keep it on its own image with
+`AGENTX_POSTGRES_IMAGE=pgvector/pgvector:1.0.0-pg16` in `.env`. How to check,
+and what else changes:
+https://agentx.thejpnet.net/docs/deployment/self-hosting/#updating
+
 ## Web/PWA client (Cloudflare Pages)
 
 Everything above hosts the **API**. The desktop app and the **web/PWA client** are the same app —

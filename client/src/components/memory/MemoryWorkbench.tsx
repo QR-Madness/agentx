@@ -198,7 +198,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
             Exports this channel to the vault, <strong>verifies the artifact</strong>,
             then <strong>removes it from live memory</strong> ({total} item{total === 1 ? '' : 's'}:
             {' '}{Object.entries(dry.counts).filter(([, n]) => n > 0)
-              .map(([k, n]) => `${n} ${k}`).join(', ') || 'empty'}).
+              .map(([k, n]) => `${n} ${k.replace(/_/g, ' ')}`).join(', ') || 'empty'}).
           </p>
           <p>The artifact stays on the server at <code>{dry.file}</code> — nothing is deleted unless it verifies.</p>
         </>
@@ -246,7 +246,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
     if (!result) { notifyError('Import failed', 'Import error'); return; }
     const created = Object.values(result.imported).reduce((sum, c) => sum + c.created, 0);
     notifySuccess(
-      `${importMode === 'replace' ? 'Replaced' : 'Merged'} memory — ${created} new node(s)` +
+      `${importMode === 'replace' ? 'Replaced' : 'Merged'} memory — ${created} new record(s)` +
         (result.recomputed_embeddings ? `, ${result.recomputed_embeddings} embeddings recomputed` : ''),
       'Import complete',
     );

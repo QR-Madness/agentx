@@ -28,7 +28,7 @@ Open:
       Needs context-calculation work: delegated specialists compose their own persona in
       `alloy/executor.py::_build_specialist_messages` and don't inherit per-turn ledger blocks, so the
       research framing must be passed to them; combined-report assembly needs budget/context
-      accounting. (Pairs with [translation-web-search.md](translation-web-search.md).)
+      accounting. (Pairs with [web-search-delegation.md](web-search-delegation.md).)
 - [x] **Anti-premature-stop / delivery guard** `[v0.21.202]` — the prompt alone under-delivered on
       the first live run (zero deliverable), so v1.1 shipped the coded guard: a one-shot
       `finalize_nudge` (proactive near round exhaustion + reactive at a natural stop, gated on

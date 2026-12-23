@@ -2,14 +2,14 @@ name: CI
 
 # Runs the same gates as the local dev loop (Taskfile), so "laptop discipline"
 # becomes a guarantee. No build matrix: the backend suite runs HF-offline
-# (`task test:ci`), so the few tests that need the translation models skip
-# instead of pulling them. A fresh checkout has no `.env` and no
+# (`task test:ci`), so it never pulls a model. A fresh checkout has no `.env` and no
 # `data/config.json`, so these jobs also prove tests don't lean on local state.
 #
 # `backend-live` runs the same suite again with real Neo4j, PostgreSQL and Redis
 # service containers and the cached embedding models (`task test:live`): the
 # database-backed tests that skip everywhere else run there, and a missing
-# database or model fails the job instead of skipping.
+# database or model fails the job instead of skipping. It runs the suite twice:
+# on the default memory store, then with `MEMORY_STORE=postgres`.
 
 on:
   push:
@@ -47,7 +47,7 @@ jobs:
         run: python3 scripts/check_pr_version.py --base HEAD^1 --title "$PR_TITLE"
 
       - name: Set up uv (+ dependency cache, Python 3.14 to match the pyright baseline)
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           python-version: "3.14"
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Set up uv (+ dependency cache, Python 3.14)
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           python-version: "3.14"
@@ -123,7 +123,8 @@ jobs:
           --health-cmd "wget --no-verbose --tries=1 --spider http://localhost:7474/ || exit 1"
           --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
       postgres:
-        image: pgvector/pgvector:pg16
+        # The image docker-compose.yml names, so CI tests what a database runs.
+        image: pgvector/pgvector:0.8.7-pg16
         env:
           POSTGRES_USER: agent
           POSTGRES_PASSWORD: changeme
@@ -144,7 +145,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Set up uv (+ dependency cache, Python 3.14)
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           python-version: "3.14"
@@ -176,10 +177,47 @@ jobs:
       - name: Schemas — Alembic (PostgreSQL) + Neo4j/Redis init, on fresh databases
         run: task db:schemas:apply
 
+      # The tests that reach every user's memory, or wipe it, take the run's word
+      # (the flag on the next step) and then ask each database whether it is a
+      # throwaway one (test_utils.require_sterile_stores). These two are, so say
+      # it where the tests read it: the comment on the PostgreSQL database, and a
+      # constraint of this name in the graph.
+      - name: Mark the service containers as throwaway test stores
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          NEO4J_CONTAINER: ${{ job.services.neo4j.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U agent -d agent_memory \
+            -c "COMMENT ON DATABASE agent_memory IS 'agentx:sterile-test-store'"
+          docker exec "$NEO4J_CONTAINER" cypher-shell -u neo4j -p changeme \
+            "CREATE CONSTRAINT agentx_sterile_test_store IF NOT EXISTS FOR (n:SterileTestStore) REQUIRE n.id IS UNIQUE"
+
       - name: Full suite against real databases (a missing database or model fails, never skips)
+        id: suite_on_graph
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
+          # The run's word that the databases are thrown away with the job
+          # (test_utils.sterile_store): half of the gate, the step above is the other.
+          AGENTX_TEST_STERILE_STORE: "1"
+        run: task test:live
+
+      # The same suite again, with PostgreSQL as the memory store (ADR-21): every
+      # caller that asks memory.backend for a store gets the PostgreSQL twin. Tests
+      # of the graph store itself skip here (test_utils.graph_store_only); the step
+      # above ran them. A test that mocks the graph session and still reaches the
+      # PostgreSQL store fails (test_utils' tripwire). It runs on the databases as
+      # the step above leaves them, with no reset: that run leaves no PostgreSQL
+      # memory rows (Development-Notes, "On both memory stores"). It runs whenever
+      # the step above ran, so a failure there does not hide this result; its env
+      # is the step above's plus MEMORY_STORE (SterileStoreGateTest holds both).
+      - name: Full suite against real databases, PostgreSQL as the memory store
+        if: ${{ !cancelled() && steps.suite_on_graph.outcome != 'skipped' }}
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          AGENTX_TEST_STERILE_STORE: "1"
+          MEMORY_STORE: postgres
         run: task test:live
 
   client-tests:
@@ -195,7 +233,7 @@ jobs:
       # vitest 5 and jsdom 31 need Node 22.22+ (or 24.15+); pin it instead of
       # inheriting whatever the runner image ships.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
 
@@ -219,7 +257,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
           python-version: "3.12"

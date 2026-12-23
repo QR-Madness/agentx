@@ -23,7 +23,11 @@ from ..config import get_settings
 # unknown (newer) version rather than silently mis-reading it.
 # v2: procedures collection + multi-channel `channels` — older builds would
 # silently drop procedures on import, so this is a hard gate, not additive.
-SCHEMA_VERSION = 2
+# v3: `entity_relationships` and `entity_mentions`. A v2 export dropped both, so
+# entities came back unrelated and no conversation mentioned them; an older
+# build would drop them again on import, hence the gate. A v2 envelope still
+# imports: it has neither list.
+SCHEMA_VERSION = 3
 
 
 class EmbedderInfo(BaseModel):
@@ -77,6 +81,18 @@ class MemoryExport(BaseModel):
     procedures: list[dict[str, Any]] = Field(default_factory=list)  # + "conversation_ids" (DISTILLED_FROM)
     tool_invocations: list[dict[str, Any]] = Field(default_factory=list)  # + "conversation_id"
 
+    # Edge collections (v3): the relationships between two records that each have a
+    # life of their own, so neither can carry the other as a helper key. Each item is
+    # the edge's own property dict plus the ids of its ends. An edge is exported when
+    # either end is in the channels the export names (or both ends ride along with
+    # them), and imported when both ends are the importing user's.
+    #   entity_relationships: + "source_id", "target_id", "rel" (the kind of
+    #     relationship, RELATES_TO when extraction found it); "type" is its meaning
+    #     ("works for"), with "confidence", "channel" and "created_at" where known.
+    #   entity_mentions: + "conversation_id", "entity_id".
+    entity_relationships: list[dict[str, Any]] = Field(default_factory=list)
+    entity_mentions: list[dict[str, Any]] = Field(default_factory=list)
+
     # PostgreSQL audit mirror (carries fields not on the graph nodes: model,
     # metadata/cost on logs; tool_input/tool_output on invocations).
     pg_conversation_logs: list[dict[str, Any]] = Field(default_factory=list)
@@ -93,6 +109,8 @@ class MemoryExport(BaseModel):
             "strategies": len(self.strategies),
             "procedures": len(self.procedures),
             "tool_invocations": len(self.tool_invocations),
+            "entity_relationships": len(self.entity_relationships),
+            "entity_mentions": len(self.entity_mentions),
             "pg_conversation_logs": len(self.pg_conversation_logs),
             "pg_tool_invocations": len(self.pg_tool_invocations),
         }

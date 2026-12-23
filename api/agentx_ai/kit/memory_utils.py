@@ -1,8 +1,11 @@
 """
-AgentX Agent Memory - Lazy-loaded memory system interface.
+AgentX Agent Memory - memory objects built for the scope a caller names.
 
-The memory system is initialized on first access to avoid startup delays
-when database services are not running.
+Each call to :func:`get_agent_memory` constructs a new ``AgentMemory`` for the
+user, conversation, channel and agent it is given. Construction opens no
+database connection: the connections and the embedder are process-wide and
+lazy, so the memory system costs nothing at startup when the database
+services are not running.
 """
 
 from __future__ import annotations
@@ -16,19 +19,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_memory_instance: AgentMemory | None = None
-_memory_error: Exception | None = None
+# Text of the construction failure last logged at ERROR. While calls keep
+# failing with the same text they are logged at DEBUG, so a persistent outage
+# does not flood the log; a call that builds a memory clears it.
+_last_error_text: str | None = None
 
 # Timeout for health checks in seconds
 HEALTH_CHECK_TIMEOUT = 5
 
 
-def get_agent_memory(user_id: str = "default", conversation_id: str | None = None, channel: str = "_default", agent_id: str | None = None):
+def get_agent_memory(user_id: str = "default", conversation_id: str | None = None, channel: str = "_default", agent_id: str | None = None) -> AgentMemory | None:
     """
-    Get or create an AgentMemory instance.
+    Build an AgentMemory for the given scope.
 
-    This function lazily initializes the memory system on first call.
-    If database connections fail, it logs the error and returns None.
+    Every call returns a new object carrying exactly the ``user_id``,
+    ``conversation_id``, ``channel`` and ``agent_id`` it was given; the module
+    keeps no instance. When construction raises, the call logs the failure
+    (at ERROR the first time, at DEBUG while later calls fail the same way) and
+    returns None, and the next call tries again.
 
     Args:
         user_id: User identifier for memory isolation
@@ -37,25 +45,23 @@ def get_agent_memory(user_id: str = "default", conversation_id: str | None = Non
         agent_id: Optional agent identifier for self-memory channel
 
     Returns:
-        AgentMemory instance or None if initialization fails
+        AgentMemory instance or None if construction fails
     """
-    global _memory_instance, _memory_error
+    global _last_error_text
 
-    if _memory_error is not None:
-        logger.warning(f"Memory system unavailable: {_memory_error}")
+    try:
+        from .agent_memory.memory.interface import AgentMemory
+        memory = AgentMemory(user_id=user_id, conversation_id=conversation_id, channel=channel, agent_id=agent_id)
+    except Exception as e:
+        text = f"{type(e).__name__}: {e}"
+        if text != _last_error_text:
+            _last_error_text = text
+            logger.error(f"Failed to initialize agent memory: {text}")
+        else:
+            logger.debug(f"Failed to initialize agent memory (repeated): {text}")
         return None
-
-    if _memory_instance is None:
-        try:
-            from .agent_memory.memory.interface import AgentMemory
-            _memory_instance = AgentMemory(user_id=user_id, conversation_id=conversation_id, channel=channel, agent_id=agent_id)
-            logger.info("Agent memory system initialized successfully")
-        except Exception as e:
-            _memory_error = e
-            logger.error(f"Failed to initialize agent memory: {e}")
-            return None
-
-    return _memory_instance
+    _last_error_text = None
+    return memory
 
 
 def check_memory_health() -> dict:

@@ -4,8 +4,6 @@ Agent Core for AgentX.
 This module provides the main Agent class that unifies:
 - MCP client for tool access
 - Model providers for LLM inference
-- Drafting strategies for multi-model generation
-- Reasoning frameworks for complex problem solving
 - Memory system for persistent knowledge
 """
 

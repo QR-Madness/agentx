@@ -79,8 +79,8 @@
       `gates` (lint/types/docs) · `backend-tests` (`task test:ci` = the whole `tests` + `tests_memory`
       run HF-offline) · `client-tests` (`task test:client`) · `manager`. The WS-4 sweep happened: 7
       endpoint classes 401'd without a local `.env` (auth defaults on) and now carry the override.
-      The 8 tests that need the translation models skip offline via `translation_models_available()`
-      (`test_utils.py`) instead of pulling them, so a fresh runner proves the rest. A fresh checkout
+      The 8 tests that needed the translation models skipped offline instead of pulling them (they
+      went with the Translation kit, 2026-12-22), so a fresh runner proves the rest. A fresh checkout
       has no `data/config.json`, so CI is config-sterile by construction (the `test:sterile` class).
 - [x] **Live-database tests in CI** — **shipped** (2026-11-11). The suite's ~45 database-backed
       tests skipped in CI (no services), so nothing ran them on a clean checkout: two endpoint
@@ -118,8 +118,10 @@
       change kept out of the housekeeping bundle.
 - [ ] **Unify the plan executor's sync/async engines (optional)** — `execute()` and `execute_streaming()`
       duplicate the subtask loop (select → run → mark/handle-failure → safety-net → synthesize). Parity is
-      now restored (safety net mirrored), but the two skeletons can still drift. Sharing the loop body is
-      awkward across sync/async; revisit only if `Agent.run` (the sync path) grows.
+      now restored (safety net mirrored), but the two skeletons can still drift. **2026-12-22:** the sync
+      `execute()` (+ `_execute_subtask_sync`/`_compose_answer_sync`) lost its only caller when `Agent.run`
+      and `/api/agent/run` were removed; only a test drives it now, so deleting the sync engine settles
+      this item.
 - [x] **Extend the universal model fallback to the remaining feature sites** — **shipped `[v0.21.92]`
       (Foundation #4a).** Routed the chat stream, reasoning (CoT/ToT/ReAct/Reflection), drafting
       (candidate + pipeline stages), `agent/planner.py`, `plan_executor.py`, `agent/core.py`,
@@ -128,7 +130,9 @@
       ambassador TTS/STT) and the explicit availability probes (`validate()`, cost estimation) stay
       strict by design. **Two follow-ups split out below** (sub-model `preferred_fallback` threading;
       streaming first-call resilience).
-- [ ] **Thread the agent model as `preferred_fallback` at reasoning/drafting sub-model sites** —
+- [x] **Thread the agent model as `preferred_fallback` at reasoning/drafting sub-model sites** —
+      **dropped 2026-12-22:** the offline reasoning kit and `drafting/` were removed, so these sites no
+      longer exist. Original note:
       Foundation #4a routed these through `resolve_with_fallback` but with **no `preferred_fallback`**,
       so a broken sub-model (`cot_config.model`, a drafting `stage.model`, `verifier_model`) falls
       straight to the *global* default rather than the agent's own working model. The reasoner/drafter

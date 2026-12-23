@@ -74,11 +74,9 @@ The global prompt has no agent name — agent names are injected from the profil
 Tauri Client (React 19 + Vite)          Django API (port 12319)
   TopBar → Start, Dashboard, AgentX       Agent Core (planner, session, context)
   ConversationTabs (browser-style)        ├── MCP Client (consume external tool servers)
-  Drawers: Settings, Memory, Connectors   ├── Reasoning (CoT, ToT, ReAct, Reflection)
-  Modals: Translation, Prompt Library     ├── Drafting (speculative, pipeline, candidate)
-     ↕ HTTP                               ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
-                                          ├── Context Gating (compression, chunking, retrieval)
-                                          ├── Translation Kit (NLLB-200, 200+ languages)
+  Drawers: Settings, Memory, Connectors   ├── Thinking Patterns (compiled into the chat turn)
+  Modals: Prompt Library                  ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
+     ↕ HTTP                               ├── Context Gating (compression, chunking, retrieval)
                                           └── Agent Memory (episodic, semantic, procedural, working)
                                                 ↕
                                           Neo4j │ PostgreSQL (pgvector) │ Redis
@@ -88,7 +86,6 @@ Tauri Client (React 19 + Vite)          Django API (port 12319)
 
 One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Development-Notes.md).
 
-- `kit/translation.py` — `TranslationKit` (NLLB-200) + `LanguageLexicon` (ISO 639 code bridging)
 - `kit/agent_memory/` — memory system, lazy connections (`interface.py` → `connections.py` → impls); `RecallLayer` = 5 retrieval techniques (hybrid, entity-centric, query expansion, HyDE, self-query) + a cross-encoder rerank stage (default-ON). ★
 - `kit/shell/` — Agent Shells: **opt-in per-workspace** (`workspaces.allow_shell`, off by default) sandboxed command execution — bubblewrap jail default, Docker-container backend optional. Internals + threat model ★. e2e: `scripts/shell_e2e.py`.
 - `kit/workspaces/` — File Workspaces & Document RAG, surfaced as **Projects** (instructions ride every turn; durable conversation membership; `_project_{ws_id}` memory channels; `ws_home` is never a project). Read + write agent tools (partial edits take an `expected_sha256` soft write-lock); roster + internals ★. e2e: `scripts/rag_e2e.py`.
@@ -98,9 +95,8 @@ One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Dev
 - `providers/` — `ModelProvider` over the five built-ins **+ user-registered OpenAI-compatible endpoints** (`catalog.py`; `egress.py` guards caller-supplied URLs). `models.yaml`, `pricing.py`. Resolution/fallback + the catalog ★ · ADR-15
 - `config.py` — `ConfigManager` singleton; persists `data/config.json`, dot-notation access + env-var fallback
 - `settings_registry.py` — **the one declaration** behind the config write surface; `config_update`, the settings manifest, and the generated docs reference all derive from it. ★ · ADR-17
-- `drafting/` — speculative decoding, multi-stage pipelines, N-best candidates; `drafting_strategies.yaml`
-- `reasoning/` — **Thinking Patterns**: chat patterns compiled into the streaming turn (`chat_patterns.py` + `streaming/thinking_exec.py`; `selection.py` = the shared auto brain) + the offline reasoning kit for `/agent/run`. ★
-- `agent/` — `Agent` orchestrates reasoning + drafting + tools; `TaskPlanner` decomposes (chat path composes plans with the main agent model ★); `SessionManager` for conversations.
+- `reasoning/` — **Thinking Patterns**: chat patterns compiled into the streaming turn (`chat_patterns.py` + `streaming/thinking_exec.py`; `selection.py` = the auto brain). ★
+- `agent/` — `Agent` carries model + tools + memory; `TaskPlanner` decomposes (chat path composes plans with the main agent model ★); `SessionManager` for conversations.
 - `agent/profiles.py` — `ProfileManager` CRUD (`data/agent_profiles.yaml`); Docker-style `agent_id` + `self_channel`; seeded default profiles (one-time markers, deletions stick ★). **Rule:** `kind` ∈ `agent`|`ambassador`; ambassadors are **excluded from chat** (default/routing/`delegate_to` filter `kind=='agent'`). ★
 - `agent/skills.py` — **Agent Skills**: named instruction packs, progressively disclosed — compact index in the chat prompt, bodies load via `use_skill`; `data/skills.yaml`; per-agent access. UI: Connectors & Tools → Skills. ★
 - `alloy/` — **Agent Teams** (user-facing name; internals/routes/config keep `alloy`): Team (workflow) CRUD (`data/workflows.yaml`), `delegate_to` (per-dispatch `effort` tiers → round budgets, `alloy.effort_tiers`) + `AlloyExecutor`; supervisor prompt in workflows, **soft ad-hoc roster block** in normal chats (opt-in `available_for_delegation`; per-conversation `disable_delegation`). ★
@@ -167,14 +163,14 @@ task manager:serve      # Web GUI :12320; cluster lifecycle via task cluster:* C
 ### Testing
 
 ```bash
-task test               # All backend tests (slow — loads translation models)
+task test               # All backend tests
 task test:ci            # Same, HF-offline (model tests skip) — what CI runs
 task test:live          # On real DBs (db:up): skips fail ★
 task test:quick         # No model loading (HealthCheck, MCP)
 task test:sterile       # Sterile config — a test must never read live config.json ★
 
 # Single test class (or .test_method):
-uv run python api/manage.py test agentx_ai.tests.TranslationKitTest -v2
+uv run python api/manage.py test agentx_ai.tests.HealthCheckTest -v2
 ```
 
 Test files: `tests.py` (non-memory) and `tests_memory.py` (memory — mock-based, fast;
@@ -200,7 +196,6 @@ The root `OpenApi.yaml` mirrors the docs-site API reference (`docs-site/.../api/
 ```bash
 task client:build       # Build Tauri app for production
 task release:check      # Verify release readiness (clean tree, tests, TS compile, notes-vs-versions)
-task models:download    # Pre-download HuggingFace models (NLLB-200, language detection)
 ```
 
 **Releasing** is one headless action: `.github/workflows/release.yml` (`workflow_dispatch`, single `version` input) builds the 3-platform installers **and** publishes the API Docker image (`qrmadness/agentx-api`), then one GitHub Release (tag `v{version}`). The **`Release-Notes.md`** body is injected verbatim; its `<!-- release-version -->` marker is asserted against the baked version. Version bumps are **bake-only** (bump the repo via `task versions:sync`).
@@ -219,7 +214,7 @@ Copy `.env.example` to `.env`. Key vars: `NEO4J_PASSWORD`, `POSTGRES_PASSWORD`, 
 
 ## Important Technical Details
 
-- **Translation models load eagerly** at `TranslationKit` init (~600MB on first request); the **memory system is lazy** (DB connections on first use; pydantic-settings from `.env`).
+- The **memory system is lazy** (DB connections on first use; pydantic-settings from `.env`).
 - **Docker data is bind-mounted** to `./data/` (not Docker volumes); `task db:init` creates the structure.
 - **Python managed by uv**, client packages by **bun**; Tauri dev = Vite on port 1420 (HMR 1421).
 

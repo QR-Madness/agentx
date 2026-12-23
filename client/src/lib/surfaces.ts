@@ -18,7 +18,6 @@ export type SurfaceKey =
   | 'ambassador'
   | 'ambassadorDeck'
   | 'plans'
-  | 'translation'
   | 'logs'
   | 'toolOutputBrowser'
   | 'profileEditor'
@@ -40,7 +39,6 @@ export const SURFACES: Record<SurfaceKey, ModalConfig> = {
   // The standalone, conversation-less command deck — full-screen, app-wide.
   ambassadorDeck: { id: 'ambassador-deck', type: 'modal', component: 'ambassadorDeck', size: 'full' },
   plans: { id: 'plans-drawer', type: 'drawer', component: 'plans', position: 'right', size: 'xxl' },
-  translation: { id: 'translation-modal', type: 'modal', component: 'translation', size: 'lg' },
   logs: { id: 'logs-drawer', type: 'drawer', component: 'logs', position: 'right', size: 'xxl' },
   toolOutputBrowser: { id: 'tool-output-browser', type: 'drawer', component: 'toolOutputBrowser', position: 'right', size: 'xxl' },
   profileEditor: { id: 'profile-editor', type: 'modal', component: 'unifiedProfileEditor', size: 'full' },

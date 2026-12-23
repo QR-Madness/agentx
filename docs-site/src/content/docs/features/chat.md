@@ -25,6 +25,27 @@ to this conversation only.
     To save space, the composer's quick chips (model, thinking, and friends) tuck into the Relay —
     open it from the button beside the message box to reach them.
 
+## Reading a turn
+
+The answer is the main thing on the page. What the agent did to reach it sits above the answer as
+quiet one-line rows, and each row opens when you want the detail:
+
+- **Memory** — what recall supplied for this turn: how many past turns, facts and entities. Open it
+  to read them.
+- **Thinking** — the agent's reasoning, when the model shares it. It streams in amber while the
+  agent is still reasoning, then folds to one line.
+- **Tool calls** — one row per call, under a plain name (**Web search**, **Working note**,
+  **Read document**) with its main argument and how long it took. Two or more calls in a row fold
+  into a single **Ran N tools** row. Open a call for its arguments, the function name the agent
+  called, and a button for its full output. A tool from a connected server keeps the name its
+  server gave it.
+
+Color marks state only: a call that **failed** is the one row that stands out.
+
+Under the answer, a footer names the model and gives the tokens, the estimated cost and the time
+taken. Copy and the other message actions appear when you point at the answer; on a touch screen
+they are always there.
+
 ## Streaming, and picking up where you left off
 
 Responses stream in token by token, and the run is **detached from your connection** — it keeps

@@ -105,8 +105,8 @@ class AlloyExecutor:
         self.non_blocking_enabled = non_blocking_enabled
         self.base_depth = base_depth
         self.parent_delegation_id = parent_delegation_id
-        # `history` is appended from concurrent delegate() branches (fan-out);
-        # guard slot allocation + append with a lock so Turn indices stay unique.
+        # `history` is appended from concurrent delegate() branches (fan-out), so
+        # the append is guarded by a lock.
         self.history: list[dict] = []  # {target_agent_id, status, result_preview}
         self._history_lock = asyncio.Lock()
 
@@ -374,6 +374,14 @@ class AlloyExecutor:
             direct_mode=getattr(profile, "direct_mode", False),
         )
         specialist = Agent(specialist_config)
+        # The specialist works inside the conversation of the run that delegates:
+        # the same id goes on its memory (tool-usage records, recall's pinned
+        # turns) and on its internal-tool context below.
+        from ..mcp.internal_context import current_context
+        outer_ctx = current_context()
+        delegating_conversation = outer_ctx.conversation_id if outer_ctx else self.session.id
+        if specialist.memory is not None:
+            specialist.memory.conversation_id = delegating_conversation
         # LEAF specialists do not re-delegate: giving them `delegate_to` creates
         # a self-referential descriptor and routinely confuses smaller models
         # into emitting fake delegation JSON as their assistant text.
@@ -477,11 +485,10 @@ class AlloyExecutor:
         # user/conversation/workspace from the outer binding, re-scope
         # agent_id/channel to the specialist.
         from ..mcp.internal_context import (
-            InternalToolContext, current_context, set_context, reset_context,
+            InternalToolContext, set_context, reset_context,
         )
-        outer_ctx = current_context()
         _uid = outer_ctx.user_id if outer_ctx else (self.supervisor.config.user_id or "default")
-        _conv = outer_ctx.conversation_id if outer_ctx else self.session.id
+        _conv = delegating_conversation
         _ws = outer_ctx.workspace_id if outer_ctx else None
         ctx_token = set_context(InternalToolContext(
             user_id=_uid,
@@ -627,15 +634,12 @@ class AlloyExecutor:
             reset_context(ctx_token)
         duration_ms = (time.perf_counter() - t0) * 1000
 
-        # Reserve a unique history slot + Turn index up front (fan-out safe).
         async with self._history_lock:
-            turn_index = len(self.history)
             self.history.append({
                 "target_agent_id": target_agent_id,
                 "status": status,
                 "result_preview": accumulated[:200],
             })
-
         # ------- cost estimate (reuses the supervisor done-event path) -------
         cost: CostEstimate | None = None
         try:
@@ -649,6 +653,10 @@ class AlloyExecutor:
         # Store the full accumulated specialist output (no pre-truncation):
         # recall is responsible for budgeting, not the storage layer.
         if memory_for_goal is not None:
+            # The result's place in the conversation is the store's to give: it
+            # appends the turn after the conversation's last one and returns it with
+            # its position. None when the turn could not be stored.
+            turn_index: int | None = None
             try:
                 from ..kit.agent_memory.models import Turn
                 delegation_metadata = {
@@ -670,9 +678,9 @@ class AlloyExecutor:
                 # assistant turn is the ONLY surviving trace — without the framing the
                 # supervisor just sees "a summary was generated", never that it
                 # delegated (who + what). The task is otherwise lost with the tool rows.
-                memory_for_goal.store_turn(Turn(
+                stored = memory_for_goal.store_turn(Turn(
                     conversation_id=self.session.id,
-                    index=turn_index,
+                    index=0,  # ignored: the store allocates the position
                     role="assistant",
                     content=f"[Delegated to {profile.name}] Task: {task[:200]}\nResult: {accumulated}",
                     channel=self.channel,
@@ -681,11 +689,14 @@ class AlloyExecutor:
                     agent_id=target_agent_id,
                     metadata=delegation_metadata,
                 ))
+                turn_index = stored.index
             except Exception as e:
                 logger.warning(f"Failed to store delegation turn: {e}")
 
             # Cost ledger (Foundation #5): record the specialist's spend, keyed by
-            # the same turn_index so the history backfill upserts (no double-count).
+            # the position the store gave the turn, so the history backfill upserts
+            # the same row (no double-count). A turn that was not stored has no
+            # position, and its spend is recorded without a key.
             try:
                 from ..agent.usage_ledger import record_usage, turn_ref
                 _cost = None

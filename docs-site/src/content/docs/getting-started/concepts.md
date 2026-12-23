@@ -84,5 +84,3 @@ may use and loads one when a task calls for it. See [Connectors & Tools](../feat
 conversation and the agent can search and cite its documents, follows its instructions, and keeps
 what it learns in the project's own memory. See [Projects](../features/workspaces.md).
 
-**Translation.** Built-in translation between more than 200 languages, running on your own
-server. See [Translation](../features/translation.md).

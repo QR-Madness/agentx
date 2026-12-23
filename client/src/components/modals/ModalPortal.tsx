@@ -24,7 +24,6 @@ const MODAL_REGISTRY: Record<string, React.LazyExoticComponent<ComponentType<Mod
   ambassador: lazy(() => import('./stubs').then(m => ({ default: m.AmbassadorDrawerContent }))),
   ambassadorDeck: lazy(() => import('./stubs').then(m => ({ default: m.AmbassadorDeckContent }))),
   tools: lazy(() => import('./stubs').then(m => ({ default: m.ToolsModalContent }))),
-  translation: lazy(() => import('./stubs').then(m => ({ default: m.TranslationModalContent }))),
   unifiedProfileEditor: lazy(() => import('./stubs').then(m => ({ default: m.UnifiedProfileEditorModalContent }))),
   toolOutput: lazy(() => import('./stubs').then(m => ({ default: m.ToolOutputDrawer }))),
   orgManager: lazy(() => import('../org/OrgManager').then(m => ({ default: m.OrgManager as unknown as ComponentType<ModalComponentProps> }))),

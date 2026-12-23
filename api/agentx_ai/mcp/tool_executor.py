@@ -8,7 +8,6 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Callable
 
 from anyio import BrokenResourceError, ClosedResourceError
 from mcp import ClientSession
@@ -17,10 +16,6 @@ from mcp.types import Tool
 from ..content_blocks import block_from_mcp
 
 logger = logging.getLogger(__name__)
-
-# Type for tool usage recording callback
-ToolUsageRecorder = Callable[[str, dict, Any, bool, int, str | None], None]
-
 
 @dataclass
 class ToolInfo:
@@ -55,12 +50,22 @@ class ToolInfo:
 
 @dataclass
 class ToolResult:
-    """Result of executing an MCP tool."""
+    """Result of executing an MCP tool.
+
+    ``latency_ms`` is set by ``ToolExecutor.execute`` when the call completed an
+    exchange with the server, and stays None for a result made without a
+    completed exchange with the server (server not connected, reconnect failed,
+    sign-in needed, the connection died again after reconnecting, an internal
+    tool). The agent
+    that made the call records its usage from this result
+    (``Agent._execute_tool_calls``); the executor records nothing.
+    """
     
     success: bool
     content: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
     is_error: bool = False
+    latency_ms: int | None = None
     
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary representation."""
@@ -82,7 +87,12 @@ class ToolResult:
 
 
 class ToolExecutor:
-    """Executes tools on MCP server sessions."""
+    """Executes tools on MCP server sessions.
+
+    Shared process-wide (one per ``MCPClientManager``), so it holds no reference
+    to any agent: it measures each call and returns the measurement on the
+    ``ToolResult``; recording usage is the calling agent's job.
+    """
     
     def __init__(self):
         self._tool_cache: dict[str, list[ToolInfo]] = {}  # server_name -> tools
@@ -90,20 +100,11 @@ class ToolExecutor:
         # "discovery failed" apart from "server genuinely has no tools" (both
         # otherwise surface as an empty list).
         self._discovery_errors: dict[str, str] = {}
-        self._usage_recorder: ToolUsageRecorder | None = None
 
     def get_discovery_error(self, server_name: str) -> str | None:
         """Return the last tool-discovery error for a server, or None if the
         most recent discovery succeeded (an empty tool list is a success)."""
         return self._discovery_errors.get(server_name)
-    
-    def set_usage_recorder(self, recorder: ToolUsageRecorder) -> None:
-        """
-        Set a callback function for recording tool usage.
-        
-        The callback receives: tool_name, input, output, success, latency_ms, error_message
-        """
-        self._usage_recorder = recorder
     
     async def discover_tools(self, session: ClientSession, server_name: str) -> list[ToolInfo]:
         """
@@ -154,7 +155,8 @@ class ToolExecutor:
             arguments: Tool arguments
             
         Returns:
-            ToolResult with execution results
+            ToolResult with execution results; ``latency_ms`` is the time the
+            call took, success or failure.
         """
         start_time = time.time()
         
@@ -179,25 +181,12 @@ class ToolExecutor:
             # server reported as failed would have been returned as a success.
             is_error = bool(result.is_error)
             latency_ms = int((time.time() - start_time) * 1000)
-            
-            # Record tool usage if recorder is set
-            if self._usage_recorder:
-                try:
-                    self._usage_recorder(
-                        tool_name,
-                        arguments,
-                        content,
-                        not is_error,
-                        latency_ms,
-                        None,
-                    )
-                except Exception as record_error:
-                    logger.warning(f"Failed to record tool usage: {record_error}")
-            
+
             return ToolResult(
                 success=not is_error,
                 content=content,
                 is_error=is_error,
+                latency_ms=latency_ms,
             )
         except (ClosedResourceError, BrokenResourceError):
             # The transport under this session is dead — propagate so the
@@ -208,25 +197,12 @@ class ToolExecutor:
         except Exception as e:
             latency_ms = int((time.time() - start_time) * 1000)
             logger.error(f"Tool execution failed: {e}")
-            
-            # Record failed tool usage if recorder is set
-            if self._usage_recorder:
-                try:
-                    self._usage_recorder(
-                        tool_name,
-                        arguments,
-                        None,
-                        False,
-                        latency_ms,
-                        str(e),
-                    )
-                except Exception as record_error:
-                    logger.warning(f"Failed to record tool usage: {record_error}")
-            
+
             return ToolResult(
                 success=False,
                 error=(str(e) or type(e).__name__),
                 is_error=True,
+                latency_ms=latency_ms,
             )
     
     def get_cached_tools(self, server_name: str | None = None) -> list[ToolInfo]:
