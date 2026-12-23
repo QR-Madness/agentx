@@ -378,7 +378,7 @@ runs the suite against both backends.
             class, or a full queue) ends the pass with nothing marked, as do a request that
             fails as transient followed by a probe that yields nothing, three texts in a row
             that fail as transient followed by a probe that yields nothing, sixteen such
-            texts in one pass (one alone is passed over for the pass and asked for on the
+            texts with none served between them (one alone is passed over for the pass and asked for on the
             next), and a request that yields no vector followed by a probe that yields none;
             any failure the embedding queue would not retry counts as a refusal of the text,
             a server error not marked as temporary included. A probe carries a
@@ -397,7 +397,7 @@ runs the suite against both backends.
             it, and no command clears marks;
           - a text whose request is never answered in time ends each pass at that request,
             so the turns after it wait; texts that keep failing without being refused are
-            never marked, and as many of them as the cap (16) end every pass;
+            never marked, and once sixteen of them are the newest turns without a vector, they end every pass;
           - the chat stream checking that a session id it is given is a UUID. *Done since:*
             every view that takes an id under which turns are then stored (the chat stream,
             the non-streaming chat, plan resume, background chat jobs, and the Ambassador's

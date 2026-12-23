@@ -8329,23 +8329,45 @@ class TurnEmbeddingBackfillTest(TestCase):
         self.assertEqual(len(expected), 23)
         store.mark_turns_refused.assert_not_called()
         (warning,) = self._warnings(logged)
-        self.assertIn("16 texts in this pass", warning)
+        self.assertIn("16 texts failed saying nothing of the text, with none served between them", warning)
 
-    def test_texts_served_between_passed_over_ones_do_not_restart_the_passs_count(self):
-        # Every other text fails as a busy service would: no row reaches three, and
-        # the sixteenth passed over (t31) ends the pass.
+    def test_a_text_served_between_passed_over_ones_starts_their_count_again(self):
+        # Every other text fails as a busy service would: no row reaches three and no
+        # sixteen come with none served between them, so every turn is asked for.
         embedder = self._failing_alone({f"Remark {n}." for n in range(1, 40, 2)})
-        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+        with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):
             embedded, store = self._run(self._rows(40), embedder)
-        self.assertEqual(embedded, 16)
+        self.assertEqual(embedded, 20)
         asked = self._asked(embedder)
-        self.assertEqual(asked[-1], ["Remark 31."])
+        self.assertEqual(asked[-1], ["Remark 39."])
         self.assertNotIn([self.PROBE], asked)
-        self.assertNotIn("Remark 32.", [text_ for request in asked for text_ in request])
+        self.assertEqual([id_ for ids in self._written(store) for id_ in ids], [f"t{n}" for n in range(0, 40, 2)])
         store.mark_turns_refused.assert_not_called()
-        (warning,) = self._warnings(logged)
-        self.assertIn("16 texts in this pass", warning)
 
+    def test_a_request_served_whole_starts_the_counts_of_passed_over_texts_again(self):
+        # Eight texts passed over, a request served whole, then eight more: sixteen
+        # in the pass, but never sixteen with none served between them.
+        failing = {f"Remark {n}." for n in (*range(8, 16), *range(32, 40))}
+
+        def embed(texts, timeout=None):
+            if self._is_probe(texts):
+                return [[0.5]]
+            if len(texts) > 1 and failing.intersection(texts):
+                raise ValueError("the request is too large")
+            if texts[0] in failing:
+                raise ConnectionError("the connection was reset; try again")
+            return [[0.5] for _ in texts]
+
+        embedder = self._embedder(embed)
+        with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(48), embedder)
+        self.assertEqual(embedded, 32)
+        asked = self._asked(embedder)
+        self.assertIn([f"Remark {n}." for n in range(16, 32)], asked)
+        self.assertEqual(asked[-1], ["Remark 47."])
+        # A probe after each third in a row: Remarks 10 and 13, then 34 and 37.
+        self.assertEqual(asked.count([self.PROBE]), 4)
+        store.mark_turns_refused.assert_not_called()
     def test_two_in_a_row_then_a_served_text_then_two_more_do_not_end_the_pass(self):
         embedder = self._failing_alone({"Remark 1.", "Remark 2.", "Remark 4.", "Remark 5."})
         with self.assertNoLogs(consolidation_jobs_module.logger, level="WARNING"):

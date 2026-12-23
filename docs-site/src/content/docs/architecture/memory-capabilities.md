@@ -172,7 +172,7 @@ double-compress the same content).
   answered before and after, is marked and not asked for again until the embedder changes. A
   timeout ends the run's pass at once and marks nothing; a text that fails as transient (a rate
   limit, a connection failure) is passed over for the run, three in a row are followed by a probe
-  that must be answered for the pass to go on, and sixteen in one pass end it. Any other failure
+  that must be answered for the pass to go on, and sixteen with none served between them end it. Any other failure
   counts as a refusal of the text. An embedder that is down costs one request and one probe a
   run; one that fails every text while it answers probes, one request, six probes and sixteen
   texts (requests of the pass; the embedding queue and a provider's client may retry each). Assistant turns carry `agent_id` + `agent_name`;

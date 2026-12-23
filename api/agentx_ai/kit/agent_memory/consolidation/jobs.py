@@ -2821,7 +2821,8 @@ def _probe_text() -> str:
 # How many texts asked for alone may fail in a row, each in a way that says
 # nothing of the text, before the embedder is probed: unanswered, the pass ends;
 # answered, the row starts again. A text served, or refused as a text, breaks the
-# row. However the row goes, this many passed-over texts in one pass end it.
+# row. However the row goes, this many passed-over texts with no text served
+# between them end the pass.
 _TURN_EMBED_SILENT_ROW = 3
 _TURN_EMBED_PASSED_OVER_CAP = _TURN_EMBED_CHUNK
 
@@ -2861,8 +2862,8 @@ class _TurnBatch(NamedTuple):
 class _SilentRow:
     """How many texts asked for alone have failed in a way that says nothing of
     the text: in a row (`count`, which a probe answered or a text served or
-    refused starts again) and in the whole pass (`total`, which nothing starts
-    again)."""
+    refused starts again) and since a text was last served (`total`, which only
+    a text served starts again)."""
 
     def __init__(self) -> None:
         self.count = 0
@@ -2921,11 +2922,13 @@ def _embed_turn_rows(embedder: Any, rows: list[Any], size: int | None, silent: _
     of it, other than a timeout, is passed over for this pass (neither served
     nor set aside). After `_TURN_EMBED_SILENT_ROW` such failures in a row the
     embedder is probed: unanswered, the asking ends; answered, the row starts
-    again. `_TURN_EMBED_PASSED_OVER_CAP` such failures in the pass (`silent`, kept
-    across the pass) end the asking without a probe, and so does a timeout."""
+    again. `_TURN_EMBED_PASSED_OVER_CAP` such failures with no text served between
+    them (`silent`, kept across the pass) end the asking without a probe, and so
+    does a timeout."""
     try:
         vectors = embedder.embed([row["content"] for row in rows], timeout=_TURN_EMBED_TIMEOUT_S)
         if len(vectors) == len(rows):
+            silent.count = silent.total = 0
             return _TurnBatch([_served(row, vector) for row, vector in zip(rows, vectors, strict=True)], [], False)
         logger.debug(
             f"Turn embedding backfill: {len(vectors)} vectors came back for {len(rows)} turns; "
@@ -2952,7 +2955,7 @@ def _embed_turn_rows(embedder: Any, rows: list[Any], size: int | None, silent: _
             silent.count += 1
             silent.total += 1
             if silent.total >= _TURN_EMBED_PASSED_OVER_CAP:
-                _not_answering(f"{silent.total} texts in this pass failed saying nothing of the text")
+                _not_answering(f"{silent.total} texts failed saying nothing of the text, with none served between them")
                 return _TurnBatch(served, refused, True)
             if silent.count >= _TURN_EMBED_SILENT_ROW:
                 if not _probe_answered(embedder, size):
@@ -2963,6 +2966,7 @@ def _embed_turn_rows(embedder: Any, rows: list[Any], size: int | None, silent: _
         if outcome == _REFUSED:
             refused.append(row)
         else:
+            silent.total = 0
             served.append(_served(row, cast(list[float], outcome)))
     return _TurnBatch(served, refused, False)
 
@@ -3021,8 +3025,9 @@ def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
     `_TURN_EMBED_SILENT_ROW` (3) of them in a row the embedder is probed:
     unanswered, the pass ends; answered, the row starts again and the pass goes
     on (a text served or refused starts it again too). `_TURN_EMBED_PASSED_OVER_CAP`
-    (``_TURN_EMBED_CHUNK``) of them in one pass end it, with one WARNING and no
-    further probe, and nothing starts that count again.
+    (``_TURN_EMBED_CHUNK``) of them with no text served between them end the
+    pass, with one WARNING and no further probe; a text served starts that count
+    again.
 
     **A probe tells a refused text from an embedder that is not answering.** A
     probe is a short text with a token of its own (`_probe_text`), so the
