@@ -28,6 +28,7 @@ from .tool_output_compressor import get_compressor
 from .tool_output_storage import store_tool_output
 
 if TYPE_CHECKING:
+    from ..mcp.tool_executor import ToolResult
     from .models import AgentProfile
 
 logger = logging.getLogger(__name__)
@@ -278,19 +279,40 @@ class Agent:
 
     @property
     def mcp_client(self):
-        """Lazy-load the MCP client manager using the global singleton."""
+        """Lazy-load the MCP client manager using the global singleton.
+
+        The manager is shared by every agent in the process and holds no
+        reference to any of them: each agent records its own tool usage in
+        ``_execute_tool_calls``.
+        """
         if self._mcp_client is None and self.config.enable_tools:
             from ..mcp import get_mcp_manager
             self._mcp_client = get_mcp_manager()
-            
-            # Route tool-usage recording through the hook seam (MemoryRecorder
-            # subscribes when memory is available).
-            if self.hooks:
-                self._mcp_client.tool_executor.set_usage_recorder(
-                    lambda *a: self._dispatch("on_tool_use", *a)
-                )
 
         return self._mcp_client
+
+    def _record_tool_result(self, tc: ToolCall, result: ToolResult) -> None:
+        """Dispatch ``on_tool_use`` for an MCP tool call that returned.
+
+        Only a call that reached the server's session carries ``latency_ms``
+        (set by ``ToolExecutor.execute``); a result made without one (server
+        not connected, reconnect failed, sign-in needed) is not a tool use and
+        is not recorded. A call the executor caught raising carries its error
+        and no output.
+        """
+        latency_ms = result.latency_ms
+        if latency_ms is None:
+            return
+        error = result.error
+        self._dispatch(
+            "on_tool_use",
+            tc.name,
+            tc.arguments,
+            None if error is not None else result.content,
+            bool(result.success),
+            latency_ms,
+            error,
+        )
     
     # ──────────────────────────────────────────────
     #  Tool helpers
@@ -418,6 +440,10 @@ class Agent:
         
         Each tool call produces a Message with role=TOOL containing the result
         text, keyed by tool_call_id so the provider can match call → result.
+
+        Each MCP tool call is recorded once, by this agent, through its hooks
+        (``on_tool_use``: name, arguments, output, success, latency, error) —
+        never by the shared executor. Internal tools are not recorded.
         """
         results: list[Message] = []
 
@@ -434,6 +460,8 @@ class Agent:
                 for tc in tool_calls
             ]
 
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, is_internal_tool
+
         for tc in tool_calls:
             # Find which server owns this tool
             tool_info = mcp.tool_executor.find_tool(tc.name)
@@ -446,12 +474,19 @@ class Agent:
                 ))
                 continue
             
+            records_usage = not (
+                tool_info.server_name == INTERNAL_SERVER_NAME or is_internal_tool(tc.name)
+            )
+            tool_result = None
+            call_started = time.perf_counter()
             try:
                 tool_result = mcp.call_tool_sync(
                     tool_info.server_name,
                     tc.name,
                     tc.arguments,
                 )
+                if records_usage:
+                    self._record_tool_result(tc, tool_result)
                 # Flatten content blocks — text-only results are byte-identical to the
                 # legacy `.text`; image/audio blocks get stored + surfaced as served-blob
                 # refs (see mcp.media_passthrough). Errors from MCP tools ride content too.
@@ -469,6 +504,17 @@ class Agent:
             except Exception as e:
                 logger.error(f"Tool execution error for '{tc.name}': {e}")
                 content = json.dumps({"error": str(e)})
+                if records_usage and tool_result is None:
+                    # The call itself raised (e.g. no answer in time): a failure.
+                    self._dispatch(
+                        "on_tool_use",
+                        tc.name,
+                        tc.arguments,
+                        None,
+                        False,
+                        int((time.perf_counter() - call_started) * 1000),
+                        str(e),
+                    )
 
             content = self.handle_oversized_tool_output(
                 tool_call_id=tc.id,

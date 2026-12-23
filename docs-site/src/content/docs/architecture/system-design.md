@@ -158,7 +158,8 @@ sequenceDiagram
         A->>MCM: call_tool_sync(name, args)
         MCM->>S: Execute via MCP protocol
         S-->>MCM: Result
-        MCM-->>A: ToolResult
+        MCM-->>A: ToolResult (with latency)
+        A->>A: Record the tool use (own hooks → own memory)
         A->>A: Append tool result to messages
     end
 

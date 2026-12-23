@@ -1,6 +1,6 @@
 [project]
 name = "agentx-source"
-version = "0.21.334"
+version = "0.21.335"
 description = "AI Agent Platform with MCP Client, Thinking Patterns & Agent Memory"
 requires-python = ">=3.14"
 dependencies = [

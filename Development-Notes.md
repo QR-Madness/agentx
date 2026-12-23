@@ -560,6 +560,16 @@ token and sessions hard-expire hourly. Tests: `MCPDeadSessionTest`.
 **Not yet**: `tools/list_changed` re-discovery and a *proactive* reconnect loop (self-heal above
 is reactive, on first use of a dead session) — backlog.
 
+**Tool usage is recorded by the agent that made the call.** `ToolExecutor.execute` measures each
+call and returns it as `ToolResult.latency_ms` (None for a result made without reaching a
+session: server not connected, reconnect failed, sign-in needed). `Agent._execute_tool_calls`,
+the path every chat, streaming, plan, research and delegation run takes, then dispatches
+`on_tool_use(name, arguments, output, success, latency_ms, error)` to that agent's own hooks
+(`MemoryRecorder` → `record_tool_usage` on that agent's memory), once per call; a call that
+raises to the agent is recorded as a failure with the time it took. The process-wide manager and
+executor hold no reference to any agent, so concurrent runs and a delegation's specialists each
+keep their own records. Internal tools are not recorded. Tests: `AgentToolUsageRecordingTest`.
+
 ### Connector Catalog & MCP Registry Search (v0.21.208)
 
 The Connectors & Tools page (user-facing rename of the Toolkit — internal ids/CSS keep `toolkit`,
