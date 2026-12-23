@@ -191,6 +191,13 @@
   color: var(--text-primary);
 }
 
+/* "Locked" is a fact about the tile, not a second thing switched on: its pill
+   stays plain, also on a tile that is on. */
+.relay-tile.locked .relay-tile-pill {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
 .relay-tile-label {
   font-size: 12.5px;
   font-weight: 600;
