@@ -5589,6 +5589,373 @@ class SubtaskGoalTrackingTest(TestCase):
         agent._dispatch.assert_not_called()
 
 
+class PlanGoalLifecycleTest(TestCase):
+    """The memory goals of a plan over a streaming run.
+
+    The executor closes the plan's own goal and the goal of each step through the
+    agent hook seam on every way the run ends: the step loop ending, a cooperative
+    cancel, and the generator being closed before the loop ended. A mocked agent
+    and plan state stand in for memory and Redis.
+    """
+
+    STEPS = (
+        "set out the premises of the argument",
+        "weigh the strongest objection to it",
+        "say which reading of the passage it supports",
+    )
+    INTERRUPTED = "[INTERRUPTED: plan stopped before it finished]"
+    CANCELLED = "[ABANDONED: plan cancelled]"
+    # The one event a step streams before it waits (see `_loop`).
+    MID_STEP = 'event: chunk\ndata: {"content": "a first thought"}\n\n'
+
+    @classmethod
+    def _plan(cls, *dependencies, goals=True):
+        """A plan with one step per entry of `dependencies` (the step ids that
+        step waits for). With `goals`, the plan and every step carry a goal id."""
+        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan
+
+        steps = [
+            Subtask(
+                id=i, description=cls.STEPS[i], type=SubtaskType.ANALYSIS,
+                dependencies=list(waits_for), goal_id=f"g-{i}" if goals else None,
+            )
+            for i, waits_for in enumerate(dependencies)
+        ]
+        return TaskPlan(
+            task="decide which of two readings of a passage an argument supports",
+            complexity=TaskComplexity.COMPLEX, steps=steps,
+            goal_id="g-main" if goals else None,
+        )
+
+    @staticmethod
+    def _executor():
+        from agentx_ai.agent.plan_executor import PlanExecutor
+
+        agent = MagicMock()
+        agent._active_alloy_executor = None
+        state = MagicMock()
+        state.is_cancel_requested.return_value = False
+        return PlanExecutor(agent, state), agent, state
+
+    @classmethod
+    def _answer(cls, step_id):
+        """What `_loop` has a step answer."""
+        return f"answer: {cls.STEPS[step_id]}"
+
+    @classmethod
+    def _loop(cls, *, fail=(), wait=()):
+        """A stand-in for the streaming tool loop. A step in `fail` raises, a step
+        in `wait` streams one chunk and then waits, any other step answers."""
+        failing = {cls.STEPS[i] for i in fail}
+        waiting = {cls.STEPS[i] for i in wait}
+
+        async def fake_loop(provider, model_id, messages, tools, ag, *, result=None,
+                            task_context=None, **kw):
+            if task_context in failing:
+                raise RuntimeError("the passage could not be read")
+            if task_context in waiting:
+                yield cls.MID_STEP
+                await asyncio.Event().wait()  # suspended until the run is closed
+            if result is not None:
+                result.final_content = f"answer: {task_context}"
+
+        return fake_loop
+
+    @staticmethod
+    def _goal_updates(agent):
+        """The goal updates dispatched so far, in order, as (goal_id, status,
+        result). The executor dispatches nothing else through the hook seam."""
+        calls = agent._dispatch.call_args_list
+        assert all(call.args[0] == "on_goal_complete" for call in calls), calls
+        return [call.args[1:] for call in calls]
+
+    class _Provider:
+        """The synthesis provider. It notes which goal updates were already
+        dispatched when the answer starts streaming."""
+
+        def __init__(self, agent=None, chunks=("the conclusion",)):
+            self.agent = agent
+            self.chunks = chunks
+            self.stream_calls = 0
+            self.goal_updates_at_stream = None
+
+        async def stream(self, messages, model_id, **kw):
+            from types import SimpleNamespace
+
+            self.stream_calls += 1
+            if self.agent is not None and self.goal_updates_at_stream is None:
+                self.goal_updates_at_stream = PlanGoalLifecycleTest._goal_updates(self.agent)
+            for chunk in self.chunks:
+                yield SimpleNamespace(content=chunk)
+
+    @staticmethod
+    def _names(events):
+        return [event.split("\n", 1)[0].removeprefix("event: ") for event in events]
+
+    def _run(self, ex, plan, provider, loop, **kwargs):
+        """Drive the run to its end. Returns the names of the events it emitted."""
+        from agentx_ai.agent.plan_executor import PlanResult
+
+        events: list[str] = []
+
+        async def _drive():
+            async for event in ex.execute_streaming(
+                plan, provider, "m", None, result=PlanResult(), **kwargs,
+            ):
+                events.append(event)
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
+            asyncio.run(_drive())
+        return self._names(events)
+
+    def _run_until(self, ex, plan, provider, loop, marker, **kwargs):
+        """Drive the run until an event containing `marker` arrives, and close the
+        generator there, as a hard Stop does. Returns the names of the events seen."""
+        from agentx_ai.agent.plan_executor import PlanResult
+
+        events: list[str] = []
+
+        async def _drive():
+            run = ex.execute_streaming(
+                plan, provider, "m", None, result=PlanResult(), **kwargs,
+            )
+            async for event in run:
+                events.append(event)
+                if marker in event:
+                    await run.aclose()
+                    break
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
+            asyncio.run(_drive())
+        self.assertIn(marker, events[-1], "the run ended before the stop point")
+        return self._names(events)
+
+    def test_a_finished_plan_completes_its_goal_before_the_answer_streams(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, _ = self._executor()
+        provider = self._Provider(agent)
+
+        events = self._run(ex, plan, provider, self._loop())
+
+        updates = [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "2/2 steps completed"),
+        ]
+        # The plan's goal is settled once, and it already was when the synthesis began.
+        self.assertEqual(self._goal_updates(agent), updates)
+        self.assertEqual(provider.goal_updates_at_stream, updates)
+        self.assertEqual(events, [
+            "plan_start", "subtask_start", "subtask_complete",
+            "subtask_start", "subtask_complete", "chunk", "plan_complete",
+        ])
+
+    def test_a_plan_with_a_failed_step_and_a_completed_one_completes_its_goal(self) -> None:
+        plan = self._plan([], [])  # two independent steps
+        ex, agent, _ = self._executor()
+
+        self._run(ex, plan, self._Provider(), self._loop(fail=[0]))
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "1/2 steps completed"),
+        ])
+
+    def test_a_plan_with_no_completed_step_blocks_its_goal(self) -> None:
+        plan = self._plan([], [0])  # the second step needs the first
+        ex, agent, _ = self._executor()
+
+        self._run(ex, plan, self._Provider(), self._loop(fail=[0]))
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "abandoned", "[SKIPPED: all dependencies failed]"),
+            ("g-main", "blocked", "[FAILED: no step of the plan completed]"),
+        ])
+
+    def test_a_step_the_loop_ends_without_running_has_its_goal_abandoned(self) -> None:
+        # The last two steps wait for each other, so neither becomes runnable.
+        plan = self._plan([], [2], [1])
+        ex, agent, _ = self._executor()
+
+        events = self._run(ex, plan, self._Provider(), self._loop())
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", "[SKIPPED: plan ended before this step ran]"),
+            ("g-2", "abandoned", "[SKIPPED: plan ended before this step ran]"),
+            ("g-main", "completed", "1/3 steps completed"),
+        ])
+        # Only the goals are closed: the steps keep no outcome, and the run ends as usual.
+        self.assertEqual([step.completed for step in plan.steps], [True, False, False])
+        self.assertEqual(events[-2:], ["chunk", "plan_complete"])
+
+    def test_a_cancelled_plan_abandons_its_goal_and_its_pending_steps(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+        state.is_cancel_requested.side_effect = [False, True]  # seen before the second step
+        provider = self._Provider()
+
+        events = self._run(ex, plan, provider, self._loop())
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.CANCELLED),
+            ("g-main", "abandoned", self.CANCELLED),
+        ])
+        self.assertEqual(events[-1], "plan_cancelled")
+        self.assertEqual(provider.stream_calls, 0)  # a cancelled plan has no synthesis
+
+    def test_a_stop_mid_step_abandons_the_open_goals_and_keeps_the_steps_pending(self) -> None:
+        plan = self._plan([], [0], [1])
+        ex, agent, state = self._executor()
+
+        self._run_until(ex, plan, self._Provider(), self._loop(wait=[1]), self.MID_STEP)
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-2", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        # The steps themselves stay pending, for a resume to run them.
+        self.assertEqual([step.completed for step in plan.steps], [True, False, False])
+        self.assertEqual([step.result for step in plan.steps[1:]], [None, None])
+        state.update_subtask.assert_any_call(ex.plan_id, 1, "pending")
+        state.mark_interrupted.assert_called_once_with(ex.plan_id)
+
+    def test_a_stop_between_steps_abandons_the_open_goals(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        events = self._run_until(
+            ex, plan, self._Provider(), self._loop(), "event: subtask_complete",
+        )
+
+        self.assertEqual(events, ["plan_start", "subtask_start", "subtask_complete"])
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        # No step was in flight, so the plan state in Redis is left as it is.
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_at_plan_start_abandons_every_goal(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        events = self._run_until(ex, plan, self._Provider(), self._loop(), "event: plan_start")
+
+        self.assertEqual(events, ["plan_start"])
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "abandoned", self.INTERRUPTED),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        self.assertEqual([step.completed for step in plan.steps], [False, False])
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_during_the_answer_leaves_the_plan_goal_completed(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+        provider = self._Provider(chunks=("The first reading holds.", " The second does not."))
+
+        events = self._run_until(ex, plan, provider, self._loop(), "The first reading holds.")
+
+        self.assertEqual(events[-1], "chunk")
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "2/2 steps completed"),
+        ])
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_resumed_plan_settles_the_goals_of_the_steps_it_runs_and_its_own(self) -> None:
+        plan = self._plan([], [0], [1])
+        plan.steps[0].completed = True  # as rebuilt from the plan state for a resume
+        plan.steps[0].result = "the premises, set out in the earlier run"
+        ex, agent, _ = self._executor()
+
+        events = self._run(
+            ex, plan, self._Provider(), self._loop(), resume_plan_id="resumed-id",
+        )
+
+        self.assertEqual(events[0], "plan_resumed")
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-1", "completed", self._answer(1)),
+            ("g-2", "completed", self._answer(2)),
+            ("g-main", "completed", "3/3 steps completed"),
+        ])
+
+    def test_a_plan_without_goals_dispatches_nothing(self) -> None:
+        for ending in ("finished", "cancelled", "stopped mid-step", "stopped at plan start"):
+            with self.subTest(ending=ending):
+                plan = self._plan([], [0], goals=False)
+                ex, agent, state = self._executor()
+                if ending == "finished":
+                    self._run(ex, plan, self._Provider(), self._loop())
+                elif ending == "cancelled":
+                    state.is_cancel_requested.side_effect = [False, True]
+                    self._run(ex, plan, self._Provider(), self._loop())
+                elif ending == "stopped mid-step":
+                    self._run_until(
+                        ex, plan, self._Provider(), self._loop(wait=[0]), self.MID_STEP,
+                    )
+                else:
+                    self._run_until(
+                        ex, plan, self._Provider(), self._loop(), "event: plan_start",
+                    )
+                agent._dispatch.assert_not_called()
+
+    def test_a_stop_through_an_outer_generator_closes_the_goals_before_the_loop_exits(self) -> None:
+        """The chat stream iterates the executor from inside its own async
+        generator, and a Stop closes that outer generator. By the time the event
+        loop has exited, the executor has put the in-flight step back to pending,
+        marked the plan interrupted and closed the open goals."""
+        from agentx_ai.agent.plan_executor import PlanResult
+        from agentx_ai.agent.planner import build_plan_card
+
+        plan = self._plan([], [0], [1])
+        ex, agent, state = self._executor()
+        provider = self._Provider()
+        cards_at_stop: list[dict] = []
+
+        async def outer():
+            try:
+                async for event in ex.execute_streaming(
+                    plan, provider, "m", None, result=PlanResult(),
+                ):
+                    yield event
+            except GeneratorExit:
+                # Where the chat stream builds the interrupted plan card.
+                cards_at_stop.append(build_plan_card(plan, ex.plan_id, "interrupted"))
+                raise
+
+        async def _drive():
+            stream = outer()
+            async for event in stream:
+                if self.MID_STEP in event:
+                    await stream.aclose()
+                    break
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", self._loop(wait=[1])):
+            asyncio.run(_drive())
+
+        state.update_subtask.assert_any_call(ex.plan_id, 1, "pending")
+        state.mark_interrupted.assert_called_once_with(ex.plan_id)
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-2", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        # The plan reads the same after the executor has closed as it did at the stop.
+        self.assertEqual(len(cards_at_stop), 1)
+        self.assertEqual(build_plan_card(plan, ex.plan_id, "interrupted"), cards_at_stop[0])
+
+
 class PlanSerializationTest(TestCase):
     """Phase 15.7 #3 (B1) — durable plan serialization + resume rebuild."""
 

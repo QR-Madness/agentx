@@ -83,6 +83,53 @@ class PlanExecutor:
         # not trigger reflection.
         self.agent._dispatch("on_goal_complete", subtask.goal_id, status, result)
 
+    def _complete_plan_goal(
+        self,
+        plan: TaskPlan,
+        status: str,
+        result: str | None = None,
+    ) -> None:
+        """Update the memory goal linked to the plan itself, if one exists."""
+        if not plan.goal_id:
+            return
+        # Same hook seam as the subtask goals: a goal-state update only.
+        self.agent._dispatch("on_goal_complete", plan.goal_id, status, result)
+
+    def _close_open_goals(self, plan: TaskPlan, status: str, result: str) -> None:
+        """Close the goal of every subtask that has not completed, then the plan's.
+
+        Goal-state updates only: the subtasks themselves are left as they are, so
+        a stopped plan keeps its pending steps for a resume.
+        """
+        for step in plan.steps:
+            if not step.completed:
+                self._complete_subtask_goal(step, status, result)
+        self._complete_plan_goal(plan, status, result)
+
+    def _settle_plan_goal(self, plan: TaskPlan) -> None:
+        """Settle the plan's goal from its subtasks once the step loop has ended.
+
+        The plan's goal is ``completed`` when at least one subtask completed and
+        ``blocked`` when none did. A subtask the loop ended without running has
+        its goal closed as ``abandoned``.
+        """
+        done = sum(
+            1 for step in plan.steps if subtask_status(step) == SubtaskStatus.COMPLETE
+        )
+        for step in plan.steps:
+            if not step.completed:
+                self._complete_subtask_goal(
+                    step, "abandoned", "[SKIPPED: plan ended before this step ran]"
+                )
+        if done:
+            self._complete_plan_goal(
+                plan, "completed", f"{done}/{len(plan.steps)} steps completed"
+            )
+        else:
+            self._complete_plan_goal(
+                plan, "blocked", "[FAILED: no step of the plan completed]"
+            )
+
     @staticmethod
     def _completed_count(plan: TaskPlan, *, exclude_abandoned: bool = False) -> int:
         """Count subtasks that produced a result (not FAILED; optionally not ABANDONED).
@@ -245,6 +292,14 @@ class PlanExecutor:
         loop — which naturally skips completed subtasks and continues from the
         first non-terminal one, so no completed work is replayed.
 
+        Memory goals: when the step loop ends, the plan's goal is settled before
+        the synthesis starts (``completed`` when at least one subtask completed,
+        ``blocked`` when none did). A cooperative cancel closes it ``abandoned``.
+        When the generator is closed before the loop ended (a hard Stop, an error
+        that leaves the loop), the plan's goal and the goal of every subtask not
+        yet completed are closed ``abandoned``; those subtasks stay pending, and a
+        resumed run settles the goals again at its own end.
+
         Yields:
             SSE-formatted event strings (plan_start | plan_resumed, subtask_start,
             chunk, tool_call, tool_result, subtask_complete, subtask_failed,
@@ -262,24 +317,6 @@ class PlanExecutor:
         self._result = result if result is not None else PlanResult()
         self._result.plan_id = plan_id
 
-        if resuming:
-            yield _sse("plan_resumed", {
-                "plan_id": plan_id,
-                "task": plan.task[:200],
-                "subtask_count": len(plan.steps),
-                "complexity": plan.complexity.value,
-                "completed_count": self._completed_count(plan),
-                "progress": plan.get_progress(),
-                "subtasks": self._subtask_snapshot(plan),
-            })
-        else:
-            yield _sse("plan_start", {
-                "plan_id": plan_id,
-                "task": plan.task[:200],
-                "subtask_count": len(plan.steps),
-                "complexity": plan.complexity.value,
-            })
-
         cancelled = False
         # The subtask currently between "running" and a terminal state. Non-None
         # only while one is genuinely in-flight, so a hard Stop (GeneratorExit) /
@@ -287,6 +324,24 @@ class PlanExecutor:
         inflight: Subtask | None = None
         terminated_cleanly = False
         try:
+            if resuming:
+                yield _sse("plan_resumed", {
+                    "plan_id": plan_id,
+                    "task": plan.task[:200],
+                    "subtask_count": len(plan.steps),
+                    "complexity": plan.complexity.value,
+                    "completed_count": self._completed_count(plan),
+                    "progress": plan.get_progress(),
+                    "subtasks": self._subtask_snapshot(plan),
+                })
+            else:
+                yield _sse("plan_start", {
+                    "plan_id": plan_id,
+                    "task": plan.task[:200],
+                    "subtask_count": len(plan.steps),
+                    "complexity": plan.complexity.value,
+                })
+
             while not plan.is_complete():
                 if self.state.is_cancel_requested(plan_id):
                     cancelled = True
@@ -370,17 +425,27 @@ class PlanExecutor:
 
             terminated_cleanly = True
         finally:
-            # Hard Stop (GeneratorExit) / CancelledError mid-subtask: leave a
-            # resumable state instead of a stuck 'running'. Reset the in-flight
-            # subtask so resume re-runs it, and mark the plan interrupted. Skipped
-            # on clean completion and on cooperative cancel (handled below).
-            # GeneratorExit re-raises naturally after this (no return/suppress).
-            if not terminated_cleanly and not cancelled and inflight is not None:
-                self.state.update_subtask(plan_id, inflight.id, "pending")
-                self.state.mark_interrupted(plan_id)
+            # Hard Stop (GeneratorExit) / CancelledError / an error that leaves
+            # the step loop before it ended. Skipped on clean completion and on
+            # cooperative cancel (handled below). Kept synchronous (no await, no
+            # yield): the generator is being closed while this runs, and the
+            # exception re-raises naturally afterwards (no return/suppress).
+            if not terminated_cleanly and not cancelled:
+                if inflight is not None:
+                    # Mid-subtask: leave a resumable state instead of a stuck
+                    # 'running'. Reset the in-flight subtask so resume re-runs
+                    # it, and mark the plan interrupted.
+                    self.state.update_subtask(plan_id, inflight.id, "pending")
+                    self.state.mark_interrupted(plan_id)
+                # Close the goals of the work that is left. The subtasks stay
+                # pending; a resumed run settles these goals again at its end.
+                self._close_open_goals(
+                    plan, "abandoned", "[INTERRUPTED: plan stopped before it finished]"
+                )
 
         if cancelled:
             self._abandon_pending_subtasks(plan, plan_id)
+            self._complete_plan_goal(plan, "abandoned", "[ABANDONED: plan cancelled]")
             total_time = (time.time() - start_time) * 1000
             self.state.mark_complete(plan_id, status="cancelled")
             self.state.clear_cancel(plan_id)  # observed → safe to clear
@@ -391,6 +456,10 @@ class PlanExecutor:
                 "total_time_ms": round(total_time, 1),
             })
             return
+
+        # The step loop has ended: settle the plan's goal before the answer
+        # starts streaming, so it stays settled whatever happens to the synthesis.
+        self._settle_plan_goal(plan)
 
         # Synthesis: compose final answer from subtask results
         async for event_str in self._compose_answer_streaming(
