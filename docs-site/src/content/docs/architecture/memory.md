@@ -340,8 +340,8 @@ Channels organize memory into traceable scopes:
 - `complete_goal(goal_id, status, result)` → Updates status, sets completed_at and result; a goal that is already closed can be closed again
 - `TaskPlanner` creates a goal for a plan, and one sub-goal per step of a multi-step plan, when memory is provided
 - The plan executor closes each step's goal when the step ends: `completed`, `blocked` (the step failed) or `abandoned` (the step was skipped or the plan cancelled)
-- The plan executor closes the plan's goal when the plan ends: `completed` when at least one step completed, `blocked` when none did, `abandoned` when the plan is cancelled or stopped
-- A plan stopped before its steps are done also has the goals of its unfinished steps closed as `abandoned`; resuming the plan settles those goals again when the resumed run ends
+- The plan executor closes the plan's goal when the plan ends: `completed` when at least one step completed, `blocked` when none did, `abandoned` when the plan is cancelled, or stopped while steps are still to run
+- A plan stopped before its steps are done also has the goals of its unfinished steps closed as `abandoned`; resuming it through `POST /api/agent/plans/{plan_id}/resume` settles those goals again when the resumed run ends, and a plan continued by a new chat message is a new plan with its own goals
 
 **Strategy**
 ```cypher

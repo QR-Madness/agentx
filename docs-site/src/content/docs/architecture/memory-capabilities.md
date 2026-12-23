@@ -171,7 +171,7 @@ double-compress the same content).
   duplicated), and the **reflex core** (`get_reflex_procedures`) injects the top-strength ones into
   every prompt. → feeds the **Agent prompt** directly.
 - **Working** — short-lived Redis context with TTL refresh.
-- **Goals** — `add_goal`/`complete_goal`, linked from `TaskPlanner` so plans track intent. A plan opens a goal for itself and one for each step; the plan executor closes a step's goal when the step ends and the plan's own goal when the plan ends (`completed`, `blocked` when no step completed, `abandoned` when the plan is cancelled or stopped). Each goal is stamped with the `conversation_id` that opened it, so `get_goals_for_conversation` attributes goals per conversation (surfaced in the ambassador's cross-conversation survey). Forward-looking: goals created before this carry no `conversation_id`.
+- **Goals** — `add_goal`/`complete_goal`, linked from `TaskPlanner` so plans track intent. A plan opens a goal for itself and one for each step; the plan executor closes a step's goal when the step ends and the plan's own goal when the plan ends (`completed`, `blocked` when no step completed, `abandoned` when the plan is cancelled, or stopped while steps are still to run). Each goal is stamped with the `conversation_id` that opened it, so `get_goals_for_conversation` attributes goals per conversation (surfaced in the ambassador's cross-conversation survey). Forward-looking: goals created before this carry no `conversation_id`.
 
 ### Extraction & consolidation
 - **Extraction** turns raw text into candidate entities/facts in one LLM call

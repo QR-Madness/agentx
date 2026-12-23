@@ -295,10 +295,13 @@ class PlanExecutor:
         Memory goals: when the step loop ends, the plan's goal is settled before
         the synthesis starts (``completed`` when at least one subtask completed,
         ``blocked`` when none did). A cooperative cancel closes it ``abandoned``.
-        When the generator is closed before the loop ended (a hard Stop, an error
-        that leaves the loop), the plan's goal and the goal of every subtask not
-        yet completed are closed ``abandoned``; those subtasks stay pending, and a
-        resumed run settles the goals again at its own end.
+        When the run is stopped before the loop ended (the generator is closed,
+        its task is cancelled, or an error leaves the loop) with subtasks still to
+        run, the plan's goal and the goal of every subtask not yet completed are
+        closed ``abandoned``; those subtasks stay pending, and a run resumed
+        through the resume endpoint settles the goals again at its own end. A stop
+        that finds every subtask with its outcome settles the plan's goal as the
+        end of the loop does.
 
         Yields:
             SSE-formatted event strings (plan_start | plan_resumed, subtask_start,
@@ -437,11 +440,16 @@ class PlanExecutor:
                     # it, and mark the plan interrupted.
                     self.state.update_subtask(plan_id, inflight.id, "pending")
                     self.state.mark_interrupted(plan_id)
-                # Close the goals of the work that is left. The subtasks stay
-                # pending; a resumed run settles these goals again at its end.
-                self._close_open_goals(
-                    plan, "abandoned", "[INTERRUPTED: plan stopped before it finished]"
-                )
+                if plan.is_complete():
+                    # Every subtask has its outcome, so nothing is left for a
+                    # resume: settle the plan's goal as the end of the loop does.
+                    self._settle_plan_goal(plan)
+                else:
+                    # Close the goals of the work that is left. The subtasks stay
+                    # pending; a resumed run settles these goals again at its end.
+                    self._close_open_goals(
+                        plan, "abandoned", "[INTERRUPTED: plan stopped before it finished]"
+                    )
 
         if cancelled:
             self._abandon_pending_subtasks(plan, plan_id)

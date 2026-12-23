@@ -5708,9 +5708,10 @@ class PlanGoalLifecycleTest(TestCase):
             asyncio.run(_drive())
         return self._names(events)
 
-    def _run_until(self, ex, plan, provider, loop, marker, **kwargs):
-        """Drive the run until an event containing `marker` arrives, and close the
-        generator there, as a hard Stop does. Returns the names of the events seen."""
+    def _run_until(self, ex, plan, provider, loop, marker, *, occurrence=1, **kwargs):
+        """Drive the run until the `occurrence`-th event containing `marker` arrives,
+        and close the generator there, as a hard Stop does. Returns the names of the
+        events seen."""
         from agentx_ai.agent.plan_executor import PlanResult
 
         events: list[str] = []
@@ -5719,15 +5720,19 @@ class PlanGoalLifecycleTest(TestCase):
             run = ex.execute_streaming(
                 plan, provider, "m", None, result=PlanResult(), **kwargs,
             )
+            seen = 0
             async for event in run:
                 events.append(event)
                 if marker in event:
-                    await run.aclose()
-                    break
+                    seen += 1
+                    if seen == occurrence:
+                        await run.aclose()
+                        break
 
         with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
             asyncio.run(_drive())
         self.assertIn(marker, events[-1], "the run ended before the stop point")
+        self.assertEqual(sum(marker in event for event in events), occurrence)
         return self._names(events)
 
     def test_a_finished_plan_completes_its_goal_before_the_answer_streams(self) -> None:
@@ -5841,6 +5846,86 @@ class PlanGoalLifecycleTest(TestCase):
         ])
         # No step was in flight, so the plan state in Redis is left as it is.
         state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_at_the_last_steps_completion_settles_the_plan_goal(self) -> None:
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        events = self._run_until(
+            ex, plan, self._Provider(), self._loop(), "event: subtask_complete", occurrence=2,
+        )
+
+        self.assertEqual(events[-1], "subtask_complete")
+        # Every step has its outcome, so nothing is left for a resume: the plan's
+        # goal is settled as it is when the loop ends.
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "completed", self._answer(0)),
+            ("g-1", "completed", self._answer(1)),
+            ("g-main", "completed", "2/2 steps completed"),
+        ])
+        state.mark_interrupted.assert_not_called()
+
+    def test_a_stop_at_the_last_steps_failure_blocks_the_plan_goal(self) -> None:
+        plan = self._plan([], [])  # two independent steps
+        ex, agent, _ = self._executor()
+
+        self._run_until(
+            ex, plan, self._Provider(), self._loop(fail=[0, 1]), "event: subtask_failed",
+            occurrence=2,
+        )
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-main", "blocked", "[FAILED: no step of the plan completed]"),
+        ])
+
+    def test_a_stop_after_a_failed_step_leaves_that_steps_goal_as_it_was_closed(self) -> None:
+        plan = self._plan([], [])  # two independent steps
+        ex, agent, _ = self._executor()
+
+        self._run_until(ex, plan, self._Provider(), self._loop(fail=[0], wait=[1]), self.MID_STEP)
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "blocked", "[FAILED: the passage could not be read]"),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+
+    def test_a_cancelled_task_closes_the_open_goals(self) -> None:
+        """A run whose task is cancelled while a step waits closes the open goals
+        as a closed generator does."""
+        from agentx_ai.agent.plan_executor import PlanResult
+
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+
+        async def _drive():
+            waiting = asyncio.Event()
+
+            async def consume():
+                async for event in ex.execute_streaming(
+                    plan, self._Provider(), "m", None, result=PlanResult(),
+                ):
+                    if self.MID_STEP in event:
+                        waiting.set()
+
+            task = asyncio.ensure_future(consume())
+            await waiting.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", self._loop(wait=[0])):
+            asyncio.run(_drive())
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "abandoned", self.INTERRUPTED),
+            ("g-1", "abandoned", self.INTERRUPTED),
+            ("g-main", "abandoned", self.INTERRUPTED),
+        ])
+        state.update_subtask.assert_any_call(ex.plan_id, 0, "pending")
+        state.mark_interrupted.assert_called_once_with(ex.plan_id)
 
     def test_a_stop_at_plan_start_abandons_every_goal(self) -> None:
         plan = self._plan([], [0])
