@@ -1,7 +1,7 @@
 """Background consolidation jobs for memory processing."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, UTC
 from typing import Any, TYPE_CHECKING
 from collections.abc import Callable
 from uuid import uuid4
@@ -2631,8 +2631,22 @@ def trigger_reflection(
 
 def manage_audit_partitions() -> dict[str, Any]:
     """
-    Manage audit log partitions.
-    Creates future partitions and drops old ones based on retention settings.
+    Manage audit log partitions with the schema's own functions.
+
+    Two steps, each in a transaction of its own, so a failure in one cannot undo
+    the other:
+
+    - create: makes the partition of every day from today through
+      ``audit_partition_ahead_days`` ahead that has none
+      (``create_audit_partition``); ``partitions_created`` counts the days that
+      had none.
+    - drop: drops the partitions older than ``audit_retention_days``
+      (``drop_old_audit_partitions``); ``partitions_dropped`` is the count it
+      returns.
+
+    Days are the database's ``CURRENT_DATE``, as in the schema's functions, not
+    this process's clock. A step that fails is logged, recorded in ``errors``
+    (``create:…`` or ``drop:…``), and the other step still runs.
 
     Returns:
         Dictionary with partition management results
@@ -2647,80 +2661,34 @@ def manage_audit_partitions() -> dict[str, Any]:
     partitions_dropped = 0
     errors: list[str] = []
 
-    with get_postgres_session() as session:
-        # Create future partitions
-        for day_offset in range(ahead_days + 1):
-            partition_date = datetime.utcnow().date() + timedelta(days=day_offset)
-            next_date = partition_date + timedelta(days=1)
+    # CURRENT_DATE is fixed for a transaction, so both statements see the same days.
+    try:
+        with get_postgres_session() as session:
+            missing = session.execute(text("""
+                SELECT count(*)
+                FROM generate_series(CURRENT_DATE, CURRENT_DATE + CAST(:ahead AS integer), interval '1 day') AS d(day)
+                WHERE to_regclass('public.memory_audit_log_' || to_char(day, 'YYYYMMDD')) IS NULL
+            """), {"ahead": ahead_days}).scalar()
+            session.execute(text("""
+                SELECT create_audit_partition(CAST(day AS date))
+                FROM generate_series(CURRENT_DATE, CURRENT_DATE + CAST(:ahead AS integer), interval '1 day') AS d(day)
+            """), {"ahead": ahead_days})
+        # Counted once the transaction has committed.
+        partitions_created = int(missing or 0)
+    except Exception as e:
+        logger.warning(f"Failed to create audit partitions: {e}")
+        errors.append(f"create:{e}")
 
-            partition_name = f"memory_audit_log_{partition_date.strftime('%Y%m%d')}"
-
-            try:
-                # Check if partition already exists
-                result = session.execute(text("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM pg_class
-                        WHERE relname = :partition_name
-                        AND relkind = 'r'
-                    )
-                """), {"partition_name": partition_name})
-
-                exists = result.scalar()
-
-                if not exists:
-                    # Validate partition name to prevent SQL injection
-                    # (should only contain alphanumeric and underscore)
-                    if not re.match(r'^[a-zA-Z0-9_]+$', partition_name):
-                        logger.error(f"Invalid partition name format: {partition_name}")
-                        errors.append(f"invalid_name:{partition_name}")
-                        continue
-
-                    # Create partition - use identifier quoting for safety
-                    session.execute(text(f"""
-                        CREATE TABLE IF NOT EXISTS "{partition_name}"
-                        PARTITION OF memory_audit_log
-                        FOR VALUES FROM ('{partition_date.isoformat()}')
-                        TO ('{next_date.isoformat()}')
-                    """))
-                    partitions_created += 1
-                    logger.info(f"Created audit partition: {partition_name}")
-            except Exception as e:
-                logger.warning(f"Failed to create partition {partition_name}: {e}")
-                errors.append(f"create:{partition_name}:{e}")
-
-        # Drop old partitions beyond retention
-        cutoff_date = datetime.utcnow().date() - timedelta(days=retention_days)
-
-        try:
-            # Get list of existing partitions
-            result = session.execute(text("""
-                SELECT relname FROM pg_class c
-                JOIN pg_inherits i ON c.oid = i.inhrelid
-                JOIN pg_class p ON i.inhparent = p.oid
-                WHERE p.relname = 'memory_audit_log'
-                AND c.relkind = 'r'
-                ORDER BY relname
-            """))
-
-            for row in result:
-                partition_name = row[0]
-                # Extract date from partition name (format: memory_audit_log_YYYYMMDD)
-                try:
-                    date_str = partition_name.replace("memory_audit_log_", "")
-                    partition_date = datetime.strptime(date_str, "%Y%m%d").date()
-
-                    if partition_date < cutoff_date:
-                        # Validate partition name before dropping
-                        if re.match(r'^[a-zA-Z0-9_]+$', partition_name):
-                            session.execute(text(f'DROP TABLE IF EXISTS "{partition_name}"'))
-                            partitions_dropped += 1
-                            logger.info(f"Dropped old audit partition: {partition_name}")
-                except ValueError:
-                    # Skip partitions with unexpected naming
-                    continue
-        except Exception as e:
-            logger.warning(f"Failed to drop old partitions: {e}")
-            errors.append(f"drop:{e}")
+    try:
+        with get_postgres_session() as session:
+            dropped = session.execute(
+                text("SELECT drop_old_audit_partitions(CAST(:days AS integer))"),
+                {"days": retention_days},
+            ).scalar()
+        partitions_dropped = int(dropped or 0)
+    except Exception as e:
+        logger.warning(f"Failed to drop old audit partitions: {e}")
+        errors.append(f"drop:{e}")
 
     logger.info(
         f"Audit partition management: created={partitions_created}, "
