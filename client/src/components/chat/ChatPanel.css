@@ -514,6 +514,9 @@
 }
 
 .input-container {
+  /* The height of the buttons in this row. A one-line draft is made exactly this
+     tall (see the textarea below), so its text sits on their center line. */
+  --composer-control: 36px;
   position: relative;
   display: flex;
   align-items: flex-end;
@@ -658,18 +661,31 @@
   font-size: 14px;
   line-height: 1.5;
   color: var(--text-primary);
-  min-height: 24px;
+  /* One line is as tall as the buttons and padded evenly (1.5em is one line),
+     so the text is centered on them and does not shift when a second line
+     arrives. This floor also holds against the heights autoResize writes. */
+  min-height: var(--composer-control);
   max-height: 200px;
   overflow-y: auto;
-  padding: 4px 0;
+  padding: calc((var(--composer-control) - 1.5em) / 2) 0;
+}
+
+/* base.css makes every button at least 44px tall at this width and below. */
+@media (max-width: 640px) {
+  .input-container {
+    --composer-control: 44px;
+  }
 }
 
 .input-container textarea::placeholder {
   color: var(--text-muted);
 }
 
+/* The container draws the focus ring (:focus-within above). Without this the
+   global field ring draws a second one inside it, around the text alone. */
 .input-container textarea:focus {
   outline: none;
+  box-shadow: none;
 }
 
 .voice-button {
@@ -938,6 +954,18 @@
   cursor: not-allowed;
 }
 
+/* Locked is not off: the setting still holds, it can only no longer change.
+   Full strength and a small lock, so the chip reads as a fact, not as a
+   control that is switched off. */
+.composer-chip.locked:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.composer-chip .composer-chip-lock {
+  opacity: 0.55;
+}
+
 /* Composer controls wrap on small screens so chips don't overflow */
 .input-controls {
   flex-wrap: wrap;
@@ -987,11 +1015,35 @@
   box-shadow: 0 0 12px var(--feedback-error-border);
 }
 
+/* The line under the composer. Empty at rest (the draft's counts and the key
+   hint arrive with the first character), but always one line tall, so nothing
+   above it moves when they do. */
 .input-stats {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
   margin-top: 8px;
+  min-height: 1.5em;
   font-size: 11px;
+  line-height: 1.5;
   color: var(--text-muted);
+}
+
+.input-stats-hint {
+  flex-shrink: 0;
+}
+
+.input-stats-figures {
+  margin-left: auto;
   text-align: right;
+}
+
+/* Separators belong to the gaps, not to the items: whichever figures are
+   present, none starts or ends the line with a stray dot. */
+.input-stats-figures > * + *::before {
+  content: '\00b7';
+  margin: 0 0.4em;
 }
 
 .input-stats .warning {
@@ -1010,7 +1062,9 @@
   margin: 0 auto 6px;
   border-radius: 999px;
   background: transparent;
-  border: 1px solid var(--border-subtle, transparent);
+  /* No outline at rest: a chevron is enough to find it, and on a phone the
+     44px touch floor turned the outline into an empty capsule above the input. */
+  border: 1px solid transparent;
   color: var(--text-muted);
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
@@ -1157,18 +1211,19 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  background: var(--bg-card);
+  /* Solid: at 70% the text beneath showed through, and on a phone, where it
+     floats over the reading column, neither could be read. */
+  background: var(--surface-overlay, var(--bg-card));
   border: 1px solid var(--border-color);
   border-radius: 14px;
-  color: var(--text-muted);
+  box-shadow: var(--shadow-md);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
   z-index: 10;
-  opacity: 0.7;
 }
 
 .auto-scroll-toggle:hover {
-  opacity: 1;
   background: var(--bg-hover);
   border-color: var(--cosmic-violet);
 }

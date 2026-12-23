@@ -4,7 +4,10 @@
 .relay-menu {
   width: 384px;
   max-width: calc(100vw - 24px);
-  max-height: 68vh;
+  /* As tall as the room above the composer (DropdownPortal measures it), so
+     an ordinary window shows every tile; at a fixed share of the viewport the
+     last row was cut through. 68vh where the variable is absent. */
+  max-height: var(--dropdown-room, 68vh);
   overflow-y: auto;
   background: var(--glass-bg, var(--bg-elevated, rgba(20, 18, 36, 0.96)));
   border: 1px solid var(--border-default, var(--accent-tint-medium));
@@ -99,6 +102,14 @@
   cursor: not-allowed;
 }
 
+/* Locked is not unavailable: the setting holds, it can only no longer change.
+   The tile keeps its strength and its state color and says "Locked" where an
+   armed one says "Armed". */
+.relay-tile.locked:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
 .relay-tile.on {
   background: var(--accent-tint-soft);
   border-color: var(--accent-tint-medium);
@@ -153,11 +164,11 @@
 }
 
 .relay-tile.warn .relay-tile-icon svg,
-.relay-tile:disabled .relay-tile-icon svg {
+.relay-tile:disabled:not(.locked) .relay-tile-icon svg {
   stroke: currentColor;
 }
 
-.relay-tile:disabled .relay-tile-icon {
+.relay-tile:disabled:not(.locked) .relay-tile-icon {
   color: var(--text-muted);
 }
 
