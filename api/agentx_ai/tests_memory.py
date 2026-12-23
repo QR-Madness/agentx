@@ -8259,16 +8259,92 @@ class TurnEmbeddingBackfillTest(TestCase):
             self.assertNotIn([self.PROBE], asked)  # nothing was set aside
             store.mark_turns_refused.assert_not_called()
 
-    def test_three_texts_in_a_row_failing_saying_nothing_of_them_end_the_pass(self):
-        embedder = self._failing_alone({"Remark 1.", "Remark 2.", "Remark 3."})
+    def test_three_texts_in_a_row_failing_saying_nothing_of_them_with_the_probe_unanswered_end_the_pass(self):
+        failing = {"Remark 1.", "Remark 2.", "Remark 3."}
+
+        def embed(texts, timeout=None):
+            if len(texts) > 1:
+                raise ValueError("the request is too large")
+            if texts[0] in failing or self._is_probe(texts):
+                raise ConnectionError("the connection was reset; try again")
+            return [[0.5]]
+
+        embedder = self._embedder(embed)
         with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
             embedded, store = self._run(self._rows(20), embedder)
         self.assertEqual(consolidation_jobs_module._TURN_EMBED_SILENT_ROW, 3)
         self.assertEqual((embedded, self._written(store)), (1, [["t0"]]))
-        self.assertEqual(embedder.embed.call_count, 1 + 4)  # the request, t0, then the three
+        self.assertEqual(self._asked(embedder), [
+            [f"Remark {n}." for n in range(16)], ["Remark 0."], ["Remark 1."], ["Remark 2."], ["Remark 3."],
+            [self.PROBE],
+        ])
         store.mark_turns_refused.assert_not_called()
         (warning,) = self._warnings(logged)
-        self.assertIn("3 texts in a row", warning)
+        self.assertIn("a probe failed", warning)
+
+    def test_three_newest_turns_that_drop_the_connection_do_not_hold_back_the_rest(self):
+        class APIConnectionError(Exception):  # named as the OpenAI client names it
+            pass
+
+        bad = {"Remark 0.", "Remark 1.", "Remark 2."}
+
+        def embed(texts, timeout=None):
+            if bad & set(texts):
+                raise APIConnectionError("Connection error.")
+            return [[0.5] for _ in texts]
+
+        for _ in range(2):  # and the next pass asks for the three again
+            embedder = self._embedder(embed)
+            embedded, store = self._run(self._rows(40), embedder)
+            self.assertEqual(embedded, 37)
+            store.mark_turns_refused.assert_not_called()
+            asked = self._asked(embedder)
+            self.assertEqual([asked.count([f"Remark {n}."]) for n in range(3)], [1, 1, 1])
+            # A probe after the failed request, and one after the third text in a row.
+            self.assertEqual(asked[:6], [
+                [f"Remark {n}." for n in range(16)], [self.PROBE], ["Remark 0."], ["Remark 1."], ["Remark 2."],
+                [self.PROBE],
+            ])
+
+    def test_as_many_passed_over_texts_as_the_cap_end_the_pass(self):
+        jobs = consolidation_jobs_module
+
+        def embed(texts, timeout=None):
+            if self._is_probe(texts):
+                return [[0.5]]
+            raise RuntimeError("the service is temporarily overloaded")
+
+        embedder = self._embedder(embed)
+        with self.assertLogs(jobs.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(40), embedder)
+        self.assertEqual(jobs._TURN_EMBED_PASSED_OVER_CAP, jobs._TURN_EMBED_CHUNK)
+        self.assertEqual(embedded, 0)
+        texts = [[f"Remark {n}."] for n in range(16)]
+        expected = [[f"Remark {n}." for n in range(16)], [self.PROBE]]
+        for n, text_ in enumerate(texts, start=1):
+            expected.append(text_)
+            if n % 3 == 0 and n < 16:
+                expected.append([self.PROBE])
+        self.assertEqual(self._asked(embedder), expected)
+        self.assertEqual(len(expected), 23)
+        store.mark_turns_refused.assert_not_called()
+        (warning,) = self._warnings(logged)
+        self.assertIn("16 texts in this pass", warning)
+
+    def test_texts_served_between_passed_over_ones_do_not_restart_the_passs_count(self):
+        # Every other text fails as a busy service would: no row reaches three, and
+        # the sixteenth passed over (t31) ends the pass.
+        embedder = self._failing_alone({f"Remark {n}." for n in range(1, 40, 2)})
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(40), embedder)
+        self.assertEqual(embedded, 16)
+        asked = self._asked(embedder)
+        self.assertEqual(asked[-1], ["Remark 31."])
+        self.assertNotIn([self.PROBE], asked)
+        self.assertNotIn("Remark 32.", [text_ for request in asked for text_ in request])
+        store.mark_turns_refused.assert_not_called()
+        (warning,) = self._warnings(logged)
+        self.assertIn("16 texts in this pass", warning)
 
     def test_two_in_a_row_then_a_served_text_then_two_more_do_not_end_the_pass(self):
         embedder = self._failing_alone({"Remark 1.", "Remark 2.", "Remark 4.", "Remark 5."})
@@ -8500,10 +8576,11 @@ class TurnEmbeddingBackfillTest(TestCase):
             embedded, store = self._run(self._rows(20), embedder)
         self.assertEqual(embedded, 0)
         store.mark_turns_refused.assert_not_called()
-        # One request, the probe it lets through, then three texts in a row: the pass ends.
-        self.assertEqual(self._asked(embedder), [
-            [f"Remark {n}." for n in range(16)], [self.PROBE], ["Remark 0."], ["Remark 1."], ["Remark 2."],
-        ])
+        # One request, the probe it lets through, then the texts with a probe after every
+        # third, until the cap ends the pass.
+        asked = self._asked(embedder)
+        self.assertEqual(len(asked), 23)
+        self.assertEqual(asked.count([self.PROBE]), 6)
 
     def test_the_entity_linking_job_runs_the_pass_and_reports_its_count(self):
         jobs = consolidation_jobs_module
@@ -17036,6 +17113,22 @@ class PortabilityContract:
     def _wipe(self, user_id: str) -> None:
         raise NotImplementedError
 
+    def _cross_user(self) -> Any:
+        """The store's cross-user store, which writes a turn's refusal mark."""
+        raise NotImplementedError
+
+    def _refusal(self, turn_id: str) -> str | None:
+        """The embedder a turn of Ada's is marked refused by, if any."""
+        raise NotImplementedError
+
+    def test_an_import_written_over_a_marked_turn_clears_the_mark(self):
+        turn = Turn(conversation_id=self.conversation, index=0, role="user", content=f"The whole proof {self.tag}")
+        self.episodic.store_turn(turn, user_id=self.ada, channel=self.channel)
+        self._cross_user().mark_turns_refused([{"id": turn.id, "user_id": self.ada}])
+        self.assertIsNotNone(self._refusal(turn.id))
+        self.portability.write_collections(self.ada, self._envelope(self.ada, [self.channel], include_global=False))
+        self.assertIsNone(self._refusal(turn.id))
+
     def _contract_setup(self) -> None:
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
@@ -17462,6 +17555,15 @@ class PortabilityNeo4jContractTest(PortabilityContract, TestCase):
     def _wipe(self, user_id: str) -> None:
         _delete_graph_user(user_id)
 
+    def _cross_user(self) -> Any:
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+
+        return CrossUserStore()
+
+    def _refusal(self, turn_id: str) -> str | None:
+        rows = _graph("MATCH (t:Turn {id: $id}) RETURN t.embedding_refused_by AS mark", id=turn_id)
+        return rows[0]["mark"] if rows else None
+
     def test_a_relationship_to_another_users_entity_is_in_nobodys_export(self):
         # The graph finds entities by id alone, so its sweep can relate two users' entities.
         # Neither user's export carries such an edge, and Extract does not count it. The
@@ -17544,6 +17646,20 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
             for table in self.scope.MEMORY_TABLES:
                 session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _cross_user(self) -> Any:
+        from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
+
+        return PgCrossUserStore()
+
+    def _refusal(self, turn_id: str) -> str | None:
+        from agentx_ai.kit.agent_memory.memory import scope
+
+        with scope.user_scope(self.ada) as session:
+            return session.execute(
+                text("SELECT CASE WHEN embedding IS NULL THEN embedder END FROM memory_turns WHERE id = :id"),
+                {"id": turn_id},
+            ).scalar()
 
     def _importing(self) -> None:
         self._on_postgres()

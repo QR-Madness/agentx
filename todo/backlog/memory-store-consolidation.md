@@ -377,9 +377,11 @@ runs the suite against both backends.
             embedder refuses alone is set aside and the pass goes on; a timeout (of any
             class, or a full queue) ends the pass with nothing marked, as do a request that
             fails as transient followed by a probe that yields nothing, three texts in a row
-            that fail as transient (one alone is passed over for the pass and asked for on
-            the next), and a request that yields no vector followed by a probe that yields
-            none. A probe carries a
+            that fail as transient followed by a probe that yields nothing, sixteen such
+            texts in one pass (one alone is passed over for the pass and asked for on the
+            next), and a request that yields no vector followed by a probe that yields none;
+            any failure the embedding queue would not retry counts as a refusal of the text,
+            a server error not marked as temporary included. A probe carries a
             token of its own, so the embedder's cache never answers it. At the end of the
             pass, between two probes that must both be answered, each text set aside is
             asked for once more and a text refused again is marked (a `memory_turns` row
@@ -390,8 +392,12 @@ runs the suite against both backends.
             the backfill writes no vector of another size and ends its pass with one ERROR
             naming both sizes;
           - clearing a refusal mark beyond what clears it now: another embedder name, a
-            projection written with a vector, or an import. A change of endpoint under the
-            same model name does not clear it, and no command clears marks;
+            projection written with a vector, or an import. The mark names the provider and
+            the model only, so a change of endpoint under the same model name does not clear
+            it, and no command clears marks;
+          - a text whose request is never answered in time ends each pass at that request,
+            so the turns after it wait; texts that keep failing without being refused are
+            never marked, and as many of them as the cap (16) end every pass;
           - the chat stream checking that a session id it is given is a UUID. *Done since:*
             every view that takes an id under which turns are then stored (the chat stream,
             the non-streaming chat, plan resume, background chat jobs, and the Ambassador's
