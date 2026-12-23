@@ -12068,6 +12068,32 @@ class GoalContract:
         self.assertTrue(self.goals.complete_goal(routine.id, self.ada, status="abandoned", channel=self.channel))
         self.assertEqual(self.goals.get_goal(routine.id, self.ada, channel=self.channel).status, "abandoned")
 
+    def test_a_closed_goal_can_be_closed_again_and_closing_a_goal_leaves_its_parts_as_they_were(self):
+        whole = self._goal("Compare two readings of the passage")
+        first = self._goal("Weigh the first reading", parent_goal_id=whole.id)
+        second = self._goal("Weigh the second reading", parent_goal_id=whole.id)
+
+        def close(goal: Goal, status: str, result: str | None = None) -> bool:
+            return self.goals.complete_goal(goal.id, self.ada, status=status, result=result, channel=self.channel)
+
+        def statuses() -> list[str]:
+            return [
+                self.goals.get_goal(goal.id, self.ada, channel=self.channel).status
+                for goal in (whole, first, second)
+            ]
+
+        # Closing a goal leaves the goals that are part of it as they were.
+        self.assertTrue(close(whole, "abandoned", "Stopped before the second reading"))
+        self.assertEqual(statuses(), ["abandoned", "active", "active"])
+        # A blocked goal is not among the active ones.
+        self.assertTrue(close(second, "blocked"))
+        self.assertEqual(
+            [goal.id for goal in self.goals.get_active_goals(self.ada, channel=self.channel)], [first.id],
+        )
+        # A closed goal can be closed again, and reads back as it was last closed.
+        self.assertTrue(close(whole, "completed", "1/2 steps completed"))
+        self.assertEqual(statuses(), ["completed", "active", "blocked"])
+
     def test_the_goals_of_a_conversation_come_active_first_whatever_their_channel(self):
         first = self._goal("Draft the summary", conversation=self.conversation)
         second = self._goal("Check the figures", conversation=self.conversation, channel="_self_ash")
