@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
@@ -19,6 +20,43 @@ if TYPE_CHECKING:
     from ..audit import MemoryAuditLogger
 
 logger = logging.getLogger(__name__)
+
+
+# The cross-encoder reranker is held once per process and shared by every
+# retriever. ``_cross_encoder_model`` is the loaded model, or False when the
+# load of ``_cross_encoder_name`` failed; a failed name is not tried again
+# until the configured name changes or the process restarts.
+_cross_encoder_lock = threading.Lock()
+_cross_encoder_name: str | None = None
+_cross_encoder_model: Any = None
+
+
+def get_cross_encoder() -> Any:
+    """Return the process-wide cross-encoder, loading it on first use.
+
+    Returns None when ``cross_encoder_enabled`` is off (nothing is loaded) or
+    when the configured model failed to load. A changed
+    ``cross_encoder_model`` loads the newly named model once.
+    """
+    global _cross_encoder_name, _cross_encoder_model
+    settings = get_settings()
+    if not settings.cross_encoder_enabled:
+        return None
+    name = settings.cross_encoder_model
+    if _cross_encoder_name != name:
+        with _cross_encoder_lock:
+            if _cross_encoder_name != name:
+                try:
+                    from sentence_transformers import CrossEncoder
+                    model: Any = CrossEncoder(name)
+                    logger.info(f"Loaded cross-encoder model: {name}")
+                except Exception as e:
+                    logger.warning(f"Failed to load cross-encoder: {e}")
+                    model = False  # Mark as failed for this name
+                _cross_encoder_model = model
+                _cross_encoder_name = name
+    model = _cross_encoder_model
+    return model if model else None
 
 
 @dataclass
@@ -153,20 +191,10 @@ class MemoryRetriever:
         self.memory = memory
         self.embedder = get_embedder()
         self._audit_logger = audit_logger
-        self._cross_encoder = None  # Lazy-loaded if enabled
 
     def _get_cross_encoder(self):
-        """Lazy-load cross-encoder model if enabled."""
-        settings = get_settings()
-        if self._cross_encoder is None and settings.cross_encoder_enabled:
-            try:
-                from sentence_transformers import CrossEncoder
-                self._cross_encoder = CrossEncoder(settings.cross_encoder_model)
-                logger.info(f"Loaded cross-encoder model: {settings.cross_encoder_model}")
-            except Exception as e:
-                logger.warning(f"Failed to load cross-encoder: {e}")
-                self._cross_encoder = False  # Mark as failed
-        return self._cross_encoder if self._cross_encoder else None
+        """Return the process-wide cross-encoder, or None when disabled or unavailable."""
+        return get_cross_encoder()
 
     def _get_cache_key(
         self,

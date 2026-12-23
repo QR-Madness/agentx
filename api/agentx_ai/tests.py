@@ -23006,3 +23006,307 @@ class DatabaseImagePinTest(TestCase):
             "server loads, not the extension in a database's catalog: add a revision like "
             "0014_pgvector_extension_update.",
         )
+
+
+class MemoryAccessorScopeTest(TestCase):
+    """`kit/memory_utils.get_agent_memory` builds a memory for the scope it is asked for."""
+
+    def setUp(self) -> None:
+        from agentx_ai.kit import memory_utils
+
+        self.memory_utils = memory_utils
+        saved = memory_utils._last_error_text
+        memory_utils._last_error_text = None
+        self.addCleanup(setattr, memory_utils, "_last_error_text", saved)
+
+    def test_each_call_builds_a_memory_that_carries_the_scope_it_names(self) -> None:
+        committee = self.memory_utils.get_agent_memory(
+            user_id="u-ada", conversation_id="conv-committee", channel="committee", agent_id="ash",
+        )
+        schedule = self.memory_utils.get_agent_memory(
+            user_id="u-grace", conversation_id="conv-schedule", channel="schedule", agent_id="kim",
+        )
+        assert committee is not None and schedule is not None
+        self.assertIsNot(committee, schedule)
+        self.assertEqual(
+            (committee.user_id, committee.channel, committee.agent_id, committee.self_channel,
+             committee.conversation_id),
+            ("u-ada", "committee", "ash", "_self_ash", "conv-committee"),
+        )
+        self.assertEqual(
+            (schedule.user_id, schedule.channel, schedule.agent_id, schedule.self_channel,
+             schedule.conversation_id),
+            ("u-grace", "schedule", "kim", "_self_kim", "conv-schedule"),
+        )
+
+    def test_the_same_scope_asked_twice_gives_two_objects(self) -> None:
+        scope = {"user_id": "u-ada", "conversation_id": "conv-proof", "channel": "proofs", "agent_id": "ash"}
+        first = self.memory_utils.get_agent_memory(**scope)
+        second = self.memory_utils.get_agent_memory(**scope)
+        assert first is not None and second is not None
+        self.assertIsNot(first, second)
+        second.conversation_id = "conv-another-proof"
+        self.assertEqual(first.conversation_id, "conv-proof")
+
+    def test_a_construction_that_raises_returns_none_and_a_later_call_builds_the_memory(self) -> None:
+        built = MagicMock(name="memory")
+        down = RuntimeError("the store is down")
+        failing = MagicMock(side_effect=[down, down, built, down])
+        with patch("agentx_ai.kit.agent_memory.memory.interface.AgentMemory", failing), \
+                self.assertLogs("agentx_ai.kit.memory_utils", level="DEBUG") as logs:
+            first = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+            second = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+            third = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+            fourth = self.memory_utils.get_agent_memory(user_id="u-ada", channel="committee")
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        self.assertIs(third, built)
+        self.assertIsNone(fourth)
+        self.assertEqual(failing.call_count, 4)
+        # ERROR when a failure begins, DEBUG while it lasts, ERROR again after a call that built one.
+        self.assertEqual(
+            [record.levelname for record in logs.records if "the store is down" in record.getMessage()],
+            ["ERROR", "DEBUG", "ERROR"],
+        )
+
+
+class AgentMemoryScopeTest(TestCase):
+    """Each `Agent` holds a memory built from its own config: channel, agent and the
+    conversation it is running, whatever other agents the process holds. The stores
+    are replaced by recorders, so nothing is written."""
+
+    @staticmethod
+    def _agent(channel: str, agent_id: str):
+        from agentx_ai.agent import Agent, AgentConfig
+
+        return Agent(AgentConfig(
+            default_model="m", memory_channel=channel, agent_id=agent_id,
+            user_id="u-ada", enable_tools=False,
+        ))
+
+    @staticmethod
+    def _recording(memory):
+        """Replace what `memory` reaches beyond itself with recorders."""
+        memory.episodic = MagicMock()
+        memory.episodic.store_turns.side_effect = lambda turns, **kwargs: list(turns)
+        memory.goal = MagicMock()
+        from agentx_ai.kit.agent_memory.models import MemoryBundle
+
+        memory.recall_layer = MagicMock()
+        memory.recall_layer.recall.return_value = MemoryBundle()
+        memory._after_turns_stored = MagicMock()
+        memory._audit_logger = MagicMock()
+        memory.embedder = MagicMock()
+        return memory
+
+    def test_each_agents_memory_carries_its_own_channel_and_agent(self) -> None:
+        from agentx_ai.kit.agent_memory.models import Goal, Turn
+
+        committee = self._agent("committee", "ash")
+        schedule = self._agent("schedule", "kim")
+        first, second = committee.memory, schedule.memory
+        self.assertIsNot(first, second)
+        memory = self._recording(second)
+
+        memory.store_turns([Turn(
+            conversation_id="conv-schedule", index=0, role="user",
+            content="Which rooms are free on Thursday?", embedding=[0.1],
+        )])
+        stored = memory.episodic.store_turns.call_args.kwargs
+        self.assertEqual((stored["channel"], stored["agent_id"], stored["user_id"]), ("schedule", "kim", "u-ada"))
+
+        memory.add_goal(Goal(description="Settle the Thursday schedule", embedding=[0.1]))
+        self.assertEqual(memory.goal.add_goal.call_args.kwargs["channel"], "schedule")
+
+        memory.recall("Thursday rooms", include_procedural=False)
+        self.assertEqual(
+            memory.recall_layer.recall.call_args.kwargs["channels"], ["schedule", "_self_kim", "_global"],
+        )
+        self.assertEqual((first.channel, first.agent_id, first.self_channel), ("committee", "ash", "_self_ash"))
+
+    def test_agents_on_two_threads_each_recall_with_their_own_conversation(self) -> None:
+        import threading
+
+        committee = self._agent("committee", "ash")
+        schedule = self._agent("schedule", "kim")
+        memories = {"committee": self._recording(committee.memory), "schedule": self._recording(schedule.memory)}
+        committee_set, schedule_set = threading.Event(), threading.Event()
+        failures: list[BaseException] = []
+
+        def committee_run() -> None:
+            try:
+                memories["committee"].conversation_id = "conv-committee"
+                committee_set.set()
+                self.assertTrue(schedule_set.wait(5))  # the other run has set its id since
+                memories["committee"].recall("who chairs the committee", include_procedural=False)
+            except BaseException as error:  # noqa: BLE001 — reported on the main thread
+                failures.append(error)
+
+        def schedule_run() -> None:
+            try:
+                self.assertTrue(committee_set.wait(5))
+                memories["schedule"].conversation_id = "conv-schedule"
+                schedule_set.set()
+                memories["schedule"].recall("which rooms are free", include_procedural=False)
+            except BaseException as error:  # noqa: BLE001 — reported on the main thread
+                failures.append(error)
+
+        threads = [threading.Thread(target=committee_run), threading.Thread(target=schedule_run)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(failures, [])
+        self.assertEqual(
+            memories["committee"].recall_layer.recall.call_args.kwargs["conversation_id"], "conv-committee",
+        )
+        self.assertEqual(
+            memories["schedule"].recall_layer.recall.call_args.kwargs["conversation_id"], "conv-schedule",
+        )
+
+
+class InternalToolMemoryScopeTest(MockRedisTestBase):
+    """The internal memory tools build their memory from the tool context: its user,
+    conversation, channel and agent."""
+
+    SCOPE = {"user_id": "u-ada", "conversation_id": "conv-proof", "channel": "_project_ws7", "agent_id": "ash"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        from agentx_ai.mcp.internal_context import InternalToolContext, set_context
+
+        self._ctx_token = set_context(InternalToolContext(**self.SCOPE))
+
+    def tearDown(self) -> None:
+        from agentx_ai.mcp.internal_context import reset_context
+
+        reset_context(self._ctx_token)
+        super().tearDown()
+
+    def _scope_asked(self, run) -> dict:
+        with patch("agentx_ai.kit.memory_utils.get_agent_memory", return_value=None) as accessor:
+            run()
+        accessor.assert_called_once()
+        return dict(accessor.call_args.kwargs)
+
+    def test_recall_user_history_asks_for_the_contexts_scope(self) -> None:
+        from agentx_ai.mcp.internal_tools import recall_user_history
+
+        self.assertEqual(self._scope_asked(lambda: recall_user_history(topic="the proof")), self.SCOPE)
+
+    def test_the_scratchpad_read_back_asks_for_the_contexts_scope(self) -> None:
+        from agentx_ai.mcp.internal_tools import scratchpad_note
+
+        self.mock_redis.lrange.return_value = []
+        self.assertEqual(self._scope_asked(lambda: scratchpad_note(read=True)), self.SCOPE)
+
+    def test_the_fact_tools_ask_for_the_contexts_scope(self) -> None:
+        from agentx_ai.mcp.internal_tools import forget, read_thread, remember_this
+
+        for name, run in (
+            ("remember_this", lambda: remember_this(fact_id="f1")),
+            ("forget", lambda: forget(fact_id="f1")),
+            ("read_thread", lambda: read_thread(conversation_id="conv-earlier")),
+        ):
+            with self.subTest(tool=name):
+                self.assertEqual(self._scope_asked(run), self.SCOPE)
+
+
+class PlanMemoryChannelTest(TestCase):
+    """A plan records the channel of the memory its goals were opened on, and a
+    resumed plan's agent is built on that channel."""
+
+    @staticmethod
+    def _plan(memory_channel=None):
+        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan
+
+        return TaskPlan(
+            task="decide which of two readings of a passage an argument supports",
+            complexity=TaskComplexity.COMPLEX,
+            steps=[
+                Subtask(id=0, description="set out the premises", type=SubtaskType.ANALYSIS),
+                Subtask(id=1, description="weigh the strongest objection", type=SubtaskType.ANALYSIS,
+                        dependencies=[0]),
+            ],
+            memory_channel=memory_channel,
+        )
+
+    def test_a_plan_round_trips_its_memory_channel(self) -> None:
+        from agentx_ai.agent.planner import TaskPlan
+
+        plan = self._plan("_project_ws7")
+        stored = json.loads(json.dumps(plan.to_dict()))
+        self.assertEqual(stored["memory_channel"], "_project_ws7")
+        self.assertEqual(TaskPlan.from_dict(stored).memory_channel, "_project_ws7")
+        del stored["memory_channel"]
+        self.assertIsNone(TaskPlan.from_dict(stored).memory_channel)
+
+    def test_the_planner_records_the_channel_of_the_memory_it_opened_goals_on(self) -> None:
+        from agentx_ai.agent.planner import TaskPlanner
+
+        memory = MagicMock(channel="_project_ws7")
+        plan = TaskPlanner()._create_goal_for_plan(self._plan(), memory)
+        self.assertEqual(memory.add_goal.call_count, 3)
+        self.assertIsNotNone(plan.goal_id)
+        self.assertEqual(plan.memory_channel, "_project_ws7")
+
+    def test_a_composed_plan_records_the_channel_of_its_memory(self) -> None:
+        from agentx_ai.agent.planner import TaskPlanner
+
+        content = json.dumps({"plan": [
+            {"description": "set out the premises", "type": "analysis"},
+            {"description": "weigh the strongest objection", "type": "analysis", "depends": [0]},
+        ]})
+        memory = MagicMock(channel="committee")
+        plan = asyncio.run(TaskPlanner(max_subtasks=6).compose_with_model(
+            PlannerComposeTest._FakeProvider(content), "m", [], "the task", memory=memory,
+        ))
+        assert plan is not None
+        self.assertEqual(plan.memory_channel, "committee")
+
+    def test_a_plan_that_opened_no_goal_records_no_channel(self) -> None:
+        from agentx_ai.agent.planner import TaskPlanner
+
+        self.assertIsNone(TaskPlanner()._create_goal_for_plan(self._plan(), None).memory_channel)
+        refusing = MagicMock(channel="committee")
+        refusing.add_goal.side_effect = RuntimeError("the store is down")
+        plan = TaskPlanner()._create_goal_for_plan(self._plan(), refusing)
+        self.assertIsNone(plan.goal_id)
+        self.assertIsNone(plan.memory_channel)
+
+    @staticmethod
+    def _profile():
+        return MagicMock(
+            allowed_tools=None, blocked_tools=[], agent_id="ash",
+            memory_channel="_profile_channel", default_model=None,
+        )
+
+    def _resume_kwargs(self, plan, project_ws):
+        from agentx_ai import views
+
+        with patch.object(views, "_resolve_project_channel_workspace", return_value=project_ws) as resolver:
+            kwargs = views._resume_config_kwargs(plan, "conv-proof", self._profile(), model="m", use_memory=True)
+        return kwargs, resolver
+
+    def test_a_resumed_plan_runs_on_the_channel_it_recorded(self) -> None:
+        kwargs, _ = self._resume_kwargs(self._plan("committee"), project_ws="ws9")
+        self.assertEqual(kwargs["memory_channel"], "committee")
+        self.assertEqual((kwargs["agent_id"], kwargs["default_model"]), ("ash", "m"))
+
+    def test_a_plan_with_no_recorded_channel_runs_on_its_conversations_project_channel(self) -> None:
+        kwargs, resolver = self._resume_kwargs(self._plan(), project_ws="ws9")
+        self.assertEqual(kwargs["memory_channel"], "_project_ws9")
+        resolver.assert_called_once_with(None, "conv-proof")
+
+    def test_with_neither_a_resumed_plan_runs_on_the_default_channel(self) -> None:
+        from agentx_ai.agent import AgentConfig
+
+        kwargs, _ = self._resume_kwargs(self._plan(), project_ws=None)
+        self.assertNotIn("memory_channel", kwargs)
+        self.assertEqual(AgentConfig(**kwargs).memory_channel, "_default")
+
+    def test_a_resumed_plan_never_runs_on_the_profiles_channel(self) -> None:
+        for recorded, project_ws in (("committee", None), (None, "ws9"), (None, None)):
+            with self.subTest(recorded=recorded, project=project_ws):
+                kwargs, _ = self._resume_kwargs(self._plan(recorded), project_ws=project_ws)
+                self.assertNotEqual(kwargs.get("memory_channel"), "_profile_channel")

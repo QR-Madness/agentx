@@ -111,6 +111,57 @@ def _resolve_project_channel_workspace(workspace_id, session_id):
         return None
 
 
+def _project_memory_channel(workspace_id, session_id):
+    """The project memory channel (``_project_{ws_id}``) for this conversation,
+    or None when it belongs to no project. Resolution as in
+    :func:`_resolve_project_channel_workspace`."""
+    project_ws = _resolve_project_channel_workspace(workspace_id, session_id)
+    return f"_project_{project_ws}" if project_ws else None
+
+
+def _resume_config_kwargs(plan, session_id, agent_profile, *, model, use_memory) -> dict:
+    """The ``AgentConfig`` keyword arguments a plan resume builds its agent with.
+
+    Model: request > profile > global default (settings) > the floor, the shared
+    agent chain (see agent_chat_stream: without the settings default an unset
+    profile falls to the LM Studio floor, and ``resolve_model`` to
+    NoModelChosenError). Tools and agent id come from the profile. The memory
+    channel is the plan's (:func:`_resume_memory_channel`), so the run closes
+    the plan's goals on the channel they were opened on.
+    """
+    from .agent import resolve_agent_model
+
+    config_kwargs: dict = {"enable_memory": use_memory}
+    resolved_model = resolve_agent_model(model, agent_profile)
+    if resolved_model:
+        config_kwargs["default_model"] = resolved_model
+    if agent_profile is not None:
+        if agent_profile.allowed_tools is not None:
+            config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
+        if agent_profile.blocked_tools:
+            config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
+        if agent_profile.agent_id:
+            config_kwargs.setdefault("agent_id", agent_profile.agent_id)
+    resume_channel = _resume_memory_channel(plan, session_id)
+    if resume_channel:
+        config_kwargs["memory_channel"] = resume_channel
+    return config_kwargs
+
+
+def _resume_memory_channel(plan, session_id):
+    """The memory channel a resumed plan runs on, or None for the config default.
+
+    The channel the plan's goals were opened on (``TaskPlan.memory_channel``)
+    wins, so the resumed run closes them and stores its synthesis beside the
+    conversation's other turns. A plan that records none falls back to the
+    conversation's project channel, then to the default.
+    """
+    recorded = getattr(plan, "memory_channel", None)
+    if recorded:
+        return recorded
+    return _project_memory_channel(None, session_id)
+
+
 def _resolve_turn_workspace(workspace_id, conv_id):
     """Resolve the turn's active workspace (Projects v1). Precedence: the request's
     explicit ``workspace_id`` (back-compat; recorded so membership self-heals) >
@@ -2719,9 +2770,9 @@ async def agent_chat_stream(request):
             # `_global`, and consolidation promotion lifts durable facts out.
             # Mirrors the workflow override above (workflow wins); Home is a
             # media space, never a project; opt-out: memory.project_channels.
-            project_ws = _resolve_project_channel_workspace(workspace_id, session_id)
-            if project_ws:
-                config_kwargs["memory_channel"] = f"_project_{project_ws}"
+            project_channel = _project_memory_channel(workspace_id, session_id)
+            if project_channel:
+                config_kwargs["memory_channel"] = project_channel
 
         logger.debug(f"Agent config_kwargs: {config_kwargs}")
         agent = Agent(AgentConfig(**config_kwargs))
@@ -4873,24 +4924,9 @@ async def agent_plan_resume(request, plan_id):
                 else profile_manager.get_default_profile()
             )
 
-            config_kwargs: dict = {"enable_memory": use_memory}
-            # request > profile > global default (settings) > the floor, the shared
-            # agent chain — see agent_chat_stream: without the settings default an
-            # unset profile falls to the LM Studio floor (and resolve_model below to
-            # NoModelChosenError).
-            from .agent import resolve_agent_model
-            resolved_model = resolve_agent_model(model, agent_profile)
-            if resolved_model:
-                config_kwargs["default_model"] = resolved_model
-            if agent_profile is not None:
-                if agent_profile.allowed_tools is not None:
-                    config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
-                if agent_profile.blocked_tools:
-                    config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
-                if agent_profile.agent_id:
-                    config_kwargs.setdefault("agent_id", agent_profile.agent_id)
-                config_kwargs["memory_channel"] = agent_profile.memory_channel
-
+            config_kwargs = _resume_config_kwargs(
+                plan, session_id, agent_profile, model=model, use_memory=use_memory,
+            )
             agent = Agent(AgentConfig(**config_kwargs))
             agent._session_manager = get_session_manager()
             session = agent._session_manager.get_or_create(session_id)

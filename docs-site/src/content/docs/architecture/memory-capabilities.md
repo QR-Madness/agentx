@@ -19,7 +19,7 @@ each one and how it feeds the others.
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
 | Procedural distillation + reflex core | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
 | Working memory | working | shipped | `WorkingMemory` (Redis, TTL) | active |
-| Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` | active, conversation-scoped |
+| Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` (records the channel a plan's goals were opened on) | active, conversation-scoped |
 | Relevance + extraction | extraction | shipped | `ExtractionService.check_relevance_and_extract[_assistant]` | — |
 | Consolidation (episodic→semantic) | jobs | shipped | `consolidate_episodic_to_semantic()` (15-min) | global sweep |
 | Subject-aware attribution | extraction/jobs | shipped | `_resolve_agent_attribution`, `_resolve_subject_channel` | routes to subject's channel |
@@ -206,9 +206,13 @@ double-compress the same content).
   (`_global → user → project → _self_ → conversation`). Knowledge learned inside a project
   stays with it; recall still layers `_self_` + `_global`, and **cross-channel promotion**
   lifts durable facts to `_global` over time. Precedence: workflow shared channel > project
-  channel > profile channel; the reserved Home media space never scopes memory. Opt-out:
+  channel > `_default`; the reserved Home media space never scopes memory. Opt-out:
   config `memory.project_channels`. Resolution is best-effort
   (`_resolve_project_channel_workspace`) — memory scoping can never fail a turn.
+- **One memory object per run** — each agent run builds its `AgentMemory` for its own user,
+  channel, agent and conversation (`kit/memory_utils.get_agent_memory` returns a new object
+  per call), and a resumed plan runs on the channel its goals were opened on
+  (`TaskPlan.memory_channel`), so it closes them there.
 
 ### Verification (interconnect: extraction → semantic)
 - **3-layer fact verification** gates every new fact: claim-hash → semantic-duplicate →
@@ -222,7 +226,7 @@ double-compress the same content).
   so an agent sees the user's context, its own self-knowledge, and global facts together.
 - **Two-stage rerank** (default-ON): stage 1 over-fetches a ~50-candidate pool
   (`recall_candidate_pool`); stage 2 reranks the fused pool with a cross-encoder
-  (`cross-encoder/ms-marco-MiniLM-L-6-v2`, lazy-loaded, failure-safe) and cuts back to top-k.
+  (`cross-encoder/ms-marco-MiniLM-L-6-v2`, loaded once per process and shared, failure-safe) and cuts back to top-k.
   The encoder promotes freely but demotes a fused candidate at most `recall_ce_max_demotion`
   (2) positions — a hedge against encoder blind spots. Eval: +20pp MRR on the `eval_recall`
   golden set. A first-person attribution guard exists behind `recall_first_person_guard`

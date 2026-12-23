@@ -17337,3 +17337,262 @@ class AuditPartitionJobLiveTest(TestCase):
         self.assertEqual(result["partitions_dropped"], 1)
         # What the job reports is what it added: one day (two if midnight passed meanwhile).
         self.assertEqual(result["partitions_created"], len(added))
+
+
+class CrossEncoderLoaderTest(TestCase):
+    """The cross-encoder reranker is held once per process (`retrieval.get_cross_encoder`)
+    and shared by every memory's retriever. A stand-in `sentence_transformers` module
+    counts how often the model class is built; nothing is downloaded."""
+
+    MODEL = "cross-encoder/a-reranker"
+
+    def setUp(self) -> None:
+        import sys
+        import types
+
+        from agentx_ai.kit.agent_memory.memory import retrieval
+
+        self.retrieval = retrieval
+        saved = (retrieval._cross_encoder_name, retrieval._cross_encoder_model)
+        retrieval._cross_encoder_name, retrieval._cross_encoder_model = None, None
+
+        def restore() -> None:
+            retrieval._cross_encoder_name, retrieval._cross_encoder_model = saved
+
+        self.addCleanup(restore)
+        self.model_class = MagicMock(name="CrossEncoder", return_value=_FakeCrossEncoder(lambda text: 1.0))
+        module = types.ModuleType("sentence_transformers")
+        module.CrossEncoder = self.model_class  # type: ignore[attr-defined]
+        self.enterContext(patch.dict(sys.modules, {"sentence_transformers": module}))
+
+    def _settings(self, **update: Any) -> Any:
+        return pin_memory_settings(get_settings().model_copy(
+            update={"cross_encoder_enabled": True, "cross_encoder_model": self.MODEL, **update},
+        ))
+
+    @staticmethod
+    def _memories() -> list[AgentMemory]:
+        return [
+            AgentMemory(user_id="u-ada", channel="committee", agent_id="ash"),
+            AgentMemory(user_id="u-grace", channel="schedule", agent_id="kim"),
+        ]
+
+    @staticmethod
+    def _rerank(memory: AgentMemory) -> MemoryBundle:
+        bundle = MemoryBundle(facts=[{"claim": "The committee meets on Tuesdays"}])
+        reranked, _ = memory.recall_layer._cross_encoder_stage("when does the committee meet", bundle, 3)
+        return reranked
+
+    def test_every_memory_reranks_with_the_one_model_the_process_loaded(self) -> None:
+        with self._settings():
+            first, second = self._memories()
+            for memory in (first, second):
+                self.assertEqual(self._rerank(memory).facts[0]["cross_encoder_score"], 1.0)
+            self.assertIs(first.retriever._get_cross_encoder(), second.retriever._get_cross_encoder())
+        self.model_class.assert_called_once_with(self.MODEL)
+
+    def test_a_model_that_failed_to_load_is_not_tried_again(self) -> None:
+        self.model_class.side_effect = OSError("no such model")
+        with self._settings(), self.assertLogs(
+            "agentx_ai.kit.agent_memory.memory.retrieval", level="WARNING",
+        ) as logs:
+            first, second = self._memories()
+            self.assertIsNone(first.retriever._get_cross_encoder())
+            self.assertIsNone(second.retriever._get_cross_encoder())
+            self.assertNotIn("cross_encoder_score", self._rerank(first).facts[0])
+        self.assertEqual(self.model_class.call_count, 1)
+        self.assertEqual(len([r for r in logs.records if "Failed to load cross-encoder" in r.getMessage()]), 1)
+
+    def test_with_the_reranker_off_no_model_is_loaded(self) -> None:
+        with self._settings(cross_encoder_enabled=False):
+            for memory in self._memories():
+                self.assertIsNone(memory.retriever._get_cross_encoder())
+        self.model_class.assert_not_called()
+
+    def test_a_changed_model_name_loads_that_model_once(self) -> None:
+        memory = self._memories()[0]
+        with self._settings():
+            memory.retriever._get_cross_encoder()
+        with self._settings(cross_encoder_model="cross-encoder/another-reranker"):
+            memory.retriever._get_cross_encoder()
+            self._memories()[1].retriever._get_cross_encoder()
+        self.assertEqual(
+            [call.args for call in self.model_class.call_args_list],
+            [(self.MODEL,), ("cross-encoder/another-reranker",)],
+        )
+
+
+class MemoryScopeContract:
+    """Memory objects built for different scopes in one process each keep to their
+    own, whichever store memory runs on: a plan's goals are closed on the channel the
+    plan recorded, and agents with different channels and agent ids each store their
+    exchange under their own. Each store's class says how its rows are read.
+
+    Users, conversations and channels are minted; everything stored under them is
+    removed when a test ends. Vectors are made up, so no embedding model is needed.
+    """
+
+    assertEqual: Any
+    assertTrue: Any
+    assertFalse: Any
+    addCleanup: Any
+
+    def _transcript(self, conversation: str) -> list[tuple]:
+        """The conversation's transcript rows, in order: (channel, agent id)."""
+        with get_postgres_session() as session:
+            return [tuple(row) for row in session.execute(text(
+                "SELECT channel, agent_id FROM conversation_logs WHERE conversation_id = :c ORDER BY turn_index"
+            ), {"c": conversation})]
+
+    def _projection(self, conversation: str) -> list[tuple]:
+        """The store's projection of the conversation's turns, in order: (channel, agent id)."""
+        raise NotImplementedError
+
+    def _conversation_row(self, conversation: str) -> tuple:
+        """The store's record of the conversation: (channel, agent id)."""
+        raise NotImplementedError
+
+    def _wipe_goals(self) -> None:
+        """Remove the goals the test's user holds, where `forget_test_user` does not reach."""
+
+    def _contract_setup(self) -> None:
+        self.ada = str(uuid4())
+        self.tag = uuid4().hex[:8]
+        self.conversations: list[str] = []
+
+    def _conversation(self) -> str:
+        conversation = str(uuid4())
+        self.conversations.append(conversation)
+        self.addCleanup(forget_test_user, self.ada, conversation)
+        return conversation
+
+    def _agent(self, channel: str, agent_id: str, **config: Any):
+        from agentx_ai.agent import Agent, AgentConfig
+
+        agent = Agent(AgentConfig(
+            default_model="m", user_id=self.ada, memory_channel=channel, agent_id=agent_id,
+            enable_tools=False, **config,
+        ))
+        memory = agent.memory
+        assert memory is not None
+        memory.embedder = MagicMock(embed_single=MagicMock(return_value=EpisodicContract._direction(0)))
+        return agent
+
+    def test_a_plans_goals_are_closed_through_a_memory_built_on_the_channel_the_plan_recorded(self):
+        from agentx_ai import views
+        from agentx_ai.agent import Agent, AgentConfig
+        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan, TaskPlanner
+        from agentx_ai.kit.memory_utils import get_agent_memory
+
+        channel = f"committee-{self.tag}"
+        conversation = self._conversation()
+        opener = self._agent(channel, "ash")
+        opener.memory.conversation_id = conversation
+        plan = TaskPlanner()._create_goal_for_plan(TaskPlan(
+            task="decide which of two readings of a passage an argument supports",
+            complexity=TaskComplexity.COMPLEX,
+            steps=[
+                Subtask(id=0, description="set out the premises", type=SubtaskType.ANALYSIS),
+                Subtask(id=1, description="weigh the strongest objection", type=SubtaskType.ANALYSIS),
+            ],
+        ), opener.memory)
+        self.addCleanup(self._wipe_goals)  # runs before the user is forgotten
+        self.assertEqual(plan.memory_channel, channel)
+        assert plan.goal_id is not None
+        stored = TaskPlan.from_dict(json.loads(json.dumps(plan.to_dict())))  # as the plan state keeps it
+
+        on_global = get_agent_memory(user_id=self.ada, conversation_id=conversation, channel="_global")
+        assert on_global is not None
+        self.assertFalse(on_global.complete_goal(stored.goal_id, result="closed from _global"))
+
+        profile = MagicMock(allowed_tools=None, blocked_tools=[], agent_id="ash",
+                            memory_channel="_global", default_model=None)
+        closer = Agent(AgentConfig(
+            **views._resume_config_kwargs(stored, conversation, profile, model="m", use_memory=True),
+            user_id=self.ada, enable_tools=False,
+        )).memory
+        assert closer is not None
+        self.assertEqual(closer.channel, channel)
+        self.assertTrue(closer.complete_goal(stored.goal_id, result="2/2 steps completed"))
+        goal = closer.get_goal(stored.goal_id)
+        assert goal is not None
+        self.assertEqual((goal.status, goal.channel), ("completed", channel))
+
+    def test_agents_with_different_scopes_each_store_their_exchange_under_their_own(self):
+        agents = {
+            "ash": (self._agent(f"committee-{self.tag}", "ash"), self._conversation()),
+            "kim": (self._agent(f"schedule-{self.tag}", "kim"), self._conversation()),
+        }
+        for agent_id, (agent, conversation) in agents.items():
+            agent.memory.conversation_id = conversation
+            agent.memory.store_turns([
+                Turn(conversation_id=conversation, index=0, role="user",
+                     content=f"A question for {agent_id}", embedding=EpisodicContract._direction(0)),
+                Turn(conversation_id=conversation, index=1, role="assistant", agent_id=agent_id,
+                     content=f"An answer from {agent_id}", embedding=EpisodicContract._direction(1)),
+            ])
+        for agent_id, (agent, conversation) in agents.items():
+            channel = agent.config.memory_channel
+            expected = [(channel, None), (channel, agent_id)]
+            self.assertEqual(self._transcript(conversation), expected)
+            self.assertEqual(self._projection(conversation), expected)
+            self.assertEqual(self._conversation_row(conversation), (channel, agent_id))
+
+
+@graph_store_only
+@skipUnless(docker_services_running(), "Docker services not running")
+class MemoryScopeNeo4jContractTest(MemoryScopeContract, TestCase):
+    """The contract, on the graph (the transcript is PostgreSQL's on either store)."""
+
+    def setUp(self):
+        self._contract_setup()
+
+    def _projection(self, conversation: str) -> list[tuple]:
+        rows = _graph(
+            "MATCH (:Conversation {id: $conversation})-[:HAS_TURN]->(t:Turn {user_id: $user}) "
+            "RETURN t.channel AS channel, t.agent_id AS agent_id ORDER BY t.index",
+            conversation=conversation, user=self.ada,
+        )
+        return [(row["channel"], row["agent_id"]) for row in rows]
+
+    def _conversation_row(self, conversation: str) -> tuple:
+        rows = _graph(
+            "MATCH (c:Conversation {id: $conversation, user_id: $user}) RETURN c.channel AS channel, "
+            "c.agent_id AS agent_id", conversation=conversation, user=self.ada,
+        )
+        return (rows[0]["channel"], rows[0]["agent_id"]) if rows else ()
+
+    def _wipe_goals(self) -> None:
+        _graph("MATCH (u:User {id: $u})-[:HAS_GOAL]->(g:Goal) DETACH DELETE g", u=self.ada)
+        _graph("MATCH (u:User {id: $u}) DETACH DELETE u", u=self.ada)
+
+
+@skipUnless(docker_services_running(), "Docker services not running")
+class MemoryScopePostgresContractTest(MemoryScopeContract, TestCase):
+    """The contract, on PostgreSQL: the process's store is pinned to it for the test,
+    so the class runs on either run."""
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import backend
+
+        backend.memory_store.cache_clear()
+        self.addCleanup(backend.memory_store.cache_clear)
+        self.enterContext(pin_memory_settings(get_settings().model_copy(update={"memory_store": "postgres"})))
+        self.assertEqual(backend.memory_store(), "postgres")
+        self._contract_setup()
+
+    def _rows(self, sql: str, conversation: str) -> list[tuple]:
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        with user_scope(self.ada) as session:
+            return [tuple(row) for row in session.execute(text(sql), {"c": conversation})]
+
+    def _projection(self, conversation: str) -> list[tuple]:
+        return self._rows(
+            "SELECT channel, agent_id FROM memory_turns WHERE conversation_id = :c ORDER BY turn_index",
+            conversation,
+        )
+
+    def _conversation_row(self, conversation: str) -> tuple:
+        rows = self._rows("SELECT channel, agent_id FROM memory_conversations WHERE id = :c", conversation)
+        return rows[0] if rows else ()
