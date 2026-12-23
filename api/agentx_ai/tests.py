@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -2877,6 +2878,24 @@ class WorkingMemoryUnitTest(MockRedisTestBase):
         call_args = self.mock_redis.lpush.call_args
         self.assertEqual(call_args[0][0], wm.turns_key)
 
+    def test_the_same_turn_added_again_is_held_once(self):
+        """add_turn removes the turn's earlier entry before it pushes the turn."""
+        wm = WorkingMemory(user_id="user1", channel="_global", conversation_id="conv1")
+        turn = MagicMock(id="turn-1", index=3, role="user", content="Who chairs the committee?",
+                         timestamp=datetime(2026, 1, 5, 9, 0, tzinfo=UTC))
+
+        wm.add_turn(turn)
+        wm.add_turn(turn)
+
+        pushed = [args[1] for args, _ in self.mock_redis.lpush.call_args_list]
+        self.assertEqual(pushed[0], pushed[1])
+        self.assertEqual(self.mock_redis.mock_calls[:2], [
+            call.lrem(wm.turns_key, 0, pushed[0]), call.lpush(wm.turns_key, pushed[0]),
+        ])
+        self.assertEqual(
+            [args for args, _ in self.mock_redis.lrem.call_args_list], [(wm.turns_key, 0, pushed[0])] * 2,
+        )
+
     def test_add_turn_trims_to_max_items(self):
         """add_turn LTRIMs list to max_working_memory_items."""
         settings = get_settings()
@@ -5243,6 +5262,82 @@ class SteerPersistenceTest(TestCase):
         self.assertEqual(turns[1].metadata["success"], True)
 
 
+class _StandInTranscript:
+    """The transcript as `turn_log.append` sees it, in memory: a session takes the
+    conversation's rows, refuses a second row for a user's turn as the unique
+    index does, and keeps its rows when it ends. A session can be made to commit
+    and then raise, as a commit that went through unacknowledged does."""
+
+    def __init__(self, conversation: str, held_before: int = 0):
+        self.conversation = conversation
+        # (user, turn id) -> (conversation, place, role, text); earlier turns of the conversation first.
+        self.rows: dict[tuple[str, str], tuple[str, int, str, str]] = {
+            ("ada", f"earlier-{n}"): (conversation, n, "user", f"Earlier remark {n}.") for n in range(held_before)
+        }
+
+    def places(self) -> dict[str, int]:
+        return {
+            turn_id: place for (_, turn_id), (conversation, place, _, _) in self.rows.items()
+            if conversation == self.conversation and not turn_id.startswith("earlier-")
+        }
+
+    def memory(self, unacknowledged: int = 0) -> MagicMock:
+        """A memory whose store appends to this transcript; its first
+        `unacknowledged` stores commit and then raise."""
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        left = [unacknowledged]
+
+        def store_turns(turns):
+            failing = left[0] > 0
+            left[0] -= 1
+            try:
+                with self._session(commit_then_raise=failing) as session:
+                    turn_log.append(session, turns, user_id="ada", channel="_global")
+            except RuntimeError:
+                for offset, turn in enumerate(turns):
+                    turn.index = 900 + offset  # what a failed try left on the turns is not relied on
+                raise
+            return turns
+
+        memory = MagicMock()
+        memory.store_turns.side_effect = store_turns
+        return memory
+
+    @contextmanager
+    def _session(self, *, commit_then_raise: bool):
+        from sqlalchemy.exc import IntegrityError
+
+        pending: dict[tuple[str, str], tuple[str, int, str, str]] = {}
+
+        def execute(statement, params):
+            sql = " ".join(str(statement).split())
+            result = MagicMock()
+            if sql.startswith("SELECT MAX(turn_index)"):
+                places = [place for conversation, place, _, _ in [*self.rows.values(), *pending.values()]
+                          if conversation == params["conversation_id"]]
+                result.scalar.return_value = max(places, default=None)
+            elif "turn_id = ANY" in sql:
+                result.all.return_value = [
+                    (turn_id, place, conversation == params["conversation_id"], role, text)
+                    for (user, turn_id), (conversation, place, role, text) in self.rows.items()
+                    if user == params["user_id"] and turn_id in params["turn_ids"]
+                ]
+            elif sql.startswith("INSERT INTO conversation_logs"):
+                key = (params["user_id"], params["turn_id"])
+                if key in self.rows or key in pending:
+                    raise IntegrityError(sql, params, Exception("duplicate key value violates idx_logs_user_turn"))
+                pending[key] = (params["conversation_id"], params["turn_index"], params["role"], params["content"])
+            return result
+
+        session = MagicMock()
+        session.execute.side_effect = execute
+        yield session
+        self.rows.update(pending)
+        if commit_then_raise:
+            raise RuntimeError("the connection closed before the commit was acknowledged")
+
+
 class ExchangePersistenceTest(TestCase):
     """views._persist_exchange and views._persist_resumed_plan_turn: an exchange's
     turns go to the store in one call, which is tried again when it fails, and the
@@ -5366,6 +5461,21 @@ class ExchangePersistenceTest(TestCase):
             self.assertEqual([record_.levelname for record_ in logged.records], ["ERROR"])
             self.assertIn("4 turn(s)", logged.records[0].getMessage())
             self.assertIsNone(record.call_args.kwargs["ref"])
+
+    def test_a_try_whose_commit_went_through_unacknowledged_is_followed_by_one_that_finds_the_turns(self):
+        transcript = _StandInTranscript(self.CONVERSATION, held_before=11)
+        turns, asst = self._exchange()
+        memory = transcript.memory(unacknowledged=1)
+        with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+            stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertTrue(stored)
+        self.assertEqual(memory.mock_calls, [call.store_turns(turns)] * 2)
+        self.assertEqual([waited.args[0] for waited in sleep.call_args_list], [0.5])
+        self.assertEqual([record_.levelname for record_ in logged.records], ["WARNING"])
+        # Stored once, at the places the first try's commit gave the turns.
+        self.assertEqual(transcript.places(), {turn.id: 11 + n for n, turn in enumerate(turns)})
+        self.assertEqual([turn.index for turn in turns], [11, 12, 13, 14])
+        self.assertEqual(record.call_args.kwargs["ref"], f"{self.CONVERSATION}:14")
 
     def test_an_exchange_without_an_assistant_turn_records_no_cost(self):
         turns, _ = self._exchange()
