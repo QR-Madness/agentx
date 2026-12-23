@@ -456,6 +456,7 @@ def recall_user_history(
 
     memory = get_agent_memory(
         user_id=ctx.user_id,
+        conversation_id=ctx.conversation_id,
         channel=ctx.channel or "_default",
         agent_id=ctx.agent_id,
     )
@@ -1570,6 +1571,7 @@ def scratchpad_note(
 
             memory = get_agent_memory(
                 user_id=ctx.user_id,
+                conversation_id=ctx.conversation_id,
                 channel=ctx.channel or "_default",
                 agent_id=ctx.agent_id,
             )
@@ -1936,6 +1938,7 @@ def _memory_for_ctx():
 
     memory = get_agent_memory(
         user_id=ctx.user_id,
+        conversation_id=ctx.conversation_id,
         channel=ctx.channel or "_default",
         agent_id=ctx.agent_id,
     )

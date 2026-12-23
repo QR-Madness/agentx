@@ -74,7 +74,6 @@ Heavy subsystems are initialized lazily using `@lazy_singleton` from `utils/deco
 | `get_mcp_manager()` | `mcp/__init__.py` | `MCPClientManager` — starts background asyncio loop |
 | `get_registry()` | `providers/__init__.py` | `ProviderRegistry` — loads `models.yaml`, probes providers |
 | `get_prompt_manager()` | `prompts/__init__.py` | `PromptManager` — loads `system_prompts.yaml` |
-| `get_agent_memory()` | `kit/memory_utils.py` | `AgentMemory` — connects Neo4j, PostgreSQL, Redis |
 
 Each singleton supports:
 - `get_xxx()` — create on first call, return cached thereafter
@@ -83,6 +82,8 @@ Each singleton supports:
 - `get_xxx.reset()` — clear cached instance (for testing)
 
 The `@lazy_singleton_with_fallback` variant catches init exceptions and returns `None`, used for optional services like memory that may fail when databases are down.
+
+`get_agent_memory()` (`kit/memory_utils.py`) builds a new `AgentMemory` on each call, for the user, conversation, channel and agent it is given, and returns `None` when construction fails. Construction opens no connection; the database clients, the embedder and the cross-encoder reranker underneath are process-wide and lazy.
 
 ## View Patterns
 
