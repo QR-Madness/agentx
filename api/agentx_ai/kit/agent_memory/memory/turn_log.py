@@ -29,6 +29,15 @@ stands behind it.
 ``0015``): the key of ``memory_turns``, so a transcript row maps to exactly one
 projection row, and a turn is in the transcript once.
 
+**A turn the transcript already holds is stored.** Before it gives out places,
+``append`` reads which of the turns it was given the user's transcript holds.
+One held in this conversation keeps the place it holds and is given back at it,
+with nothing inserted, exactly as a turn just written: so the same turns handed
+over again (a try whose commit went through unacknowledged, then the next try)
+are stored once, at the same places, and what follows a store runs for them. One
+held in another conversation is refused (``ValueError``), and the row it has is
+left as it is.
+
 **A row carries its turn's vector when the column takes it.** The vector is
 derived from the turn, and the record does not wait on it: a vector of another
 size than the column's, or one the vector type would refuse (a value that is not
@@ -57,6 +66,12 @@ _LOCK_CONVERSATION = text(
 _HIGHEST_POSITION = text(
     "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :conversation_id"
 )
+# Where the user's transcript holds any of the turns, and whether in this conversation.
+_HELD = text("""
+    SELECT turn_id, turn_index, conversation_id = CAST(:conversation_id AS uuid) AS here
+      FROM conversation_logs
+     WHERE user_id = :user_id AND turn_id = ANY(CAST(:turn_ids AS text[]))
+""")
 # The vector is kept when it has the size the column was built with (a column
 # with no size takes any), and left out otherwise: the column is asked, since a
 # setting can have changed after the schema was built.
@@ -123,7 +138,7 @@ def append(
     floor: Callable[[], int | None] | None = None,
 ) -> list[Turn]:
     """Append `turns` to the transcript as `user_id`'s turns in `channel`, in the
-    order given, and return them.
+    order given, and return them, each with the place it holds.
 
     The rows are written in the transaction `session` is in and are stored when
     it commits. All the turns belong to one conversation; turns of more than one,
@@ -136,6 +151,12 @@ def append(
     the projection's highest place (or None when it has none, or cannot say). It
     is called after the conversation's lock is taken, so what it reads cannot
     change before the rows are in.
+
+    **A turn the transcript already holds is not written again.** One the user's
+    transcript holds in this conversation is given back at the place it holds,
+    with nothing inserted for it; the others take the places after the
+    conversation's highest, as above. One held in another conversation is refused
+    with a ``ValueError`` before any row is written.
     """
     turns = list(turns)
     if not turns:
@@ -157,8 +178,32 @@ def append(
         -1 if in_transcript is None else int(in_transcript),
         -1 if in_projection is None else int(in_projection),
     )
+    held = _held(session, turns, user_id=user_id, conversation=conversation)
     for turn in turns:
+        if turn.id in held:
+            turn.index = held[turn.id]
+            continue
         position += 1
         turn.index = position
         session.execute(_APPEND, _row(turn, position, user_id, channel))
     return turns
+
+
+def _held(
+    session: Session, turns: Sequence[Turn], *, user_id: str, conversation: dict[str, Any],
+) -> dict[str, int]:
+    """The places the conversation's transcript holds any of `turns` at, by turn
+    id. Raises ``ValueError`` when the user's transcript holds one of them in
+    another conversation."""
+    rows = session.execute(_HELD, {
+        **conversation, "user_id": user_id, "turn_ids": [turn.id for turn in turns],
+    }).all()
+    held: dict[str, int] = {}
+    for turn_id, position, here in rows:
+        if not here:
+            raise ValueError(
+                f"turn {turn_id} is in the transcript of another conversation: "
+                "a turn is stored in one conversation"
+            )
+        held[turn_id] = int(position)
+    return held

@@ -365,7 +365,10 @@ runs the suite against both backends.
           - a marker on an exchange that could not be saved, and a notice for the client;
           - a command that rebuilds the projection from the transcript (it calls `project_turn`);
           - `turn_log.append` recognizing turns it already holds, so that a second try of turns
-            that were committed after all counts as stored;
+            that were committed after all counts as stored. *Done since:* a turn the user's
+            transcript holds in the conversation comes back at its position with nothing
+            inserted, and its projection is written if missing; one held in another
+            conversation is refused;
           - the turn embedding backfill giving up on a turn the embedder cannot take, and a
             vector of another size than the schema's (the transcript row leaves it out; on
             PostgreSQL the projection of that exchange is not written, and on the graph the

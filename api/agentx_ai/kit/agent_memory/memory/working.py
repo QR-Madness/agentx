@@ -57,8 +57,11 @@ class WorkingMemory:
             "timestamp": turn.timestamp.isoformat()
         }
 
-        # Push to list, trim to max size
-        self.redis.lpush(self.turns_key, json.dumps(turn_data))
+        # Push to list, trim to max size. The same turn added again takes the
+        # front once: its earlier entry is removed first.
+        entry = json.dumps(turn_data)
+        self.redis.lrem(self.turns_key, 0, entry)
+        self.redis.lpush(self.turns_key, entry)
         self.redis.ltrim(self.turns_key, 0, get_settings().max_working_memory_items - 1)
 
         # Set TTL (1 hour default)

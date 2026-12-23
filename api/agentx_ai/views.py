@@ -641,10 +641,10 @@ def _persist_exchange(
     positions the turns arrive with are ignored. A call that raises is tried
     again, up to three times, unless it refused the turns as they are (a
     `ValueError`, or the database's `DataError`), which no further try changes.
-    A turn's id is unique in the transcript, so a try that follows one whose
-    commit went through after all is refused, and nothing is written twice. When
-    the last try fails, one error names the conversation and the number of
-    turns, and the turns are written nowhere else.
+    A try that follows one whose commit went through unacknowledged finds the
+    turns in the transcript and reports them stored, at the places they hold,
+    with nothing written twice. When the last try fails, one error names the
+    conversation and the number of turns, and the turns are written nowhere else.
 
     The cost ledger keys a turn's spend by the turn's position, so it is written
     after the store, with the position the store gave the assistant's turn
@@ -666,8 +666,7 @@ def _persist_exchange(
             if attempt == _TURN_STORE_TRIES or isinstance(store_err, (ValueError, DataError)):
                 logger.error(
                     "The %d turn(s) of an exchange in conversation %s could not be stored "
-                    "(%d of %d tries); if an earlier try's commit went through unacknowledged, "
-                    "they are already stored: %s",
+                    "(%d of %d tries): %s",
                     len(turns), conv_id, attempt, _TURN_STORE_TRIES, store_err,
                 )
                 break

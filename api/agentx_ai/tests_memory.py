@@ -26,6 +26,7 @@ import threading
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from time import sleep
+from collections.abc import Sequence
 from typing import Any
 from unittest import skipIf, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -764,11 +765,19 @@ class TurnsByPlaceTest(TestCase):
         self.assertEqual(self._placed(turns), {})
 
 
-def _transcript_session(highest: int | None = None) -> MagicMock:
+def _transcript_session(highest: int | None = None, held: Sequence[tuple] = ()) -> MagicMock:
     """A mocked session for `turn_log.append`: the transcript's highest position
-    of the conversation reads as `highest` (None: it holds nothing)."""
+    of the conversation reads as `highest` (None: it holds nothing), and the
+    user's transcript holds the turns `held` names, each as (turn id, position,
+    whether in this conversation)."""
     session = create_mock_postgres_session()
     session.execute.return_value.scalar.return_value = highest
+    if held:
+        def execute(statement: Any, *_: Any) -> MagicMock:
+            if "turn_id = ANY" in str(statement):
+                return MagicMock(**{"all.return_value": list(held)})
+            return session.execute.return_value
+        session.execute.side_effect = execute
     return session
 
 
@@ -778,11 +787,12 @@ def _sent(session: MagicMock) -> list[str]:
 
 
 def _appended_rows(turns: list[Turn], *, user_id: str = "ada", channel: str = "_global",
-                   highest: int | None = None, floor: Any = None) -> list[dict]:
-    """What `turn_log.append` binds for the transcript row of each of `turns`."""
+                   highest: int | None = None, floor: Any = None, held: Sequence[tuple] = ()) -> list[dict]:
+    """What `turn_log.append` binds for the transcript row of each of `turns` it
+    writes (`held`: as `_transcript_session` takes it)."""
     from agentx_ai.kit.agent_memory.memory import turn_log
 
-    session = _transcript_session(highest)
+    session = _transcript_session(highest, held)
     turn_log.append(session, turns, user_id=user_id, channel=channel, floor=floor)
     return [
         call.args[1] for call in session.execute.call_args_list
@@ -840,10 +850,15 @@ class TurnLogAppendTest(TestCase):
         session = _transcript_session()
         turns = [self._turn("When does the committee meet?"), self._turn("And who chairs it?")]
         self.assertIs(turn_log.append(session, turns, user_id="ada", channel="minutes")[0], turns[0])
-        lock, highest, first, second = _sent(session)
+        lock, highest, held, first, second = _sent(session)
         self.assertIn("pg_advisory_xact_lock(hashtextextended('agentx.turn:' ||", lock)
         self.assertEqual(
             highest, "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :conversation_id",
+        )
+        # One read of where the user's transcript holds any of the turns.
+        self.assertIn("FROM conversation_logs WHERE user_id = :user_id AND turn_id = ANY(", held)
+        self.assertEqual(
+            session.execute.call_args_list[2].args[1]["turn_ids"], [turn.id for turn in turns],
         )
         for insert in (first, second):
             self.assertTrue(insert.startswith("INSERT INTO conversation_logs"))
@@ -851,7 +866,7 @@ class TurnLogAppendTest(TestCase):
             self.assertNotIn("ON CONFLICT", insert)
         # Every statement is about the one conversation.
         self.assertEqual(
-            [call.args[1]["conversation_id"] for call in session.execute.call_args_list], ["c-1"] * 4,
+            [call.args[1]["conversation_id"] for call in session.execute.call_args_list], ["c-1"] * 5,
         )
 
     def test_positions_start_one_past_the_greater_of_the_transcript_and_the_projection(self):
@@ -956,6 +971,33 @@ class TurnLogAppendTest(TestCase):
         session = _transcript_session()
         self.assertEqual(turn_log.append(session, [], user_id="ada", channel="minutes"), [])
         session.execute.assert_not_called()
+
+    # -- turns the transcript holds already ----------------------------------------
+
+    def test_a_turn_held_in_this_conversation_is_given_back_at_its_place_and_not_written(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        turns = [self._turn("Who keeps the schedule?", index=40), self._turn("The clerk does.", index=40)]
+        session = _transcript_session(highest=9, held=[(turns[1].id, 8, True), (turns[0].id, 7, True)])
+        self.assertEqual(turn_log.append(session, turns, user_id="ada", channel="minutes"), turns)
+        self.assertEqual([turn.index for turn in turns], [7, 8])
+        self.assertFalse(any(statement.startswith("INSERT") for statement in _sent(session)))
+
+    def test_of_held_and_new_turns_the_held_keep_their_places_and_the_new_follow_the_highest(self):
+        turns = [self._turn("First."), self._turn("Second."), self._turn("Third.")]
+        rows = _appended_rows(turns, highest=5, held=[(turns[1].id, 5, True)])
+        self.assertEqual([(row["turn_id"], row["turn_index"]) for row in rows],
+                         [(turns[0].id, 6), (turns[2].id, 7)])
+        self.assertEqual([turn.index for turn in turns], [6, 5, 7])  # the caller's order
+
+    def test_a_turn_held_in_another_conversation_is_refused_and_nothing_is_written(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        turns = [self._turn("A new point."), self._turn("A proof from elsewhere.")]
+        session = _transcript_session(held=[(turns[1].id, 3, False)])
+        with self.assertRaisesRegex(ValueError, f"turn {turns[1].id} is in the transcript of another conversation"):
+            turn_log.append(session, turns, user_id="ada", channel="minutes")
+        self.assertFalse(any(statement.startswith("INSERT") for statement in _sent(session)))
 
 
 class GraphStoreTurnsTest(TestCase):
@@ -11174,6 +11216,7 @@ class TurnLogContract:
     assertIn: Any
     assertRaises: Any
     assertLogs: Any
+    assertNoLogs: Any
     addCleanup: Any
 
     def _projection(self, conversation: str, user: str) -> list[tuple]:
@@ -11383,19 +11426,64 @@ class TurnLogContract:
         self.assertEqual([turn.index for turn in self._store(self._exchange())], [2, 3, 4])
 
     def test_a_transcript_write_that_fails_raises_and_leaves_nothing_in_either_place(self):
-        from sqlalchemy.exc import IntegrityError
+        from sqlalchemy.exc import DataError
 
         (opening,) = self._store([self._turn("Opening.")])
-        fresh, again, last = self._turn("A new point.", axis=1), self._turn("Opening."), self._turn("A last point.", axis=2)
-        again.id = opening.id  # a turn is in the transcript once
-        with self.assertRaises(IntegrityError):
-            self._store([fresh, again, last])
+        fresh, refused, last = self._turn("A new point.", axis=1), self._turn("Opening."), self._turn("A last point.", axis=2)
+        refused.role = "a role longer than the column holds"  # its row is refused after the first is written
+        with self.assertRaises(DataError):
+            self._store([fresh, refused, last])
         transcript, projection = self._held([opening])
         self.assertEqual(self._transcript(self.conversation), transcript)
         self.assertEqual(self._projection(self.conversation, self.ada), projection)
         # Nothing was stored, so the same turns can be handed over again: the
         # places the refused call had reached are free.
         self.assertEqual([turn.index for turn in self._store([fresh, last])], [1, 2])
+
+    # -- turns the transcript holds already ------------------------------------------
+
+    def test_the_same_turns_stored_again_are_stored_once_at_the_same_places(self):
+        turns = self._exchange()
+        self._store(turns)
+        for turn in turns:
+            turn.index = 40  # whatever they arrive with the second time
+        with self.assertNoLogs(self.projection_logger, level="ERROR"):  # the projection takes them in place
+            again = self._store(turns)
+        self.assertEqual([turn.index for turn in again], [0, 1, 2])
+        transcript, projection = self._held(turns)
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+        # The next exchange follows them as it would have.
+        self.assertEqual([turn.index for turn in self._store(self._exchange())], [3, 4, 5])
+
+    def test_turns_in_the_transcript_alone_are_projected_by_the_next_store_at_their_places(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        question, answer, follow_up = self._exchange()
+        # A first try whose transcript rows committed and whose projection was not written.
+        with get_postgres_session() as session:
+            turn_log.append(session, [question, answer], user_id=self.ada, channel="minutes")
+        self.assertEqual(self._projection(self.conversation, self.ada), [])
+        for turn in (question, answer):
+            turn.index = 40
+        stored = self._store([question, answer, follow_up])
+        self.assertEqual([turn.index for turn in stored], [0, 1, 2])
+        transcript, projection = self._held([question, answer, follow_up])
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+
+    def test_a_turn_the_transcript_holds_in_another_conversation_is_refused_and_nothing_changes(self):
+        (held,) = self._store([self._turn("The proof rests on the second lemma.")])
+        elsewhere = self._conversation()
+        moved = self._turn("The proof rests on the second lemma.", conversation=elsewhere)
+        moved.id = held.id
+        with self.assertRaisesRegex(ValueError, "another conversation"):
+            self._store([self._turn("A new point.", conversation=elsewhere, axis=1), moved])
+        transcript, projection = self._held([held])
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+        self.assertEqual(self._transcript(elsewhere), [])
+        self.assertEqual(self._projection(elsewhere, self.ada), [])
 
     # -- through AgentMemory -------------------------------------------------------
 

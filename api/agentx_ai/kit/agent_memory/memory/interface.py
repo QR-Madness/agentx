@@ -149,8 +149,9 @@ class AgentMemory:
         memory's projection of it is written with it, best effort
         (``EpisodicMemory.store_turns``). This raises only when the transcript
         rows could not be committed. A caller may try the same turns again: a
-        turn's id is unique in the transcript, so turns that were committed
-        after all are refused, never written twice.
+        turn the transcript holds already is given back at the place it holds,
+        never written twice, and what follows a store runs for it as for a turn
+        just written.
 
         **The position a turn arrives with is ignored.** Positions are allocated
         by the store, consecutively after the conversation's last turn, and each

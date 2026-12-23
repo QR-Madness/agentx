@@ -42,6 +42,11 @@ class EpisodicMemory:
         effort: a graph write that fails is logged, and that turn stays in the
         transcript alone.
 
+        A turn the transcript holds already, in this conversation, is given back
+        at the place it holds and written to the graph if the graph does not hold
+        it yet (``turn_log.append``, `store_turn`): the same turns stored again
+        are stored once.
+
         **The position a turn arrives with is ignored.** Places are allocated
         under the conversation's lock, after the highest the conversation holds
         in the transcript or on the graph. Returns the turns, each with its final
@@ -98,7 +103,9 @@ class EpisodicMemory:
         Write one turn to the graph, at the position it names (``turn.index``).
 
         This is the projection alone: the transcript is not written, and no
-        position is allocated. `store_turns` is the way to store a turn.
+        position is allocated. `store_turns` is the way to store a turn. A turn
+        the conversation holds on the graph already (by its id) is left as it
+        is, so the same turn written again adds nothing.
 
         Args:
             turn: Turn object to write
@@ -117,6 +124,9 @@ class EpisodicMemory:
                     SET c.agent_id = $agent_id
                 )
 
+                // A turn the conversation holds already is left as it is.
+                WITH c
+                WHERE NOT EXISTS { MATCH (c)-[:HAS_TURN]->(:Turn {id: $turn_id}) }
                 CREATE (t:Turn {
                     id: $turn_id,
                     index: $index,

@@ -160,6 +160,12 @@ class PgEpisodicMemory(EpisodicMemory):
         under the conversation's lock, after the highest the conversation holds
         in the transcript or among the user's projected turns. Returns the turns,
         each with its final ``index``.
+
+        A turn the transcript holds already, in this conversation, is given back
+        at the place it holds (``turn_log.append``), and its projection is
+        written at that place: a projection that is there already is written
+        again in place (`project_turn`), so the same turns stored again are
+        stored once.
         """
         user = require_user(user_id)
         turns = list(turns)
