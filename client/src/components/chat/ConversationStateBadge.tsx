@@ -75,7 +75,7 @@ export function ConversationStateBadge({ conversationId, flashSignal = 0 }: Prop
       onClick={() => openModal({ ...SURFACES.conversationState, props: { conversationId } })}
       title="Conversation state — the agent's structured working memory. Click to view and edit."
     >
-      {' · '}state: {summarize(counts)}
+      state: {summarize(counts)}
     </button>
   );
 }

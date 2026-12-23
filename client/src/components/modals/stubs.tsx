@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import { CheckCircle, XCircle, Copy, Check, MessagesSquare, Braces, BookOpen } from 'lucide-react';
 import { MessageContent } from '../chat/MessageContent';
+import { toolLabelFor } from '../chat/toolDisplay';
 import { MemoryWorkbench } from '../memory/MemoryWorkbench';
 import { PlansPanel } from '../plans/PlansPanel';
 import { SourcesPanel } from '../bibliography/SourcesPanel';
@@ -291,7 +292,7 @@ export function ToolOutputDrawer({
           ) : (
             <XCircle size={18} style={{ color: 'var(--feedback-error)' }} />
           )}
-          <h3>{toolName}</h3>
+          <h3 title={toolName}>{toolLabelFor(toolName)}</h3>
           {durationMs !== undefined && (
             <span className="tool-output-duration">{formatDuration(durationMs)}</span>
           )}

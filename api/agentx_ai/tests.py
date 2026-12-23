@@ -4255,9 +4255,11 @@ class StreamingToolLoopTest(TestCase):
             )
         phases = [call.args[0] for call in mock_status.call_args_list]
         self.assertEqual(phases, ["thinking", "running_tool", "reading", "thinking"])
-        # running_tool carries the tool name in its label.
+        # running_tool carries the tool name in its label, and by itself in
+        # `detail`, so a client can show its own name for the tool.
         running = next(c for c in mock_status.call_args_list if c.args[0] == "running_tool")
         self.assertIn("search", running.kwargs.get("label", ""))
+        self.assertEqual(running.kwargs.get("detail"), "search")
 
     def test_steer_folds_at_tool_boundary(self) -> None:
         """A steer drained after a tool round is folded in as a USER message."""
@@ -10883,6 +10885,70 @@ class PresentExhibitToolTest(TestCase):
         from agentx_ai.streaming.tool_loop import _emit_exhibit_event
         tc = SimpleNamespace(id="tc_2", name="present_exhibit", arguments={"elements": []})
         self.assertEqual(_emit_exhibit_event(tc), [])
+
+
+class InternalToolDisplayNamesTest(TestCase):
+    """Every tool the platform provides has a display name in the client.
+
+    A conversation shows a tool by its display name ("Working note"), never by
+    its function name (``scratchpad_note``). The names live with the client, in
+    ``client/src/components/chat/toolDisplay.ts``. This test reads that file,
+    so a tool registered here cannot ship without a name a person can read.
+    """
+
+    # One entry per line: `function_name: { label: '…', icon: … },`
+    ENTRY = re.compile(r"^\s+([a-z][a-z0-9_]*):\s*\{\s*label:\s*'([^']*)'", re.MULTILINE)
+    # One former name per line: `old_name: 'current_name',`
+    LEGACY = re.compile(r"^\s+([a-z][a-z0-9_]*):\s*'([a-z][a-z0-9_]*)',\s*$", re.MULTILINE)
+
+    @staticmethod
+    def _registry() -> str:
+        from pathlib import Path
+
+        registry = Path(__file__).resolve().parents[2] / "client/src/components/chat/toolDisplay.ts"
+        return registry.read_text(encoding="utf-8")
+
+    @classmethod
+    def _entries(cls) -> dict[str, str]:
+        return dict(cls.ENTRY.findall(cls._registry()))
+
+    @staticmethod
+    def _platform_tools() -> set[str]:
+        from agentx_ai.alloy.delegation_tool import DELEGATION_TOOL_NAME
+        from agentx_ai.mcp.internal_tools import _INTERNAL_TOOLS
+
+        # The delegation tool is built per team, outside the internal registry.
+        return set(_INTERNAL_TOOLS) | {DELEGATION_TOOL_NAME}
+
+    def test_every_platform_tool_has_a_display_name(self):
+        missing = sorted(self._platform_tools() - set(self._entries()))
+        self.assertEqual(
+            missing, [],
+            "These tools would be shown by their function name. Give each an entry in "
+            "client/src/components/chat/toolDisplay.ts.",
+        )
+
+    def test_no_display_name_outlives_its_tool(self):
+        stale = sorted(set(self._entries()) - self._platform_tools())
+        self.assertEqual(stale, [], "No tool has these names any more: remove their entries from toolDisplay.ts.")
+
+    def test_a_renamed_tool_is_still_named(self):
+        """A stored conversation holds a tool's former name; the client must know it."""
+        from agentx_ai.mcp.internal_tools import _TOOL_ALIASES
+
+        self.assertEqual(
+            dict(self.LEGACY.findall(self._registry())), dict(_TOOL_ALIASES),
+            "LEGACY_NAMES in toolDisplay.ts must list the same former names as _TOOL_ALIASES.",
+        )
+
+    def test_a_display_name_is_not_a_function_name(self):
+        entries = self._entries()
+        self.assertGreater(len(entries), 30, "the registry was not read: has its entry shape changed?")
+        for name, label in entries.items():
+            with self.subTest(tool=name):
+                self.assertTrue(label and label[0].isupper(), label)
+                self.assertNotIn("_", label)
+                self.assertNotEqual(label, name)
 
 
 class CapabilitySeamBoundaryTest(TestCase):

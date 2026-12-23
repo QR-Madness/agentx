@@ -66,6 +66,7 @@ Two pull requests written in parallel claim the same number, and the later one t
 | [retrieval-extraction.md](todo/backlog/retrieval-extraction.md) | Retrieval Quality · MCP Tools · Extraction Improvements · pairs with `Memory-Roadmap.md` |
 | [conversation-context.md](todo/backlog/conversation-context.md) | Conversation Context & Checkpoints · Memory Area UX |
 | [chat-ux.md](todo/backlog/chat-ux.md) | Chat UX & Tool-Call Rendering · Backend Observability · Live Steering · Streaming Stability |
+| [interface-calm.md](todo/backlog/interface-calm.md) | A calmer interface — the audit of 2026-12-21 (what overwhelms, ranked), the rule (emphasis is for state), what is done and what is next |
 | [deployment-manager.md](todo/backlog/deployment-manager.md) | ⭐ Deployment Manager v2 — self-contained gap-closure plan (spec editing, gateway-enable GUI, resumable jobs, Windows mount) |
 | [engineering-hardening.md](todo/backlog/engineering-hardening.md) | Grounded tech-debt / consistency items |
 | [misc.md](todo/backlog/misc.md) | Uncategorized backlog (defaults, scheduler, sharing, themes, packaging…) |
