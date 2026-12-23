@@ -17461,6 +17461,24 @@ class CrossEncoderLoaderTest(TestCase):
             [(self.MODEL,), ("cross-encoder/another-reranker",)],
         )
 
+    def test_the_model_returned_is_the_one_loaded_for_the_callers_name(self) -> None:
+        retrieval = self.retrieval
+        another = _FakeCrossEncoder(lambda text: 0.0)
+
+        class Lock:
+            def __enter__(self) -> None:
+                return None
+
+            def __exit__(self, *raised: object) -> None:
+                # A load of another name lands as this caller leaves the lock.
+                retrieval._cross_encoder = ("cross-encoder/another-reranker", another)
+
+        with self._settings(), patch.object(retrieval, "_cross_encoder_lock", Lock()):
+            model = retrieval.get_cross_encoder()
+        self.assertIs(model, self.model_class.return_value)
+        self.assertEqual(retrieval._cross_encoder[0], "cross-encoder/another-reranker")
+
+
 
 class MemoryScopeContract:
     """Memory objects built for different scopes in one process each keep to their
