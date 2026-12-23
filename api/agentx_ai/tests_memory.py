@@ -769,7 +769,7 @@ def _transcript_session(highest: int | None = None, held: Sequence[tuple] = ()) 
     """A mocked session for `turn_log.append`: the transcript's highest position
     of the conversation reads as `highest` (None: it holds nothing), and the
     user's transcript holds the turns `held` names, each as (turn id, position,
-    whether in this conversation)."""
+    whether in this conversation, role, text)."""
     session = create_mock_postgres_session()
     session.execute.return_value.scalar.return_value = highest
     if held:
@@ -978,14 +978,16 @@ class TurnLogAppendTest(TestCase):
         from agentx_ai.kit.agent_memory.memory import turn_log
 
         turns = [self._turn("Who keeps the schedule?", index=40), self._turn("The clerk does.", index=40)]
-        session = _transcript_session(highest=9, held=[(turns[1].id, 8, True), (turns[0].id, 7, True)])
+        session = _transcript_session(highest=9, held=[
+            (turns[1].id, 8, True, "user", "The clerk does."), (turns[0].id, 7, True, "user", "Who keeps the schedule?"),
+        ])
         self.assertEqual(turn_log.append(session, turns, user_id="ada", channel="minutes"), turns)
         self.assertEqual([turn.index for turn in turns], [7, 8])
         self.assertFalse(any(statement.startswith("INSERT") for statement in _sent(session)))
 
     def test_of_held_and_new_turns_the_held_keep_their_places_and_the_new_follow_the_highest(self):
         turns = [self._turn("First."), self._turn("Second."), self._turn("Third.")]
-        rows = _appended_rows(turns, highest=5, held=[(turns[1].id, 5, True)])
+        rows = _appended_rows(turns, highest=5, held=[(turns[1].id, 5, True, "user", "Second.")])
         self.assertEqual([(row["turn_id"], row["turn_index"]) for row in rows],
                          [(turns[0].id, 6), (turns[2].id, 7)])
         self.assertEqual([turn.index for turn in turns], [6, 5, 7])  # the caller's order
@@ -994,10 +996,30 @@ class TurnLogAppendTest(TestCase):
         from agentx_ai.kit.agent_memory.memory import turn_log
 
         turns = [self._turn("A new point."), self._turn("A proof from elsewhere.")]
-        session = _transcript_session(held=[(turns[1].id, 3, False)])
+        session = _transcript_session(held=[(turns[1].id, 3, False, "user", "A proof from elsewhere.")])
         with self.assertRaisesRegex(ValueError, f"turn {turns[1].id} is in the transcript of another conversation"):
             turn_log.append(session, turns, user_id="ada", channel="minutes")
         self.assertFalse(any(statement.startswith("INSERT") for statement in _sent(session)))
+
+    def test_a_turn_held_here_with_other_text_or_another_role_is_refused_and_nothing_is_written(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        for role, text_ in (("user", "The committee meets on Thursdays."), ("assistant", "The committee meets on Tuesdays.")):
+            turns = [self._turn("A new point."), self._turn("The committee meets on Tuesdays.")]
+            session = _transcript_session(held=[(turns[1].id, 3, True, role, text_)])
+            with self.assertRaisesRegex(ValueError, f"turn {turns[1].id} is in the transcript of this conversation with another role or text"):
+                turn_log.append(session, turns, user_id="ada", channel="minutes")
+            self.assertFalse(any(statement.startswith("INSERT") for statement in _sent(session)), role)
+
+    def test_the_same_turn_twice_in_one_call_is_refused_before_any_statement(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        first = self._turn("Who keeps the schedule?")
+        again = self._turn("Who keeps the schedule?", id=first.id)
+        with self.assertRaisesRegex(ValueError, f"turn {first.id} is given more than once"):
+            turn_log.append(session, [first, self._turn("The clerk."), again], user_id="ada", channel="minutes")
+        session.execute.assert_not_called()
 
 
 class GraphStoreTurnsTest(TestCase):
@@ -11485,7 +11507,51 @@ class TurnLogContract:
         self.assertEqual(self._transcript(elsewhere), [])
         self.assertEqual(self._projection(elsewhere, self.ada), [])
 
+    def test_a_turn_held_here_given_again_with_other_text_is_refused_and_nothing_changes(self):
+        (held,) = self._store([self._turn("The schedule is fixed for the term.")])
+        altered = self._turn("The schedule changes every week.")
+        altered.id = held.id
+        with self.assertRaisesRegex(ValueError, "with another role or text"):
+            self._store([self._turn("A new point.", axis=1), altered])
+        transcript, projection = self._held([held])
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+
+    def test_another_users_transcript_holding_the_same_turn_id_leaves_this_users_turn_to_take_its_place(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        bo, theirs = str(uuid4()), str(uuid4())
+        self.addCleanup(forget_test_user, bo, theirs)
+        their_turn = self._turn("Their committee meets on Mondays.", conversation=theirs)
+        with get_postgres_session() as session:
+            turn_log.append(session, [their_turn], user_id=bo, channel="minutes")
+        mine = self._turn("Our committee meets on Tuesdays.")
+        mine.id = their_turn.id
+        with get_postgres_session() as session:
+            turn_log.append(session, [mine], user_id=self.ada, channel="minutes")
+        self.assertEqual(mine.index, 0)
+        self.assertEqual(self._transcript(self.conversation), [(0, mine.id, self.ada, True)])
+        self.assertEqual(self._transcript(theirs), [(0, their_turn.id, bo, True)])
+
     # -- through AgentMemory -------------------------------------------------------
+
+    def test_turns_in_the_transcript_alone_stored_through_agent_memory_reach_working_memory_and_their_events(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        memory = self._memory()
+        turns = self._exchange()
+        with get_postgres_session() as session:
+            turn_log.append(session, turns, user_id=self.ada, channel="minutes")
+        heard: list[str] = []
+        memory.events.on(memory.events.TURN_STORED, lambda payload: heard.append(payload.turn_id))
+        with patch.object(memory.working, "add_turn") as add_turn:
+            stored = memory.store_turns(turns)
+        self.assertEqual([turn.index for turn in stored], [0, 1, 2])
+        self.assertEqual([call.args[0] for call in add_turn.call_args_list], turns)
+        self.assertEqual(heard, [turn.id for turn in turns])
+        transcript, projection = self._held(turns)
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
 
     def test_one_turn_is_stored_as_an_exchange_of_one_and_comes_back_with_its_place(self):
         memory = self._memory()

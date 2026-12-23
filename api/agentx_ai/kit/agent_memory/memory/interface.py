@@ -154,8 +154,10 @@ class AgentMemory:
         just written.
 
         **The position a turn arrives with is ignored.** Positions are allocated
-        by the store, consecutively after the conversation's last turn, and each
-        turn's ``index`` is its allocated position when this returns.
+        by the store: new turns take consecutive positions after the
+        conversation's last turn, and a turn the transcript holds keeps its own,
+        so a call that mixes them need not come back consecutive or ascending.
+        Each turn's ``index`` is its position when this returns.
 
         Before the store, a turn that has no vector is given one, best effort:
         if the embedder fails, the turns it did not serve are stored without a

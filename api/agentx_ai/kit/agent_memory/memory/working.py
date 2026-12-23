@@ -57,8 +57,8 @@ class WorkingMemory:
             "timestamp": turn.timestamp.isoformat()
         }
 
-        # Push to list, trim to max size. The same turn added again takes the
-        # front once: its earlier entry is removed first.
+        # Push to list, trim to max size. The same turn added again removes its
+        # identical entry and is put at the front.
         entry = json.dumps(turn_data)
         self.redis.lrem(self.turns_key, 0, entry)
         self.redis.lpush(self.turns_key, entry)

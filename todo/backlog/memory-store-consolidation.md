@@ -368,7 +368,8 @@ runs the suite against both backends.
             that were committed after all counts as stored. *Done since:* a turn the user's
             transcript holds in the conversation comes back at its position with nothing
             inserted, and its projection is written if missing; one held in another
-            conversation is refused;
+            conversation, one held with another role or text, and the same turn twice in one
+            call are refused;
           - the turn embedding backfill giving up on a turn the embedder cannot take, and a
             vector of another size than the schema's (the transcript row leaves it out; on
             PostgreSQL the projection of that exchange is not written, and on the graph the

@@ -34,9 +34,13 @@ projection row, and a turn is in the transcript once.
 One held in this conversation keeps the place it holds and is given back at it,
 with nothing inserted, exactly as a turn just written: so the same turns handed
 over again (a try whose commit went through unacknowledged, then the next try)
-are stored once, at the same places, and what follows a store runs for them. One
-held in another conversation is refused (``ValueError``), and the row it has is
-left as it is.
+are stored once, at the same places, and what follows a store runs for them. The
+new turns of a call take consecutive places after the highest and the held keep
+their own, so a call that mixes them need not come back consecutive or ascending.
+Refused with a ``ValueError``, before any row is written, and leaving the rows the
+transcript has as they are: a turn held in another conversation; a turn held in
+this conversation with another role or text than the turn given (the transcript
+holds that turn as something else); and the same turn given twice in one call.
 
 **A row carries its turn's vector when the column takes it.** The vector is
 derived from the turn, and the record does not wait on it: a vector of another
@@ -68,7 +72,8 @@ _HIGHEST_POSITION = text(
 )
 # Where the user's transcript holds any of the turns, and whether in this conversation.
 _HELD = text("""
-    SELECT turn_id, turn_index, conversation_id = CAST(:conversation_id AS uuid) AS here
+    SELECT turn_id, turn_index, conversation_id = CAST(:conversation_id AS uuid) AS here,
+           role, content
       FROM conversation_logs
      WHERE user_id = :user_id AND turn_id = ANY(CAST(:turn_ids AS text[]))
 """)
@@ -111,13 +116,19 @@ def _vector(turn: Turn) -> str | None:
     return json.dumps(vector)
 
 
+def _said(turn: Turn) -> tuple[str, str]:
+    """The role and the text a turn's row is written with."""
+    return turn.role, turn.content
+
+
 def _row(turn: Turn, position: int, user_id: str, channel: str) -> dict[str, Any]:
+    role, content = _said(turn)
     return {
         "conversation_id": turn.conversation_id,
         "turn_index": position,
         "timestamp": turn.timestamp,
-        "role": turn.role,
-        "content": turn.content,
+        "role": role,
+        "content": content,
         "token_count": turn.token_count,
         "model": turn.model,
         "metadata": json.dumps(turn.metadata) if turn.metadata else "{}",
@@ -141,8 +152,9 @@ def append(
     order given, and return them, each with the place it holds.
 
     The rows are written in the transaction `session` is in and are stored when
-    it commits. All the turns belong to one conversation; turns of more than one,
-    or a missing user, are refused before any statement is sent.
+    it commits. All the turns belong to one conversation, each given once; turns
+    of more than one, the same turn twice, or a missing user, are refused before
+    any statement is sent.
 
     **The position a turn arrives with is ignored.** Each turn's ``index`` is set
     here to the place it is given: consecutive places in list order, starting one
@@ -155,7 +167,9 @@ def append(
     **A turn the transcript already holds is not written again.** One the user's
     transcript holds in this conversation is given back at the place it holds,
     with nothing inserted for it; the others take the places after the
-    conversation's highest, as above. One held in another conversation is refused
+    conversation's highest, as above, so a call that mixes them need not come back
+    consecutive or ascending. One held in another conversation, and one held in
+    this conversation with another role or text than the turn given, are refused
     with a ``ValueError`` before any row is written.
     """
     turns = list(turns)
@@ -168,6 +182,12 @@ def append(
         raise ValueError(
             f"turns of {len(conversations)} conversations cannot be appended together: "
             "a call stores the turns of one conversation"
+        )
+    ids = [turn.id for turn in turns]
+    if len(set(ids)) != len(ids):
+        twice = sorted({turn_id for turn_id in ids if ids.count(turn_id) > 1})
+        raise ValueError(
+            f"turn {', '.join(twice)} is given more than once: a call gives each turn once"
         )
     conversation = {"conversation_id": turns[0].conversation_id}
 
@@ -194,16 +214,24 @@ def _held(
 ) -> dict[str, int]:
     """The places the conversation's transcript holds any of `turns` at, by turn
     id. Raises ``ValueError`` when the user's transcript holds one of them in
-    another conversation."""
+    another conversation, or in this one with another role or text than the
+    turn given."""
+    given = {turn.id: turn for turn in turns}
     rows = session.execute(_HELD, {
-        **conversation, "user_id": user_id, "turn_ids": [turn.id for turn in turns],
+        **conversation, "user_id": user_id, "turn_ids": list(given),
     }).all()
-    held: dict[str, int] = {}
-    for turn_id, position, here in rows:
+    for turn_id, _, here, _, _ in rows:
         if not here:
             raise ValueError(
                 f"turn {turn_id} is in the transcript of another conversation: "
                 "a turn is stored in one conversation"
+            )
+    held: dict[str, int] = {}
+    for turn_id, position, _, role, content in rows:
+        if (role, content) != _said(given[turn_id]):
+            raise ValueError(
+                f"turn {turn_id} is in the transcript of this conversation with another "
+                "role or text: a turn is stored as it was said"
             )
         held[turn_id] = int(position)
     return held

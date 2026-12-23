@@ -5270,14 +5270,14 @@ class _StandInTranscript:
 
     def __init__(self, conversation: str, held_before: int = 0):
         self.conversation = conversation
-        # (user, turn id) -> (conversation, place); earlier turns of the conversation first.
-        self.rows: dict[tuple[str, str], tuple[str, int]] = {
-            ("ada", f"earlier-{n}"): (conversation, n) for n in range(held_before)
+        # (user, turn id) -> (conversation, place, role, text); earlier turns of the conversation first.
+        self.rows: dict[tuple[str, str], tuple[str, int, str, str]] = {
+            ("ada", f"earlier-{n}"): (conversation, n, "user", f"Earlier remark {n}.") for n in range(held_before)
         }
 
     def places(self) -> dict[str, int]:
         return {
-            turn_id: place for (_, turn_id), (conversation, place) in self.rows.items()
+            turn_id: place for (_, turn_id), (conversation, place, _, _) in self.rows.items()
             if conversation == self.conversation and not turn_id.startswith("earlier-")
         }
 
@@ -5308,26 +5308,26 @@ class _StandInTranscript:
     def _session(self, *, commit_then_raise: bool):
         from sqlalchemy.exc import IntegrityError
 
-        pending: dict[tuple[str, str], tuple[str, int]] = {}
+        pending: dict[tuple[str, str], tuple[str, int, str, str]] = {}
 
         def execute(statement, params):
             sql = " ".join(str(statement).split())
             result = MagicMock()
             if sql.startswith("SELECT MAX(turn_index)"):
-                places = [place for conversation, place in [*self.rows.values(), *pending.values()]
+                places = [place for conversation, place, _, _ in [*self.rows.values(), *pending.values()]
                           if conversation == params["conversation_id"]]
                 result.scalar.return_value = max(places, default=None)
             elif "turn_id = ANY" in sql:
                 result.all.return_value = [
-                    (turn_id, place, conversation == params["conversation_id"])
-                    for (user, turn_id), (conversation, place) in self.rows.items()
+                    (turn_id, place, conversation == params["conversation_id"], role, text)
+                    for (user, turn_id), (conversation, place, role, text) in self.rows.items()
                     if user == params["user_id"] and turn_id in params["turn_ids"]
                 ]
             elif sql.startswith("INSERT INTO conversation_logs"):
                 key = (params["user_id"], params["turn_id"])
                 if key in self.rows or key in pending:
                     raise IntegrityError(sql, params, Exception("duplicate key value violates idx_logs_user_turn"))
-                pending[key] = (params["conversation_id"], params["turn_index"])
+                pending[key] = (params["conversation_id"], params["turn_index"], params["role"], params["content"])
             return result
 
         session = MagicMock()
