@@ -343,9 +343,8 @@ runs the suite against both backends.
           graph commits the transcript and then writes each node, best effort; PostgreSQL writes
           the transcript and, in a savepoint, the projection (`project_turn`) in one transaction.
           `AgentMemory.store_turns` embeds first and treats everything after the commit as best
-          effort. The fallback in `views.py`, `store_turn_log` and the executor's position
-          sequence are gone; every caller takes the position the store returns. Turns stored
-          without a vector get one from a bounded pass in the entity-linking job. Contract
+          effort. Every caller takes the position the store returns. Turns stored without a
+          vector get one from a bounded pass in the entity-linking job. Contract
           `tests_memory.TurnLogContract` (one class per store), `ConversationLogIdentityLiveTest`.
     - [ ] **3f-3 — the import stamps the transcript rows it writes**: `user_id` and `turn_id`
           on every row an import writes into `conversation_logs`; a row that carries another
@@ -362,7 +361,13 @@ runs the suite against both backends.
             cut drops that table, and takes it out of `mirror_tables` and the exporter in the
             same change (Slice 5);
           - a marker on an exchange that could not be saved, and a notice for the client;
-          - a command that rebuilds the projection from the transcript (it calls `project_turn`).
+          - a command that rebuilds the projection from the transcript (it calls `project_turn`);
+          - `turn_log.append` recognizing turns it already holds, so that a second try of turns
+            that were committed after all counts as stored;
+          - the turn embedding backfill giving up on a turn the embedder cannot take, and a
+            vector of another size than the schema's (the transcript row leaves it out; the
+            projection of that exchange is not written);
+          - the chat stream checking that a session id it is given is a UUID.
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
       each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed
       tolerance, p95 latency no worse. A miss is tuned or explained before going on. This is the

@@ -28,11 +28,17 @@ stands behind it.
 **A row names its turn and its user** (``turn_id``, ``user_id``; Alembic
 ``0015``): the key of ``memory_turns``, so a transcript row maps to exactly one
 projection row, and a turn is in the transcript once.
+
+**A row carries its turn's vector when the column takes it.** The vector is
+derived from the turn, and the record does not wait on it: a vector of another
+size than the column's, or one that is not made of finite numbers, is left out
+and the row is written without it.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -51,14 +57,35 @@ _LOCK_CONVERSATION = text(
 _HIGHEST_POSITION = text(
     "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :conversation_id"
 )
+# The vector is kept when it has the size the column was built with (a column
+# with no size takes any), and left out otherwise: the column is asked, since a
+# setting can have changed after the schema was built.
 _APPEND = text("""
     INSERT INTO conversation_logs
         (conversation_id, turn_index, timestamp, role, content, token_count, model, metadata,
          embedding, channel, agent_id, user_id, turn_id)
     VALUES
         (:conversation_id, :turn_index, :timestamp, :role, :content, :token_count, :model,
-         CAST(:metadata AS JSONB), :embedding, :channel, :agent_id, :user_id, :turn_id)
+         CAST(:metadata AS JSONB),
+         CASE WHEN (SELECT atttypmod FROM pg_attribute
+                     WHERE attrelid = 'conversation_logs'::regclass AND attname = 'embedding')
+                   IN (-1, vector_dims(CAST(:embedding AS vector)))
+              THEN CAST(:embedding AS vector) END,
+         :channel, :agent_id, :user_id, :turn_id)
 """)
+
+
+def _vector(turn: Turn) -> str | None:
+    """The turn's vector as the statement binds it: a JSON array, which is also
+    how pgvector reads a vector. None for a turn that has none, and for a vector
+    that is not made of finite numbers, which the database would refuse."""
+    vector = turn.embedding
+    try:
+        if not vector or not all(math.isfinite(value) for value in vector):
+            return None
+    except TypeError:
+        return None
+    return json.dumps(vector)
 
 
 def _row(turn: Turn, position: int, user_id: str, channel: str) -> dict[str, Any]:
@@ -71,9 +98,7 @@ def _row(turn: Turn, position: int, user_id: str, channel: str) -> dict[str, Any
         "token_count": turn.token_count,
         "model": turn.model,
         "metadata": json.dumps(turn.metadata) if turn.metadata else "{}",
-        # A JSON array, which is also how pgvector reads a vector. A turn that has
-        # no vector is stored without one.
-        "embedding": json.dumps(turn.embedding) if turn.embedding else None,
+        "embedding": _vector(turn),
         "channel": channel,
         "agent_id": turn.agent_id,
         "user_id": user_id,

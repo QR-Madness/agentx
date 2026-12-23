@@ -85,8 +85,8 @@ in the projection (Turn UUIDs, `c.consolidated` watermark), not content.
 stored when its `conversation_logs` row commits; the row carries `turn_id` and `user_id`
 (Alembic `0015`, nullable and not backfilled: rows from before keep both empty), positions are
 allocated under the conversation's lock, and the projection follows best effort (the graph after
-the commit; on PostgreSQL in a savepoint of the same transaction). The `_persist_turns` fallback
-is gone, and `project_turn` exists on the PostgreSQL store. Not built: the `projected_at` marker,
+the commit; on PostgreSQL in a savepoint of the same transaction). The chat stream stores an
+exchange in one call, and `project_turn` exists on the PostgreSQL store. Not built: the `projected_at` marker,
 `rebuild_memory_projections`, and "No Memorization" (log without projection). Detail:
 [Development-Notes](Development-Notes.md), "A turn is stored when its transcript row commits".
 

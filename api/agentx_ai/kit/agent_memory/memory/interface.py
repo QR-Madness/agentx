@@ -148,8 +148,9 @@ class AgentMemory:
         A turn is stored when its transcript row commits (``conversation_logs``);
         memory's projection of it is written with it, best effort
         (``EpisodicMemory.store_turns``). This raises only when the transcript
-        rows could not be committed, and then nothing was stored: a caller may
-        try the same turns again.
+        rows could not be committed. A caller may try the same turns again: a
+        turn's id is unique in the transcript, so turns that were committed
+        after all are refused, never written twice.
 
         **The position a turn arrives with is ignored.** Positions are allocated
         by the store, consecutively after the conversation's last turn, and each

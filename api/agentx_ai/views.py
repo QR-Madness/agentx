@@ -587,10 +587,13 @@ def _persist_exchange(
 
     The turns go to the store in one call (`AgentMemory.store_turns`), which
     appends them to the transcript together and allocates their positions: the
-    positions the turns arrive with are ignored. A call that raises stored
-    nothing, so it is tried again, up to three times. When the last try fails,
-    one error names the conversation and how many turns went unsaved, and the
-    turns are written nowhere else.
+    positions the turns arrive with are ignored. A call that raises is tried
+    again, up to three times, unless it refused the turns as they are (a
+    `ValueError`, or the database's `DataError`), which no further try changes.
+    A turn's id is unique in the transcript, so a try that follows one whose
+    commit went through after all is refused, and nothing is written twice. When
+    the last try fails, one error names the conversation and the number of
+    turns, and the turns are written nowhere else.
 
     The cost ledger keys a turn's spend by the turn's position, so it is written
     after the store, with the position the store gave the assistant's turn
@@ -600,6 +603,8 @@ def _persist_exchange(
     """
     import time
 
+    from sqlalchemy.exc import DataError
+
     stored = False
     for attempt in range(1, _TURN_STORE_TRIES + 1):
         try:
@@ -607,11 +612,11 @@ def _persist_exchange(
             stored = True
             break
         except Exception as store_err:
-            if attempt == _TURN_STORE_TRIES:
+            if attempt == _TURN_STORE_TRIES or isinstance(store_err, (ValueError, DataError)):
                 logger.error(
                     "The %d turn(s) of an exchange in conversation %s could not be stored "
-                    "after %d tries and are not saved: %s",
-                    len(turns), conv_id, attempt, store_err,
+                    "(%d of %d tries) and this call saved none of them: %s",
+                    len(turns), conv_id, attempt, _TURN_STORE_TRIES, store_err,
                 )
                 break
             logger.warning(

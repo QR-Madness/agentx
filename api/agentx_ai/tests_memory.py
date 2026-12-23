@@ -771,6 +771,25 @@ class TurnLogAppendTest(TestCase):
         (bare,) = _appended_rows([self._turn("Bare.")])
         self.assertEqual((bare["metadata"], bare["embedding"]), ("{}", None))
 
+    def test_a_vector_is_kept_only_when_the_column_takes_it(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        turn_log.append(
+            session, [self._turn("Which room?", embedding=[0.5, 0.25])], user_id="ada", channel="minutes",
+        )
+        insert = " ".join(_sent(session)[-1].split())
+        # The column says what size it takes, and a vector of another size is left out.
+        self.assertIn("FROM pg_attribute WHERE attrelid = 'conversation_logs'::regclass", insert)
+        self.assertIn("IN (-1, vector_dims(CAST(:embedding AS vector))) THEN CAST(:embedding AS vector) END", insert)
+        self.assertEqual(session.execute.call_args_list[-1].args[1]["embedding"], "[0.5, 0.25]")
+        # What the database would refuse outright is not bound at all.
+        for refused in ([0.5, float("nan")], [float("inf"), 0.5], [], ["a half"]):
+            turn = self._turn("Which room?")
+            turn.embedding = refused  # type: ignore[assignment]  # as handed over, past the model's own check
+            (row,) = _appended_rows([turn])
+            self.assertIsNone(row["embedding"], refused)
+
     def test_turns_of_two_conversations_are_refused_before_any_statement(self):
         from agentx_ai.kit.agent_memory.memory import turn_log
 
@@ -10936,6 +10955,14 @@ class TurnLogContract:
         transcript, projection = self._held(first + second)
         self.assertEqual(self._transcript(self.conversation), transcript)
         self.assertEqual(self._projection(self.conversation, self.ada), projection)
+
+    def test_a_vector_of_another_size_is_left_out_of_the_transcript_row_and_the_turn_is_stored(self):
+        turn = self._turn("Is the east room free on Tuesday?", axis=None)
+        turn.embedding = [0.25, 0.5, 0.25]  # not the size the column was built with
+        (stored,) = self._store([turn])
+        self.assertEqual(self._transcript(self.conversation), [(0, stored.id, self.ada, False)])
+        # The next exchange follows it as it follows any turn.
+        self.assertEqual([later.index for later in self._store(self._exchange())], [1, 2, 3])
 
     def test_a_transcript_row_names_its_turn_and_its_user_and_carries_what_the_turn_did(self):
         stored = self._store(self._exchange())

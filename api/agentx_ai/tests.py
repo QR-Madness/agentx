@@ -5110,6 +5110,26 @@ class ExchangePersistenceTest(TestCase):
         record.assert_called_once()
         self.assertIsNone(record.call_args.kwargs["ref"])
 
+    def test_a_store_that_refuses_the_turns_as_they_are_is_not_tried_again(self):
+        from sqlalchemy.exc import DataError
+
+        refusals = (
+            ValueError("turns of 2 conversations cannot be appended together"),
+            DataError("SELECT pg_advisory_xact_lock(…)", {}, Exception("invalid input syntax for type uuid")),
+        )
+        for refusal in refusals:
+            turns, asst = self._exchange()
+            memory = MagicMock()
+            memory.store_turns.side_effect = refusal
+            with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+                stored, sleep, record = self._persist(memory, turns, asst)
+            self.assertFalse(stored)
+            memory.store_turns.assert_called_once_with(turns)  # another try would be refused the same way
+            sleep.assert_not_called()
+            self.assertEqual([record_.levelname for record_ in logged.records], ["ERROR"])
+            self.assertIn("4 turn(s)", logged.records[0].getMessage())
+            self.assertIsNone(record.call_args.kwargs["ref"])
+
     def test_an_exchange_without_an_assistant_turn_records_no_cost(self):
         turns, _ = self._exchange()
         stored, _, record = self._persist(self._memory(first=0), turns[:1], None)

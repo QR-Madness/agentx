@@ -166,7 +166,7 @@ double-compress the same content).
   user, and its position is allocated under the conversation's lock, one past the
   conversation's last turn (the position a turn arrives with is ignored). Memory's projection
   of the turn (a `Turn` node on Neo4j, a `memory_turns` row on PostgreSQL, each with its
-  vector) is written with it, best effort, and can be written again from the transcript. A turn
+  vector) is written with it, best effort. A turn
   the embedder could not serve is stored without a vector, passed over by vector search, and
   given one by the turn embedding backfill. Assistant turns carry `agent_id` + `agent_name`;
   this is the write-path contract the rest of attribution relies on. → feeds **Consolidation**.
