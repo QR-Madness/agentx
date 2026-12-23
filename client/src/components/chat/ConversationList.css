@@ -189,7 +189,10 @@
   transition: opacity 0.15s;
 }
 
-.history-item:hover .history-item-actions {
+/* Shown for the pointer, and for the keyboard: a row whose actions hold the
+   focus must show them, or the focus ring lands on nothing. */
+.history-item:hover .history-item-actions,
+.history-item:focus-within .history-item-actions {
   opacity: 1;
 }
 
@@ -245,9 +248,10 @@
 }
 .conv-select-toggle:hover { background: var(--bg-hover); color: var(--text-secondary); }
 
-/* Close all but the current tab. Rich-but-subtle red whose intensity ramps with
-   the open-tab count (--close-intensity, 0→1): faint at a couple of tabs, bold
-   when many are open. Opacity ramp keeps it reliable in the Tauri webview. */
+/* Close all but the current tab. Quiet at rest, like "Select" beside it: the
+   count next to it already says how many are open, and open tabs are not a
+   fault. The error color arrives on hover or keyboard focus, when the action is
+   about to be taken. (It was red at rest, stronger the more tabs were open.) */
 .conv-close-others {
   display: inline-flex;
   align-items: center;
@@ -255,17 +259,17 @@
   padding: 0.2rem 0.5rem;
   border-radius: 5px;
   font-size: 0.6875rem;
-  font-weight: 600;
   cursor: pointer;
+  color: var(--text-tertiary);
+  background: none;
+  border: 1px solid transparent;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.conv-close-others:hover,
+.conv-close-others:focus-visible {
   color: var(--feedback-error);
   background: var(--feedback-error-tint, rgba(220, 38, 38, 0.1));
-  border: 1px solid var(--feedback-error-border, rgba(220, 38, 38, 0.3));
-  opacity: calc(0.5 + 0.5 * var(--close-intensity, 0));
-  transition: opacity 0.2s ease, background 0.15s ease, filter 0.15s ease;
-}
-.conv-close-others:hover {
-  opacity: 1;
-  filter: brightness(1.1);
+  border-color: var(--feedback-error-border, rgba(220, 38, 38, 0.3));
 }
 
 /* Selected (multi-select) + active */
