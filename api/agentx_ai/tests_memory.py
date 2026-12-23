@@ -17353,13 +17353,8 @@ class CrossEncoderLoaderTest(TestCase):
         from agentx_ai.kit.agent_memory.memory import retrieval
 
         self.retrieval = retrieval
-        saved = (retrieval._cross_encoder_name, retrieval._cross_encoder_model)
-        retrieval._cross_encoder_name, retrieval._cross_encoder_model = None, None
-
-        def restore() -> None:
-            retrieval._cross_encoder_name, retrieval._cross_encoder_model = saved
-
-        self.addCleanup(restore)
+        self.addCleanup(setattr, retrieval, "_cross_encoder", retrieval._cross_encoder)
+        retrieval._cross_encoder = (None, None)
         self.model_class = MagicMock(name="CrossEncoder", return_value=_FakeCrossEncoder(lambda text: 1.0))
         module = types.ModuleType("sentence_transformers")
         module.CrossEncoder = self.model_class  # type: ignore[attr-defined]
@@ -17408,6 +17403,51 @@ class CrossEncoderLoaderTest(TestCase):
             for memory in self._memories():
                 self.assertIsNone(memory.retriever._get_cross_encoder())
         self.model_class.assert_not_called()
+
+    def test_two_threads_asking_at_once_share_one_model(self) -> None:
+        # The first caller is held inside the model's constructor until the second
+        # has arrived: at the loader's lock, or at the constructor itself.
+        loading, second_arrived, release = threading.Event(), threading.Event(), threading.Event()
+        model = _FakeCrossEncoder(lambda text: 1.0)
+        builds: list[str] = []
+
+        class WatchedLock:
+            def __init__(self) -> None:
+                self.lock, self.entries = threading.Lock(), 0
+
+            def __enter__(self) -> WatchedLock:
+                self.entries += 1
+                if self.entries == 2:
+                    second_arrived.set()
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *exc: Any) -> None:
+                self.lock.release()
+
+        def slow_build(name: str) -> Any:
+            builds.append(name)
+            if len(builds) == 1:
+                loading.set()
+                self.assertTrue(release.wait(5))
+            else:
+                second_arrived.set()
+            return model
+
+        self.model_class.side_effect = slow_build
+        got: list[Any] = []
+        with self._settings(), patch.object(self.retrieval, "_cross_encoder_lock", WatchedLock()):
+            first = threading.Thread(target=lambda: got.append(self.retrieval.get_cross_encoder()))
+            first.start()
+            self.assertTrue(loading.wait(5))
+            second = threading.Thread(target=lambda: got.append(self.retrieval.get_cross_encoder()))
+            second.start()
+            self.assertTrue(second_arrived.wait(5))
+            release.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual(builds, [self.MODEL])
+        self.assertEqual(got, [model, model])
 
     def test_a_changed_model_name_loads_that_model_once(self) -> None:
         memory = self._memories()[0]

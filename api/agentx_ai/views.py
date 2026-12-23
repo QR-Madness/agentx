@@ -152,8 +152,8 @@ def _resume_memory_channel(plan, session_id):
     """The memory channel a resumed plan runs on, or None for the config default.
 
     The channel the plan's goals were opened on (``TaskPlan.memory_channel``)
-    wins, so the resumed run closes them and stores its synthesis beside the
-    conversation's other turns. A plan that records none falls back to the
+    wins, so the resumed run closes them and stores its synthesis on the
+    channel of the run that composed the plan. A plan that records none falls back to the
     conversation's project channel, then to the default.
     """
     recorded = getattr(plan, "memory_channel", None)

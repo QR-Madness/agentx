@@ -23,12 +23,12 @@ logger = logging.getLogger(__name__)
 
 
 # The cross-encoder reranker is held once per process and shared by every
-# retriever. ``_cross_encoder_model`` is the loaded model, or False when the
-# load of ``_cross_encoder_name`` failed; a failed name is not tried again
-# until the configured name changes or the process restarts.
+# retriever, as one ``(name, model)`` pair that is read once and written once.
+# ``model`` is the loaded model, or False when loading ``name`` failed; a failed
+# name is not tried again until the configured name changes or the process
+# restarts.
 _cross_encoder_lock = threading.Lock()
-_cross_encoder_name: str | None = None
-_cross_encoder_model: Any = None
+_cross_encoder: tuple[str | None, Any] = (None, None)
 
 
 def get_cross_encoder() -> Any:
@@ -36,26 +36,27 @@ def get_cross_encoder() -> Any:
 
     Returns None when ``cross_encoder_enabled`` is off (nothing is loaded) or
     when the configured model failed to load. A changed
-    ``cross_encoder_model`` loads the newly named model once.
+    ``cross_encoder_model`` loads the newly named model once. The model
+    returned is always the one loaded for the caller's configured name.
     """
-    global _cross_encoder_name, _cross_encoder_model
+    global _cross_encoder
     settings = get_settings()
     if not settings.cross_encoder_enabled:
         return None
     name = settings.cross_encoder_model
-    if _cross_encoder_name != name:
+    held_name, model = _cross_encoder
+    if held_name != name:
         with _cross_encoder_lock:
-            if _cross_encoder_name != name:
+            held_name, model = _cross_encoder
+            if held_name != name:
                 try:
                     from sentence_transformers import CrossEncoder
-                    model: Any = CrossEncoder(name)
+                    model = CrossEncoder(name)
                     logger.info(f"Loaded cross-encoder model: {name}")
                 except Exception as e:
                     logger.warning(f"Failed to load cross-encoder: {e}")
                     model = False  # Mark as failed for this name
-                _cross_encoder_model = model
-                _cross_encoder_name = name
-    model = _cross_encoder_model
+                _cross_encoder = (name, model)
     return model if model else None
 
 
@@ -206,14 +207,20 @@ class MemoryRetriever:
         include_semantic: bool,
         include_procedural: bool,
         defer_cross_encoder: bool = False,
+        conversation_id: str | None = None,
     ) -> str:
-        """Generate cache key for retrieval."""
+        """Generate cache key for retrieval.
+
+        The conversation is part of the hashed parameters: a bundle holds the
+        always-included last turns of its conversation, so a bundle cached for
+        one conversation is never served to another.
+        """
         # Use longer hash to reduce collision risk (32 chars = 128 bits)
         query_hash = hashlib.sha256(query.encode()).hexdigest()[:32]
         channels_str = ",".join(sorted(channels))
         params_hash = hashlib.sha256(
             f"{top_k}:{include_episodic}:{include_semantic}:{include_procedural}"
-            f":{defer_cross_encoder}".encode()
+            f":{defer_cross_encoder}:{conversation_id or ''}".encode()
         ).hexdigest()[:16]
         return f"{get_settings().retrieval_cache_key_prefix}:{user_id}:{channels_str}:{query_hash}:{params_hash}"
 
@@ -374,7 +381,7 @@ class MemoryRetriever:
         cache_key = self._get_cache_key(
             query, user_id, search_channels, top_k,
             include_episodic, include_semantic, include_procedural,
-            defer_cross_encoder,
+            defer_cross_encoder, conversation_id=conversation_id,
         )
         metrics.cache_key = cache_key
 

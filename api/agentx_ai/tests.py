@@ -23310,3 +23310,218 @@ class PlanMemoryChannelTest(TestCase):
             with self.subTest(recorded=recorded, project=project_ws):
                 kwargs, _ = self._resume_kwargs(self._plan(recorded), project_ws=project_ws)
                 self.assertNotEqual(kwargs.get("memory_channel"), "_profile_channel")
+
+
+class DelegationSpecialistMemoryTest(TestCase):
+    """A delegation's specialist is a real `Agent` whose memory is built on the
+    executor's channel and carries the conversation of the run that delegates.
+    The memory's store calls are replaced by recorders, so nothing is written."""
+
+    def _delegate(self, executor, nested=None):
+        """Run one delegation to `spec`; returns the specialists built, in order.
+        With `nested`, the specialist's tool loop runs a delegation of its own
+        through that executor, as a lead's nested executor does."""
+        from types import SimpleNamespace
+        from agentx_ai.agent.core import Agent as RealAgent
+
+        provider = SimpleNamespace(get_capabilities=lambda mid: object())
+        registry = SimpleNamespace(resolve_with_fallback=lambda m, **kw: (provider, "m", None))
+        built: list = []
+
+        def build(config):
+            agent = RealAgent(config, registry=registry)  # type: ignore[arg-type]
+            memory = agent.memory
+            assert memory is not None
+            memory.recall = MagicMock(return_value=None)  # type: ignore[method-assign]
+            memory.procedural = MagicMock()
+            memory._audit_logger = MagicMock()
+            built.append(agent)
+            return agent
+
+        async def fake_stream(*args, **kwargs):
+            if nested is not None and len(built) == 1:
+                async for _ in nested.delegate("spec", "weigh the objection", tool_call_id="inner"):
+                    pass
+            kwargs["result"].content = "the premises hold"
+            yield 'event: chunk\ndata: {"content": "the premises hold"}\n\n'
+
+        profile = SimpleNamespace(
+            name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
+            enable_memory=True, enable_tools=False, temperature=0.5, system_prompt=None,
+        )
+        with patch("agentx_ai.alloy.executor.get_profile_manager",
+                   return_value=SimpleNamespace(list_profiles=lambda: [profile])), \
+             patch("agentx_ai.agent.core.Agent", side_effect=build), \
+             patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", fake_stream), \
+             patch("agentx_ai.prompts.get_prompt_manager",
+                   return_value=SimpleNamespace(get_system_prompt=lambda **k: "sys")), \
+             patch("agentx_ai.providers.pricing.estimate_cost", return_value=None):
+            asyncio.run(AlloyDelegationMetricsTest._drain(
+                executor.delegate("spec", "set out the premises", tool_call_id="outer")
+            ))
+        return built
+
+    def test_the_specialists_memory_carries_the_delegating_conversation_and_the_executors_channel(self):
+        from agentx_ai.mcp.internal_context import InternalToolContext, reset_context, set_context
+
+        executor = AlloyDelegationMetricsTest()._make_executor()
+        token = set_context(InternalToolContext(user_id="u", channel="committee", conversation_id="conv-outer"))
+        try:
+            (specialist,) = self._delegate(executor)
+        finally:
+            reset_context(token)
+        memory = specialist.memory
+        self.assertEqual((memory.conversation_id, memory.channel, memory.agent_id),
+                         ("conv-outer", executor.channel, "spec"))
+        memory.record_tool_usage("search_minutes", {"query": "committee"}, {"hits": 2}, True, 40)
+        memory.procedural.record_invocation.assert_called_once()
+        recorded = memory.procedural.record_invocation.call_args.kwargs
+        self.assertEqual((recorded["conversation_id"], recorded["channel"]), ("conv-outer", executor.channel))
+
+    def test_without_a_tool_context_the_specialist_takes_the_sessions_conversation(self):
+        executor = AlloyDelegationMetricsTest()._make_executor()
+        (specialist,) = self._delegate(executor)
+        self.assertEqual(specialist.memory.conversation_id, "sess")
+
+    def test_a_specialists_own_specialist_works_in_the_same_conversation(self):
+        from types import SimpleNamespace
+        from agentx_ai.mcp.internal_context import InternalToolContext, reset_context, set_context
+
+        executor = AlloyDelegationMetricsTest()._make_executor()
+        nested = AlloyDelegationMetricsTest()._make_executor()
+        nested.session = SimpleNamespace(id="another-session")
+        token = set_context(InternalToolContext(user_id="u", channel="committee", conversation_id="conv-outer"))
+        try:
+            lead, member = self._delegate(executor, nested=nested)
+        finally:
+            reset_context(token)
+        self.assertEqual([lead.memory.conversation_id, member.memory.conversation_id],
+                         ["conv-outer", "conv-outer"])
+
+
+class RecallCacheKeyTest(TestCase):
+    """The recall cache is keyed by the conversation as well as the user, channels
+    and query: a cached bundle holds its conversation's always-included turns. A
+    dict stands in for Redis."""
+
+    ARGS = {"query": "who chairs the committee", "user_id": "u-ada", "channels": ["committee", "_global"],
+            "top_k": 10, "include_episodic": True, "include_semantic": True, "include_procedural": True}
+
+    def _key(self, conversation_id=None) -> str:
+        from agentx_ai.kit.agent_memory.memory.retrieval import MemoryRetriever
+
+        return MemoryRetriever(MagicMock())._get_cache_key(**self.ARGS, conversation_id=conversation_id)
+
+    def test_each_conversation_has_its_own_key(self) -> None:
+        first, second, none = self._key("conv-committee"), self._key("conv-schedule"), self._key()
+        self.assertEqual(len({first, second, none}), 3)
+        self.assertEqual(self._key("conv-committee"), first)
+        # The id is hashed into the parameters: the key keeps its shape and length.
+        self.assertEqual([len(part) for part in first.split(":")], [len(part) for part in none.split(":")])
+        self.assertNotIn("conv-committee", first)
+
+    def test_a_bundle_cached_for_one_conversation_is_not_served_to_another(self) -> None:
+        from agentx_ai.kit.agent_memory.config import pin_memory_settings
+        from agentx_ai.kit.agent_memory.memory.retrieval import MemoryRetriever
+        from agentx_ai.kit.agent_memory.models import MemoryBundle
+
+        store: dict = {}
+        redis = MagicMock()
+        redis.set.side_effect = lambda key, value, **kw: store.__setitem__(key, value)
+        redis.get.side_effect = store.get
+        retriever = MemoryRetriever(MagicMock())
+        with patch("agentx_ai.kit.agent_memory.connections.get_redis_client", return_value=redis), \
+                pin_memory_settings(get_settings().model_copy(update={"retrieval_cache_enabled": True})):
+            retriever._set_cached(self._key("conv-committee"), MemoryBundle(
+                relevant_turns=[{"id": "t1", "content": "The committee meets on Tuesdays", "always_include": True}],
+            ))
+            self.assertIsNone(retriever._get_cached(self._key("conv-schedule")))
+            self.assertIsNone(retriever._get_cached(self._key()))
+            served = retriever._get_cached(self._key("conv-committee"))
+        assert served is not None
+        self.assertEqual(served.relevant_turns[0]["id"], "t1")
+
+
+class _AgentBuilt(Exception):
+    """Raised by a stand-in `Agent` once a view has built its config: ends the run."""
+
+
+class ViewAgentChannelTest(TestCase):
+    """The chat stream and plan resume build their agent on the channel they resolve.
+    A stand-in `Agent` records the config and ends the run; the detached runner is
+    replaced by one that hands the run back to the test."""
+
+    def _built_config(self, view_call, *patches):
+        """Run `view_call()` (a coroutine), then the run it starts; returns the
+        `AgentConfig` the run built its agent with."""
+        from contextlib import ExitStack
+
+        captured: dict = {}
+
+        def hand_back(factory, **kwargs) -> str:
+            captured["factory"] = factory
+            return "run-1"
+
+        def record_agent(config, **kwargs):
+            captured["config"] = config
+            raise _AgentBuilt
+
+        async def drain():
+            try:
+                return [chunk async for chunk in captured["factory"]()]
+            except _AgentBuilt:
+                return []
+
+        cfg = MagicMock()
+        cfg.get.side_effect = lambda key, default=None: default
+        with ExitStack() as stack:
+            for p in (
+                patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=hand_back),
+                patch("agentx_ai.agent.Agent", side_effect=record_agent),
+                patch("agentx_ai.config.get_config_manager", return_value=cfg),
+                *patches,
+            ):
+                stack.enter_context(p)
+            asyncio.run(view_call())
+            asyncio.run(drain())
+        return captured["config"]
+
+    @staticmethod
+    def _post(path: str, body: dict):
+        from django.test import RequestFactory
+
+        return RequestFactory().post(path, data=json.dumps(body), content_type="application/json")
+
+    def test_plan_resume_builds_its_agent_on_the_channel_the_plan_recorded(self) -> None:
+        from agentx_ai import views
+
+        plan = PlanMemoryChannelTest._plan("committee")
+        store = MagicMock()
+        store.return_value.load_plan.return_value = plan
+        profiles = MagicMock()
+        profiles.get_default_profile.return_value = PlanMemoryChannelTest._profile()
+        request = self._post("/api/agent/plans/p1/resume", {"session_id": "conv-proof", "model": "m"})
+        config = self._built_config(
+            lambda: views.agent_plan_resume(request, "p1"),
+            patch("agentx_ai.agent.plan_state.PlanStateStore", store),
+            patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles),
+        )
+        self.assertEqual(config.memory_channel, "committee")
+        self.assertEqual(config.agent_id, "ash")
+
+    def _stream_config(self, body: dict):
+        from agentx_ai import views
+
+        request = self._post("/api/agent/chat/stream", {"message": "Who chairs the committee?", **body})
+        return self._built_config(
+            lambda: views.agent_chat_stream(request),
+            patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()),
+            patch("agentx_ai.views._resolve_turn_workspace", return_value=(body.get("workspace_id"), False)),
+            patch("agentx_ai.kit.workspaces.repository.get_conversation_workspace", return_value=None),
+        )
+
+    def test_a_stream_attached_to_a_project_builds_its_agent_on_the_projects_channel(self) -> None:
+        self.assertEqual(self._stream_config({"workspace_id": "ws7"}).memory_channel, "_project_ws7")
+
+    def test_a_stream_in_no_project_builds_its_agent_on_the_default_channel(self) -> None:
+        self.assertEqual(self._stream_config({"session_id": "conv-proof"}).memory_channel, "_default")

@@ -211,7 +211,8 @@ double-compress the same content).
   (`_resolve_project_channel_workspace`) — memory scoping can never fail a turn.
 - **One memory object per run** — each agent run builds its `AgentMemory` for its own user,
   channel, agent and conversation (`kit/memory_utils.get_agent_memory` returns a new object
-  per call), and a resumed plan runs on the channel its goals were opened on
+  per call); a delegation's specialist works on the executor's channel within the delegating
+  run's conversation, and a resumed plan runs on the channel its goals were opened on
   (`TaskPlan.memory_channel`), so it closes them there.
 
 ### Verification (interconnect: extraction → semantic)

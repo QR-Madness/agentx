@@ -374,6 +374,14 @@ class AlloyExecutor:
             direct_mode=getattr(profile, "direct_mode", False),
         )
         specialist = Agent(specialist_config)
+        # The specialist works inside the conversation of the run that delegates:
+        # the same id goes on its memory (tool-usage records, recall's pinned
+        # turns) and on its internal-tool context below.
+        from ..mcp.internal_context import current_context
+        outer_ctx = current_context()
+        delegating_conversation = outer_ctx.conversation_id if outer_ctx else self.session.id
+        if specialist.memory is not None:
+            specialist.memory.conversation_id = delegating_conversation
         # LEAF specialists do not re-delegate: giving them `delegate_to` creates
         # a self-referential descriptor and routinely confuses smaller models
         # into emitting fake delegation JSON as their assistant text.
@@ -477,11 +485,10 @@ class AlloyExecutor:
         # user/conversation/workspace from the outer binding, re-scope
         # agent_id/channel to the specialist.
         from ..mcp.internal_context import (
-            InternalToolContext, current_context, set_context, reset_context,
+            InternalToolContext, set_context, reset_context,
         )
-        outer_ctx = current_context()
         _uid = outer_ctx.user_id if outer_ctx else (self.supervisor.config.user_id or "default")
-        _conv = outer_ctx.conversation_id if outer_ctx else self.session.id
+        _conv = delegating_conversation
         _ws = outer_ctx.workspace_id if outer_ctx else None
         ctx_token = set_context(InternalToolContext(
             user_id=_uid,
