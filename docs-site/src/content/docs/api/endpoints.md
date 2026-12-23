@@ -617,7 +617,7 @@ SSE events in order:
 | `run_started` | `{"run_id": "..."}` | First event — identifies the detached run for re-attach |
 | `start` | `{"task_id": "...", "model": "..."}` | Generation begins |
 | `chunk` | `{"content": "token text"}` | Each token |
-| `status` | `{"phase": "running_tool", "label": "Running web_search…", "detail"?, "group"?, "progress"?}` | Coarse per-phase activity (`recalling`/`composing`/`thinking`/`running_tool`/`reading`) for a live status line; rides the run bus, so it replays on re-attach |
+| `status` | `{"phase": "running_tool", "label": "Running web_search…", "detail": "web_search", "group"?, "progress"?}` | Coarse per-phase activity (`recalling`/`composing`/`thinking`/`running_tool`/`reading`) for a live status line; rides the run bus, so it replays on re-attach. `detail` is optional; for `running_tool` it is the tool's function name, so a client can show its own name for the tool |
 | `steer` | `{"id": "...", "message": "..."}` | A user steered the running turn (folded in as a fresh user turn at the next safe boundary); echoed so every client shows the steer bubble inline |
 | `tool_call` | `{"tool": "name", "arguments": {...}}` | Tool invocation starts |
 | `tool_result` | `{"tool": "name", "content": "..."}` | Tool result (truncated to 500 chars) |

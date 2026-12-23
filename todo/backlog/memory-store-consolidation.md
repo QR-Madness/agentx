@@ -5,9 +5,8 @@
 > **Status: IN PROGRESS.** Ratified 2026-11-12 (decisions D1–D5, recorded as ADR-21 in
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
-> Built so far: Slices 0, 1 and 2, nine of the ten twins of Slice 3 (3a to 3d), and the export
-> envelope's version 3 on the graph (3e-1). Next: the portability twin (3e-2), then the
-> log-first turn write and switching on (3f).
+> Built so far: Slices 0, 1 and 2, every twin of Slice 3 (3a to 3e), and the whole suite on
+> both stores in CI (3f-1). Next: the log-first turn write and switching on (3f-2).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -306,7 +305,7 @@ runs the suite against both backends.
           scans and the merge behind `dedupe_entities`) and `PgEvalHarness` (the seeding, readouts
           and wipes of the eval commands), opened through the cross-user twin's two doors. Every
           class but `PortabilityStore` has a twin.
-  - [ ] **3e — portability**: `PortabilityStore` (export, import, Extract), in two parts. The
+  - [x] **3e — portability**: `PortabilityStore` (export, import, Extract), in two parts. The
         format changes first and on the graph, because the file made before the cut is the one
         that crosses it.
     - [x] **3e-1 — the envelope, version 3** (2026-12-22): an export carries what relates two
@@ -325,9 +324,18 @@ runs the suite against both backends.
           `portability/` asks `portability_store()`, and `TWINS_MISSING` is empty: `postgres`
           can be selected, as a development seam. What the twin does differently on purpose is
           note 15.
-  - [ ] **3f — the log-first turn write and switching on**: `conversation_logs` gains `turn_id`
-        and `user_id`, the transcript and the projection are written in one transaction, the
-        fallback in `views.py` goes, and CI's live job runs the whole suite on both stores.
+  - [ ] **3f — the log-first turn write and switching on**, in two parts:
+    - [x] **3f-1 — the whole suite on both stores** (2026-12-22): CI's live job runs the suite a
+          second time with `MEMORY_STORE=postgres`, on the databases as the first run leaves
+          them. Tests of the graph store itself carry `test_utils.graph_store_only` and skip on
+          that run; a test that mocks the graph session and still reaches the PostgreSQL
+          store fails on a tripwire in `test_utils`; `forget_test_user` clears the PostgreSQL
+          memory tables too, and the live tests that read the store back (the mutation
+          endpoints, the eval snapshot, Extract, the portability counts) read the one the process
+          runs on.
+    - [ ] **3f-2 — the log-first turn write**: `conversation_logs` gains `turn_id` and
+          `user_id`, the transcript and the projection are written in one transaction, and the
+          fallback in `views.py` goes.
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
       each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed
       tolerance, p95 latency no worse. A miss is tuned or explained before going on. This is the
