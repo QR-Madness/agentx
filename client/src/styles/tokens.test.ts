@@ -52,7 +52,6 @@ const RUNTIME_PREFIXES = ['--radix-', '--tw-', '--xy-'];
  * use, look at what it now draws, and lower or remove its entry.
  */
 const KNOWN_UNDEFINED: Record<string, Record<string, number>> = {
-  'src/components/chat/ConversationList.css': { '--bg-tertiary': 1 },
   'src/components/chat/ConversationStateDrawer.css': { '--border': 2, '--surface': 1 },
   'src/components/chat/MessageBubble.css': { '--bg-tertiary': 1 },
   'src/components/chat/PlanExecutionBlock.css': { '--bg-secondary': 2, '--bg-tertiary': 3 },
