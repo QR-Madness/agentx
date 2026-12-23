@@ -2646,9 +2646,9 @@ def manage_audit_partitions() -> dict[str, Any]:
       returns. A negative retention drops nothing and is reported: its cutoff
       would lie in the future.
 
-    Days are dates counted from the database's ``CURRENT_DATE``, as in the
-    schema's functions: neither this process's clock nor a time zone enters
-    into them. A step that fails is logged, recorded in ``errors``
+    Days are whole dates counted from the database's ``CURRENT_DATE`` (today in
+    the session's time zone), as in the schema's functions, not from this
+    process's clock. A step that fails is logged, recorded in ``errors``
     (``create:…`` or ``drop:…``), and the other step still runs.
 
     Returns:

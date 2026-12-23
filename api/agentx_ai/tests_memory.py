@@ -1189,6 +1189,20 @@ class ConsolidationJobMetricsTest(TestCase):
         self.assertEqual((result["partitions_created"], result["partitions_dropped"]), (1, 0))
         self.assertEqual(result["errors"], ["drop:audit_retention_days is negative (-3)"])
 
+        # A retention of 0 is a setting like any other (nothing before today is kept):
+        # the drop step runs with it.
+        pinned = get_settings().model_copy(update={"audit_retention_days": 0, "audit_partition_ahead_days": 0})
+        create, drop = create_mock_postgres_session(), create_mock_postgres_session()
+        create.execute.return_value.scalar.return_value = 0
+        drop.execute.return_value.scalar.return_value = 4
+        with pin_memory_settings(pinned), \
+                patch.object(consolidation_jobs_module, "get_postgres_session", side_effect=[create, drop]) as opened:
+            result = manage_audit_partitions()
+
+        self.assertEqual(opened.call_count, 2)
+        self.assertEqual(drop.execute.call_args.args[1], {"days": 0})
+        self.assertEqual((result["partitions_dropped"], result["errors"]), (4, []))
+
 
 class ConsolidationPipelineTest(TestCase):
     """Behavior-pinning tests for consolidate_episodic_to_semantic().
