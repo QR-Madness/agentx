@@ -192,9 +192,11 @@
 }
 
 /* "Locked" is a fact about the tile, not a second thing switched on: its pill
-   stays plain, also on a tile that is on. */
+   stays plain, also on a tile that is on. The hairline keeps it a chip there,
+   where a plain fill all but disappears into the tile's own tint. */
 .relay-tile.locked .relay-tile-pill {
   background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-color);
   color: var(--text-secondary);
 }
 
@@ -624,8 +626,10 @@
   background: var(--bg-hover, rgba(255, 255, 255, 0.06));
 }
 
-/* Alive when the menu is open, and under the pointer where there is one (a
-   touch screen leaves :hover on the last thing tapped). */
+/* Alive when the menu is open, and under the pointer on a device whose pointer
+   can hover (a phone or a tablet leaves :hover on the last thing tapped; so
+   does a tap on a touch-screen laptop, which this cannot tell from its
+   trackpad). */
 .relay-trigger.active svg {
   animation: relay-glow-idle 1.6s ease-in-out infinite;
 }

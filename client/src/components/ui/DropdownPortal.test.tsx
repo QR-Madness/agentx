@@ -5,7 +5,7 @@
  * at a fixed 68vh).
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { useRef } from 'react';
 import { DropdownPortal, type DropdownSide } from './DropdownPortal';
@@ -42,6 +42,16 @@ function wrapperOf(testId: string): HTMLElement {
   return wrapper;
 }
 
+/** jsdom lays nothing out, so every element is 0 px tall and no panel ever
+ *  fails to fit. Give the panel a height, and the flip has something to decide. */
+function panelHeight(px: number): void {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(px);
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('DropdownPortal', () => {
   it('reports the room above an anchor it opens above', () => {
     // jsdom's viewport is 768px tall; the gap and the edge margin are 8px each.
@@ -61,5 +71,36 @@ describe('DropdownPortal', () => {
   it('never reports so little room that a panel sized by it disappears', () => {
     render(<Harness top={12} bottom={48} side="top" />);
     expect(wrapperOf('panel').style.getPropertyValue('--dropdown-room')).toBe('160px');
+  });
+
+  it('opens above when the panel does not fit below and there is more room above', () => {
+    panelHeight(300);
+    // 132 px below the anchor, 600 px above it.
+    render(<Harness top={600} bottom={636} side="bottom" />);
+    const wrapper = wrapperOf('panel');
+    expect(wrapper.style.top).toBe('');
+    expect(wrapper.style.bottom).toBe(`${window.innerHeight - 600 + 8}px`);
+    // The room is that of the side it opened on, not of the side it was asked for.
+    expect(wrapper.style.getPropertyValue('--dropdown-room')).toBe('584px');
+  });
+
+  it('opens below when the panel does not fit above and there is more room below', () => {
+    panelHeight(300);
+    render(<Harness top={20} bottom={56} side="top" />);
+    const wrapper = wrapperOf('panel');
+    expect(wrapper.style.bottom).toBe('');
+    expect(wrapper.style.top).toBe('64px');
+    expect(wrapper.style.getPropertyValue('--dropdown-room')).toBe(`${window.innerHeight - 56 - 16}px`);
+  });
+
+  it('stays on the side asked for when the other side has less room still', () => {
+    panelHeight(300);
+    // 68 px below, 60 px above: the panel fits on neither side, and below is the larger.
+    render(<Harness top={60} bottom={700} side="bottom" />);
+    const wrapper = wrapperOf('panel');
+    expect(wrapper.style.bottom).toBe('');
+    expect(wrapper.style.top).toBe('708px');
+    // The floor holds below as it does above.
+    expect(wrapper.style.getPropertyValue('--dropdown-room')).toBe('160px');
   });
 });

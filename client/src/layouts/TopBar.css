@@ -179,19 +179,19 @@
    page, which is the page where it stays on screen for hours). An open page is
    marked by the pill and the glow; the motion is kept for the pointer and for
    keyboard focus. */
-.nav-pill .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
-.nav-pill .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
+.nav-pill .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star) {
   animation-play-state: paused;
 }
-.nav-pill:focus-visible .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
-.nav-pill:focus-visible .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
+.nav-pill:focus-visible .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star) {
   animation-play-state: running;
 }
 /* A touch screen leaves :hover on the last thing tapped until something else is
-   tapped, so the pointer's rule is for devices that have a pointer. */
+   tapped, so the pointer's rules are for devices whose pointer can hover: not a
+   phone, not a tablet. A laptop with a touch screen has such a pointer, and a
+   tap there cannot be told from its trackpad: it can leave a glyph moving until
+   the next tap. */
 @media (any-hover: hover) {
-  .nav-pill:hover .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star),
-  .nav-pill:hover .memory-glyph :is(.memory-glyph-lobes, .memory-glyph-syn) {
+  .nav-pill:hover .galaxy-icon :is(.galaxy-disk, .galaxy-orbit, .galaxy-core, .galaxy-star) {
     animation-play-state: running;
   }
 }
@@ -199,6 +199,35 @@
    that changes as the pointer leaves makes the stilled glyph jump. */
 .nav-pill .galaxy-icon .galaxy-disk { animation-duration: 12s; }
 .nav-pill .galaxy-icon .galaxy-orbit { animation-duration: 5s; }
+
+/* The galaxy can stop anywhere in its turn. The Memory glyph cannot: stopped
+   mid-twinkle, its four synapses stand at four different strengths. So it
+   rests still, every synapse at one strength, and twinkles only under the
+   pointer or keyboard focus. */
+.nav-pill .memory-glyph .memory-glyph-lobes {
+  animation-name: none;
+  filter: drop-shadow(0 0 1.5px currentColor);
+}
+.nav-pill .memory-glyph .memory-glyph-syn {
+  animation-name: none;
+  opacity: 0.85;
+  transition: opacity 0.3s ease;
+}
+/* These name an animation, so they ask for motion themselves: MemoryIcon.css
+   only switches its own off for someone who prefers less of it. */
+@media (prefers-reduced-motion: no-preference) {
+  .nav-pill:focus-visible .memory-glyph .memory-glyph-lobes { animation-name: memory-glyph-glow; }
+  .nav-pill:focus-visible .memory-glyph .memory-glyph-syn { animation-name: navMemoryTwinkle; }
+}
+@media (prefers-reduced-motion: no-preference) and (any-hover: hover) {
+  .nav-pill:hover .memory-glyph .memory-glyph-lobes { animation-name: memory-glyph-glow; }
+  .nav-pill:hover .memory-glyph .memory-glyph-syn { animation-name: navMemoryTwinkle; }
+}
+/* Begins and ends at the resting strength, so nothing jumps as the pointer arrives. */
+@keyframes navMemoryTwinkle {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.3; }
+}
 
 .nav-pill.active .galaxy-icon {
   color: var(--cosmic-violet);

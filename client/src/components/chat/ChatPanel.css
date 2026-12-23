@@ -1032,27 +1032,50 @@
   box-shadow: 0 0 12px var(--feedback-error-border);
 }
 
-/* The line under the composer. Empty at rest (the draft's counts and the key
-   hint arrive with the first character), but always one line tall, so nothing
-   above it moves when they do. */
+/* The line under the composer. It says nothing about a draft until there is
+   one: the draft's counts and the key hint arrive with the first character,
+   while context usage and the conversation's state, when there are any, stay
+   throughout. It is one line at every width, so nothing above it moves when
+   they arrive: in a narrow column the hint is cut short first, then the
+   figures. */
 .input-stats {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 12px;
+  /* 12 px between the hint and the figures: 9 here, 3 from the figures' padding. */
+  gap: 9px;
   margin-top: 8px;
   min-height: 1.5em;
   font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
-.input-stats-hint {
-  flex-shrink: 0;
-}
-
+.input-stats-hint,
 .input-stats-figures {
-  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The hint gives way first, and alone: a shrink shared with the figures, in
+   whatever ratio, takes a fraction of a pixel from them and their last word
+   with it. */
+.input-stats-hint {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The figures keep their width while the hint has any to give, and are cut
+   short only when they alone are wider than the line. The padding is room for
+   the state chip's focus ring inside the clip. The margins take it back above,
+   below and on the right, and the row's gap on the left, so the line keeps its
+   size and place; the 6 px off the width are that gap less the margin. */
+.input-stats-figures {
+  flex: 0 0 auto;
+  max-width: calc(100% - 6px);
+  padding: 3px;
+  margin: -3px -3px -3px auto;
   text-align: right;
 }
 

@@ -1,12 +1,14 @@
 /**
  * ComposerStatusLine — the line under the composer.
  *
- * Empty at rest: the draft's size and the key hint arrive with the first
- * character and leave with the last. The row itself always stands (the
- * stylesheet gives it one line of height), so nothing above it moves when
- * they do. Context usage and the conversation-state badge, when there are
- * any, stay on the right; the stylesheet puts the dot between whichever
- * figures are present, so none of them carries a separator of its own.
+ * It says nothing about a draft until there is one: the draft's size and the
+ * key hint arrive with the first character and leave with the last. Context
+ * usage and the conversation-state badge, when there are any, stay on the
+ * right throughout. The row itself always stands and is one line at every
+ * width (the stylesheet cuts the hint short first, then the figures), so
+ * nothing above it moves when they arrive. The stylesheet also puts the dot
+ * between whichever figures are present, so none of them carries a separator
+ * of its own.
  */
 
 import type { ReactNode } from 'react';

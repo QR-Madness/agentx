@@ -66,13 +66,16 @@ of state, once, or on the pointer.
 - [x] **A one-line draft sits on the buttons' center line.** The text box is as tall as the
       buttons beside it (36 px, 44 px on a phone) and padded evenly, so the text does not shift
       when a second line arrives.
-- [x] **The line under the composer is empty at rest.** The draft's size and the key hint arrive
-      with the first character. The row keeps its height, so nothing above it moves. The
-      placeholder says who is addressed and nothing about keys.
+- [x] **The line under the composer says nothing about a draft until there is one.** The draft's
+      size and the key hint arrive with the first character; context usage and the conversation's
+      state, when there are any, are there throughout. The row is one line at every width, so
+      nothing above it moves: in a narrow column the hint is cut short first, then the figures.
+      The placeholder says who is addressed and nothing about keys.
 - [x] **The send button is a plain tile while there is nothing to send.** The gradient arrives
       with the draft, which is the state it reports.
 - [x] **A locked Memory chip reads as a fact, not as switched off:** full strength, with a lock.
-      Its Relay tile likewise, with a plain "Locked" pill.
+      Its Relay tile likewise, with a plain "Locked" pill (a hairline keeps it a chip on a tile
+      that is on, where a plain fill disappears into the tile's own tint).
 - [x] **The Relay menu is as tall as the room above the composer allows,** so its last row is no
       longer cut through on a 900 px window. `DropdownPortal` publishes that room as
       `--dropdown-room`, for any panel to use.
@@ -89,7 +92,7 @@ rule in one stylesheet if it is wanted back:
 | What | Before | Now | Where |
 |---|---|---|---|
 | The active page's sheen | Swept every 4 s | Sweeps once, as the page becomes active | `layouts/TopBar.css`, `.nav-pill.active::after` |
-| The galaxy and Memory glyphs in the top bar | Moved always, the galaxy faster on its own page | Still; they move under a pointer or keyboard focus. On a touch screen, which has no pointer, they stay still | `layouts/TopBar.css`, "Galaxy and Memory glyphs" |
+| The galaxy and Memory glyphs in the top bar | Moved always, the galaxy faster on its own page | Still; they move under a pointer or keyboard focus. The galaxy stops where it is. The Memory glyph rests in one still form instead (stopped mid-twinkle, its four synapses stand at four strengths). On a phone or a tablet they stay still | `layouts/TopBar.css`, "Galaxy and Memory glyphs" |
 | The Relay icon | Breathed every 3.2 s | A steady glow; breathes under the pointer or while its menu is open. The armed and unread pulses are unchanged | `chat/relay/RelayMenu.css`, `.relay-trigger svg` |
 | The send button | Drifted and glowed for as long as a draft existed | Does so once, as a draft makes it able to send | `chat/ChatPanel.css`, `send-ready` |
 
@@ -97,8 +100,13 @@ A fifth call is not about motion: **"Close others" no longer grows redder with t
 conversations.** The count beside it says how many are open, and open conversations are not a
 fault.
 
-**Still moving at rest, deliberately:** the faint background stars, and the orb of an empty
-conversation's welcome.
+**Still moving at rest, deliberately:** the faint background stars (still for someone who
+prefers reduced motion), and the orb of an empty conversation's welcome.
+
+**One known limit of the pointer's rules:** they apply where a pointer can hover
+(`any-hover: hover`). A laptop with a touch screen has such a pointer, and a tap there cannot be
+told from its trackpad in a stylesheet, so a tap can leave a glyph or the Relay icon moving until
+the next tap. Telling them apart needs the pointer's type from script; not done for a glyph.
 
 **Looked at and left alone:**
 
