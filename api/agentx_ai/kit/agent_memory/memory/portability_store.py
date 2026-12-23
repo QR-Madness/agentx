@@ -535,6 +535,8 @@ class PortabilityStore:
                     THEN t.consolidated ELSE datetime(row.consolidated) END,
                 t.self_consolidated = CASE WHEN row.self_consolidated IS NULL
                     THEN t.self_consolidated ELSE datetime(row.self_consolidated) END
+            // An imported turn is asked for again whatever this embedder refused before.
+            REMOVE t.embedding_refused_by
             MERGE (c)-[:HAS_TURN]->(t)
             RETURN sum(CASE WHEN existed THEN 0 ELSE 1 END) AS created, count(*) AS total
         """, rows=rows, user_id=user_id))

@@ -333,17 +333,38 @@ _SET_ENTITY_VECTORS = text("""
 # Newest first: a turn stored a moment ago is the one a search is most likely to
 # want, and it is reached however many older ones are still waiting. A turn with
 # no text (nothing but whitespace) has nothing to embed and is left as it is.
+#
+# A row with no vector and an embedder named is a turn that embedder was asked
+# for and could not take (`mark_turns_refused`): it is passed over while that
+# embedder is the one in use, and asked for again under another.
 _TURNS_WITHOUT_VECTOR = text("""
     SELECT user_id, id, content
       FROM memory_turns
      WHERE embedding IS NULL AND content ~ '\\S'
+       AND embedder IS DISTINCT FROM :embedder
      ORDER BY timestamp DESC, user_id, id
      LIMIT :limit
 """)
+# The size the turns' vector column was built with (-1 for a column with no size).
+_TURN_VECTOR_SIZE = text("""
+    SELECT atttypmod FROM pg_attribute
+     WHERE attrelid = 'memory_turns'::regclass AND attname = 'embedding'
+""")
+# A vector of another size than the column takes is not written (the statement
+# would otherwise fail for every row it was given).
 _SET_TURN_VECTORS = text("""
     UPDATE memory_turns t
        SET embedding = CAST(given.embedding AS vector), embedder = :embedder
       FROM jsonb_to_recordset(CAST(:items AS jsonb)) AS given(user_id text, id text, embedding text)
+     WHERE t.user_id = given.user_id AND t.id = given.id AND t.embedding IS NULL
+       AND (SELECT atttypmod FROM pg_attribute
+             WHERE attrelid = 'memory_turns'::regclass AND attname = 'embedding')
+           IN (-1, vector_dims(CAST(given.embedding AS vector)))
+""")
+_MARK_TURNS_REFUSED = text("""
+    UPDATE memory_turns t
+       SET embedder = :embedder
+      FROM jsonb_to_recordset(CAST(:items AS jsonb)) AS given(user_id text, id text)
      WHERE t.user_id = given.user_id AND t.id = given.id AND t.embedding IS NULL
 """)
 
@@ -722,13 +743,27 @@ class PgCrossUserStore(CrossUserStore):
         """Up to `limit` turns that have text and were stored without a vector,
         newest first, each with its owner: ``user_id``, ``id``, ``content``. A
         turn is stored whether or not it could be embedded; this is how it is
-        found again to be given its vector."""
+        found again to be given its vector. A turn the current embedder was
+        asked for and could not take (`mark_turns_refused`) is left out; under
+        another embedder it is found again."""
         with system_scope() as session:
-            return _rows(session, _TURNS_WITHOUT_VECTOR, {"limit": max(0, int(limit))})
+            return _rows(session, _TURNS_WITHOUT_VECTOR, {
+                "limit": max(0, int(limit)), "embedder": embedder_name(),
+            })
+
+    def turn_vector_size(self) -> int | None:
+        """The number of values a turn's vector has to have: the size the
+        ``memory_turns.embedding`` column was built with, asked of the column, or
+        None for a column that takes any size."""
+        with system_scope() as session:
+            size = session.execute(_TURN_VECTOR_SIZE).scalar()
+        return None if size is None or int(size) < 0 else int(size)
 
     def set_turn_embeddings(self, items: list[dict[str, Any]]) -> None:
         """Write ``{user_id, id, embedding}`` rows onto their turns, where a turn
-        still has no vector, and name the model that made them. Every row names
+        still has no vector, and name the model that made them; a vector written
+        onto a turn marked refused replaces the mark. A vector of another size
+        than the column takes is not written, and raises nothing. Every row names
         its owner."""
         given = [
             {"user_id": require_user(item.get("user_id")), "id": item["id"],
@@ -739,6 +774,18 @@ class PgCrossUserStore(CrossUserStore):
             return
         with system_scope() as session:
             session.execute(_SET_TURN_VECTORS, {"items": json.dumps(given), "embedder": embedder_name()})
+
+    def mark_turns_refused(self, items: list[dict[str, Any]]) -> None:
+        """Record that the current embedder was asked for the text of each of the
+        ``{user_id, id}`` turns and could not take it, where a turn still has no
+        vector: the row names that embedder and keeps no vector, and
+        `turns_missing_embeddings` passes it over while that embedder is in use.
+        Every row names its owner."""
+        given = [{"user_id": require_user(item.get("user_id")), "id": item["id"]} for item in items]
+        if not given:
+            return
+        with system_scope() as session:
+            session.execute(_MARK_TURNS_REFUSED, {"items": json.dumps(given), "embedder": embedder_name()})
 
     def orphan_facts(self, cap: int) -> list[Any]:
         """Up to `cap` live facts that are about no entity, across all users:

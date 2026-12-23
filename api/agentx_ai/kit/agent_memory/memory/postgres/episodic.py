@@ -59,13 +59,23 @@ _ENSURE_CONVERSATION = text("""
        SET agent_id = COALESCE(memory_conversations.agent_id, EXCLUDED.agent_id)
 """)
 
-_STORE_TURN = text("""
+# The vector is kept when it has the size the column was built with (a column
+# with no size takes any), and left out otherwise, with no embedder named for it:
+# the column is asked, as the transcript row asks its own (``turn_log._APPEND``).
+_TAKES_THE_VECTOR = (
+    "(SELECT atttypmod FROM pg_attribute"
+    " WHERE attrelid = 'memory_turns'::regclass AND attname = 'embedding')"
+    " IN (-1, vector_dims(CAST(:embedding AS vector)))"
+)
+_STORE_TURN = text(f"""
     INSERT INTO memory_turns
         (user_id, id, conversation_id, turn_index, timestamp, role, content, token_count,
          channel, agent_id, agent_name, embedding, embedder)
     VALUES
         (:user_id, :id, :conversation_id, :turn_index, :timestamp, :role, :content, :token_count,
-         :channel, :agent_id, :agent_name, CAST(:embedding AS vector), :embedder)
+         :channel, :agent_id, :agent_name,
+         CASE WHEN {_TAKES_THE_VECTOR} THEN CAST(:embedding AS vector) END,
+         CASE WHEN {_TAKES_THE_VECTOR} THEN CAST(:embedder AS text) END)
     ON CONFLICT (user_id, conversation_id, turn_index) DO UPDATE
        SET timestamp = EXCLUDED.timestamp,
            role = EXCLUDED.role,
@@ -73,14 +83,20 @@ _STORE_TURN = text("""
            channel = EXCLUDED.channel,
            agent_id = EXCLUDED.agent_id,
            agent_name = EXCLUDED.agent_name,
-           embedding = EXCLUDED.embedding,
-           embedder = EXCLUDED.embedder,
+           -- A write that brings no vector, of the same text, keeps the vector the
+           -- row holds and the embedder it names (a refusal mark included).
+           embedding = CASE WHEN EXCLUDED.embedding IS NULL
+                             AND memory_turns.content IS NOT DISTINCT FROM EXCLUDED.content
+                            THEN memory_turns.embedding ELSE EXCLUDED.embedding END,
+           embedder = CASE WHEN EXCLUDED.embedding IS NULL
+                            AND memory_turns.content IS NOT DISTINCT FROM EXCLUDED.content
+                           THEN memory_turns.embedder ELSE EXCLUDED.embedder END,
            consolidated_at = CASE WHEN memory_turns.content IS DISTINCT FROM EXCLUDED.content
                                     OR memory_turns.role IS DISTINCT FROM EXCLUDED.role
                                   THEN NULL ELSE memory_turns.consolidated_at END,
            content = EXCLUDED.content
     RETURNING id
-""")
+""")  # noqa: S608 — the condition is this module's own text; values are bound
 
 _ROSTER = text("""
     SELECT agent_id,
@@ -119,6 +135,14 @@ def project_turn(session: Session, turn: Turn, *, user_id: str, channel: str) ->
     written again in place. A place that holds another turn keeps that turn's id
     and takes this one's content; the consolidation mark is cleared when the text
     or the speaker changed.
+
+    The row carries the turn's vector when the column takes it. A vector of
+    another size than the column was built with is left out, and the row names
+    no embedder: it is written without a vector, as the transcript row is, and the
+    turn embedding backfill finds it. Written again over a row of the same text,
+    a projection that brings no vector (none given, or one left out for its size)
+    keeps the vector the row holds and the embedder it names, a refusal mark
+    included; one that brings a vector, or another text, writes its own.
     """
     return session.execute(_STORE_TURN, {
         "user_id": user_id,

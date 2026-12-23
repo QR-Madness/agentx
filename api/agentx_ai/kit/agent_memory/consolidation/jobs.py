@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
-from typing import Any, TYPE_CHECKING
+from typing import Any, NamedTuple, TYPE_CHECKING, cast
 from collections.abc import Callable
 from uuid import uuid4
 import logging
@@ -12,6 +12,7 @@ import re
 import time
 
 from ..connections import get_postgres_session, RedisConnection
+from ..embedding_queue import _is_transient
 from ..embeddings import get_embedder
 from ..config import get_settings
 from ..extraction.service import get_extraction_service
@@ -2805,39 +2806,200 @@ def _backfill_entity_embeddings(limit: int) -> int:
 _TURN_EMBED_LIMIT = 200
 _TURN_EMBED_CHUNK = 16
 _TURN_EMBED_TIMEOUT_S = 120.0
+# The probe: what the embedder is asked for, before and after the texts it refused
+# are asked for again, to tell a text it cannot take from an embedder that is not
+# answering. Each probe carries a token of its own, so it is never a text the
+# embedder's cache holds (``EmbeddingDispatcher`` serves a repeated text from its
+# cache without asking the model): every probe is answered by the model itself.
+_TURN_EMBED_PROBE = "A short note"
 
 
-def _embed_turn_rows(embedder: Any, rows: list[Any]) -> list[dict[str, Any]]:
-    """``{id, user_id, embedding}`` for each of `rows` the embedder served: all of
-    them from one request, or, when that request is refused, those it takes one
-    by one. Empty when the request ran out of time: the texts are not asked for
-    again one by one then."""
-    def served(row: Any, vector: list[float]) -> dict[str, Any]:
-        return {"id": row["id"], "user_id": row.get("user_id"), "embedding": vector}
+def _probe_text() -> str:
+    return f"{_TURN_EMBED_PROBE} {uuid4().hex}."
 
+
+# How many texts asked for alone may fail in a row, each in a way that says
+# nothing of the text, before the embedder is probed: unanswered, the pass ends;
+# answered, the row starts again. A text served, or refused as a text, breaks the
+# row. However the row goes, this many passed-over texts with no text served
+# between them end the pass.
+_TURN_EMBED_SILENT_ROW = 3
+_TURN_EMBED_PASSED_OVER_CAP = _TURN_EMBED_CHUNK
+
+
+class _NotAnswering(Exception):
+    """The embedder is not answering: the pass ends, and nothing is marked."""
+
+
+def _is_timeout(error: BaseException) -> bool:
+    """Whether a failure is a request not answered in time, whatever its class
+    (``TimeoutError``, ``openai.APITimeoutError``), or a full queue."""
+    if isinstance(error, TimeoutError | queue.Full):
+        return True
+    return any("timeout" in cls.__name__.lower() for cls in type(error).__mro__)
+
+
+def _says_nothing_of_the_text(error: BaseException) -> bool:
+    """Whether a failure is the embedder's, not the text's: a timeout
+    (`_is_timeout`), or whatever the embedding queue retries as transient
+    (``_is_transient``: a rate limit, a connection or service failure, an
+    overloaded or unavailable service, by the error's class name or its
+    message)."""
+    return _is_timeout(error) or _is_transient(error)
+
+
+class _TurnBatch(NamedTuple):
+    """What one request of the turn backfill came back with: ``{id, user_id,
+    embedding}`` for each turn served, the rows of the turns the embedder refused
+    when asked for alone, and whether the embedder stopped answering (the pass
+    then ends)."""
+
+    served: list[dict[str, Any]]
+    refused: list[Any]
+    late: bool
+
+
+class _SilentRow:
+    """How many texts asked for alone have failed in a way that says nothing of
+    the text: in a row (`count`, which a probe answered or a text served or
+    refused starts again) and since a text was last served (`total`, which only
+    a text served starts again)."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.total = 0
+
+
+def _served(row: Any, vector: list[float]) -> dict[str, Any]:
+    return {"id": row["id"], "user_id": row.get("user_id"), "embedding": vector}
+
+
+# What a text asked for alone came to: a vector, a refusal of the text, or a
+# failure that says nothing of the text (other than a timeout, which raises).
+_REFUSED = "refused"
+_PASSED_OVER = "passed over"
+
+
+def _embed_turn_alone(embedder: Any, row: Any) -> list[float] | str:
+    """The vector of one turn's text, asked for alone; `_REFUSED` when the
+    embedder refuses the text; `_PASSED_OVER` when it fails in a way that says
+    nothing of the text (`_says_nothing_of_the_text`) other than a timeout.
+    Raises `_NotAnswering` for a timeout."""
+    try:
+        vectors = embedder.embed([row["content"]], timeout=_TURN_EMBED_TIMEOUT_S)
+    except Exception as e:
+        if _is_timeout(e):
+            raise _NotAnswering(repr(e)) from e
+        if _says_nothing_of_the_text(e):
+            logger.debug(f"Turn embedding backfill: turn {row['id']} is passed over this pass: {e}")
+            return _PASSED_OVER
+        logger.debug(f"Turn embedding backfill: turn {row['id']} could not be embedded: {e}")
+        return _REFUSED
+    if len(vectors) != 1:
+        logger.debug(
+            f"Turn embedding backfill: turn {row['id']} could not be embedded: "
+            f"{len(vectors)} vectors came back for one text"
+        )
+        return _REFUSED
+    return vectors[0]
+
+
+def _not_answering(reason: str) -> None:
+    logger.warning(
+        f"Turn embedding backfill: the embedder is not answering ({reason}); the pass ends, nothing is "
+        "marked, and the turns are asked for again on the next run"
+    )
+
+
+def _embed_turn_rows(embedder: Any, rows: list[Any], size: int | None, silent: _SilentRow) -> _TurnBatch:
+    """Ask the embedder for `rows`: all of them in one request, or else one by
+    one, setting aside each text it refuses alone.
+
+    The request not answered in time ends the asking. The request failing in
+    another way that says nothing of the texts is followed at once by a probe:
+    not answered, the asking ends; answered, the texts are asked for one by one,
+    as after a refusal. A text asked alone that fails in a way that says nothing
+    of it, other than a timeout, is passed over for this pass (neither served
+    nor set aside). After `_TURN_EMBED_SILENT_ROW` such failures in a row the
+    embedder is probed: unanswered, the asking ends; answered, the row starts
+    again. `_TURN_EMBED_PASSED_OVER_CAP` such failures with no text served between
+    them (`silent`, kept across the pass) end the asking without a probe, and so
+    does a timeout."""
     try:
         vectors = embedder.embed([row["content"] for row in rows], timeout=_TURN_EMBED_TIMEOUT_S)
         if len(vectors) == len(rows):
-            return [served(row, vector) for row, vector in zip(rows, vectors, strict=True)]
-        logger.warning(
+            silent.count = silent.total = 0
+            return _TurnBatch([_served(row, vector) for row, vector in zip(rows, vectors, strict=True)], [], False)
+        logger.debug(
             f"Turn embedding backfill: {len(vectors)} vectors came back for {len(rows)} turns; "
             "embedding them one by one"
         )
-    except (TimeoutError, queue.Full) as e:
-        logger.warning(f"Turn embedding backfill: the embedder did not answer in time ({e!r})")
-        return []
     except Exception as e:
-        logger.warning(
-            f"Turn embedding backfill: a request for {len(rows)} turns failed ({e}); "
-            "embedding them one by one"
+        if _is_timeout(e):
+            _not_answering(repr(e))
+            return _TurnBatch([], [], True)
+        if _says_nothing_of_the_text(e) and not _probe_answered(embedder, size):
+            return _TurnBatch([], [], True)
+        logger.debug(
+            f"Turn embedding backfill: a request for {len(rows)} turns failed ({e}); embedding them one by one"
         )
-    out: list[dict[str, Any]] = []
+    served: list[dict[str, Any]] = []
+    refused: list[Any] = []
     for row in rows:
         try:
-            out.append(served(row, embedder.embed([row["content"]])[0]))
-        except Exception as e:
-            logger.warning(f"Turn embedding backfill: turn {row['id']} could not be embedded: {e}")
-    return out
+            outcome = _embed_turn_alone(embedder, row)
+        except _NotAnswering as e:
+            _not_answering(str(e))
+            return _TurnBatch(served, refused, True)
+        if outcome == _PASSED_OVER:
+            silent.count += 1
+            silent.total += 1
+            if silent.total >= _TURN_EMBED_PASSED_OVER_CAP:
+                _not_answering(f"{silent.total} texts failed saying nothing of the text, with none served between them")
+                return _TurnBatch(served, refused, True)
+            if silent.count >= _TURN_EMBED_SILENT_ROW:
+                if not _probe_answered(embedder, size):
+                    return _TurnBatch(served, refused, True)
+                silent.count = 0
+            continue
+        silent.count = 0
+        if outcome == _REFUSED:
+            refused.append(row)
+        else:
+            silent.total = 0
+            served.append(_served(row, cast(list[float], outcome)))
+    return _TurnBatch(served, refused, False)
+
+
+def _probe_answered(embedder: Any, size: int | None) -> bool:
+    """Whether the embedder makes a vector of the store's size for a probe text
+    (`_probe_text`, a request the model answers itself). When it makes none, it
+    is not answering, which one WARNING says; a vector of another size is said in
+    one ERROR."""
+    try:
+        probe = embedder.embed([_probe_text()], timeout=_TURN_EMBED_TIMEOUT_S)
+    except Exception as e:
+        _not_answering(f"a probe failed: {e!r}")
+        return False
+    if len(probe) != 1:
+        _not_answering("a probe yielded no vector")
+        return False
+    return _sized_to_store([{"embedding": probe[0]}], size)
+
+
+def _sized_to_store(items: list[dict[str, Any]], size: int | None) -> bool:
+    """Whether every vector of `items` has the size the store takes (`size`;
+    None takes any). When one has not, says so in one ERROR naming both sizes."""
+    if size is None:
+        return True
+    for item in items:
+        if len(item["embedding"]) != size:
+            logger.error(
+                f"Turn embedding backfill: the embedder made a vector of {len(item['embedding'])} values "
+                f"and the store's turn vectors have {size}; nothing more is written, and the pass ends"
+            )
+            return False
+    return True
 
 
 def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
@@ -2847,10 +3009,60 @@ def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
     (``AgentMemory.store_turns``), and vector search passes over it until it has a
     vector. This pass gives it one. The turns are embedded a few per request, and
     each request's vectors are written as soon as they are back. A request the
-    embedder refuses is repeated text by text, so one text it cannot take does
-    not hold back the others. The pass ends early when a request yields no vector
-    at all; the next run starts again from the newest. Returns the number of
-    turns given a vector.
+    embedder refuses is repeated text by text, and a text it refuses alone is set
+    aside, so one text it cannot take does not hold back the others.
+
+    **Only a refusal of the text counts.** A refusal of the text is any failure
+    the embedding queue would not retry (``_is_transient`` false), a server
+    error that is not marked as temporary included. A timeout (`_is_timeout`:
+    any class named for one, and a full queue) ends the pass at once wherever it
+    comes, and nothing is marked. A request for several texts that fails in
+    another way that says nothing of the texts (what the queue retries as
+    transient) is followed at once by a probe: not answered, the pass ends;
+    answered, the texts are asked for one by one. A text asked alone that fails
+    that way is passed over for this pass: not set aside, not asked again, not
+    marked, and asked for again on the next run. After
+    `_TURN_EMBED_SILENT_ROW` (3) of them in a row the embedder is probed:
+    unanswered, the pass ends; answered, the row starts again and the pass goes
+    on (a text served or refused starts it again too). `_TURN_EMBED_PASSED_OVER_CAP`
+    (``_TURN_EMBED_CHUNK``) of them with no text served between them end the
+    pass, with one WARNING and no further probe; a text served starts that count
+    again.
+
+    **A probe tells a refused text from an embedder that is not answering.** A
+    probe is a short text with a token of its own (`_probe_text`), so the
+    embedder's cache never answers it. A request that yields no vector at all
+    (refused, and each of its texts refused alone) is followed at once by a
+    probe: if that yields no vector, the pass ends and nothing is marked; if it
+    yields one, the texts are set aside and the pass goes on.
+
+    **A turn the embedder cannot take is given up on, with a probe on both
+    sides.** At the end of the pass, if a text was set aside: a probe; each text
+    set aside asked for once more, alone (a vector made now is written); then a
+    probe again. The texts refused again are marked
+    (``CrossUserStore.mark_turns_refused``) only if both probes were answered, so
+    the store's `turns_missing_embeddings` passes them over while this embedder
+    is in use. A pass that set texts aside logs one WARNING with the counts (set
+    aside, served on the second ask, marked); a text refused alone is logged at
+    DEBUG.
+
+    **The pass ends early** when the embedder is not answering (one WARNING), and
+    when it makes a vector of another size than the store takes
+    (``turn_vector_size``), a probe's included: that vector is not written,
+    nothing is marked, and one ERROR names both sizes.
+
+    **Requests to an embedder that is not answering**, counted as requests of
+    the pass: the embedding queue retries each (a transient failure, up to
+    ``embedding_max_retries`` times, with backoff), and a provider's client may
+    retry too. An embedder that is down costs one request and one probe a run
+    (one request alone when it times out). One that fails every text in a way
+    that says nothing of the text, while it answers probes, costs one request,
+    six probes and sixteen texts (a probe after the request and after every third
+    text, until the cap). One that refuses every request as though it refused
+    the text costs one request, its texts one by one and one probe: at most
+    ``_TURN_EMBED_CHUNK`` + 2.
+
+    Returns the number of turns given a vector.
     """
     from ..memory.backend import cross_user_store
 
@@ -2859,14 +3071,66 @@ def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
     if not rows:
         return 0
     embedder = get_embedder()
+    size = store.turn_vector_size()
     embedded = 0
+    set_aside: list[Any] = []
+    silent = _SilentRow()
     for start in range(0, len(rows), _TURN_EMBED_CHUNK):
-        items = _embed_turn_rows(embedder, rows[start:start + _TURN_EMBED_CHUNK])
-        if not items:
-            break
-        store.set_turn_embeddings(items)
-        embedded += len(items)
+        batch = _embed_turn_rows(embedder, rows[start:start + _TURN_EMBED_CHUNK], size, silent)
+        if not _sized_to_store(batch.served, size):
+            return embedded
+        if batch.served:
+            store.set_turn_embeddings(batch.served)
+            embedded += len(batch.served)
+        if batch.late:
+            return embedded
+        if not batch.served and not _probe_answered(embedder, size):
+            return embedded
+        set_aside.extend(batch.refused)
+    if set_aside:
+        served, marked = _give_up_on_refused(store, embedder, set_aside, size)
+        embedded += served
+        logger.warning(
+            f"Turn embedding backfill: {len(set_aside)} turn(s) set aside as refused, {served} served on the "
+            f"second ask, {marked} marked as refused by this embedder"
+        )
     return embedded
+
+
+def _give_up_on_refused(store: Any, embedder: Any, rows: list[Any], size: int | None) -> tuple[int, int]:
+    """The end of a turn backfill pass that set `rows` aside: a probe, each of
+    `rows` asked for once more (what the embedder serves is written), then a
+    probe again; the turns refused again are marked only if both probes were
+    answered, and nothing is marked when a second ask fails in a way that says
+    nothing of the text. Returns the number of turns given a vector and the number marked."""
+    if not _probe_answered(embedder, size):
+        return 0, 0
+    served: list[dict[str, Any]] = []
+    refused: list[Any] = []
+    late = False
+    for row in rows:
+        try:
+            outcome = _embed_turn_alone(embedder, row)
+        except _NotAnswering as e:
+            _not_answering(str(e))
+            late = True
+            break
+        if outcome == _PASSED_OVER:
+            _not_answering("a text asked for again failed saying nothing of the text")
+            late = True
+            break
+        if outcome == _REFUSED:
+            refused.append(row)
+        else:
+            served.append(_served(row, cast(list[float], outcome)))
+    if not _sized_to_store(served, size):
+        return 0, 0
+    if served:
+        store.set_turn_embeddings(served)
+    if refused and not late and _probe_answered(embedder, size):
+        store.mark_turns_refused([{"id": row["id"], "user_id": row.get("user_id")} for row in refused])
+        return len(served), len(refused)
+    return len(served), 0
 
 
 def link_facts_to_entities() -> dict[str, Any]:

@@ -62,11 +62,14 @@ class MemoryExporter:
 
     def _node(self, raw: dict[str, Any]) -> dict[str, Any]:
         """Normalize a Neo4j node property dict for JSON. Exports are text-only:
-        the embedding is always dropped (regenerated on import). Every temporal
-        property is converted to ISO so no raw Neo4j DateTime (e.g. a Conversation's
-        ``self_consolidated``) can break serialization."""
+        the embedding is always dropped (regenerated on import), and so is a turn's
+        mark that the embedder could not take its text (``embedding_refused_by``),
+        which says something of this install's embedder, not of the turn. Every
+        temporal property is converted to ISO so no raw Neo4j DateTime (e.g. a
+        Conversation's ``self_consolidated``) can break serialization."""
         d = convert_all_datetimes(dict(raw))
         d.pop("embedding", None)
+        d.pop("embedding_refused_by", None)
         return d
 
     # -- node collections ------------------------------------------------
