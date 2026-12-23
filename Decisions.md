@@ -230,7 +230,12 @@ addresses the original objection. An unchosen cloud model would spend the user's
 memory are **rebuildable projections**. "No Memorization" = log without projection.
 **Why:** the dual-write gap already bit us once (the 15.10 restore-404). This is the spine of
 Memory-Roadmap §1.1; recorded here as the *intended* direction so new write paths don't deepen the
-dual-write coupling. **Status:** aspirational — not yet the implemented write path.
+dual-write coupling. **Status:** the implemented write path for turns (memory store plan, Slice
+3f-2): a turn is stored when its `conversation_logs` row commits, the row names its turn and its
+user (`turn_id`, `user_id`; Alembic `0015`), positions are allocated under the conversation's lock,
+and the projection, working memory and the turn's event follow best effort
+([Development-Notes](Development-Notes.md), "A turn is stored when its transcript row commits").
+Not part of it: "No Memorization" (log without projection) and rebuilding the projection from the log.
 
 ### ADR-7 — Ruff is configured lean; rules that fight our idioms are off by design
 **Decision:** `[tool.ruff.lint]` selects a *curated* set (`E4/E7/E9,F,B,C4,PIE,UP,ASYNC,S`), not

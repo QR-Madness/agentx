@@ -6,7 +6,8 @@
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
 > Built so far: Slices 0, 1 and 2, every twin of Slice 3 (3a to 3e), and the whole suite on
-> both stores in CI (3f-1). Next: the log-first turn write and switching on (3f-2).
+> both stores in CI (3f-1), and the log-first turn write (3f-2). Next: the import stamps the
+> transcript rows it writes (3f-3).
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
 
@@ -333,9 +334,35 @@ runs the suite against both backends.
           memory tables too, and the live tests that read the store back (the mutation
           endpoints, the eval snapshot, Extract, the portability counts) read the one the process
           runs on.
-    - [ ] **3f-2 — the log-first turn write**: `conversation_logs` gains `turn_id` and
-          `user_id`, the transcript and the projection are written in one transaction, and the
-          fallback in `views.py` goes.
+    - [x] **3f-2 — the log-first turn write** (2026-12-23): `conversation_logs` gains `turn_id`
+          and `user_id` (Alembic `0015_conversation_log_identity`: nullable, unique together
+          where `turn_id` is set, no backfill, no row-level security; `agentx_memory` may read
+          and append). `memory/turn_log.py::append` is the one writer of a turn's transcript row
+          and allocates positions under the conversation's advisory lock, one past the greater
+          of the transcript's and the projection's highest. `store_turns` on both stores: the
+          graph commits the transcript and then writes each node, best effort; PostgreSQL writes
+          the transcript and, in a savepoint, the projection (`project_turn`) in one transaction.
+          `AgentMemory.store_turns` embeds first and treats everything after the commit as best
+          effort. The fallback in `views.py`, `store_turn_log` and the executor's position
+          sequence are gone; every caller takes the position the store returns. Turns stored
+          without a vector get one from a bounded pass in the entity-linking job. Contract
+          `tests_memory.TurnLogContract` (one class per store), `ConversationLogIdentityLiveTest`.
+    - [ ] **3f-3 — the import stamps the transcript rows it writes**: `user_id` and `turn_id`
+          on every row an import writes into `conversation_logs`; a row that carries another
+          user's id is left as it is; a turn id the transcript already holds at another place is
+          not written a second time; the export reads the rows that carry no user and the
+          user's own.
+    - Left out of 3f on purpose, with where each goes:
+          - the import writing the transcript and the projection in one transaction on
+            PostgreSQL (it needs `UPDATE` and `DELETE` for `agentx_memory`, the conversation
+            lock for every conversation it writes, and a refusal for a conversation another user
+            holds): the multi-user track, with row-level security on the transcript (see "Slice
+            2 — the schema");
+          - Extract and the audit rows of the graph era (`tool_invocations`) on PostgreSQL: the
+            cut drops that table, and takes it out of `mirror_tables` and the exporter in the
+            same change (Slice 5);
+          - a marker on an exchange that could not be saved, and a notice for the client;
+          - a command that rebuilds the projection from the transcript (it calls `project_turn`).
 - [ ] **Slice 4 — parity gate** (1–2 days). `eval_recall` on both backends over the golden set,
       each store seeded from the same corpus by the same embedder: recall@k and MRR within an agreed
       tolerance, p95 latency no worse. A miss is tuned or explained before going on. This is the

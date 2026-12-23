@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from time import sleep
@@ -465,33 +466,19 @@ class EmbeddingStorageFormatTest(TestCase):
     """Test embedding storage format is JSON, not Python str representation."""
 
     def test_embedding_stored_as_json_dumps(self) -> None:
-        """store_turn_log() uses json.dumps() for embedding."""
-        mock_session = create_mock_postgres_session()
-
-        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
-            mock_pg.return_value = mock_session
-
-
-            em = EpisodicMemory()
-            turn = Turn(
-                id="turn-1",
-                conversation_id="conv-1",
-                index=0,
-                role="user",
-                content="Hello",
-                timestamp=datetime.now(UTC),
-                embedding=[0.1, 0.2, 0.3]
-            )
-
-            em.store_turn_log(turn, channel="_global")
-
-            call_args = mock_session.execute.call_args
-            params = call_args[1]
-
-            embedding_str = params.get("embedding")
-            if embedding_str:
-                parsed = json.loads(embedding_str)
-                self.assertIsInstance(parsed, list)
+        """The transcript's writer binds a turn's embedding as JSON text."""
+        turn = Turn(
+            id="turn-1",
+            conversation_id="conv-1",
+            index=0,
+            role="user",
+            content="Hello",
+            timestamp=datetime.now(UTC),
+            embedding=[0.1, 0.2, 0.3]
+        )
+        (row,) = _appended_rows([turn])
+        self.assertIsInstance(row["embedding"], str)
+        self.assertEqual(json.loads(row["embedding"]), [0.1, 0.2, 0.3])
 
     def test_embedding_not_stored_as_str(self) -> None:
         """Embedding is not str(list) which produces 'Python repr' format."""
@@ -643,17 +630,38 @@ class ImportedTranscriptRowTest(TestCase):
         self.assertEqual(self._importer()._json_param('{"k": 1}'), '{"k": 1}')  # JSON text stays text
 
 
+def _transcript_session(highest: int | None = None) -> MagicMock:
+    """A mocked session for `turn_log.append`: the transcript's highest position
+    of the conversation reads as `highest` (None: it holds nothing)."""
+    session = create_mock_postgres_session()
+    session.execute.return_value.scalar.return_value = highest
+    return session
+
+
+def _sent(session: MagicMock) -> list[str]:
+    """The statements a mocked session was sent, in order, each on one line."""
+    return [" ".join(str(call.args[0]).split()) for call in session.execute.call_args_list]
+
+
+def _appended_rows(turns: list[Turn], *, user_id: str = "ada", channel: str = "_global",
+                   highest: int | None = None, floor: Any = None) -> list[dict]:
+    """What `turn_log.append` binds for the transcript row of each of `turns`."""
+    from agentx_ai.kit.agent_memory.memory import turn_log
+
+    session = _transcript_session(highest)
+    turn_log.append(session, turns, user_id=user_id, channel=channel, floor=floor)
+    return [
+        call.args[1] for call in session.execute.call_args_list
+        if str(call.args[0]).lstrip().startswith("INSERT INTO conversation_logs")
+    ]
+
+
 class TurnAgentAttributionTest(TestCase):
-    """Phase 16.1 — store_turn_log persists turn.agent_id into conversation_logs."""
+    """Phase 16.1 — a turn's transcript row carries turn.agent_id."""
 
     def _captured_params(self, turn: Turn) -> dict:
-        mock_session = create_mock_postgres_session()
-        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
-            mock_pg.return_value = mock_session
-            EpisodicMemory().store_turn_log(turn, channel="_global")
-        # store_turn_log calls session.execute(text(sql), params_dict) — the
-        # bind dict is the second positional arg.
-        return mock_session.execute.call_args.args[1]
+        (row,) = _appended_rows([turn])
+        return row
 
     def test_assistant_turn_persists_agent_id(self) -> None:
         params = self._captured_params(Turn(
@@ -671,16 +679,324 @@ class TurnAgentAttributionTest(TestCase):
         self.assertIsNone(params.get("agent_id"))
 
     def test_insert_sql_references_agent_id_column(self) -> None:
-        mock_session = create_mock_postgres_session()
-        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
-            mock_pg.return_value = mock_session
-            EpisodicMemory().store_turn_log(
-                Turn(id="t", conversation_id="c", index=0, role="assistant",
-                     content="x", timestamp=datetime.now(UTC), agent_id="a"),
-                channel="_global",
-            )
-        sql = str(mock_session.execute.call_args[0][0])
-        self.assertIn("agent_id", sql)
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        turn_log.append(
+            session,
+            [Turn(id="t", conversation_id="c", index=0, role="assistant",
+                  content="x", timestamp=datetime.now(UTC), agent_id="a")],
+            user_id="ada", channel="_global",
+        )
+        self.assertIn("agent_id", _sent(session)[-1])
+
+
+class TurnLogAppendTest(TestCase):
+    """memory/turn_log.append on a mocked session: what it sends and in what
+    order, where it starts counting, and what it refuses before it sends
+    anything. The contract tests further down run it on a real database."""
+
+    @staticmethod
+    def _turn(content: str, *, conversation: str = "c-1", index: int = 0, **fields: Any) -> Turn:
+        return Turn(conversation_id=conversation, index=index, role="user", content=content, **fields)
+
+    def test_the_lock_comes_first_then_the_highest_position_then_one_insert_a_turn(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        turns = [self._turn("When does the committee meet?"), self._turn("And who chairs it?")]
+        self.assertIs(turn_log.append(session, turns, user_id="ada", channel="minutes")[0], turns[0])
+        lock, highest, first, second = _sent(session)
+        self.assertIn("pg_advisory_xact_lock(hashtextextended('agentx.turn:' ||", lock)
+        self.assertEqual(
+            highest, "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :conversation_id",
+        )
+        for insert in (first, second):
+            self.assertTrue(insert.startswith("INSERT INTO conversation_logs"))
+            # A position is written once: nothing here replaces a row that holds it.
+            self.assertNotIn("ON CONFLICT", insert)
+        # Every statement is about the one conversation.
+        self.assertEqual(
+            [call.args[1]["conversation_id"] for call in session.execute.call_args_list], ["c-1"] * 4,
+        )
+
+    def test_positions_start_one_past_the_greater_of_the_transcript_and_the_projection(self):
+        cases = (
+            (None, None, [0, 1]), (4, None, [5, 6]), (None, 6, [7, 8]), (4, 6, [7, 8]), (6, 4, [7, 8]),
+            (0, 0, [1, 2]),
+        )
+        for in_transcript, in_projection, expected in cases:
+            turns = [self._turn("First."), self._turn("Second.")]
+            rows = _appended_rows(turns, highest=in_transcript, floor=lambda held=in_projection: held)
+            self.assertEqual([row["turn_index"] for row in rows], expected, (in_transcript, in_projection))
+            self.assertEqual([turn.index for turn in turns], expected)
+        # With no floor to ask, the transcript alone says where the conversation ends.
+        self.assertEqual([row["turn_index"] for row in _appended_rows([self._turn("Only.")], highest=2)], [3])
+
+    def test_the_projection_is_asked_once_the_lock_is_held_and_before_any_row_is_written(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        sent_before_the_floor: list[str] = []
+
+        def floor() -> int | None:
+            sent_before_the_floor.extend(_sent(session))
+            return None
+
+        turn_log.append(session, [self._turn("Only.")], user_id="ada", channel="minutes", floor=floor)
+        self.assertEqual(len(sent_before_the_floor), 2)
+        self.assertIn("pg_advisory_xact_lock", sent_before_the_floor[0])
+        self.assertFalse(any(statement.startswith("INSERT") for statement in sent_before_the_floor))
+
+    def test_the_position_a_turn_arrives_with_is_ignored(self):
+        turns = [self._turn("First.", index=40), self._turn("Second.", index=40), self._turn("Third.", index=7)]
+        rows = _appended_rows(turns)
+        self.assertEqual([row["turn_index"] for row in rows], [0, 1, 2])
+        self.assertEqual([turn.index for turn in turns], [0, 1, 2])
+
+    def test_a_row_names_its_turn_its_user_and_its_channel(self):
+        when = datetime.now(UTC)
+        turn = Turn(
+            id="turn-7", conversation_id="c-1", index=0, role="assistant", content="On Tuesdays.",
+            timestamp=when, token_count=12, model="a-model", agent_id="ash", metadata={"agent_name": "Ash"},
+        )
+        (row,) = _appended_rows([turn], user_id="ada", channel="minutes")
+        self.assertEqual(row, {
+            "conversation_id": "c-1", "turn_index": 0, "timestamp": when, "role": "assistant",
+            "content": "On Tuesdays.", "token_count": 12, "model": "a-model",
+            "metadata": '{"agent_name": "Ash"}', "embedding": None, "channel": "minutes", "agent_id": "ash",
+            "user_id": "ada", "turn_id": "turn-7",
+        })
+        # A turn without metadata binds an empty object, which the column's cast takes.
+        (bare,) = _appended_rows([self._turn("Bare.")])
+        self.assertEqual((bare["metadata"], bare["embedding"]), ("{}", None))
+
+    def test_turns_of_two_conversations_are_refused_before_any_statement(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        turns = [self._turn("Here."), self._turn("Elsewhere.", conversation="c-2")]
+        with self.assertRaisesRegex(ValueError, "2 conversations"):
+            turn_log.append(session, turns, user_id="ada", channel="minutes")
+        session.execute.assert_not_called()
+        self.assertEqual([turn.index for turn in turns], [0, 0])  # untouched
+
+    def test_a_missing_user_is_refused_before_any_statement(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        for user in (None, "", "   "):
+            with self.assertRaises(ValueError):
+                turn_log.append(session, [self._turn("Whose is this?")], user_id=user, channel="minutes")
+        session.execute.assert_not_called()
+
+    def test_no_turns_send_nothing(self):
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = _transcript_session()
+        self.assertEqual(turn_log.append(session, [], user_id="ada", channel="minutes"), [])
+        session.execute.assert_not_called()
+
+
+class GraphStoreTurnsTest(TestCase):
+    """EpisodicMemory.store_turns on stand-ins for both databases: the transcript
+    commits before the graph is written, and a graph that cannot be read or
+    written costs a turn nothing. The graph class is built here itself, so this
+    runs the same on either store."""
+
+    LOGGER = "agentx_ai.kit.agent_memory.memory.episodic"
+
+    def setUp(self):
+        self.episodic = EpisodicMemory()
+        self.events: list[str] = []
+        self.transcript = _transcript_session()
+        self.transcript.__exit__.side_effect = lambda *_: self.events.append("transcript committed") or False
+        patcher = patch(
+            "agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session", return_value=self.transcript,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _turns(count: int) -> list[Turn]:
+        return [
+            Turn(conversation_id="c-1", index=0, role="user", content=f"Remark {n}.") for n in range(count)
+        ]
+
+    def _stored(self, turns: list[Turn], **graph: Any) -> list[Turn]:
+        """Store `turns` with the graph's read and write replaced as `graph` says."""
+        with patch.object(self.episodic, "_highest_position", **graph.get("read", {"return_value": None})), \
+             patch.object(self.episodic, "store_turn", **graph.get("write", {})) as write:
+            self.write = write
+            return self.episodic.store_turns(turns, user_id="ada", channel="minutes", agent_id="ash")
+
+    def test_the_transcript_commits_before_any_turn_is_written_to_the_graph(self):
+        turns = self._turns(2)
+        stored = self._stored(
+            turns,
+            read={"side_effect": lambda conversation: self.events.append(f"graph read {conversation}") or 6},
+            write={"side_effect": lambda turn, **_: self.events.append(f"graph write {turn.index}")},
+        )
+        self.assertEqual(
+            self.events, ["graph read c-1", "transcript committed", "graph write 7", "graph write 8"],
+        )
+        self.assertEqual([turn.index for turn in stored], [7, 8])  # one past the graph's highest
+        for turn, call in zip(turns, self.write.call_args_list, strict=True):
+            self.assertIs(call.args[0], turn)
+            self.assertEqual(call.kwargs, {"user_id": "ada", "channel": "minutes", "agent_id": "ash"})
+
+    def test_a_turn_the_graph_does_not_take_is_reported_and_the_others_are_written(self):
+        turns = self._turns(3)
+        with self.assertLogs(self.LOGGER, level="ERROR") as logged:
+            stored = self._stored(turns, write={"side_effect": [None, RuntimeError("the graph refused"), None]})
+        self.assertEqual([turn.index for turn in stored], [0, 1, 2])
+        self.assertEqual(self.write.call_count, 3)
+        (report,) = logged.output
+        self.assertIn(f"Turn {turns[1].id} (position 1 of conversation c-1)", report)
+
+    def test_a_graph_that_cannot_be_read_leaves_the_transcript_to_order_the_turns(self):
+        self.transcript.execute.return_value.scalar.return_value = 3  # the transcript's highest position
+        turns = self._turns(1)
+        with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session",
+                   side_effect=RuntimeError("the graph is away")), \
+             self.assertLogs(self.LOGGER, level="WARNING") as logged:
+            stored = self.episodic.store_turns(turns, user_id="ada", channel="minutes")
+        self.assertEqual([turn.index for turn in stored], [4])
+        self.assertEqual([record.levelname for record in logged.records], ["WARNING", "ERROR"])  # the read, the write
+        self.assertIn("transcript committed", self.events)
+
+    def test_a_transcript_that_cannot_be_written_raises_and_the_graph_is_not_written(self):
+        def execute(statement, *_):
+            if str(statement).lstrip().startswith("INSERT"):
+                raise RuntimeError("the transcript is away")
+            return MagicMock(**{"scalar.return_value": None})
+
+        self.transcript.execute.side_effect = execute
+        with self.assertRaisesRegex(RuntimeError, "the transcript is away"):
+            self._stored(self._turns(2))
+        self.write.assert_not_called()
+
+
+class AgentMemoryStoreTurnsTest(TestCase):
+    """AgentMemory.store_turns around a stand-in store: what is asked of the
+    embedder, what follows the store and in what order, what is recorded, and
+    what a failure on either side of the store does."""
+
+    LOGGER = "agentx_ai.kit.agent_memory.memory.interface"
+
+    def setUp(self):
+        with patch("agentx_ai.kit.agent_memory.memory.interface.get_embedder", return_value=MagicMock()):
+            self.memory = AgentMemory(user_id="ada", conversation_id="c-1", channel="minutes", agent_id="ash")
+        self.calls: list[str] = []
+        self.memory.embedder = MagicMock()
+        self.memory.embedder.embed.side_effect = lambda texts: [[float(len(text))] for text in texts]
+        self.memory.episodic = MagicMock()
+        self.memory.episodic.store_turns.side_effect = self._allocate
+        self.memory.working = MagicMock()
+        self.memory.working.add_turn.side_effect = lambda turn: self.calls.append(f"working {turn.index}")
+        self.memory.retriever = MagicMock()
+        self.memory.retriever.invalidate_cache.side_effect = lambda *_: self.calls.append("cache")
+        self.memory._audit_logger = MagicMock()
+        self.memory.events.on(
+            self.memory.events.TURN_STORED, lambda payload: self.calls.append(f"event {payload.turn_id}"),
+        )
+
+    def _allocate(self, turns: list[Turn], **_: Any) -> list[Turn]:
+        """What a store does: the turns take the places after the tenth. The
+        vectors they arrived with are kept, to be asserted on."""
+        self.calls.append("store")
+        self.vectors_at_the_store = [turn.embedding for turn in turns]
+        for offset, turn in enumerate(turns):
+            turn.index = 11 + offset
+        return list(turns)
+
+    @staticmethod
+    def _turn(content: str, turn_id: str, **fields: Any) -> Turn:
+        return Turn(**{"id": turn_id, "conversation_id": "c-1", "index": 0, "role": "user", "content": content, **fields})
+
+    def test_the_turns_go_to_the_store_together_and_the_rest_follows_the_store(self):
+        turns = [self._turn("When does the committee meet?", "t1"), self._turn("And who chairs it?", "t2")]
+        stored = self.memory.store_turns(turns)
+        self.assertEqual([(turn.id, turn.index) for turn in stored], [("t1", 11), ("t2", 12)])
+        self.memory.episodic.store_turns.assert_called_once_with(
+            turns, user_id="ada", channel="minutes", agent_id="ash",
+        )
+        self.assertEqual(
+            self.calls, ["store", "working 11", "working 12", "event t1", "event t2", "cache"],
+        )
+        self.memory.retriever.invalidate_cache.assert_called_once_with("ada", "minutes")
+        # One record of the call, with every turn in it.
+        self.memory._audit_logger.log_write.assert_called_once()
+        recorded = self.memory._audit_logger.log_write.call_args.kwargs
+        self.assertEqual(
+            (recorded["record_ids"], recorded["conversation_id"], recorded["channel"], recorded["success"]),
+            (["t1", "t2"], "c-1", "minutes", True),
+        )
+
+    def test_one_request_embeds_the_turns_that_have_text_and_no_vector(self):
+        turns = [
+            self._turn("When does the committee meet?", "t1"),
+            self._turn("On Tuesdays.", "t2", embedding=[0.25]),  # arrives with its vector
+            self._turn("  \n", "t3"),  # nothing to embed
+            self._turn("And who chairs it?", "t4"),
+        ]
+        self.memory.store_turns(turns)
+        self.memory.embedder.embed.assert_called_once_with(["When does the committee meet?", "And who chairs it?"])
+        # The vectors were on the turns when the store took them.
+        self.assertEqual(
+            self.vectors_at_the_store,
+            [[float(len("When does the committee meet?"))], [0.25], None, [float(len("And who chairs it?"))]],
+        )
+
+    def test_an_embedder_that_fails_is_asked_once_and_the_turns_are_stored_without_a_vector(self):
+        for answer in ({"side_effect": RuntimeError("the embedder is away")}, {"side_effect": None, "return_value": [[0.5]]}):
+            self.memory.embedder.embed.reset_mock()
+            self.memory.embedder.embed.configure_mock(**answer)
+            self.memory.episodic.store_turns.reset_mock()
+            turns = [self._turn("When does the committee meet?", "t1"), self._turn("And who chairs it?", "t2")]
+            with self.assertLogs(self.LOGGER, level="WARNING") as logged:
+                stored = self.memory.store_turns(turns)
+            self.assertEqual(len(logged.records), 1)
+            self.memory.embedder.embed.assert_called_once()
+            self.assertEqual([turn.embedding for turn in stored], [None, None])
+            self.memory.episodic.store_turns.assert_called_once()
+
+    def test_a_failure_after_the_store_raises_nothing(self):
+        self.memory.working.add_turn.side_effect = RuntimeError("working memory is away")
+        self.memory.retriever.invalidate_cache.side_effect = RuntimeError("the cache is away")
+        turns = [self._turn("When does the committee meet?", "t1"), self._turn("And who chairs it?", "t2")]
+        with patch.object(self.memory.events, "emit", side_effect=RuntimeError("the emitter is away")) as emit, \
+             self.assertLogs(self.LOGGER, level="WARNING") as logged:
+            stored = self.memory.store_turns(turns)
+        self.assertEqual([turn.index for turn in stored], [11, 12])
+        self.assertEqual(emit.call_count, 2)  # one turn's event does not cost the next its own
+        self.assertEqual(len(logged.records), 4)  # working memory, two events, the cache
+        self.memory.episodic.store_turns.assert_called_once()
+        self.assertTrue(self.memory._audit_logger.log_write.call_args.kwargs["success"])
+
+    def test_a_store_that_fails_raises_and_nothing_follows_it(self):
+        self.memory.episodic.store_turns.side_effect = RuntimeError("the transcript is away")
+        turns = [self._turn("When does the committee meet?", "t1")]
+        with self.assertRaisesRegex(RuntimeError, "the transcript is away"):
+            self.memory.store_turns(turns)
+        self.assertEqual(self.calls, [])
+        recorded = self.memory._audit_logger.log_write.call_args.kwargs
+        self.assertEqual(
+            (recorded["success"], recorded["error_message"], recorded["record_ids"]),
+            (False, "the transcript is away", ["t1"]),
+        )
+
+    def test_one_turn_is_an_exchange_of_one_and_no_turns_are_none(self):
+        turn = self._turn("When does the committee meet?", "t1", index=40)
+        self.assertIs(self.memory.store_turn(turn), turn)
+        self.assertEqual(turn.index, 11)
+        self.assertEqual(self.memory.episodic.store_turns.call_args.args[0], [turn])
+
+        self.memory.episodic.store_turns.reset_mock()
+        self.memory._audit_logger.log_write.reset_mock()
+        self.assertEqual(self.memory.store_turns([]), [])
+        self.memory.episodic.store_turns.assert_not_called()
+        self.memory._audit_logger.log_write.assert_not_called()
 
 
 class ConversationAgentIdsTest(TestCase):
@@ -7347,6 +7663,145 @@ class EntityEmbeddingBackfillTest(TestCase):
         self.assertEqual(len(items), 2)
 
 
+class TurnEmbeddingBackfillTest(TestCase):
+    """_backfill_turn_embeddings: turns stored without a vector are embedded a few
+    per request, and each request's vectors are written as soon as they are back.
+    The store and the embedder are stand-ins, so this runs the same on either
+    store; the cross-user contract runs the pass on real ones."""
+
+    BACKEND = "agentx_ai.kit.agent_memory.memory.backend.cross_user_store"
+
+    @staticmethod
+    def _rows(count: int) -> list[dict]:
+        return [{"id": f"t{n}", "user_id": "ada", "content": f"Remark {n}."} for n in range(count)]
+
+    def _run(self, rows: list[dict], embedder: Any, **limit: int) -> tuple[int, MagicMock]:
+        store = MagicMock()
+        store.turns_missing_embeddings.return_value = rows
+        with patch(self.BACKEND, return_value=store), \
+             patch.object(consolidation_jobs_module, "get_embedder", return_value=embedder):
+            return consolidation_jobs_module._backfill_turn_embeddings(**limit), store
+
+    @staticmethod
+    def _written(store: MagicMock) -> list[list[str]]:
+        return [[item["id"] for item in call.args[0]] for call in store.set_turn_embeddings.call_args_list]
+
+    def test_turns_are_embedded_a_few_per_request_and_written_as_each_returns(self):
+        jobs = consolidation_jobs_module
+        embedder = MagicMock()
+        embedder.embed.side_effect = lambda texts, timeout=None: [[float(len(text))] for text in texts]
+        embedded, store = self._run(self._rows(40), embedder)
+        self.assertEqual(embedded, 40)
+        store.turns_missing_embeddings.assert_called_once_with(jobs._TURN_EMBED_LIMIT)
+        self.assertEqual([len(call.args[0]) for call in embedder.embed.call_args_list], [16, 16, 8])
+        # Each request waits as a background job waits, not as a chat turn does.
+        self.assertEqual(
+            {call.kwargs["timeout"] for call in embedder.embed.call_args_list}, {jobs._TURN_EMBED_TIMEOUT_S},
+        )
+        self.assertEqual([len(ids) for ids in self._written(store)], [16, 16, 8])
+        self.assertEqual(
+            store.set_turn_embeddings.call_args_list[0].args[0][0],
+            {"id": "t0", "user_id": "ada", "embedding": [float(len("Remark 0."))]},
+        )
+        # A run embeds no more than it is given room for.
+        self.assertEqual(self._run(self._rows(3), embedder, limit=3)[1].turns_missing_embeddings.call_args.args, (3,))
+
+    def test_nothing_to_embed_asks_the_embedder_nothing(self):
+        embedder = MagicMock()
+        embedded, store = self._run([], embedder)
+        self.assertEqual(embedded, 0)
+        embedder.embed.assert_not_called()
+        store.set_turn_embeddings.assert_not_called()
+
+    def test_a_refused_request_is_repeated_text_by_text_and_the_rest_are_served(self):
+        def embed(texts, timeout=None):
+            if "Remark 1." in texts:
+                raise ValueError("this text is longer than the model takes")
+            return [[0.5] for _ in texts]
+
+        embedder = MagicMock()
+        embedder.embed.side_effect = embed
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING") as logged:
+            embedded, store = self._run(self._rows(3), embedder)
+        self.assertEqual(embedded, 2)
+        self.assertEqual(self._written(store), [["t0", "t2"]])
+        self.assertEqual(
+            [call.args[0] for call in embedder.embed.call_args_list],
+            [["Remark 0.", "Remark 1.", "Remark 2."], ["Remark 0."], ["Remark 1."], ["Remark 2."]],
+        )
+        self.assertIn("turn t1 could not be embedded", "\n".join(logged.output))
+
+    def test_vectors_that_do_not_match_the_texts_are_asked_for_again_one_by_one(self):
+        embedder = MagicMock()
+        embedder.embed.side_effect = lambda texts, timeout=None: [[0.5]]  # one vector, whatever was asked
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(2), embedder)
+        self.assertEqual((embedded, self._written(store)), (2, [["t0", "t1"]]))
+        self.assertEqual(embedder.embed.call_count, 3)
+
+    def test_a_request_that_runs_out_of_time_ends_the_pass_without_asking_again(self):
+        import queue
+
+        for late in (TimeoutError(), queue.Full()):
+            embedder = MagicMock()
+            embedder.embed.side_effect = late
+            with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+                embedded, store = self._run(self._rows(40), embedder)
+            self.assertEqual(embedded, 0)
+            embedder.embed.assert_called_once()
+            store.set_turn_embeddings.assert_not_called()
+
+    def test_the_pass_ends_when_a_request_yields_no_vector_at_all(self):
+        embedder = MagicMock()
+        embedder.embed.side_effect = RuntimeError("the embedder is away")
+        with self.assertLogs(consolidation_jobs_module.logger, level="WARNING"):
+            embedded, store = self._run(self._rows(40), embedder)
+        self.assertEqual(embedded, 0)
+        # The first request and its sixteen texts one by one; the other turns wait for the next run.
+        self.assertEqual(embedder.embed.call_count, 17)
+        store.set_turn_embeddings.assert_not_called()
+
+    def test_the_entity_linking_job_runs_the_pass_and_reports_its_count(self):
+        jobs = consolidation_jobs_module
+        store = MagicMock()
+        store.orphan_facts.return_value = []
+        with patch(self.BACKEND, return_value=store), \
+             patch.object(jobs, "_backfill_turn_embeddings", return_value=3), \
+             patch.object(jobs, "_backfill_entity_embeddings", return_value=1):
+            result = link_facts_to_entities()
+        self.assertEqual(
+            (result["turn_embeddings_backfilled"], result["embeddings_backfilled"], result["items_processed"]),
+            (3, 1, 0),
+        )
+
+    def test_the_pass_runs_with_entity_linking_switched_off(self):
+        jobs = consolidation_jobs_module
+        override = get_settings().model_copy(update={"entity_linking_enabled": False})
+        with pin_memory_settings(override), \
+             patch(self.BACKEND) as backend, \
+             patch.object(jobs, "_backfill_turn_embeddings", return_value=2), \
+             patch.object(jobs, "_backfill_entity_embeddings") as entities:
+            result = link_facts_to_entities()
+        self.assertEqual(result, {
+            "items_processed": 0, "links_created": 0, "facts_still_orphan": 0, "skipped": "disabled",
+            "turn_embeddings_backfilled": 2,
+        })
+        entities.assert_not_called()
+        backend.assert_not_called()
+
+    def test_a_pass_that_fails_leaves_the_rest_of_the_job_running(self):
+        jobs = consolidation_jobs_module
+        store = MagicMock()
+        store.orphan_facts.return_value = []
+        with patch(self.BACKEND, return_value=store), \
+             patch.object(jobs, "_backfill_turn_embeddings", side_effect=RuntimeError("the store is away")), \
+             patch.object(jobs, "_backfill_entity_embeddings", return_value=1), \
+             self.assertLogs(jobs.logger, level="WARNING") as logged:
+            result = link_facts_to_entities()
+        self.assertEqual((result["turn_embeddings_backfilled"], result["embeddings_backfilled"]), (0, 1))
+        self.assertIn("Turn embedding backfill failed", "\n".join(logged.output))
+
+
 class WindowAssemblyTest(TestCase):
     """_assemble_windows: token budget, turn cap, oversized turns, ordering."""
 
@@ -8598,6 +9053,29 @@ class CrossUserStoreTest(TestCase):
         self.assertEqual(session.run.call_args.kwargs, {"items": items})
         result.consume.assert_called_once()
 
+    def test_turns_missing_embeddings_asks_for_turns_that_have_text_newest_first(self):
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        rows = [{"id": "t2", "user_id": "u1", "content": "And who chairs it?"}]
+        cm, session = self._session(rows)
+        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
+            self.assertEqual(CrossUserStore().turns_missing_embeddings(50), rows)
+        query = " ".join(session.run.call_args.args[0].split())
+        self.assertIn("MATCH (t:Turn) WHERE t.embedding IS NULL AND trim(coalesce(t.content, '')) <> ''", query)
+        self.assertIn("ORDER BY t.timestamp DESC LIMIT $limit", query)
+        self.assertEqual(session.run.call_args.kwargs, {"limit": 50})
+
+    def test_set_turn_embeddings_writes_where_a_turn_has_none_and_consumes_the_write(self):
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        result = MagicMock()
+        cm, session = self._session(result)
+        items = [{"id": "t1", "user_id": "u1", "embedding": [0.1, 0.2]}]
+        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
+            CrossUserStore().set_turn_embeddings(items)
+        query = " ".join(session.run.call_args.args[0].split())
+        self.assertIn("MATCH (t:Turn {id: item.id}) WHERE t.embedding IS NULL SET t.embedding = item.embedding", query)
+        self.assertEqual(session.run.call_args.kwargs, {"items": items})
+        result.consume.assert_called_once()
+
     def test_writes_raise_their_own_errors(self):
         # An error that arrives after run() returns (a failed auto-commit, say) is
         # still pending when the session closes, and the driver's Session.close()
@@ -8608,6 +9086,8 @@ class CrossUserStoreTest(TestCase):
         cm, _ = self._session(result)
         store = CrossUserStore()
         writes = {
+            "set_turn_embeddings": lambda: store.set_turn_embeddings(
+                [{"id": "t1", "embedding": [0.1]}]),
             "rename_agent_entities": lambda: store.rename_agent_entities("a1", "Old", "New"),
             "reset_consolidation_markers": store.reset_consolidation_markers,
             "raise_promoted_entity": lambda: store.raise_promoted_entity("e1", 0.9, "proj"),
@@ -9948,7 +10428,7 @@ class MemoryTwinBoundaryTest(TestCase):
     PACKAGE = Path(__file__).resolve().parent / "kit" / "agent_memory" / "memory" / "postgres"
     # Methods a twin inherits on purpose, because they never touched the graph.
     INHERITED: dict[str, set[str]] = {
-        "EpisodicMemory": {"store_turn_log", "get_conversation_agent_ids"},
+        "EpisodicMemory": {"get_conversation_agent_ids"},
         "SemanticMemory": set(),
         # The staging table of procedure candidates was always in PostgreSQL.
         "ProceduralMemory": {"stage_candidate", "count_candidates", "mark_candidates"},
@@ -10097,8 +10577,7 @@ class EpisodicContract:
             },
         )
         self.addCleanup(self._forget_transcript, self.conversation)
-        self.episodic.store_turn(turn, user_id=self.ada, channel="minutes")
-        self.episodic.store_turn_log(turn, channel="minutes")
+        self.episodic.store_turns([turn], user_id=self.ada, channel="minutes")
 
         (held,) = self.episodic.get_conversation_turns(self.conversation, self.ada)
         self.assertEqual(held["content"], "firstsecond\ufffd")
@@ -10337,6 +10816,546 @@ class EpisodicPostgresContractTest(EpisodicContract, TestCase):
         everything = self.episodic.vector_search(self._direction(0), user_id=self.ada)
         self.assertEqual({t["content"] for t in everything}, {"Long ago.", "Just now."})
         self.assertNotIn("embedding", self.episodic.get_conversation_turns(self.conversation, self.ada)[0])
+
+
+class _ScriptedEmbedder:
+    """An embedder that answers a request with one made-up vector per text (one
+    direction each, counted from `axis`), or raises what it was given to raise.
+    It keeps the requests it received."""
+
+    def __init__(self, *, axis: int = 0, error: Exception | None = None) -> None:
+        self.axis, self.error = axis, error
+        self.requests: list[list[str]] = []
+
+    def embed(self, texts: list[str], timeout: float | None = None) -> list[list[float]]:
+        self.requests.append(list(texts))
+        if self.error is not None:
+            raise self.error
+        return [EpisodicContract._direction(self.axis + offset) for offset in range(len(texts))]
+
+
+class TurnLogContract:
+    """How a conversation's turns are stored, whichever store memory runs on
+    (memory/turn_log.py, each store's `store_turns`, `AgentMemory.store_turns`):
+    the transcript row is the record, and the store's projection of the turn is
+    written with it, best effort. Each store's test class supplies the episodic
+    class and a way to read what its projection holds.
+
+    Vectors are made up, so no embedding model is needed. Users and conversations
+    are minted, and forgotten with everything stored under them when a test ends.
+    """
+
+    INTERFACE_LOGGER = "agentx_ai.kit.agent_memory.memory.interface"
+
+    episodic: Any
+    # The logger a projection that could not be written is reported on.
+    projection_logger: str
+    # Whether the turns of one call are projected one by one (a turn that cannot
+    # be written leaves the others in place) or together (none is written).
+    projected_one_by_one: bool
+    assertEqual: Any
+    assertIs: Any
+    assertIn: Any
+    assertRaises: Any
+    assertLogs: Any
+    addCleanup: Any
+
+    def _projection(self, conversation: str, user: str) -> list[tuple]:
+        """What the store's projection holds of the conversation, in order:
+        (turn id, position, whether it has a vector)."""
+        raise NotImplementedError
+
+    def _contract_setup(self) -> None:
+        self.ada = str(uuid4())
+        self.conversation = self._conversation()
+
+    def _conversation(self) -> str:
+        """A conversation of the test's user, forgotten when the test ends."""
+        conversation = str(uuid4())
+        self.addCleanup(forget_test_user, self.ada, conversation)
+        return conversation
+
+    def _turn(self, content: str, *, conversation: str | None = None, role: str = "user", index: int = 0,
+              axis: int | None = 0, agent_id: str | None = None) -> Turn:
+        return Turn(
+            conversation_id=conversation or self.conversation, index=index, role=role, content=content,
+            embedding=None if axis is None else EpisodicContract._direction(axis), agent_id=agent_id,
+        )
+
+    def _exchange(self) -> list[Turn]:
+        """Three turns, numbered as no conversation would number them."""
+        return [
+            self._turn("When does the committee meet?", index=40, axis=0),
+            self._turn("On Tuesdays, in the east room.", role="assistant", index=40, axis=1, agent_id="ash"),
+            self._turn("And who chairs it?", index=7, axis=2),
+        ]
+
+    def _store(self, turns: list[Turn]) -> list[Turn]:
+        return self.episodic.store_turns(turns, user_id=self.ada, channel="minutes", agent_id="ash")
+
+    def _memory(self, embedder: Any = None) -> AgentMemory:
+        """An `AgentMemory` over the store under test, whichever store the process runs on."""
+        memory = AgentMemory(user_id=self.ada, conversation_id=self.conversation, channel="minutes", agent_id="ash")
+        memory.episodic = self.episodic
+        memory.embedder = embedder or _ScriptedEmbedder()
+        return memory
+
+    @staticmethod
+    def _transcript(conversation: str) -> list[tuple]:
+        """The conversation's transcript rows, in order: (position, turn id, user,
+        whether the row has a vector)."""
+        with get_postgres_session() as session:
+            return [tuple(row) for row in session.execute(text(
+                "SELECT turn_index, turn_id, user_id, embedding IS NOT NULL FROM conversation_logs "
+                "WHERE conversation_id = :c ORDER BY turn_index"
+            ), {"c": conversation})]
+
+    @staticmethod
+    def _transcript_row(conversation: str, position: int) -> None:
+        """A transcript row that names neither its turn nor its user, as a row
+        written before the transcript had those columns."""
+        with get_postgres_session() as session:
+            session.execute(text(
+                "INSERT INTO conversation_logs (conversation_id, turn_index, role, content) "
+                "VALUES (:c, :position, 'user', 'An earlier remark.')"
+            ), {"c": conversation, "position": position})
+
+    def _held(self, turns: list[Turn], first: int = 0) -> tuple[list[tuple], list[tuple]]:
+        """What the transcript and the projection hold when `turns` sit at
+        consecutive places from `first`, each with its vector."""
+        return (
+            [(first + n, turn.id, self.ada, True) for n, turn in enumerate(turns)],
+            [(turn.id, first + n, True) for n, turn in enumerate(turns)],
+        )
+
+    # -- positions ---------------------------------------------------------------
+
+    def test_an_exchange_takes_the_next_places_whatever_places_its_turns_arrive_with(self):
+        first, second = self._store(self._exchange()), self._store(self._exchange())
+        self.assertEqual([turn.index for turn in first + second], [0, 1, 2, 3, 4, 5])
+        transcript, projection = self._held(first + second)
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+
+    def test_a_transcript_row_names_its_turn_and_its_user_and_carries_what_the_turn_did(self):
+        stored = self._store(self._exchange())
+        with get_postgres_session() as session:
+            rows = [tuple(row) for row in session.execute(text(
+                "SELECT turn_index, turn_id, user_id, role, content, channel, agent_id, metadata, "
+                "       vector_dims(embedding) FROM conversation_logs WHERE conversation_id = :c ORDER BY turn_index"
+            ), {"c": self.conversation})]
+        dims = get_settings().embedding_dimensions
+        self.assertEqual(rows, [
+            (0, stored[0].id, self.ada, "user", "When does the committee meet?", "minutes", None, {}, dims),
+            (1, stored[1].id, self.ada, "assistant", "On Tuesdays, in the east room.", "minutes", "ash", {}, dims),
+            (2, stored[2].id, self.ada, "user", "And who chairs it?", "minutes", None, {}, dims),
+        ])
+        # The projection holds the same turns, by the same ids, at the same places.
+        self.assertEqual(self._projection(self.conversation, self.ada), self._held(stored)[1])
+        read = self.episodic.get_conversation_turns(self.conversation, self.ada, limit=5, order="asc")
+        self.assertEqual(
+            [(turn["id"], turn["index"], turn["role"], turn["channel"]) for turn in read],
+            [(turn.id, n, turn.role, "minutes") for n, turn in enumerate(stored)],
+        )
+
+    def test_places_follow_the_transcript_where_it_is_ahead_of_the_projection(self):
+        self._transcript_row(self.conversation, 4)
+        self.episodic.store_turn(self._turn("Placed.", index=1, axis=5), user_id=self.ada, channel="minutes")
+        self.assertEqual([turn.index for turn in self._store(self._exchange())], [5, 6, 7])
+        self.assertEqual(
+            [position for position, *_ in self._transcript(self.conversation)], [4, 5, 6, 7],
+        )
+        self.assertEqual(
+            [position for _, position, _ in self._projection(self.conversation, self.ada)], [1, 5, 6, 7],
+        )
+
+    def test_places_follow_the_projection_where_it_is_ahead_of_the_transcript(self):
+        self._transcript_row(self.conversation, 1)
+        self.episodic.store_turn(self._turn("Placed.", index=6, axis=5), user_id=self.ada, channel="minutes")
+        self.assertEqual([turn.index for turn in self._store(self._exchange())], [7, 8, 9])
+        self.assertEqual(
+            [position for position, *_ in self._transcript(self.conversation)], [1, 7, 8, 9],
+        )
+        self.assertEqual(
+            [position for _, position, _ in self._projection(self.conversation, self.ada)], [6, 7, 8, 9],
+        )
+
+    def test_exchanges_stored_at_once_each_take_adjacent_places_in_order(self):
+        writers = 8
+        exchanges = [
+            [self._turn(f"Exchange {writer}, turn {n}.", index=n, axis=3 * writer + n) for n in range(3)]
+            for writer in range(writers)
+        ]
+        barrier = threading.Barrier(writers)
+        failed: list[BaseException] = []
+
+        def store(exchange: list[Turn]) -> None:
+            try:
+                barrier.wait(timeout=60)
+                self._store(exchange)
+            except BaseException as error:  # noqa: BLE001 — reported below, on the test's thread
+                failed.append(error)
+
+        threads = [threading.Thread(target=store, args=(exchange,)) for exchange in exchanges]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=180)
+        self.assertEqual((failed, [thread.is_alive() for thread in threads]), ([], [False] * writers))
+
+        transcript = self._transcript(self.conversation)
+        self.assertEqual([position for position, *_ in transcript], list(range(3 * writers)))
+        place = {turn_id: position for position, turn_id, _, _ in transcript}
+        for exchange in exchanges:
+            first = place[exchange[0].id]
+            # Adjacent and in order, and each turn was told the place it holds.
+            self.assertEqual([place[turn.id] for turn in exchange], [first, first + 1, first + 2])
+            self.assertEqual([turn.index for turn in exchange], [first, first + 1, first + 2])
+        self.assertEqual(
+            self._projection(self.conversation, self.ada),
+            [(turn_id, position, True) for position, turn_id, _, _ in transcript],
+        )
+
+    # -- what is refused ---------------------------------------------------------
+
+    def test_turns_of_two_conversations_are_refused_and_neither_takes_a_row(self):
+        elsewhere = self._conversation()
+        turns = [self._turn("Here."), self._turn("Elsewhere.", conversation=elsewhere)]
+        with self.assertRaises(ValueError):
+            self._store(turns)
+        for conversation in (self.conversation, elsewhere):
+            self.assertEqual(self._transcript(conversation), [])
+            self.assertEqual(self._projection(conversation, self.ada), [])
+
+    def test_turns_are_stored_for_a_user_and_no_turns_store_nothing(self):
+        for nobody in (None, ""):
+            with self.assertRaises(ValueError):
+                self.episodic.store_turns([self._turn("Whose is this?")], user_id=nobody, channel="minutes")
+        self.assertEqual(self._store([]), [])
+        self.assertEqual(self._transcript(self.conversation), [])
+        self.assertEqual(self._projection(self.conversation, self.ada), [])
+
+    # -- the transcript is the record ----------------------------------------------
+
+    def test_a_projection_that_cannot_be_written_leaves_the_transcript_rows_and_raises_nothing(self):
+        # The projection already holds a turn of this id, in another conversation,
+        # and takes no second one. The transcript does not hold it, and takes the row.
+        elsewhere = self._turn("Held elsewhere.", conversation=self._conversation())
+        self.episodic.store_turn(elsewhere, user_id=self.ada, channel="minutes")
+        clash, other = self._turn("The committee meets on Tuesdays."), self._turn("In the east room.", axis=1)
+        clash.id = elsewhere.id
+        with self.assertLogs(self.projection_logger, level="ERROR") as logged:
+            stored = self._store([clash, other])
+        self.assertEqual([turn.index for turn in stored], [0, 1])
+        self.assertEqual(self._transcript(self.conversation), self._held([clash, other])[0])
+        self.assertEqual(
+            self._projection(self.conversation, self.ada),
+            [(other.id, 1, True)] if self.projected_one_by_one else [],
+        )
+        report = "\n".join(logged.output)
+        self.assertIn(clash.id, report)
+        self.assertIn(f"conversation {self.conversation}", report)
+        # The next exchange goes after the rows the transcript holds.
+        self.assertEqual([turn.index for turn in self._store(self._exchange())], [2, 3, 4])
+
+    def test_a_transcript_write_that_fails_raises_and_leaves_nothing_in_either_place(self):
+        from sqlalchemy.exc import IntegrityError
+
+        (opening,) = self._store([self._turn("Opening.")])
+        fresh, again, last = self._turn("A new point.", axis=1), self._turn("Opening."), self._turn("A last point.", axis=2)
+        again.id = opening.id  # a turn is in the transcript once
+        with self.assertRaises(IntegrityError):
+            self._store([fresh, again, last])
+        transcript, projection = self._held([opening])
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+        # Nothing was stored, so the same turns can be handed over again: the
+        # places the refused call had reached are free.
+        self.assertEqual([turn.index for turn in self._store([fresh, last])], [1, 2])
+
+    # -- through AgentMemory -------------------------------------------------------
+
+    def test_one_turn_is_stored_as_an_exchange_of_one_and_comes_back_with_its_place(self):
+        memory = self._memory()
+        memory.store_turns(self._exchange())
+        turn = self._turn("One more question.", index=0, axis=3)
+        self.assertIs(memory.store_turn(turn), turn)
+        self.assertEqual(turn.index, 3)
+        self.assertEqual(self._transcript(self.conversation)[-1], (3, turn.id, self.ada, True))
+        self.assertEqual(self._projection(self.conversation, self.ada)[-1], (turn.id, 3, True))
+        self.assertEqual(memory.embedder.requests, [])  # every turn came with its vector
+
+    def test_a_turn_the_embedder_cannot_serve_is_stored_without_a_vector_and_search_passes_over_it(self):
+        embedder = _ScriptedEmbedder(error=RuntimeError("the embedder is away"))
+        memory = self._memory(embedder)
+        question, answer, follow_up = self._exchange()
+        question.embedding = follow_up.embedding = None  # the answer arrives with its vector
+        with self.assertLogs(self.INTERFACE_LOGGER, level="WARNING") as logged:
+            stored = memory.store_turns([question, answer, follow_up])
+        # Asked once, for both turns together, and not again for the second of them.
+        self.assertEqual(embedder.requests, [[question.content, follow_up.content]])
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual([turn.index for turn in stored], [0, 1, 2])
+        self.assertEqual(self._transcript(self.conversation), [
+            (0, question.id, self.ada, False), (1, answer.id, self.ada, True), (2, follow_up.id, self.ada, False),
+        ])
+        self.assertEqual(self._projection(self.conversation, self.ada), [
+            (question.id, 0, False), (answer.id, 1, True), (follow_up.id, 2, False),
+        ])
+
+        # A search with room for all three returns the one that has a vector.
+        found = SemanticContract._eventually(
+            lambda: self.episodic.vector_search(
+                EpisodicContract._direction(1), top_k=5, user_id=self.ada, channel="minutes",
+            ),
+            bool,
+        )
+        self.assertEqual([turn["id"] for turn in found], [answer.id])
+        # Reading the conversation, and the user's recent turns, returns all three.
+        read = self.episodic.get_conversation_turns(self.conversation, self.ada, limit=5, order="asc")
+        self.assertEqual([turn["id"] for turn in read], [question.id, answer.id, follow_up.id])
+        recent = self.episodic.get_recent_turns(self.ada, hours=1, limit=5, channel="minutes")
+        self.assertEqual(
+            sorted(turn["content"] for turn in recent),
+            sorted(turn.content for turn in (question, answer, follow_up)),
+        )
+
+    def test_a_failure_after_the_commit_raises_nothing_and_the_turns_are_stored_once(self):
+        memory = self._memory()
+        heard: list[str] = []
+
+        def listener(payload: Any) -> None:
+            heard.append(payload.turn_id)
+            raise RuntimeError("a listener that fails")
+
+        memory.events.on(memory.events.TURN_STORED, listener)
+        turns = self._exchange()
+        with patch.object(memory.working, "add_turn", side_effect=RuntimeError("working memory is away")), \
+             patch.object(memory.retriever, "invalidate_cache", side_effect=RuntimeError("the cache is away")), \
+             self.assertLogs(self.INTERFACE_LOGGER, level="WARNING") as logged:
+            stored = memory.store_turns(turns)
+        self.assertEqual([turn.index for turn in stored], [0, 1, 2])
+        self.assertEqual(heard, [turn.id for turn in turns])  # each turn's event went out all the same
+        self.assertEqual(len(logged.records), 2)  # working memory, and the cache
+        transcript, projection = self._held(turns)
+        self.assertEqual(self._transcript(self.conversation), transcript)
+        self.assertEqual(self._projection(self.conversation, self.ada), projection)
+
+        # An emitter that fails outright is no different.
+        late = self._turn("One more point.", axis=3)
+        with patch.object(memory.events, "emit", side_effect=RuntimeError("the emitter is away")), \
+             self.assertLogs(self.INTERFACE_LOGGER, level="WARNING"):
+            self.assertIs(memory.store_turn(late), late)
+        self.assertEqual(self._transcript(self.conversation), self._held([*turns, late])[0])
+
+
+@graph_store_only
+@skipUnless(docker_services_running(), "Docker services not running")
+class TurnLogNeo4jContractTest(TurnLogContract, TestCase):
+    """The contract, on the graph: the transcript rows commit, and each turn is
+    then written to the graph."""
+
+    projection_logger = "agentx_ai.kit.agent_memory.memory.episodic"
+    projected_one_by_one = True
+
+    def setUp(self):
+        self.episodic = EpisodicMemory()
+        self._contract_setup()
+
+    def _projection(self, conversation: str, user: str) -> list[tuple]:
+        rows = _graph(
+            "MATCH (:Conversation {id: $conversation})-[:HAS_TURN]->(t:Turn {user_id: $user}) "
+            "RETURN t.id AS id, t.index AS position, t.embedding IS NOT NULL AS has_vector "
+            "ORDER BY position, id",
+            conversation=conversation, user=user,
+        )
+        return [(row["id"], row["position"], row["has_vector"]) for row in rows]
+
+
+@skipUnless(docker_services_running(), "Docker services not running")
+class TurnLogPostgresContractTest(TurnLogContract, TestCase):
+    """The contract, on PostgreSQL: the transcript rows and the projection are
+    written in one transaction, in the user's scope. (Working memory and the
+    cleanup reach the other services, so the class asks for all of them.)"""
+
+    projection_logger = "agentx_ai.kit.agent_memory.memory.postgres.episodic"
+    projected_one_by_one = False
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
+
+        self.scope = scope
+        self.episodic = PgEpisodicMemory()
+        self._contract_setup()
+
+    def _rows(self, sql: str, **params: Any) -> list[tuple]:
+        with self.scope.user_scope(self.ada) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def _projection(self, conversation: str, user: str) -> list[tuple]:
+        with self.scope.user_scope(user) as session:
+            return [tuple(row) for row in session.execute(text(
+                "SELECT id, turn_index, embedding IS NOT NULL FROM memory_turns "
+                "WHERE conversation_id = :c ORDER BY turn_index, id"
+            ), {"c": conversation})]
+
+    ROW = (
+        "SELECT id, conversation_id, turn_index, timestamp, role, content, token_count, channel, agent_id, "
+        "agent_name, CAST(embedding AS text), embedder, consolidated_at IS NOT NULL FROM memory_turns "
+        "WHERE conversation_id = :c ORDER BY turn_index"
+    )
+
+    def test_projecting_a_stored_turn_again_writes_the_same_row_and_keeps_its_id(self):
+        from agentx_ai.kit.agent_memory.memory.postgres.episodic import project_turn
+
+        stored = self._store(self._exchange())
+        self._rows("UPDATE memory_turns SET consolidated_at = NOW() WHERE turn_index = 1 RETURNING id")
+        before = self._rows(self.ROW, c=self.conversation)
+        with self.scope.user_scope(self.ada) as session:
+            ids = [project_turn(session, turn, user_id=self.ada, channel="minutes") for turn in stored]
+        self.assertEqual(ids, [turn.id for turn in stored])
+        self.assertEqual(self._rows(self.ROW, c=self.conversation), before)  # the mark included
+
+    def test_a_projection_row_can_be_written_again_from_its_transcript_row(self):
+        from agentx_ai.kit.agent_memory.memory.postgres.episodic import project_turn
+
+        answer = self._store(self._exchange())[1]
+        answer_row = self._rows(self.ROW, c=self.conversation)[1]
+        self._rows("DELETE FROM memory_turns WHERE id = :id RETURNING id", id=answer.id)
+        with get_postgres_session() as session:
+            held = session.execute(text(
+                "SELECT turn_id, user_id, CAST(conversation_id AS text) AS conversation_id, turn_index, timestamp, "
+                "role, content, token_count, channel, agent_id, metadata, CAST(embedding AS text) AS embedding "
+                "FROM conversation_logs WHERE conversation_id = :c AND turn_index = 1"
+            ), {"c": self.conversation}).mappings().one()
+        rebuilt = Turn(
+            id=held["turn_id"], conversation_id=held["conversation_id"], index=held["turn_index"],
+            timestamp=held["timestamp"], role=held["role"], content=held["content"],
+            token_count=held["token_count"], agent_id=held["agent_id"], metadata=held["metadata"],
+            embedding=json.loads(held["embedding"]),
+        )
+        with self.scope.user_scope(held["user_id"]) as session:
+            self.assertEqual(
+                project_turn(session, rebuilt, user_id=held["user_id"], channel=held["channel"]), answer.id,
+            )
+        self.assertEqual(self._rows(self.ROW, c=self.conversation)[1], answer_row)
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class ConversationLogIdentityLiveTest(TestCase):
+    """What Alembic 0015 gives the transcript table, on a real database: a row
+    may name its turn and its user, a turn is in the transcript once, and the role
+    memory queries run as may read the table and append to it.
+
+    Each test works in one transaction and rolls it back, so it leaves nothing
+    behind.
+    """
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.connections import PostgresConnection
+        from agentx_ai.kit.agent_memory.memory import scope
+
+        self.scope = scope
+        self.session = PostgresConnection.get_session_factory()()
+        self.addCleanup(self.session.close)
+        self.addCleanup(self.session.rollback)  # cleanups run last-in, first-out
+        self.conversation = str(uuid4())
+
+    def _run(self, sql: str, **params: Any):
+        return self.session.execute(text(sql), params)
+
+    def _refused(self, sql: str, **params: Any) -> str:
+        """Run `sql` in a savepoint; return the database's refusal, lower-cased."""
+        from sqlalchemy.exc import DBAPIError
+
+        savepoint = self.session.begin_nested()
+        try:
+            self._run(sql, **params)
+        except DBAPIError as refused:
+            savepoint.rollback()
+            return str(refused.orig).lower()
+        savepoint.rollback()
+        self.fail(f"the database accepted what it should refuse: {sql}")
+
+    ROW = (
+        "INSERT INTO conversation_logs (conversation_id, turn_index, role, content, user_id, turn_id) "
+        "VALUES (:c, :position, 'user', 'A remark.', :user, :turn)"
+    )
+
+    def _row(self, position: int, user: str | None, turn: str | None) -> None:
+        self._run(self.ROW, c=self.conversation, position=position, user=user, turn=turn)
+
+    def test_a_row_may_name_its_turn_and_its_user_and_need_not(self):
+        columns = self._run(
+            "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'conversation_logs' "
+            "AND column_name IN ('user_id', 'turn_id') ORDER BY column_name"
+        )
+        self.assertEqual([tuple(row) for row in columns], [("turn_id", "text", "YES"), ("user_id", "text", "YES")])
+        # A row that names neither, as every row written before the columns existed.
+        self._run(
+            "INSERT INTO conversation_logs (conversation_id, turn_index, role, content) "
+            "VALUES (:c, 0, 'user', 'A remark.')", c=self.conversation,
+        )
+        self._row(1, "ada", "turn-1")
+        held = self._run(
+            "SELECT turn_index, user_id, turn_id FROM conversation_logs WHERE conversation_id = :c ORDER BY 1",
+            c=self.conversation,
+        )
+        self.assertEqual([tuple(row) for row in held], [(0, None, None), (1, "ada", "turn-1")])
+        # An empty string is not a user.
+        refusal = self._refused(self.ROW, c=self.conversation, position=2, user="", turn="turn-2")
+        self.assertIn("conversation_logs_user_id_not_empty", refusal)
+
+    def test_a_turn_is_in_the_transcript_once(self):
+        self._row(0, "ada", "turn-1")
+        refusal = self._refused(self.ROW, c=self.conversation, position=1, user="ada", turn="turn-1")
+        self.assertIn("idx_logs_user_turn", refusal)
+        # The id is the user's: another user may hold the same one. Rows that name
+        # no turn are not held to it.
+        self._row(1, "grace", "turn-1")
+        self._row(2, "ada", None)
+        self._row(3, "ada", None)
+        index = self._run(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND tablename = 'conversation_logs' AND indexname = 'idx_logs_user_turn'"
+        ).scalar_one()
+        self.assertIn("UNIQUE INDEX", index)
+        self.assertIn("(user_id, turn_id) WHERE (turn_id IS NOT NULL)", index)
+
+    def test_the_memory_role_may_read_and_append_and_nothing_more(self):
+        role, system = self.scope.MEMORY_ROLE, self.scope.SYSTEM_ROLE
+        granted = self._run(
+            "SELECT has_table_privilege(:role, 'conversation_logs', 'SELECT'), "
+            "       has_table_privilege(:role, 'conversation_logs', 'INSERT'), "
+            "       has_table_privilege(:role, 'conversation_logs', 'UPDATE'), "
+            "       has_table_privilege(:role, 'conversation_logs', 'DELETE'), "
+            "       has_sequence_privilege(:role, pg_get_serial_sequence('conversation_logs', 'id'), 'USAGE'), "
+            "       has_table_privilege(:system, 'conversation_logs', 'SELECT'), "
+            "       has_table_privilege(:system, 'conversation_logs', 'INSERT')",
+            role=role, system=system,
+        ).one()
+        self.assertEqual(tuple(granted), (True, True, False, False, True, False, False))
+        # The table has no row-level security: the user's scope reads what is there.
+        secured = self._run(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'conversation_logs'::regclass"
+        ).one()
+        self.assertEqual(tuple(secured), (False, False))
+
+        # And as the role itself, inside a user's scope: a row goes in and is read
+        # back; it cannot be changed or removed from there.
+        self.scope.enter_user_scope(self.session, "ada")
+        self._row(0, "ada", "turn-1")
+        self.assertEqual(
+            self._run("SELECT count(*) FROM conversation_logs WHERE conversation_id = :c", c=self.conversation).scalar(),
+            1,
+        )
+        for statement in (
+            "UPDATE conversation_logs SET content = 'Another remark.' WHERE conversation_id = :c",
+            "DELETE FROM conversation_logs WHERE conversation_id = :c",
+        ):
+            self.assertIn("permission denied", self._refused(statement, c=self.conversation))
 
 
 class NearestRowsTest(TestCase):
@@ -13563,6 +14582,71 @@ class CrossUserContract:
         self.assertEqual(found[0]["id"], bare.id)
         self.store.set_entity_embeddings([])
 
+    def _stored_turns(self, *turns: Turn) -> list[Turn]:
+        """Store `turns` as one exchange of a new conversation, the way a chat turn is stored."""
+        self.addCleanup(EpisodicContract._forget_transcript, turns[0].conversation_id)
+        return self.episodic.store_turns(list(turns), user_id=self.ada, channel=self.channel)
+
+    def _turns_missing(self, limit: int = 1000) -> list[dict]:
+        return [dict(row) for row in self.store.turns_missing_embeddings(limit) if row["user_id"] == self.ada]
+
+    def test_turns_without_a_vector_are_found_newest_first_and_given_one(self):
+        conversation = str(uuid4())
+        earlier = Turn(
+            conversation_id=conversation, index=0, role="user", content=f"When does the committee meet? {self.tag}",
+            timestamp=datetime.now(UTC) - timedelta(minutes=5),
+        )
+        later = Turn(conversation_id=conversation, index=0, role="user", content=f"And who chairs it? {self.tag}")
+        blank = Turn(conversation_id=conversation, index=0, role="tool_result", content=" \n\t")
+        placed = Turn(
+            conversation_id=conversation, index=0, role="assistant", content=f"On Tuesdays. {self.tag}",
+            embedding=self._direction(0),
+        )
+        self._stored_turns(earlier, later, blank, placed)
+
+        # A turn that has no text has nothing to embed, and is not asked for.
+        self.assertEqual(self._turns_missing(), [
+            {"id": later.id, "user_id": self.ada, "content": later.content},
+            {"id": earlier.id, "user_id": self.ada, "content": earlier.content},
+        ])
+        self.assertEqual(len(self.store.turns_missing_embeddings(1)), 1)
+
+        self.store.set_turn_embeddings([
+            {"id": earlier.id, "user_id": self.ada, "embedding": self._direction(7)},
+            # A turn that has a vector keeps the one it has.
+            {"id": placed.id, "user_id": self.ada, "embedding": self._direction(7)},
+        ])
+        self.assertEqual([row["id"] for row in self._turns_missing()], [later.id])
+        found = self._eventually(
+            lambda: self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada, channel=self.channel),
+            lambda rows: any(row["id"] == earlier.id for row in rows),
+        )
+        self.assertEqual(
+            [(row["id"], round(row["score"], 3)) for row in found], [(earlier.id, 1.0), (placed.id, 0.5)],
+        )
+        self.store.set_turn_embeddings([])
+
+    def test_a_turn_stored_without_a_vector_has_one_once_the_backfill_has_run(self):
+        bare = Turn(
+            conversation_id=str(uuid4()), index=0, role="user", content=f"When does the committee meet? {self.tag}",
+        )
+        self._stored_turns(bare)
+        self.assertEqual([row["id"] for row in self._turns_missing()], [bare.id])
+        self.assertEqual(self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada), [])
+
+        embedder = _ScriptedEmbedder(axis=7)
+        with patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store", return_value=self.store), \
+             patch.object(consolidation_jobs_module, "get_embedder", return_value=embedder):
+            embedded = consolidation_jobs_module._backfill_turn_embeddings()
+        self.assertGreaterEqual(embedded, 1)
+        self.assertIn(bare.content, [text_ for request in embedder.requests for text_ in request])
+        self.assertEqual(self._turns_missing(), [])
+        found = self._eventually(
+            lambda: self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada, channel=self.channel),
+            bool,
+        )
+        self.assertEqual([row["id"] for row in found], [bare.id])
+
     def test_a_fact_about_nothing_is_found_and_linked_to_what_it_names(self):
         room = self._entity(f"East Room {self.tag}", "Location", axis=0)
         fact = self._fact(f"The committee meets in the East Room {self.tag}", axis=1)
@@ -14243,10 +15327,24 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
             lambda: self.store.link_fact_to_entities("f", ["e"]),
             lambda: self.store.attribute_fact_to_agent("f", "A claim", "hash", "e"),
             lambda: self.store.set_entity_embeddings([{"id": "e", "embedding": vector}]),
+            lambda: self.store.set_turn_embeddings([{"id": "t", "embedding": vector}]),
         )
         for call in calls:
             with self.assertRaises(ValueError):
                 call()
+
+    def test_a_turns_vector_goes_to_its_owners_turn_and_names_its_model(self):
+        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+
+        shared = f"shared-{self.tag}"
+        for user in (self.ada, self.grace):
+            turn = Turn(id=shared, conversation_id=shared, index=0, role="user", content="Whose is this?")
+            self.episodic.store_turn(turn, user_id=user, channel=self.channel)
+        self.store.set_turn_embeddings([{"id": shared, "user_id": self.ada, "embedding": self._direction(0)}])
+        self.assertEqual(
+            self._get(self.ada, "turn", shared, "embedding IS NOT NULL", "embedder"), (True, embedder_name()),
+        )
+        self.assertEqual(self._get(self.grace, "turn", shared, "embedding IS NOT NULL", "embedder"), (False, None))
 
     def test_two_users_may_hold_the_same_id_and_a_write_reaches_one(self):
         shared = f"shared-{self.tag}"

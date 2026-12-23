@@ -129,6 +129,8 @@ class MemoryRecorder(AgentHooks):
                 logger.warning(f"Failed to update goal status: {e}")
 
     def on_turn(self, turn: Turn) -> None:
+        """Store the turn. The position it arrives with (``turn.index``) is
+        ignored: the store appends it after the conversation's last turn."""
         try:
             self._memory.store_turn(turn)
         except Exception as e:

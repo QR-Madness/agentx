@@ -1,0 +1,131 @@
+"""The transcript's writer: the one place a turn's row is appended to
+``conversation_logs`` (Decisions.md ADR-6, Memory-Roadmap §1.1).
+
+A turn is written in two places. The **transcript** (``conversation_logs``) is
+the record: what history, restore and search read. Memory's **projection** of the
+turn (a ``Turn`` node on the graph, a ``memory_turns`` row on PostgreSQL) is what
+recall searches and consolidation sweeps. It is derived from the record and can
+be rebuilt from it, so a turn is stored when its transcript row commits, and by
+nothing else.
+
+``append`` writes the transcript rows. Each store's episodic class calls it from
+``store_turns``, in a transaction of its own choosing, and projects the turns
+afterwards:
+
+- the graph class commits the transcript first and then writes each ``Turn``
+  node, best effort;
+- the PostgreSQL twin writes the transcript rows and the projection in one
+  transaction, inside the user's scope, the projection in a savepoint.
+
+**Positions are allocated here, under a lock.** A turn's place in its
+conversation (``turn_index``) is given out while the transaction holds the
+conversation's advisory lock, one past the highest place the conversation has in
+the transcript or in the projection. Whatever ``index`` a turn arrives with is
+ignored and replaced. A place is therefore written once: the insert is a plain
+``INSERT``, and the transcript's unique key on the conversation and the place
+stands behind it.
+
+**A row names its turn and its user** (``turn_id``, ``user_id``; Alembic
+``0015``): the key of ``memory_turns``, so a transcript row maps to exactly one
+projection row, and a turn is in the transcript once.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..models import Turn
+
+# Held until the transaction ends, so the places a writer reads as free are still
+# free when its rows are inserted. The key is the conversation as the transcript
+# identifies it (its UUID), whoever writes to it and however the id was spelled.
+_LOCK_CONVERSATION = text(
+    "SELECT pg_advisory_xact_lock("
+    "hashtextextended('agentx.turn:' || CAST(CAST(:conversation_id AS uuid) AS text), 0))"
+)
+_HIGHEST_POSITION = text(
+    "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :conversation_id"
+)
+_APPEND = text("""
+    INSERT INTO conversation_logs
+        (conversation_id, turn_index, timestamp, role, content, token_count, model, metadata,
+         embedding, channel, agent_id, user_id, turn_id)
+    VALUES
+        (:conversation_id, :turn_index, :timestamp, :role, :content, :token_count, :model,
+         CAST(:metadata AS JSONB), :embedding, :channel, :agent_id, :user_id, :turn_id)
+""")
+
+
+def _row(turn: Turn, position: int, user_id: str, channel: str) -> dict[str, Any]:
+    return {
+        "conversation_id": turn.conversation_id,
+        "turn_index": position,
+        "timestamp": turn.timestamp,
+        "role": turn.role,
+        "content": turn.content,
+        "token_count": turn.token_count,
+        "model": turn.model,
+        "metadata": json.dumps(turn.metadata) if turn.metadata else "{}",
+        # A JSON array, which is also how pgvector reads a vector. A turn that has
+        # no vector is stored without one.
+        "embedding": json.dumps(turn.embedding) if turn.embedding else None,
+        "channel": channel,
+        "agent_id": turn.agent_id,
+        "user_id": user_id,
+        "turn_id": turn.id,
+    }
+
+
+def append(
+    session: Session,
+    turns: Sequence[Turn],
+    *,
+    user_id: str | None,
+    channel: str,
+    floor: Callable[[], int | None] | None = None,
+) -> list[Turn]:
+    """Append `turns` to the transcript as `user_id`'s turns in `channel`, in the
+    order given, and return them.
+
+    The rows are written in the transaction `session` is in and are stored when
+    it commits. All the turns belong to one conversation; turns of more than one,
+    or a missing user, are refused before any statement is sent.
+
+    **The position a turn arrives with is ignored.** Each turn's ``index`` is set
+    here to the place it is given: consecutive places in list order, starting one
+    past the highest the conversation holds, in the transcript or in memory's
+    projection, and at 0 for a conversation that holds nothing. `floor` reports
+    the projection's highest place (or None when it has none, or cannot say). It
+    is called after the conversation's lock is taken, so what it reads cannot
+    change before the rows are in.
+    """
+    turns = list(turns)
+    if not turns:
+        return []
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("a transcript row needs the id of the user whose turn it is")
+    conversations = {turn.conversation_id for turn in turns}
+    if len(conversations) != 1:
+        raise ValueError(
+            f"turns of {len(conversations)} conversations cannot be appended together: "
+            "a call stores the turns of one conversation"
+        )
+    conversation = {"conversation_id": turns[0].conversation_id}
+
+    session.execute(_LOCK_CONVERSATION, conversation)
+    in_transcript = session.execute(_HIGHEST_POSITION, conversation).scalar()
+    in_projection = floor() if floor is not None else None
+    position = max(
+        -1 if in_transcript is None else int(in_transcript),
+        -1 if in_projection is None else int(in_projection),
+    )
+    for turn in turns:
+        position += 1
+        turn.index = position
+        session.execute(_APPEND, _row(turn, position, user_id, channel))
+    return turns

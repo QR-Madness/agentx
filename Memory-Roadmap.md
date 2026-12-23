@@ -81,6 +81,15 @@ reads/watermark at PG *before* trusting rebuild as recovery; (5) shadow-rebuild 
 then the invariant goes into `Decisions.md`. Riskiest seam = identity/bookkeeping that lives only
 in the projection (Turn UUIDs, `c.consolidated` watermark), not content.
 
+**Status (memory store plan, Slice 3f-2): the write path is implemented for turns.** A turn is
+stored when its `conversation_logs` row commits; the row carries `turn_id` and `user_id`
+(Alembic `0015`, nullable and not backfilled: rows from before keep both empty), positions are
+allocated under the conversation's lock, and the projection follows best effort (the graph after
+the commit; on PostgreSQL in a savepoint of the same transaction). The `_persist_turns` fallback
+is gone, and `project_turn` exists on the PostgreSQL store. Not built: the `projected_at` marker,
+`rebuild_memory_projections`, and "No Memorization" (log without projection). Detail:
+[Development-Notes](Development-Notes.md), "A turn is stored when its transcript row commits".
+
 ### 1.2 Cross-store invariant checker `[REFINES: Todo "Memory-mending agent (memory janitor)"]`
 
 The janitor agent (Todo §Memory Area UX) needs a deterministic substrate before an LLM

@@ -573,6 +573,95 @@ def _stamp_cost_meta(meta: dict, cost_meta: dict) -> None:
         meta["tokens_reasoning"] = cost_meta["tokens_reasoning"]
 
 
+# How often an exchange's turns are handed to the store, and the pause before the
+# second and the third try. The caller is a background thread, so it can wait.
+_TURN_STORE_TRIES = 3
+_TURN_STORE_PAUSES = (0.5, 1.5)
+
+
+def _persist_exchange(
+    mem, conv_id: str, turns: list, *, asst, asst_metadata: dict, model, agent_id,
+) -> bool:
+    """Store one exchange's turns, then record what the assistant's turn cost.
+    Returns whether the turns were stored.
+
+    The turns go to the store in one call (`AgentMemory.store_turns`), which
+    appends them to the transcript together and allocates their positions: the
+    positions the turns arrive with are ignored. A call that raises stored
+    nothing, so it is tried again, up to three times. When the last try fails,
+    one error names the conversation and how many turns went unsaved, and the
+    turns are written nowhere else.
+
+    The cost ledger keys a turn's spend by the turn's position, so it is written
+    after the store, with the position the store gave the assistant's turn
+    (`asst`, one of `turns`, or None). Turns that could not be stored have no
+    position: their spend is recorded without a key, which no stored turn's row
+    can share.
+    """
+    import time
+
+    stored = False
+    for attempt in range(1, _TURN_STORE_TRIES + 1):
+        try:
+            mem.store_turns(turns)
+            stored = True
+            break
+        except Exception as store_err:
+            if attempt == _TURN_STORE_TRIES:
+                logger.error(
+                    "The %d turn(s) of an exchange in conversation %s could not be stored "
+                    "after %d tries and are not saved: %s",
+                    len(turns), conv_id, attempt, store_err,
+                )
+                break
+            logger.warning(
+                "Storing %d turn(s) of conversation %s failed (try %d of %d): %s",
+                len(turns), conv_id, attempt, _TURN_STORE_TRIES, store_err,
+            )
+            time.sleep(_TURN_STORE_PAUSES[attempt - 1])
+
+    if asst is not None:
+        try:
+            from .agent.usage_ledger import record_usage, turn_ref
+            _ti = asst_metadata.get("tokens_input") or 0
+            _to = asst_metadata.get("tokens_output") or 0
+            _cost = None
+            if "cost_estimate" in asst_metadata:
+                _cost = {
+                    "cost_total": asst_metadata.get("cost_estimate"),
+                    "currency": asst_metadata.get("cost_currency", "USD"),
+                    "pricing_snapshot": asst_metadata.get("pricing_snapshot"),
+                }
+            record_usage(
+                source="chat",
+                model=model,
+                provider=asst_metadata.get("provider"),
+                conversation_id=conv_id,
+                agent_id=agent_id,
+                units={"tokens_in": _ti, "tokens_out": _to, "tokens_total": _ti + _to},
+                cost=_cost,
+                ref=turn_ref(conv_id, asst.index if stored else None),
+            )
+        except Exception as _uerr:  # pragma: no cover - best-effort
+            logger.debug(f"chat usage-ledger record skipped: {_uerr}")
+    return stored
+
+
+def _persist_resumed_plan_turn(
+    memory, conv_id: str, content: str, *, metadata: dict, model, agent_id,
+) -> None:
+    """Store a resumed plan's synthesis as one assistant turn of the conversation
+    (none for blank content that carries no plan card). The store allocates the
+    turn's position, after the conversation's last turn."""
+    from .streaming.persistence import build_assistant_turn
+
+    turn = build_assistant_turn(
+        conv_id, content, 0, metadata=metadata, model=model, agent_id=agent_id,
+    )
+    if turn is not None:
+        memory.store_turn(turn)
+
+
 def _append_coverage_read_blocks(blocks: list, session) -> None:
     """Register the read-back coverage blocks: the legacy prose summary (older
     conversations / state-compaction-off installs) and the rehydration-overflow
@@ -3231,27 +3320,15 @@ async def agent_chat_stream(request):
                         mem = agent.memory
                         if mem is None:
                             return
-                        from .kit.agent_memory.connections import get_postgres_session
-                        from sqlalchemy import text as sa_text
                         from .streaming.persistence import (
                             build_user_turn, build_tool_turns,
                             build_steer_turns, build_assistant_turn,
                             build_work_order_report_turns,
                         )
 
-                        # Max existing turn_index for this conversation (avoid collisions).
-                        next_index = 0
-                        try:
-                            with get_postgres_session() as pg:
-                                row = pg.execute(
-                                    sa_text("SELECT COALESCE(MAX(turn_index), -1) FROM conversation_logs WHERE conversation_id = :cid"),
-                                    {"cid": conv_id},
-                                ).scalar()
-                                next_index = (row or 0) + 1
-                        except Exception:
-                            pass
-
-                        idx = next_index
+                        # The turns are numbered from 0 to say their order within the
+                        # exchange: the store allocates their positions.
+                        idx = 0
                         # Persist the attached media (refs) on the user turn so it
                         # re-renders on the bubble after reload and can be re-fed to a
                         # capable model on later turns. Full set regardless of whether the
@@ -3292,64 +3369,15 @@ async def agent_chat_stream(request):
                         )
                         if asst is not None:
                             turns.append(asst)
-                        # Persist each turn independently and durably. `store_turn`
-                        # embeds, then writes Neo4j→PG, re-raising on ANY failure —
-                        # so a single failing shared resource (the embedder, or
-                        # Neo4j) drops the PostgreSQL `conversation_logs` row that
-                        # restore reads, leaving the conversation un-openable (404).
-                        # On failure, fall back to writing the conversation_logs row
-                        # directly (no embedding/graph needed) so restore always has
-                        # the user + assistant turns. Isolate failures per turn.
-                        stored = 0
-                        for t in turns:
-                            try:
-                                mem.store_turn(t)
-                                stored += 1
-                            except Exception as turn_err:
-                                logger.warning(
-                                    "store_turn failed for %s turn (idx %s) in %s: %s; "
-                                    "falling back to direct conversation_logs write",
-                                    t.role, t.index, conv_id, turn_err,
-                                )
-                                try:
-                                    mem.episodic.store_turn_log(t, channel=mem.channel)
-                                    stored += 1
-                                except Exception as log_err:
-                                    logger.error(
-                                        "Durable conversation_logs write also failed for "
-                                        "%s turn (idx %s) in %s: %s",
-                                        t.role, t.index, conv_id, log_err,
-                                    )
-                        logger.debug(f"Stored {stored}/{len(turns)} turns in memory for conversation {conv_id}")
-
-                        # Cost ledger (Foundation #5): record this turn's spend
-                        # keyed by the assistant turn_index so the history backfill
-                        # upserts the same row (no double-count). Mirrors the cost
-                        # already written into the assistant turn's metadata.
-                        if asst is not None:
-                            try:
-                                from .agent.usage_ledger import record_usage, turn_ref
-                                _ti = asst_metadata.get("tokens_input") or 0
-                                _to = asst_metadata.get("tokens_output") or 0
-                                _cost = None
-                                if "cost_estimate" in asst_metadata:
-                                    _cost = {
-                                        "cost_total": asst_metadata.get("cost_estimate"),
-                                        "currency": asst_metadata.get("cost_currency", "USD"),
-                                        "pricing_snapshot": asst_metadata.get("pricing_snapshot"),
-                                    }
-                                record_usage(
-                                    source="chat",
-                                    model=model,
-                                    provider=asst_metadata.get("provider"),
-                                    conversation_id=conv_id,
-                                    agent_id=agent_id,
-                                    units={"tokens_in": _ti, "tokens_out": _to, "tokens_total": _ti + _to},
-                                    cost=_cost,
-                                    ref=turn_ref(conv_id, asst.index),
-                                )
-                            except Exception as _uerr:  # pragma: no cover - best-effort
-                                logger.debug(f"chat usage-ledger record skipped: {_uerr}")
+                        # One store for the exchange, then the cost ledger (Foundation
+                        # #5), keyed by the assistant turn's allocated position so the
+                        # history backfill upserts the same row (no double-count). It
+                        # mirrors the cost already written into that turn's metadata.
+                        if _persist_exchange(
+                            mem, conv_id, turns, asst=asst, asst_metadata=asst_metadata,
+                            model=model, agent_id=agent_id,
+                        ):
+                            logger.debug(f"Stored {len(turns)} turns in memory for conversation {conv_id}")
 
                         # Procedural memory — encode loop (Slice 0): stage the
                         # highest-signal candidates from this turn. Corrections
@@ -4897,21 +4925,6 @@ async def agent_plan_resume(request, plan_id):
             full_content = result.full_content
             if use_memory and agent.memory and full_content.strip():
                 try:
-                    from .streaming.persistence import build_assistant_turn
-                    from .kit.agent_memory.connections import get_postgres_session
-                    from sqlalchemy import text as sa_text
-
-                    next_index = 0
-                    try:
-                        with get_postgres_session() as pg:
-                            row = pg.execute(
-                                sa_text("SELECT COALESCE(MAX(turn_index), -1) FROM conversation_logs WHERE conversation_id = :cid"),
-                                {"cid": conv_id},
-                            ).scalar()
-                            next_index = (row or 0) + 1
-                    except Exception:
-                        pass
-
                     asst_meta = {
                         "model": model_id,
                         "provider": provider.name,
@@ -4922,14 +4935,12 @@ async def agent_plan_resume(request, plan_id):
                     _an = getattr(agent_profile, "name", None)
                     if _an:
                         asst_meta["agent_name"] = _an
-                    turn = build_assistant_turn(
-                        conv_id, full_content, next_index,
+                    _persist_resumed_plan_turn(
+                        agent.memory, conv_id, full_content,
                         metadata=asst_meta,
                         model=model_id,
                         agent_id=getattr(agent_profile, "agent_id", None),
                     )
-                    if turn is not None:
-                        agent.memory.store_turn(turn)
                 except Exception as _pe:
                     logger.warning(f"Resume persist failed: {_pe}")
 

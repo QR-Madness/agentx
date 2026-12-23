@@ -10,7 +10,7 @@ import os
 import re
 from datetime import datetime, timedelta, UTC
 from unittest import skipUnless
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.test import TestCase, override_settings
 
@@ -5004,6 +5004,137 @@ class SteerPersistenceTest(TestCase):
         self.assertEqual([t.index for t in turns], [1, 2])
         self.assertEqual(next_index, 3)
         self.assertEqual(turns[1].metadata["success"], True)
+
+
+class ExchangePersistenceTest(TestCase):
+    """views._persist_exchange and views._persist_resumed_plan_turn: an exchange's
+    turns go to the store in one call, which is tried again when it fails, and the
+    cost ledger is keyed by the position the store gave the assistant's turn."""
+
+    CONVERSATION = "3d0c5a9e-7b1f-4a52-9c1e-2f6f0a1b8c44"
+    META = {
+        "provider": "a-provider", "tokens_input": 20, "tokens_output": 10, "cost_estimate": 0.004,
+        "cost_currency": "USD", "pricing_snapshot": {"input": 1.0},
+    }
+
+    def _exchange(self):
+        """A user turn, a tool call and its result, and the assistant's turn,
+        numbered from 0 as the chat stream numbers them."""
+        from agentx_ai.streaming.persistence import build_assistant_turn, build_tool_turns, build_user_turn
+
+        tool_data = [
+            {"type": "tool_call", "tool": "calendar", "tool_call_id": "t1", "arguments": {"of": "committee"}},
+            {"type": "tool_result", "tool": "calendar", "tool_call_id": "t1", "content": "Tuesdays", "success": True},
+        ]
+        user = build_user_turn(self.CONVERSATION, "When does the committee meet?", 0)
+        tools, next_index = build_tool_turns(self.CONVERSATION, tool_data, 1)
+        asst = build_assistant_turn(
+            self.CONVERSATION, "On Tuesdays.", next_index, metadata=dict(self.META), token_count=30,
+            model="a-model", agent_id="ash",
+        )
+        return [user, *tools, asst], asst
+
+    @staticmethod
+    def _memory(first: int, failures: int = 0) -> MagicMock:
+        """A memory whose store fails `failures` times and then gives the turns
+        consecutive positions from `first`."""
+        left = [failures]
+
+        def store_turns(turns):
+            if left[0]:
+                left[0] -= 1
+                for offset, turn in enumerate(turns):
+                    turn.index = 900 + offset  # a try that failed had numbered the turns
+                raise RuntimeError("the transcript is away")
+            for offset, turn in enumerate(turns):
+                turn.index = first + offset
+            return turns
+
+        memory = MagicMock()
+        memory.store_turns.side_effect = store_turns
+        return memory
+
+    def _persist(self, memory, turns, asst):
+        from agentx_ai import views
+
+        with patch("time.sleep") as sleep, patch("agentx_ai.agent.usage_ledger.record_usage") as record:
+            stored = views._persist_exchange(
+                memory, self.CONVERSATION, turns, asst=asst, asst_metadata=dict(self.META),
+                model="a-model", agent_id="ash",
+            )
+        return stored, sleep, record
+
+    def test_an_exchange_is_stored_in_one_call_and_its_cost_is_keyed_by_the_allocated_position(self):
+        turns, asst = self._exchange()
+        self.assertEqual([turn.index for turn in turns], [0, 1, 2, 3])  # their order, not their place
+        memory = self._memory(first=11)
+        stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertTrue(stored)
+        memory.store_turns.assert_called_once_with(turns)
+        sleep.assert_not_called()
+        record.assert_called_once()
+        self.assertEqual(record.call_args.kwargs, {
+            "source": "chat", "model": "a-model", "provider": "a-provider",
+            "conversation_id": self.CONVERSATION, "agent_id": "ash",
+            "units": {"tokens_in": 20, "tokens_out": 10, "tokens_total": 30},
+            "cost": {"cost_total": 0.004, "currency": "USD", "pricing_snapshot": {"input": 1.0}},
+            "ref": f"{self.CONVERSATION}:14",
+        })
+
+    def test_a_store_that_fails_twice_and_then_succeeds_stores_the_exchange_once(self):
+        turns, asst = self._exchange()
+        memory = self._memory(first=11, failures=2)
+        with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+            stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertTrue(stored)
+        # The same turns each time, and nothing else asked of the memory.
+        self.assertEqual(memory.mock_calls, [call.store_turns(turns)] * 3)
+        self.assertEqual([waited.args[0] for waited in sleep.call_args_list], [0.5, 1.5])
+        self.assertEqual([record_.levelname for record_ in logged.records], ["WARNING", "WARNING"])
+        self.assertEqual(record.call_args.kwargs["ref"], f"{self.CONVERSATION}:14")
+
+    def test_a_store_that_fails_three_times_is_reported_once_and_nothing_else_is_written(self):
+        turns, asst = self._exchange()
+        memory = self._memory(first=11, failures=3)
+        with self.assertLogs("agentx_ai.views", level="WARNING") as logged:
+            stored, sleep, record = self._persist(memory, turns, asst)
+        self.assertFalse(stored)
+        self.assertEqual(memory.mock_calls, [call.store_turns(turns)] * 3)  # no other way in is tried
+        self.assertEqual(len(sleep.call_args_list), 2)  # none after the last try
+        self.assertEqual([record_.levelname for record_ in logged.records], ["WARNING", "WARNING", "ERROR"])
+        report = logged.records[-1].getMessage()
+        self.assertIn(f"conversation {self.CONVERSATION}", report)
+        self.assertIn("4 turn(s)", report)
+        # The spend happened, so it is recorded; the turn has no position, so under no key.
+        self.assertEqual(asst.index, 903)
+        record.assert_called_once()
+        self.assertIsNone(record.call_args.kwargs["ref"])
+
+    def test_an_exchange_without_an_assistant_turn_records_no_cost(self):
+        turns, _ = self._exchange()
+        stored, _, record = self._persist(self._memory(first=0), turns[:1], None)
+        self.assertTrue(stored)
+        record.assert_not_called()
+
+    def test_a_resumed_plans_synthesis_is_stored_as_one_assistant_turn(self):
+        from agentx_ai import views
+
+        memory = MagicMock()
+        views._persist_resumed_plan_turn(
+            memory, self.CONVERSATION, "The committee meets on Tuesdays.",
+            metadata={"model": "a-model", "resumed": True}, model="a-model", agent_id="ash",
+        )
+        (stored,) = memory.store_turn.call_args.args
+        self.assertEqual(memory.mock_calls, [call.store_turn(stored)])  # the store gives it its position
+        self.assertEqual(
+            (stored.conversation_id, stored.role, stored.content, stored.model, stored.agent_id, stored.metadata),
+            (self.CONVERSATION, "assistant", "The committee meets on Tuesdays.", "a-model", "ash",
+             {"model": "a-model", "resumed": True}),
+        )
+        # Nothing to say and no plan card: nothing is stored.
+        blank = MagicMock()
+        views._persist_resumed_plan_turn(blank, self.CONVERSATION, "  ", metadata={}, model="a-model", agent_id="ash")
+        blank.store_turn.assert_not_called()
 
 
 class StatusEmitterTest(TestCase):
@@ -10321,107 +10452,48 @@ class AdhocDelegationTest(TestCase):
         kwargs["result"].content = "done"
         yield 'event: chunk\ndata: {"content": "done"}\n\n'
 
-    def test_a_delegations_result_takes_the_conversations_next_free_position(self):
-        """The result turn goes after everything the conversation holds. It used to
-        go at the number of delegations this executor had run (0, 1, 2 …), where
-        the transcript replaced the conversation's opening turns with it."""
-        from agentx_ai.alloy import executor as executor_module
+    @staticmethod
+    def _storing_memory(*positions: int) -> MagicMock:
+        """A supervisor's memory whose store gives each turn the next of `positions`
+        and returns the turn, as the store does when it allocates a position."""
+        allocated = iter(positions)
 
+        def store_turn(turn):
+            turn.index = next(allocated)
+            return turn
+
+        memory = MagicMock()
+        memory.store_turn.side_effect = store_turn
+        return memory
+
+    def test_a_delegations_result_takes_the_position_the_store_gives_it(self):
+        """The result is one more turn of the supervisor's conversation. The store
+        appends it and says where it went, and the cost is keyed to that position."""
         ex = self._make_executor()
-        ex.supervisor.memory = MagicMock()
+        ex.supervisor.memory = self._storing_memory(7, 12)
         recorded = []
-        with patch.object(executor_module, "_next_free_position", return_value=7) as free, \
-             patch("agentx_ai.agent.usage_ledger.record_usage", side_effect=lambda **kw: recorded.append(kw["ref"])):
+        with patch("agentx_ai.agent.usage_ledger.record_usage", side_effect=lambda **kw: recorded.append(kw["ref"])):
             _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex, times=2)
         self.assertEqual(done["status"], "success")
         stored = [call.args[0] for call in ex.supervisor.memory.store_turn.call_args_list]
-        self.assertEqual([(turn.index, turn.role, turn.agent_id) for turn in stored],
-                         [(7, "assistant", "beta-agent"), (8, "assistant", "beta-agent")])
-        free.assert_called_once_with("sess")  # read from the transcript once; the rest follow it
-        self.assertEqual(recorded, ["sess:7", "sess:8"])  # the cost is keyed to the same position
+        self.assertEqual(
+            [(turn.conversation_id, turn.role, turn.agent_id) for turn in stored],
+            [("sess", "assistant", "beta-agent")] * 2,
+        )
+        self.assertEqual(recorded, ["sess:7", "sess:12"])
         self.assertEqual(len(ex.history), 2)
 
-    def test_a_delegation_stores_no_turn_when_no_position_can_be_read(self):
-        from agentx_ai.alloy import executor as executor_module
-
+    def test_a_delegation_whose_turn_cannot_be_stored_still_returns_its_result(self):
         ex = self._make_executor()
         ex.supervisor.memory = MagicMock()
-        with patch.object(executor_module, "_next_free_position", return_value=None), \
-             patch("agentx_ai.agent.usage_ledger.record_usage") as record, \
+        ex.supervisor.memory.store_turn.side_effect = RuntimeError("the transcript is away")
+        with patch("agentx_ai.agent.usage_ledger.record_usage") as record, \
              self.assertLogs("agentx_ai.alloy.executor", level="WARNING"):
             _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex)
-        ex.supervisor.memory.store_turn.assert_not_called()  # a guessed position would overwrite a turn
+        ex.supervisor.memory.store_turn.assert_called_once()
         self.assertEqual(done["status"], "success")  # the supervisor still gets the result
-        self.assertIsNone(record.call_args.kwargs["ref"])  # and the spend is still recorded
-
-    def test_a_supervisor_without_memory_reads_no_transcript(self):
-        """It stores no turn, so it has no position to ask for. Asking anyway opened a
-        database session for every delegation, in every test of this class too."""
-        from agentx_ai.alloy import executor as executor_module
-
-        ex = self._make_executor()
-        self.assertIsNone(ex.supervisor.memory)
-        with patch.object(executor_module, "_next_free_position") as free:
-            _, done, _ = self._delegate_with_stream(self._one_line_stream, ex=ex)
-        self.assertEqual(done["status"], "success")
-        free.assert_not_called()
-
-    def test_executors_that_share_positions_store_their_results_one_after_another(self):
-        """What a nested executor is built with (its parent's positions): the results
-        of the two never land on one position, whichever finishes first."""
-        from agentx_ai.alloy import executor as executor_module
-
-        parent, nested = self._make_executor(), self._make_executor()
-        parent.supervisor.memory, nested.supervisor.memory = MagicMock(), MagicMock()
-        nested._turn_positions = parent._turn_positions
-        with patch.object(executor_module, "_next_free_position", return_value=7) as free, \
-             patch("agentx_ai.agent.usage_ledger.record_usage"):
-            for ex in (parent, nested, parent):
-                self._delegate_with_stream(self._one_line_stream, ex=ex)
-
-        def stored_at(ex):
-            return [call.args[0].index for call in ex.supervisor.memory.store_turn.call_args_list]
-
-        self.assertEqual((stored_at(parent), stored_at(nested)), ([7, 9], [8]))
-        free.assert_called_once_with("sess")
-
-    def test_positions_are_read_once_and_shared_by_executors_running_at_once(self):
-        from agentx_ai.alloy import executor as executor_module
-
-        positions = executor_module._TurnPositions("sess")
-
-        async def take_three():
-            return await asyncio.gather(positions.take(), positions.take(), positions.take())
-
-        with patch.object(executor_module, "_next_free_position", return_value=4) as free:
-            self.assertEqual(sorted(asyncio.run(take_three())), [4, 5, 6])
-        free.assert_called_once_with("sess")
-        # Unreadable now, readable later: nothing is handed out until it is.
-        later = executor_module._TurnPositions("sess")
-        with patch.object(executor_module, "_next_free_position", side_effect=[None, 2]):
-            self.assertEqual([asyncio.run(later.take()), asyncio.run(later.take())], [None, 2])
-
-    def test_the_next_free_position_follows_the_transcript(self):
-        from agentx_ai.alloy import executor as executor_module
-
-        for highest, expected in ((None, 0), (0, 1), (11, 12)):
-            session = MagicMock()
-            session.execute.return_value.scalar.return_value = highest
-            cm = MagicMock()
-            cm.__enter__.return_value = session
-            with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session", return_value=cm):
-                self.assertEqual(executor_module._next_free_position("c1"), expected)
-            statement, parameters = session.execute.call_args.args
-            # This conversation's highest position, and no other's.
-            self.assertEqual(
-                " ".join(str(statement).split()),
-                "SELECT MAX(turn_index) FROM conversation_logs WHERE conversation_id = :cid",
-            )
-            self.assertEqual(parameters, {"cid": "c1"})
-        with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session",
-                   side_effect=RuntimeError("postgres down")), \
-             self.assertLogs("agentx_ai.alloy.executor", level="WARNING"):
-            self.assertIsNone(executor_module._next_free_position("c1"))
+        # The spend is still recorded, under no position: the turn has none.
+        self.assertIsNone(record.call_args.kwargs["ref"])
 
     def test_delegate_forwards_exhibit_top_level_and_reports_wires(self):
         """Specialist exhibit/workspace_attached events pass through TOP-LEVEL
@@ -11630,15 +11702,17 @@ class NestedLeadDelegationTest(TestCase):
             channel="_global", delegator_agent_id=delegator, **kwargs,
         )
 
-    def test_a_nested_executor_draws_turn_positions_from_its_parents(self):
-        # Each branch reading the transcript for itself would hand two results one position.
+    def test_a_nested_executor_stores_into_its_parents_conversation(self):
+        # Its results are turns of the same conversation, in the same channel: the
+        # store orders them with the parent's, wherever each one comes from.
         from types import SimpleNamespace
         ex = self._executor()
         with self._patched_org():
             _desc, nested = ex._chain_nesting_for(
                 SimpleNamespace(), "l1-aa", depth=0, path=("m-aa",), delegation_id="d1")
         self.assertIsNotNone(nested)
-        self.assertIs(nested._turn_positions, ex._turn_positions)
+        self.assertIs(nested.session, ex.session)
+        self.assertEqual(nested.channel, ex.channel)
 
     def test_nesting_for_lead_specialist(self):
         from types import SimpleNamespace
