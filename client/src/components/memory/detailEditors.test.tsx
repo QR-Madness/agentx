@@ -11,7 +11,7 @@
  * Escape and close the way MemoryWorkbench does, around the real detail editors.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { MemoryFact } from '../../lib/api';
 import { ModalProvider, useModal } from '../../contexts/ModalContext';
@@ -103,6 +103,16 @@ async function openEditor(kind: 'entity' | 'fact') {
 const firstField = () => document.querySelector<HTMLInputElement | HTMLTextAreaElement>('.edit-form input, .edit-form textarea')!;
 
 describe('Memory detail editors', () => {
+  // Memory's content is lazy: ModalPortal imports the stubs module (mocked
+  // above; './stubs' from where it sits) on first open, and the mock imports the
+  // real EntityDetail and FactDetail. Cold, that load runs inside findBy's
+  // 1000 ms, and in CI's full run it did not always fit, so the first test saw
+  // only the Suspense fallback. Await the load itself here; the portal's import
+  // then resolves from the module cache.
+  beforeAll(async () => {
+    await import('../modals/stubs');
+  });
+
   beforeEach(() => {
     detail.onDetailClose.mockReset();
     const root = document.createElement('div');
