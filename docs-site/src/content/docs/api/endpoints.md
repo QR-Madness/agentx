@@ -1622,7 +1622,7 @@ Scriptable equivalent: `task memory:import -- --input snapshot.json --mode repla
 POST /api/memory/extract
 ```
 
-**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live stores, and only then wipes those channels from Neo4j **and** the PostgreSQL mirror — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`), so the artifact equals the wiped set. On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
+**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live stores, and only then wipes those channels from Neo4j **and** the PostgreSQL mirror — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`). The verify holds the artifact to what the wipe takes, as read at the verify: each kind of record by its count, and the transcript row for row (beside the graph, the tool-call audit rows too, counted under each row's conversation, index and tool). On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
 
 **Request:**
 ```json

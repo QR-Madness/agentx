@@ -5489,7 +5489,11 @@ paths:
         order export → write → verify → wipe → receipt. The export is
         exact-channel (never includes _global), and holds every edge between
         the user's own records that touches a node of those channels, since
-        the wipe takes them. On any verify mismatch the
+        the wipe takes them. The verify holds the artifact to what the wipe
+        takes, as read at the verify: each kind of record by its count, and
+        the transcript row for row (beside the graph, the tool-call audit rows
+        too, counted under each row's conversation, index and tool). On any
+        verify mismatch the
         artifact is kept and nothing is deleted. Channels are
         consolidation-frozen for the duration.
       requestBody:

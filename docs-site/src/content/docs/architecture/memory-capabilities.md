@@ -262,8 +262,9 @@ double-compress the same content).
   channels an export names, so entities come back related), and exports/wipes accept a channel
   **set** (the substrate for Memory Cores). A build refuses an envelope newer than its own
   rather than drop what it cannot hold. **Extract** takes a channel set
-  *out* of the live system: export to the vault → verify the artifact → only then wipe
-  (Neo4j + PG mirror together), with the channels consolidation-frozen for the duration. The
+  *out* of the live system: export to the vault → verify the artifact (each kind of record
+  by its count, the transcript row for row) → only then wipe (Neo4j + PG mirror together),
+  with the channels consolidation-frozen for the duration. The
   **debug harness** (below) drives the whole pipeline end-to-end.
 
 ### Debug harness

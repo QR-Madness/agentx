@@ -6358,7 +6358,7 @@ class MemoryExtractTest(MemoryTestBase):
 
     _CHANNELS = (
         "chan_ext_a", "chan_ext_b", "chan_ext_corrupt", "chan_ext_dry",
-        "chan_ext_frz", "chan_pg_wipe",
+        "chan_ext_frz", "chan_ext_rows", "chan_pg_wipe",
     )
 
     def setUp(self):
@@ -6608,6 +6608,45 @@ class MemoryExtractTest(MemoryTestBase):
             extract_mod.is_channel_frozen(self.test_user_id, "chan_ext_corrupt")
         )
 
+    def test_extract_holds_the_transcript_to_the_rows_of_the_artifact(self):
+        """A channel that holds as many transcript rows as the artifact, but not the
+        artifact's rows: the verify fails on the rows, and nothing is wiped."""
+        import tempfile
+        from uuid import uuid4
+
+        from agentx_ai.kit.agent_memory.connections import get_postgres_session
+        from agentx_ai.kit.agent_memory.portability import extract_memory
+
+        if not embeddings_compatible():
+            self.skipTest("Embedding dimensions mismatch")
+        seeded = self._seed_channel("chan_ext_rows")
+        with get_postgres_session() as session:
+            # The seeded conversation's row stands in another channel, and a row of a
+            # conversation the artifact does not hold stands in this one.
+            session.execute(
+                text("UPDATE conversation_logs SET channel = 'chan_ext_b' WHERE conversation_id = CAST(:c AS UUID)"),
+                {"c": seeded["conversation"]},
+            )
+            session.execute(text(
+                "INSERT INTO conversation_logs (conversation_id, turn_index, role, content, channel) "
+                "VALUES (CAST(:c AS UUID), 0, 'user', 'A remark in another conversation.', 'chan_ext_rows')"
+            ), {"c": str(uuid4())})
+        self.assertEqual((self._pg_log_count("chan_ext_rows"), self._pg_log_count("chan_ext_b")), (1, 1))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = extract_memory(self.test_user_id, ["chan_ext_rows"], vault_dir=tmp)
+
+        self.assertEqual(receipt.counts["pg_conversation_logs"], 1)  # the seeded conversation's row
+        self.assertFalse(receipt.verified)
+        self.assertFalse(receipt.wiped)
+        self.assertIn(
+            "pg_conversation_logs: artifact=1 live=1 (1 live not in the artifact, "
+            "1 of the artifact not live in the channels)", receipt.error or "",
+        )
+        self.assertEqual((self._pg_log_count("chan_ext_rows"), self._pg_log_count("chan_ext_b")), (1, 1))
+        self.assertEqual(self._count_channel("Fact", "chan_ext_rows"), 1)
+        self.assertEqual(self._count_channel("Turn", "chan_ext_rows"), 1)
+
     def test_extract_dry_run_touches_nothing(self):
         """dry_run reports counts + the prospective path; no file, no wipe."""
         import tempfile
@@ -6693,6 +6732,110 @@ class MemoryExtractTest(MemoryTestBase):
         self.assertEqual(summary["pg_wiped"]["pg_conversation_logs"], 1)
         self.assertEqual(self._pg_log_count("chan_pg_wipe"), 0)
         self.assertEqual(self._count_channel("Fact", "chan_pg_wipe"), 0)
+
+
+class ExtractVerifyTest(TestCase):
+    """Extract's verify and the tables beside the store, without a database: the rows a
+    wipe of the channels takes are read by name, and the artifact is held to them row
+    for row."""
+
+    def test_extract_reads_the_rows_a_wipe_takes_from_each_table_beside_the_store(self):
+        from collections import Counter
+
+        from agentx_ai.kit.agent_memory.portability import extract as extract_mod
+
+        conversation = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
+        for whole, tables in ((True, ["conversation_logs"]), (False, ["conversation_logs", "tool_invocations"])):
+            with self.subTest(keeps_tool_calls_whole=whole), \
+                 patch.object(extract_mod, "portability_store",
+                              return_value=MagicMock(keeps_tool_calls_whole=whole)), \
+                 patch.object(extract_mod, "get_postgres_session") as pg:
+                execute = pg.return_value.__enter__.return_value.execute
+                execute.return_value.all.side_effect = [
+                    [(conversation, 0), (conversation, 1)], [(conversation, 1, "lookup"), (conversation, 1, "lookup")],
+                ][:len(tables)]
+                rows = extract_mod._live_rows(["proj", "notes"])
+                sent = [(" ".join(str(call.args[0]).split()), call.args[1]) for call in execute.call_args_list]
+            self.assertEqual(list(rows), [f"pg_{table}" for table in tables])
+            self.assertEqual(rows["pg_conversation_logs"], Counter({(conversation, 0): 1, (conversation, 1): 1}))
+            self.assertEqual(sent[0], (
+                "SELECT conversation_id::text, turn_index FROM conversation_logs "
+                "WHERE channel IN (:channel_0, :channel_1)", {"channel_0": "proj", "channel_1": "notes"},
+            ))
+            if not whole:
+                # An audit row has no key of its own: two calls of one name are two.
+                self.assertEqual(rows["pg_tool_invocations"], Counter({(conversation, 1, "lookup"): 2}))
+                self.assertEqual(sent[1][0], (
+                    "SELECT conversation_id::text, turn_index, tool_name FROM tool_invocations "
+                    "WHERE channel IN (:channel_0, :channel_1)"
+                ))
+
+    def test_extract_verify_holds_the_tables_beside_the_store_row_for_row(self):
+        import tempfile
+        from collections import Counter
+        from pathlib import Path
+
+        from agentx_ai.kit.agent_memory.portability import MemoryExport
+        from agentx_ai.kit.agent_memory.portability.extract import verify_artifact
+
+        minutes, agenda = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34", "0b7a1e5f-2d0b-4c58-9e3a-4b7d6f1c2a9e"
+        export = MemoryExport.model_validate({
+            "user_id": "u1",
+            "embedder": {"provider_model": "contract:rows", "dimensions": 1024},
+            "facts": [{"id": "f1", "claim": "The committee meets on Tuesdays"}],
+            "pg_conversation_logs": [
+                {"conversation_id": minutes, "turn_index": 0, "content": "Who chairs the committee?"},
+                {"conversation_id": minutes, "turn_index": 1, "content": "The eldest member."},
+            ],
+            "pg_tool_invocations": [
+                {"conversation_id": minutes, "turn_index": 1, "tool_name": "lookup"},
+                {"conversation_id": minutes, "turn_index": 1, "tool_name": "lookup"},
+            ],
+        })
+        logs = Counter({(minutes, 0): 1, (minutes, 1): 1})
+        calls = Counter({(minutes, 1, "lookup"): 2})
+        counts = {"facts": 1, "pg_conversation_logs": 2, "pg_tool_invocations": 2}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "memcore.json"
+            path.write_text(export.model_dump_json(), encoding="utf-8")
+
+            def verify(live_counts=counts, **rows):
+                live = {"pg_conversation_logs": logs, "pg_tool_invocations": calls, **rows}
+                return verify_artifact(path, live_counts, live)
+
+            ok, artifact_counts, mismatches = verify()
+            self.assertEqual((ok, mismatches), (True, []))
+            self.assertEqual(artifact_counts["pg_conversation_logs"], 2)
+
+            # As many rows, but one of them another conversation's.
+            ok, _, mismatches = verify(pg_conversation_logs=Counter({(minutes, 0): 1, (agenda, 1): 1}))
+            self.assertFalse(ok)
+            self.assertEqual(mismatches, [
+                "pg_conversation_logs: artifact=2 live=2 (1 live not in the artifact, "
+                "1 of the artifact not live in the channels)",
+            ])
+            # A row the channels hold and the artifact does not, and the reverse.
+            _, _, mismatches = verify(pg_conversation_logs=logs + Counter({(agenda, 0): 1}))
+            self.assertEqual(mismatches, [
+                "pg_conversation_logs: artifact=2 live=3 (1 live not in the artifact, "
+                "0 of the artifact not live in the channels)",
+            ])
+            _, _, mismatches = verify(pg_conversation_logs=Counter({(minutes, 0): 1}))
+            self.assertEqual(mismatches, [
+                "pg_conversation_logs: artifact=2 live=1 (0 live not in the artifact, "
+                "1 of the artifact not live in the channels)",
+            ])
+            # An audit row is counted under its name.
+            _, _, mismatches = verify(pg_tool_invocations=Counter({(minutes, 1, "lookup"): 1}))
+            self.assertEqual(mismatches, [
+                "pg_tool_invocations: artifact=2 live=1 (0 live not in the artifact, "
+                "1 of the artifact not live in the channels)",
+            ])
+            # A family the store counts is still held by its count, and a table that is
+            # not beside this store is not held at all.
+            ok, _, mismatches = verify_artifact(path, {**counts, "facts": 2}, {"pg_conversation_logs": logs})
+            self.assertEqual((ok, mismatches), (False, ["facts: artifact=1 live=2"]))
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
