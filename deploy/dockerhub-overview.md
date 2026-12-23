@@ -26,9 +26,8 @@ docker compose up -d
 ```
 
 The API **self-initializes** its database schemas on first boot (idempotent) and
-seeds default config. First start also downloads the embedding model (~2.3 GB;
-translation models download lazily on first use) into a persistent cache, so
-later starts are fast.
+seeds default config. First start also downloads the embedding model (~2.3 GB)
+into a persistent cache, so later starts are fast.
 
 ```bash
 curl "http://localhost:12319/api/health?include_memory=true"
@@ -62,7 +61,7 @@ release in the `org.opencontainers.image.version` label.
 
 `linux/amd64`. The image bundles PyTorch + Transformers + sentence-transformers —
 under 1 GB to pull for `latest`, ~4.4 GB for `latest-gpu` (the CUDA runtime is most
-of that); the embedding/translation models themselves download at runtime into the
+of that); the embedding and rerank models themselves download at runtime into the
 mounted cache volume.
 
 ## Configuration

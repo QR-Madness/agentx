@@ -7,6 +7,9 @@ import type { BubbleProps } from './types';
 
 export function AssistantBubble({ message, agentName, avatarId, onRegenerate, onAmbassador, ambassadorStatus }: BubbleProps<'assistant'>) {
   const displayName = message.agentName || agentName || 'Assistant';
+  // A part of a turn that only reasoned and called tools has no text of its
+  // own: nothing to render, and nothing to copy or ask about.
+  const hasText = message.content.trim().length > 0;
 
   return (
     <div className="message-bubble assistant">
@@ -35,7 +38,7 @@ export function AssistantBubble({ message, agentName, avatarId, onRegenerate, on
           <ThinkingBubble thinking={message.thinking} defaultExpanded={false} />
         )}
 
-        <MessageContent content={message.content} />
+        {hasText && <MessageContent content={message.content} />}
 
         <MetadataBar
           model={message.model}
@@ -49,14 +52,16 @@ export function AssistantBubble({ message, agentName, avatarId, onRegenerate, on
           research={message.research}
         />
 
-        <MessageActions
-          content={message.content}
-          isAssistant={true}
-          timestamp={new Date(message.timestamp)}
-          onRegenerate={onRegenerate}
-          onAmbassador={onAmbassador ? () => onAmbassador(message) : undefined}
-          ambassadorStatus={ambassadorStatus}
-        />
+        {hasText && (
+          <MessageActions
+            content={message.content}
+            isAssistant={true}
+            timestamp={new Date(message.timestamp)}
+            onRegenerate={onRegenerate}
+            onAmbassador={onAmbassador ? () => onAmbassador(message) : undefined}
+            ambassadorStatus={ambassadorStatus}
+          />
+        )}
       </div>
     </div>
   );

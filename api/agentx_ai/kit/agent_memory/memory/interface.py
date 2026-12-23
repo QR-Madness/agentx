@@ -2,12 +2,13 @@
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..portability import MemoryExport
 
-from ..models import Turn, Entity, Fact, Goal, Strategy, MemoryBundle, compute_claim_hash
+from ..models import Turn, Entity, Fact, Goal, Strategy, MemoryBundle, compute_claim_hash, storable_text
 from ..embeddings import get_embedder
 from ..config import get_settings
 from ..audit import MemoryAuditLogger, OperationType, MemoryType
@@ -125,47 +126,66 @@ class AgentMemory:
         channels.append("_global")
         return channels
 
-    def store_turn(self, turn: Turn) -> None:
+    def store_turn(self, turn: Turn) -> Turn:
         """
-        Store a conversation turn in episodic memory.
+        Store one conversation turn: ``store_turns`` with a single turn.
+
+        The position the turn arrives with is ignored; its ``index`` is the
+        allocated position when this returns.
 
         Args:
             turn: Turn object to store
+
+        Returns:
+            The stored turn (the same object)
         """
+        return self.store_turns([turn])[0]
+
+    def store_turns(self, turns: Sequence[Turn]) -> list[Turn]:
+        """
+        Store the turns of one conversation, in the order given.
+
+        A turn is stored when its transcript row commits (``conversation_logs``);
+        memory's projection of it is written with it, best effort
+        (``EpisodicMemory.store_turns``). This raises only when the transcript
+        rows could not be committed. A caller may try the same turns again: a
+        turn the transcript holds already is given back at the place it holds,
+        never written twice, and what follows a store runs for it as for a turn
+        just written.
+
+        **The position a turn arrives with is ignored.** Positions are allocated
+        by the store: new turns take consecutive positions after the
+        conversation's last turn, and a turn the transcript holds keeps its own,
+        so a call that mixes them need not come back consecutive or ascending.
+        Each turn's ``index`` is its position when this returns.
+
+        Before the store, a turn that has no vector is given one, best effort:
+        if the embedder fails, the turns it did not serve are stored without a
+        vector and the embedding backfill gives them one later. After the store,
+        working memory, the ``TURN_STORED`` event of each turn and the retrieval
+        cache follow, each best effort as well: the turns are stored by then,
+        and a failure there is logged, never raised.
+
+        Args:
+            turns: Turns of one conversation
+
+        Returns:
+            The turns, each with its final ``index``
+        """
+        turns = list(turns)
+        if not turns:
+            return []
         start_time = time.perf_counter()
         success = True
         error_msg = None
 
         try:
-            # Generate embedding if not provided
-            if turn.embedding is None:
-                turn.embedding = self.embedder.embed_single(turn.content)
-
-            # Store in Neo4j (graph)
-            self.episodic.store_turn(turn, user_id=self.user_id, channel=self.channel, agent_id=self.agent_id)
-
-            # Store in PostgreSQL (logs)
-            self.episodic.store_turn_log(turn, channel=self.channel)
-
-            # Update working memory
-            self.working.add_turn(turn)
-
-            # Emit turn stored event
-            self.events.emit(
-                MemoryEventEmitter.TURN_STORED,
-                TurnStoredPayload(
-                    event_name=MemoryEventEmitter.TURN_STORED,
-                    turn_id=turn.id,
-                    conversation_id=turn.conversation_id,
-                    role=turn.role,
-                    content=turn.content,
-                    user_id=self.user_id,
-                    channel=self.channel,
-                )
+            self._embed_turns(turns)
+            stored = self.episodic.store_turns(
+                turns, user_id=self.user_id, channel=self.channel, agent_id=self.agent_id,
             )
-
-            # Invalidate retrieval cache for this scope
-            self._invalidate_retrieval_cache()
+            self._after_turns_stored(stored)
+            return stored
         except Exception as e:
             success = False
             error_msg = str(e)
@@ -177,12 +197,70 @@ class AgentMemory:
                 memory_type=MemoryType.EPISODIC.value,
                 user_id=self.user_id,
                 session_id=self.session_id,
-                conversation_id=turn.conversation_id,
+                conversation_id=turns[0].conversation_id,
                 channel=self.channel,
-                record_ids=[turn.id],
+                record_ids=[turn.id for turn in turns],
                 latency_ms=latency_ms,
                 success=success,
                 error_message=error_msg,
+            )
+
+    def _embed_turns(self, turns: list[Turn]) -> None:
+        """Give each turn that has text and no vector one from the embedder, all
+        of them in one request. Best effort: when the request fails, the embedder
+        is not asked again and those turns keep no vector."""
+        bare = [turn for turn in turns if turn.embedding is None and turn.content.strip()]
+        if not bare:
+            return
+        try:
+            vectors = self.embedder.embed([turn.content for turn in bare])
+            if len(vectors) != len(bare):
+                raise ValueError(f"{len(vectors)} vectors came back for {len(bare)} texts")
+        except Exception as e:  # noqa: BLE001 — a turn is stored with or without its vector
+            logger.warning(
+                "The embedder failed (%s): %d turn(s) of conversation %s are stored without "
+                "a vector, and the embedding backfill gives them one",
+                e, len(bare), turns[0].conversation_id,
+            )
+            return
+        for turn, vector in zip(bare, vectors, strict=True):
+            turn.embedding = vector
+
+    def _after_turns_stored(self, turns: list[Turn]) -> None:
+        """What follows a store: working memory, each turn's event, the retrieval
+        cache. The turns are stored by now, so nothing here may raise: an
+        exception would tell the caller to store the same turns a second time."""
+        conversation_id = turns[0].conversation_id
+        try:
+            for turn in turns:
+                self.working.add_turn(turn)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "Working memory was not updated with the turns of conversation %s: %s",
+                conversation_id, e,
+            )
+        for turn in turns:
+            try:
+                self.events.emit(
+                    MemoryEventEmitter.TURN_STORED,
+                    TurnStoredPayload(
+                        event_name=MemoryEventEmitter.TURN_STORED,
+                        turn_id=turn.id,
+                        conversation_id=turn.conversation_id,
+                        role=turn.role,
+                        content=turn.content,
+                        user_id=self.user_id,
+                        channel=self.channel,
+                    )
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning("The stored event of turn %s was not emitted: %s", turn.id, e)
+        try:
+            self._invalidate_retrieval_cache()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "The retrieval cache was not invalidated after the turns of conversation %s: %s",
+                conversation_id, e,
             )
 
     def get_conversation_participants(self, conversation_id: str) -> list[str]:
@@ -915,6 +993,8 @@ class AgentMemory:
         Returns:
             MemoryBundle with aggregated results
         """
+        # A query's words are bound into PostgreSQL, whose driver refuses a text with a NUL.
+        query = storable_text(query)
         start_time = time.perf_counter()
         success = True
         error_msg = None

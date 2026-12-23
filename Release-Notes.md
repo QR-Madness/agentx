@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.316 -->
+<!-- release-version: 0.21.337 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -21,19 +21,19 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 
 ### Highlights
 
-- **Settings that explain themselves** — search jumps to any setting, an **Overview** says what to set up first; all 210 match the Settings Reference.
-- **Link OpenRouter in one click** — sign in once, no key pasting; the card shows balance and spend, repairs renamed models.
-- **Model Providers, rebuilt** — connect any OpenAI-compatible endpoint as `yourid:model`. A **supply line** shows where turns go: provider, context, price, fallback.
-- **The whole organization on one chart** — **Open Organization** charts managers, teams, independents; drag to arrange, edit teams and roles in place, see what won't work.
+- **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; built-in tools show plain names; emphasis marks what is selected, running or wrong.
+- **Settings that explain themselves** — search jumps to any setting, **Overview** says what to set up first.
+- **Model Providers, rebuilt** — link OpenRouter in one click (balance and spend on the card) or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
+- **The whole organization on one chart** — **Open Organization** charts managers, teams and independents; drag to arrange, edit teams and roles in place.
 - **Extract: move memory out, safely** — evict a channel to the server vault: export → verify → wipe → receipt; nothing is deleted unverified.
-- **Agents read the web far more cheaply** — `web_extract` returns only the passages your query needs; per-turn budgets cap *calls and dollars*.
-- **The server image is CPU-only, ~85% smaller** — GPU hosts use `latest-gpu` (`docker-compose.gpu.yml` selects it); `docker run --gpus` users must switch tags; external Redis needs 6+.
+- **Agents read the web more cheaply** — `web_extract` returns only the passages your query needs; per-turn budgets cap *calls and dollars*.
+- **The server image is CPU-only, ~85% smaller** — GPU hosts use `latest-gpu`; `docker run --gpus` users must switch tags; external Redis needs 6+.
+- **Removed** — Translation (non-commercial model license; your chat model translates), `/api/agent/run`, drafting and offline reasoning.
 
 ### Fixes
 
-- **Claude works again via Anthropic** — it no longer sends the temperature current models reject.
-- **Settings asks for a default model once a provider connects**; background runs use it, and chat without one links to Model Roles.
-- **No false "100% context" after a settings change.**
-- **Settings that claimed to save now do** — audio input, speech generation, Ambassador's voice and Web Search source-policy lists (one edit wiped the rest).
-- **Memory moves are complete** — exports carry procedures, Replace import resets the PostgreSQL mirror; Consolidate reports dropped relationships, reloads lists.
-- **Security updates** — a critical DOMPurify bypass, Tauri's origin check and URL handling, torch loading, Django, PyJWT, MCP OAuth and more; manager image lockfile-pinned, CLI on PATH.
+- **Claude works again via Anthropic** — no temperature is sent to models that reject it.
+- **Turns and plans are recorded reliably** — a turn is saved once its transcript row is written; delegating no longer overwrites earlier turns; a plan closes its own goal.
+- **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists save; no false "100% context" after a change.
+- **Memory moves are complete** — v3 exports add procedures and entity links; audit entries older than 30 days are dropped.
+- **Security updates** — a critical DOMPurify bypass; Tauri, torch, Django, PyJWT and MCP OAuth fixes; manager image pinned, CLI on PATH.

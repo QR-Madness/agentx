@@ -135,7 +135,7 @@ ROLE_MEMBERS: dict[str, dict[str, str]] = {
 # (a ROLE_MEMBERS `source` above). There are exactly two documented escape
 # hatches; a `*_model` setting that is in NEITHER a family NOR one of these lists
 # fails the guard. Keys are the setting's identifier — a memory Settings field
-# name, a ConfigManager dot-path, or an `AgentConfig`/`SpeculativeConfig` field.
+# name or a ConfigManager dot-path.
 
 # Bucket (b): falls through to the *calling agent/profile's own model*
 # (`complete_with_fallback`, Foundation #4). Empty here means "use the active
@@ -146,8 +146,6 @@ INHERITS_AGENT_MODEL: dict[str, str] = {
     "feature_default_model": "bulk memory root; empty → the default chat model",
     "planner.model": "the chat planner runs on the active agent's model",
     "ambassador.model": "the ambassador answers on its own profile's model",
-    "reasoning_model": "AgentConfig: `reasoning_model or default_model`",
-    "drafting_model": "AgentConfig: `drafting_model or default_model`",
     "reasoning.step_back_model": "step_back pre-call thinks on the active turn's model",
     "reasoning.sc_model": "self-consistency samples on the active turn's model",
 }
@@ -159,8 +157,6 @@ EXEMPT_SPECIALIZED: dict[str, str] = {
     "local_embedding_model": "embeddings (local sentence-transformers)",
     "cross_encoder_model": "cross-encoder reranker — not a chat model",
     "images.default_model": "image-generation model — not a text LLM",
-    "draft_model": "speculative draft — matched pair with target_model",
-    "target_model": "speculative target — matched pair with draft_model",
 }
 
 

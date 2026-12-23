@@ -11,7 +11,7 @@
  * content is a small host that opens one document, as WorkspacesPanel does.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import type { WorkspaceDocument } from '../../lib/api';
@@ -94,6 +94,16 @@ async function startEditing(draft?: string) {
 }
 
 describe('DocumentPreviewModal unsaved edits', () => {
+  // The drawer's content is lazy: ModalPortal imports the stubs module (mocked
+  // above; './stubs' from where it sits) on first open, and the mock imports the
+  // real preview (MessageContent and all). Cold, that load runs inside findBy's
+  // 1000 ms, and in CI's full run it did not always fit, so the first test saw
+  // only the Suspense fallback. Await the load itself here; the portal's import
+  // then resolves from the module cache.
+  beforeAll(async () => {
+    await import('../modals/stubs');
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     api.fetchDocumentText.mockResolvedValue('# Field notes\n');

@@ -38,8 +38,26 @@ required).
 |---------|-------|----------------------------|
 | `api` | built from `Dockerfile` | 8G / 4G |
 | `neo4j` | `neo4j:5.15-community` | 4G / 2G |
-| `postgres` | `pgvector/pgvector:pg16` | 2G / 512M |
+| `postgres` | `pgvector/pgvector:0.8.7-pg16` | 2G / 512M |
 | `redis` | `redis:7-alpine` | 768M / 256M |
+
+The PostgreSQL image is named by its pgvector version; `AGENTX_POSTGRES_IMAGE` overrides it.
+A database made on an earlier image moves to the named one in two steps, and both happen by
+themselves: the next `up` recreates the service on the new library, and the schema bootstrap
+updates the extension in the database
+(`SELECT extversion FROM pg_extension WHERE extname = 'vector'` then says `0.8.7`).
+
+A database whose extension is *newer* than the named image provides is not moved back: the
+bootstrap stops and says so. Today that is a database created from the floating `pg16` tag,
+which this line named before v0.21.321, where the tag was pulled on or after 2026-12-08: the
+query above says `1.0.0` there. Keep it on the image it was created from with
+`AGENTX_POSTGRES_IMAGE=pgvector/pgvector:1.0.0-pg16` in `.env`.
+
+The `1.0.0` image is built on a newer Debian release than the `0.8.x` ones. A database that
+has run on both has run on two C libraries, and PostgreSQL warns of a collation version
+mismatch while it is on the one it was not created on. Once it is on the image it will stay
+on, `REINDEX DATABASE agent_memory;` rebuilds its indexes under that library; if the warning
+is still there, `ALTER DATABASE agent_memory REFRESH COLLATION VERSION;` records it.
 
 ## Required configuration
 

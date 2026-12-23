@@ -91,7 +91,7 @@ POST /api/agent/chat/stream
   "message": "Research and summarize the latest on X",
   "agent_profile_id": "some-profile",
   "workflow_id": "my-workflow",
-  "session_id": "optional"
+  "session_id": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
 

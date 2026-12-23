@@ -38,7 +38,7 @@ conversation meta.
    (Neo4j is the RAM constraint). The friends-and-family alpha shape.
 2. **Per-tenant Fly apps** (moderate): one app per tenant (api/neo4j/postgres/redis
    machines on volumes, private networking, Fly proxy TLS). `autostop/autostart` on the
-   API machine is the cost lever — **requires lazy translation loading** (19.2.1).
+   API machine is the cost lever (the largest resident model, NLLB-200, was removed 2026-12-22).
 3. **Shared multi-tenant stack** (most code, the real cost win): one API fleet + shared
    PG/Redis/Neo4j keyed by `user_id`. Marginal tenant ≈ storage + embeddings (pennies).
    Requires 19.4.
@@ -119,7 +119,7 @@ re-embed plumbing remains the fallback for any future model/dimension change.
 
 | Component | Fly.io ~/mo | AWS Fargate ~/mo | Notes |
 |---|---|---|---|
-| API (2 vCPU shared / 4 GB) | ~$24 | ~$72 | Fly autostop cuts 50–70% once translation is lazy |
+| API (2 vCPU shared / 4 GB) | ~$24 | ~$72 | Fly autostop cuts 50–70% |
 | Neo4j (2 GB + 10 GB vol) | ~$13 | ~$40 | or Aura Free ($0, pauses) / shared Aura Pro ~$65 total |
 | Postgres (1 GB + vol) | ~$8 | ~$30 (RDS t4g.micro ~$15) | Supabase/Neon free tiers viable |
 | Redis (256 MB) | ~$3 | Upstash paygo ≈ $0–2 | sessions/runs/sidecars |
@@ -145,7 +145,7 @@ marginal tenant <$1/mo + their LLM spend. **LLM/API usage dwarfs hosting in ever
 
 | Component | Resident | When resident | Lever |
 |---|---|---|---|
-| NLLB-200-distilled-600M + language detection | **3.03 GB** | first translate/detect call, then for the process lifetime | idle-unload · int8 runtime · optional install |
+| ~~NLLB-200-distilled-600M + language detection~~ | ~~3.03 GB~~ | — | **removed 2026-12-22** (the Translation kit) |
 | Docker Desktop VM (Linux only) | **~2.0 GB** above the containers | whenever Desktop runs | native Docker Engine has no VM |
 | bge-m3 local embedder | **1.44 GB** (lower bound) | default — `embedding_provider=local` | cloud bge-m3 is already vector-compatible |
 | Neo4j | **0.87 GB** fresh; caps 2 G heap + 1 G pagecache | always | store is 33 MB — right-size the caps |
@@ -161,11 +161,9 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
 
 ### Bottlenecks (ranked)
 
-1. **Translation models** — no longer eager: `get_translation_kit` is a `@lazy_singleton`, loaded
-   only by the `detect_language` / `translate` tools and the translate view (status reads use
-   `get_if_initialized()`). But once anything triggers it, NLLB-200 + language detection hold
-   **3.03 GB for the life of the process** — the largest consumer measured. Fix (19.2.1): idle-unload,
-   an int8 runtime, or ship translation as an optional extra.
+1. ~~**Translation models**~~ — **gone (2026-12-22).** The Translation kit, the largest consumer
+   measured (3.03 GB once loaded), was removed: NLLB-200's license is non-commercial and the chat model
+   translates ([Decisions.md](../../Decisions.md), "Rejected").
 2. **Neo4j** — measured smaller than assumed (above); its long-running cost is set by
    over-provisioned config. Right-size first. The storage question (19.5) is about operations and
    tenancy more than RAM. Community licensing still decides the tenancy model.
@@ -195,11 +193,8 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
 
 ### 19.2 Cloud-profile prerequisites (needed by every later shape)
 
-- [ ] **19.2.1 Lazy/optional translation** — deployment profile flag
-      (`TRANSLATION_ENABLED=false` or lazy-load on first use); keeps API machines small
-      and makes autostop viable. **Lazy half shipped** (`get_translation_kit` is a
-      `@lazy_singleton`); the `TRANSLATION_ENABLED` flag is not built. Once loaded the models hold
-      3.03 GB for the life of the process, so idle-unload belongs here too — see 19.2.6.
+- [x] **19.2.1 Lazy/optional translation** — resolved by removal (2026-12-22): the Translation
+      kit is gone, so there is no flag to build and nothing to unload.
 - [ ] **19.2.6 Footprint track — torch-free inference** (research:
       [2026-10-torch-free-inference-research.md](../research/2026-10-torch-free-inference-research.md)).
       Two separate problems, with separate fixes:
@@ -216,23 +211,22 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
         `security/audit-allowlist.toml` (ADR-20) clear when the steps below drop transformers, or
         with a transformers 5 migration, whichever lands first.
       - **Resident RAM** (measured budget above), ordered so the vector index is touched last:
-        1. Language ID → fastText lid.176 / GlotLID, wired into translation's `src_lang` — fixes the
-           English-source bug ([translation-web-search.md](../backlog/translation-web-search.md)).
-           ~0.60 → ~0.15 GB.
+        1. ~~Language ID → fastText lid.176 / GlotLID~~ — moot: the detector served only
+           translation and went with it (2026-12-22).
         2. Reranker → fastembed `TextCrossEncoder` (ONNX). Already 0.04 GB; the point is losing torch.
-        3. NLLB → CTranslate2 `int8_float32`, plus idle-unload. ~2.43 → ~0.8 GB (estimate).
+        3. ~~NLLB → CTranslate2 `int8_float32`~~ — moot: NLLB was removed (2026-12-22).
         4. bge-m3 → ONNX int8 **with the embedding table quantized** (include `Gather`; Linear-only
            int8 stalls near 1.3 GB). Shadow index, an `eval_recall` recall@10 gate, then re-embed
            through the portability envelopes. Re-check cloud↔local parity: int8 is ~0.999, not 1.0.
         5. Optional — EmbeddingGemma-300M A/B on `eval_recall`: 62.49 vs 54.60 multilingual retrieval
            (MMTEB v2, Google's own paper) at about half the size. It breaks cloud parity outright, so
            the cloud path would need a provider for it too.
-      Once 1–4 land, torch leaves the dependency set entirely: estimated RSS ~5.2 → ~1.0–1.9 GB.
+      Once 2 and 4 land, torch leaves the dependency set entirely.
 - [ ] **19.2.2 Async memory import** — `/api/memory/import` becomes a `/api/jobs/*` job
       (it's synchronous today): progress reporting, size limits, and validation of the
       envelope's `embedder_info` against the target cluster's embedding config
       (dimension mismatch = known pgvector failure mode).
-- [ ] **19.2.3 Envelope v2** — fold in agent profiles, prompt layers, config,
+- [ ] **19.2.3 A wider envelope** (memory's own is at version 3) — fold in agent profiles, prompt layers, config,
       conversation meta; optional sidecar tarball for workspace blobs + document
       re-ingest. (Profiles/config are trivial YAML/JSON; blobs are the bulky part.)
 - [ ] **19.2.4 SSE heartbeat** — periodic comment frame on `/agent/chat/stream` so idle
@@ -261,7 +255,7 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
 - [ ] Fly app template (api/neo4j/pg/redis machines + volumes + private networking);
       provisioning driver (Fly Machines API) — could live in the manager as a new
       cluster backend.
-- [ ] API machine autostop/autostart; measure cold-start with lazy translation.
+- [ ] API machine autostop/autostart; measure cold-start.
 - [ ] Per-tenant Neo4j decision: tiny self-run machine vs Aura Free (pauses) — pick per
       tenant tier.
 - [ ] Bundle-ingest control-plane flow (presigned upload → provision → import job →

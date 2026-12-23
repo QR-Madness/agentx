@@ -55,8 +55,7 @@ runs on.
 | Subsystem | What it does |
 |-----------|--------------|
 | [Agent](/docs/architecture/overview.md) | Per-request orchestrator. Sessions, context budgeting, tool loop, output parsing. |
-| [Reasoning](/docs/features/reasoning.md) | Six thinking patterns — native, step-by-step, step-back, reflection, deep reflection, consensus — auto-selected per task, plus a Tree-of-Thought / ReAct kit for offline runs. |
-| [Drafting](/docs/features/reasoning.md) | Speculative decoding, multi-stage pipelines, N-best candidates. |
+| [Reasoning](/docs/features/reasoning.md) | Six thinking patterns — native, step-by-step, step-back, reflection, deep reflection, consensus — auto-selected per task. |
 | [MCP Client](/docs/features/mcp.md) | Connect to external tool servers over stdio, SSE, or streamable HTTP. |
 | [Providers](/docs/features/providers.md) | One interface across five providers — swap models per request. |
 | [Prompts](/docs/features/prompts.md) | Profile-based composition with a global prompt layer; sections compose at runtime. |

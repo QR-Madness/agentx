@@ -1,12 +1,13 @@
 """Background consolidation jobs for memory processing."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, UTC
 from typing import Any, TYPE_CHECKING
 from collections.abc import Callable
 from uuid import uuid4
 import logging
 import json
+import queue
 import re
 import time
 
@@ -1045,9 +1046,9 @@ def _fetch_pending_conversations(
     count seen by the debug census query. Discovery spans every user, so it
     reads through ``CrossUserStore``.
     """
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
-    cross_user = CrossUserStore()
+    cross_user = cross_user_store()
 
     # First, check what conversations exist at all (for debugging)
     conversations_found = cross_user.conversation_census()
@@ -2012,15 +2013,17 @@ async def consolidate_episodic_to_semantic(
 
     Args:
         progress_callback: Optional callback(stage, details) for progress reporting.
-        only_conversation_id: If set, restrict both phases to this one conversation
-            (the rest of the cluster is left untouched). Used by the
-            ``debug_attribution`` harness for a fast, non-destructive single-run.
+        only_conversation_id: If set, restrict both phases to this one conversation:
+            no other conversation is consolidated. What is extracted from it is still
+            checked against the user's existing facts, so a correction or a
+            contradiction in it can supersede one of them. Used by the
+            ``debug_attribution`` harness, under a throwaway user, for a fast single run.
 
     Returns:
         Dictionary with consolidation metrics
     """
     from ..memory.backend import consolidation_store
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
     job_start = time.perf_counter()
     job_id = str(uuid4())[:8]
@@ -2080,7 +2083,7 @@ async def consolidate_episodic_to_semantic(
         # Turn-level idempotency (assistant self-knowledge): only assistant turns
         # not yet marked ``t.self_consolidated``; collect only those. Discovery
         # spans every user, so it reads through CrossUserStore.
-        assistant_records = CrossUserStore().pending_assistant_conversations(only_conversation_id)
+        assistant_records = cross_user_store().pending_assistant_conversations(only_conversation_id)
         logger.info(f"Self-extraction: {len(assistant_records)} conversations with assistant turns")
 
         extraction_service = get_extraction_service()
@@ -2147,10 +2150,10 @@ def detect_patterns() -> dict[str, Any]:
     Returns:
         Dictionary with pattern detection metrics
     """
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
     patterns_extracted = 0
-    store = CrossUserStore()
+    store = cross_user_store()
 
     # Conversations with successful outcomes whose pattern isn't extracted yet (≤20).
     records = store.successful_conversations_without_patterns()
@@ -2160,20 +2163,32 @@ def detect_patterns() -> dict[str, Any]:
     # Embed every strategy description in one batched call instead of one embed
     # per record.
     descs = [
-        f"Use {', '.join(r['tools'])} for {r.get('task_type', 'general')} tasks"
+        f"Use {', '.join(r['tools'])} for {r.get('task_type') or 'general'} tasks"
         for r in records
     ]
     embeddings = embedder.embed(descs, timeout=_BG_EMBED_TIMEOUT_S) if records else []
 
+    failure: Exception | None = None
     for record, strategy_desc, embedding in zip(records, descs, embeddings, strict=True):
         conv_id = record["conversation_id"]
         tools = record["tools"]
-        task_type = record.get("task_type", "general")
+        task_type = record.get("task_type") or "general"
 
-        store.record_pattern_success(task_type, tools, strategy_desc, embedding, conv_id)
+        try:
+            store.record_pattern_success(
+                task_type, tools, strategy_desc, embedding, conv_id, user_id=record.get("user_id"),
+            )
+        except Exception as e:  # noqa: BLE001 — one conversation must not keep the rest waiting
+            # It stays unmarked and is read again next run; the others go on.
+            failure = e
+            logger.warning(f"Pattern from {conv_id} not recorded: {e}")
+            continue
 
         patterns_extracted += 1
         logger.info(f"Extracted pattern from {conv_id}: {tools}")
+
+    if failure is not None and not patterns_extracted:
+        raise failure  # nothing was recorded at all: the store's failure, not one conversation's
 
     return {"items_processed": patterns_extracted}
 
@@ -2192,17 +2207,21 @@ def _derive_procedure_scope(signal: str, channel: str | None, agent_id: str | No
     return channel or "_global"
 
 
-def _resolve_user_for_conversation(conversation_id: Any) -> str:
-    """Resolve the owning user_id for a conversation (defaults to 'default')."""
-    from ..memory.cross_user import CrossUserStore
+def _resolve_user_for_conversation(conversation_id: Any) -> str | None:
+    """Whose a conversation's candidates are: its owner, or None when nobody can be named.
 
-    try:
-        uid = CrossUserStore().owner_of_conversation(str(conversation_id))
-        if uid:
-            return uid
-    except Exception as e:  # noqa: BLE001
-        logger.debug(f"User resolve for conversation {conversation_id} failed: {e}")
-    return "default"
+    The graph may hold a conversation with no owner; what was learned from one
+    has always been the default user's, and still is. On PostgreSQL every row has
+    an owner, so the store names nobody only when no user holds the conversation
+    any more, or when two users hold one with that id. A lookup that fails
+    raises: the caller leaves the candidates for a later run.
+    """
+    from ..memory.backend import POSTGRES, cross_user_store, memory_store
+
+    owner = cross_user_store().owner_of_conversation(str(conversation_id))
+    if owner:
+        return owner
+    return None if memory_store() == POSTGRES else "default"
 
 
 async def distill_procedures(progress_callback: Callable | None = None) -> dict[str, Any]:
@@ -2213,7 +2232,12 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
     and distills the survivors into durable, scoped Procedure nodes — strengthening a
     near-duplicate instead of creating a duplicate. The dedupe-on-write step makes a
     re-run after a mid-job crash converge rather than double-create (the Procedure
-    write is Neo4j, the candidate mark is PostgreSQL — no cross-store transaction).
+    write and the candidate mark are not one transaction).
+
+    A candidate is its conversation's owner's: the staging table keeps no owner, so
+    the store is asked, before anything reaches the model. Two users' candidates in
+    one scope are distilled apart. Candidates nobody can be named for are discarded
+    and counted as ``unowned``; where the lookup itself failed they stay pending.
     """
     from ..memory.backend import procedural_memory
 
@@ -2251,16 +2275,39 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
             "discarded": 0,
         }
 
-    # Group candidates by the scope (channel) their procedure will live in.
-    groups: dict[str, list[Any]] = {}
+    # Whose each candidate is, asked once a conversation.
+    owner_of: dict[str, str | None] = {}
+    unanswered: set[str] = set()
+    for conversation in dict.fromkeys(str(r.conversation_id) for r in rows):
+        try:
+            owner_of[conversation] = _resolve_user_for_conversation(conversation)
+        except Exception as e:  # noqa: BLE001 — a later run finds the store answering again
+            unanswered.add(conversation)
+            errors.append(f"owner[{conversation}]: {e}")
+
+    # Group candidates by whose they are and the scope (channel) their procedure will live in.
+    groups: dict[tuple[str, str], list[Any]] = {}
+    unowned: list[int] = []
     for r in rows:
+        conversation = str(r.conversation_id)
+        if conversation in unanswered:
+            continue  # left pending
+        owner = owner_of[conversation]
+        if owner is None:
+            unowned.append(int(r.id))
+            continue
         scope = _derive_procedure_scope(r.signal, r.channel, r.agent_id)
-        groups.setdefault(scope, []).append(r)
+        groups.setdefault((owner, scope), []).append(r)
+
+    if unowned:
+        # Nothing will name their owner later, so they are not left to be read every run.
+        procedural.mark_candidates(unowned, "discarded")
+        logger.warning(f"Procedure distillation: {len(unowned)} candidates discarded, no owner can be named")
 
     if progress_callback:
         progress_callback("discovery", {"candidates": len(rows), "scopes": len(groups)})
 
-    for scope, cands in groups.items():
+    for (user_id, scope), cands in groups.items():
         cand_ids = [int(c.id) for c in cands]
         batch = [{"signal": c.signal, "content": c.content} for c in cands]
         signals = sorted({c.signal for c in cands if c.signal})
@@ -2281,7 +2328,6 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
             discarded += len(cand_ids)
             continue
 
-        user_id = _resolve_user_for_conversation(cands[0].conversation_id)
         evidence = [f"cand:{cid}" for cid in cand_ids] + [
             f"conv:{c.conversation_id}" for c in cands
         ]
@@ -2334,6 +2380,7 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
         "procedures_created": created,
         "procedures_reinforced": reinforced,
         "discarded": discarded,
+        "unowned": len(unowned),
         "errors": errors,
     }
 
@@ -2345,12 +2392,12 @@ def apply_memory_decay() -> dict[str, Any]:
     Returns:
         Dictionary with decay metrics
     """
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
     decay_rate = get_settings().salience_decay_rate
 
     # Facts decay more slowly than entities: the square root of the entity rate.
-    entities_decayed, facts_decayed = CrossUserStore().decay_salience(
+    entities_decayed, facts_decayed = cross_user_store().decay_salience(
         decay_rate, decay_rate ** 0.5,
     )
     logger.info(f"Decayed {entities_decayed} entities")
@@ -2380,7 +2427,7 @@ def promote_to_global() -> dict[str, Any]:
         Dictionary with promotion results
     """
     from ..audit import MemoryAuditLogger
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
     settings = get_settings()
     min_confidence = settings.promotion_min_confidence
@@ -2394,28 +2441,31 @@ def promote_to_global() -> dict[str, Any]:
     errors: list[str] = []
 
     audit_logger = MemoryAuditLogger(settings)
-    store = CrossUserStore()
+    store = cross_user_store()
 
     # Find entities meeting promotion criteria
     for record in store.promotable_entities(min_confidence, min_access, min_conversations):
         entity_name = record["name"]
         source_channel = record["source_channel"]
+        owner = record.get("user_id")
 
         try:
             # Check if entity already exists in _global
-            existing = store.global_entity_named(entity_name)
+            existing = store.global_entity_named(entity_name, user_id=owner)
 
             if existing:
                 # Update salience if higher
                 if record["salience"] > existing["salience"]:
-                    store.raise_promoted_entity(existing["id"], record["salience"], source_channel)
+                    store.raise_promoted_entity(
+                        existing["id"], record["salience"], source_channel, user_id=owner,
+                    )
                     entities_updated += 1
             else:
                 # Create new entity in _global
                 new_id = str(uuid4())
                 store.create_global_entity(
                     new_id, entity_name, record["type"], record["description"],
-                    record["salience"], source_channel,
+                    record["salience"], source_channel, user_id=owner, source_id=record["id"],
                 )
                 entities_promoted += 1
 
@@ -2437,21 +2487,25 @@ def promote_to_global() -> dict[str, Any]:
     for record in store.promotable_facts(min_confidence, min_access):
         claim = record["claim"]
         source_channel = record["source_channel"]
+        owner = record.get("user_id")
 
         try:
             # Check if fact already exists in _global (by claim text)
-            existing = store.global_fact_with_claim(claim)
+            existing = store.global_fact_with_claim(claim, user_id=owner)
 
             if existing:
                 # Update confidence if higher
                 if record["confidence"] > existing["confidence"]:
-                    store.raise_promoted_fact(existing["id"], record["confidence"], source_channel)
+                    store.raise_promoted_fact(
+                        existing["id"], record["confidence"], source_channel, user_id=owner,
+                    )
                     facts_updated += 1
             else:
                 # Create new fact in _global
                 new_id = str(uuid4())
                 store.create_global_fact(
                     new_id, claim, record["confidence"], record["source"], source_channel,
+                    user_id=owner, source_id=record["id"],
                 )
                 facts_promoted += 1
 
@@ -2494,12 +2548,12 @@ def promote_to_global() -> dict[str, Any]:
 
 def cleanup_old_memories() -> dict[str, Any]:
     """Archive or delete old, low-salience memories."""
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
     retention_days = get_settings().episodic_retention_days
 
     # Archive old episodic memories, then delete very low salience orphan entities.
-    archived_count, deleted_count = CrossUserStore().archive_and_prune(retention_days)
+    archived_count, deleted_count = cross_user_store().archive_and_prune(retention_days)
     logger.info(f"Archived {archived_count} old conversations")
     logger.info(f"Cleaned up {deleted_count} low-salience orphan entities")
 
@@ -2523,9 +2577,9 @@ def reset_consolidation(delete_memories: bool = False) -> dict[str, Any]:
     Returns:
         Dictionary with reset metrics
     """
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
-    store = CrossUserStore()
+    store = cross_user_store()
     memories_deleted = 0
 
     # Clears the conversation-level markers and the turn-level ones (the real gate),
@@ -2578,8 +2632,25 @@ def trigger_reflection(
 
 def manage_audit_partitions() -> dict[str, Any]:
     """
-    Manage audit log partitions.
-    Creates future partitions and drops old ones based on retention settings.
+    Manage audit log partitions with the schema's own functions.
+
+    Two steps, each in a transaction of its own, so a failure in one cannot undo
+    the other:
+
+    - create: makes the partition of every day from today through
+      ``audit_partition_ahead_days`` ahead that has none
+      (``create_audit_partition``); ``partitions_created`` counts the days that
+      had none. A negative look-ahead counts as 0: today's partition is kept
+      whatever the setting says.
+    - drop: drops the partitions older than ``audit_retention_days``
+      (``drop_old_audit_partitions``); ``partitions_dropped`` is the count it
+      returns. A negative retention drops nothing and is reported: its cutoff
+      would lie in the future.
+
+    Days are whole dates counted from the database's ``CURRENT_DATE`` (today in
+    the session's time zone), as in the schema's functions, not from this
+    process's clock. A step that fails is logged, recorded in ``errors``
+    (``create:…`` or ``drop:…``), and the other step still runs.
 
     Returns:
         Dictionary with partition management results
@@ -2588,85 +2659,43 @@ def manage_audit_partitions() -> dict[str, Any]:
 
     settings = get_settings()
     retention_days = settings.audit_retention_days
-    ahead_days = settings.audit_partition_ahead_days
+    ahead_days = max(0, settings.audit_partition_ahead_days)
 
     partitions_created = 0
     partitions_dropped = 0
     errors: list[str] = []
 
-    with get_postgres_session() as session:
-        # Create future partitions
-        for day_offset in range(ahead_days + 1):
-            partition_date = datetime.utcnow().date() + timedelta(days=day_offset)
-            next_date = partition_date + timedelta(days=1)
+    # CURRENT_DATE is fixed for a transaction, so both statements see the same days.
+    try:
+        with get_postgres_session() as session:
+            missing = session.execute(text("""
+                SELECT count(*)
+                FROM generate_series(0, CAST(:ahead AS integer)) AS day_offset(n)
+                WHERE to_regclass('public.memory_audit_log_' || to_char(CURRENT_DATE + n, 'YYYYMMDD')) IS NULL
+            """), {"ahead": ahead_days}).scalar()
+            session.execute(text("""
+                SELECT create_audit_partition(CURRENT_DATE + n)
+                FROM generate_series(0, CAST(:ahead AS integer)) AS day_offset(n)
+            """), {"ahead": ahead_days})
+        # Counted once the transaction has committed.
+        partitions_created = int(missing or 0)
+    except Exception as e:
+        logger.warning(f"Failed to create audit partitions: {e}")
+        errors.append(f"create:{e}")
 
-            partition_name = f"memory_audit_log_{partition_date.strftime('%Y%m%d')}"
-
-            try:
-                # Check if partition already exists
-                result = session.execute(text("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM pg_class
-                        WHERE relname = :partition_name
-                        AND relkind = 'r'
-                    )
-                """), {"partition_name": partition_name})
-
-                exists = result.scalar()
-
-                if not exists:
-                    # Validate partition name to prevent SQL injection
-                    # (should only contain alphanumeric and underscore)
-                    if not re.match(r'^[a-zA-Z0-9_]+$', partition_name):
-                        logger.error(f"Invalid partition name format: {partition_name}")
-                        errors.append(f"invalid_name:{partition_name}")
-                        continue
-
-                    # Create partition - use identifier quoting for safety
-                    session.execute(text(f"""
-                        CREATE TABLE IF NOT EXISTS "{partition_name}"
-                        PARTITION OF memory_audit_log
-                        FOR VALUES FROM ('{partition_date.isoformat()}')
-                        TO ('{next_date.isoformat()}')
-                    """))
-                    partitions_created += 1
-                    logger.info(f"Created audit partition: {partition_name}")
-            except Exception as e:
-                logger.warning(f"Failed to create partition {partition_name}: {e}")
-                errors.append(f"create:{partition_name}:{e}")
-
-        # Drop old partitions beyond retention
-        cutoff_date = datetime.utcnow().date() - timedelta(days=retention_days)
-
+    if retention_days < 0:
+        logger.warning(f"audit_retention_days is negative ({retention_days}): no audit partition is dropped")
+        errors.append(f"drop:audit_retention_days is negative ({retention_days})")
+    else:
         try:
-            # Get list of existing partitions
-            result = session.execute(text("""
-                SELECT relname FROM pg_class c
-                JOIN pg_inherits i ON c.oid = i.inhrelid
-                JOIN pg_class p ON i.inhparent = p.oid
-                WHERE p.relname = 'memory_audit_log'
-                AND c.relkind = 'r'
-                ORDER BY relname
-            """))
-
-            for row in result:
-                partition_name = row[0]
-                # Extract date from partition name (format: memory_audit_log_YYYYMMDD)
-                try:
-                    date_str = partition_name.replace("memory_audit_log_", "")
-                    partition_date = datetime.strptime(date_str, "%Y%m%d").date()
-
-                    if partition_date < cutoff_date:
-                        # Validate partition name before dropping
-                        if re.match(r'^[a-zA-Z0-9_]+$', partition_name):
-                            session.execute(text(f'DROP TABLE IF EXISTS "{partition_name}"'))
-                            partitions_dropped += 1
-                            logger.info(f"Dropped old audit partition: {partition_name}")
-                except ValueError:
-                    # Skip partitions with unexpected naming
-                    continue
+            with get_postgres_session() as session:
+                dropped = session.execute(
+                    text("SELECT drop_old_audit_partitions(CAST(:days AS integer))"),
+                    {"days": retention_days},
+                ).scalar()
+            partitions_dropped = int(dropped or 0)
         except Exception as e:
-            logger.warning(f"Failed to drop old partitions: {e}")
+            logger.warning(f"Failed to drop old audit partitions: {e}")
             errors.append(f"drop:{e}")
 
     logger.info(
@@ -2752,19 +2781,92 @@ def _backfill_entity_embeddings(limit: int) -> int:
     dedupe) to them. The live path now embeds at store time; this self-healing
     sweep converges the backlog. Returns the number embedded.
     """
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
 
-    store = CrossUserStore()
+    store = cross_user_store()
     rows = store.entities_missing_embeddings(limit)
     if not rows:
         return 0
     texts = [Entity.compute_embedding_text(r["name"], r["description"], r["type"])
              for r in rows]
     vectors = get_embedder().embed(texts)
-    store.set_entity_embeddings(
-        [{"id": r["id"], "embedding": v} for r, v in zip(rows, vectors, strict=True)]
-    )
+    store.set_entity_embeddings([
+        {"id": r["id"], "user_id": r.get("user_id"), "embedding": v}
+        for r, v in zip(rows, vectors, strict=True)
+    ])
     return len(rows)
+
+
+# The turn backfill: how many turns one run may embed, how many go into one
+# request, and how long a request may take. A turn's text can be long and the
+# embedder serves one request at a time, so the requests are small (a chat turn's
+# own request waits behind one of them at most) and the wait is a background
+# job's, not a chat turn's.
+_TURN_EMBED_LIMIT = 200
+_TURN_EMBED_CHUNK = 16
+_TURN_EMBED_TIMEOUT_S = 120.0
+
+
+def _embed_turn_rows(embedder: Any, rows: list[Any]) -> list[dict[str, Any]]:
+    """``{id, user_id, embedding}`` for each of `rows` the embedder served: all of
+    them from one request, or, when that request is refused, those it takes one
+    by one. Empty when the request ran out of time: the texts are not asked for
+    again one by one then."""
+    def served(row: Any, vector: list[float]) -> dict[str, Any]:
+        return {"id": row["id"], "user_id": row.get("user_id"), "embedding": vector}
+
+    try:
+        vectors = embedder.embed([row["content"] for row in rows], timeout=_TURN_EMBED_TIMEOUT_S)
+        if len(vectors) == len(rows):
+            return [served(row, vector) for row, vector in zip(rows, vectors, strict=True)]
+        logger.warning(
+            f"Turn embedding backfill: {len(vectors)} vectors came back for {len(rows)} turns; "
+            "embedding them one by one"
+        )
+    except (TimeoutError, queue.Full) as e:
+        logger.warning(f"Turn embedding backfill: the embedder did not answer in time ({e!r})")
+        return []
+    except Exception as e:
+        logger.warning(
+            f"Turn embedding backfill: a request for {len(rows)} turns failed ({e}); "
+            "embedding them one by one"
+        )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            out.append(served(row, embedder.embed([row["content"]])[0]))
+        except Exception as e:
+            logger.warning(f"Turn embedding backfill: turn {row['id']} could not be embedded: {e}")
+    return out
+
+
+def _backfill_turn_embeddings(limit: int = _TURN_EMBED_LIMIT) -> int:
+    """Embed turns that were stored without a vector (bounded per run, newest first).
+
+    A turn is stored whether or not the embedder could serve it
+    (``AgentMemory.store_turns``), and vector search passes over it until it has a
+    vector. This pass gives it one. The turns are embedded a few per request, and
+    each request's vectors are written as soon as they are back. A request the
+    embedder refuses is repeated text by text, so one text it cannot take does
+    not hold back the others. The pass ends early when a request yields no vector
+    at all; the next run starts again from the newest. Returns the number of
+    turns given a vector.
+    """
+    from ..memory.backend import cross_user_store
+
+    store = cross_user_store()
+    rows = store.turns_missing_embeddings(limit)
+    if not rows:
+        return 0
+    embedder = get_embedder()
+    embedded = 0
+    for start in range(0, len(rows), _TURN_EMBED_CHUNK):
+        items = _embed_turn_rows(embedder, rows[start:start + _TURN_EMBED_CHUNK])
+        if not items:
+            break
+        store.set_turn_embeddings(items)
+        embedded += len(items)
+    return embedded
 
 
 def link_facts_to_entities() -> dict[str, Any]:
@@ -2780,17 +2882,31 @@ def link_facts_to_entities() -> dict[str, Any]:
     (bounded per run) so the write-time semantic band and ``--semantic`` dedupe
     can see pre-Slice-1 entities.
 
+    The job's cadence also carries the turn embedding backfill
+    (``_backfill_turn_embeddings``): turns stored without a vector are given one,
+    bounded per run. It is part of how a turn is stored, not of entity linking,
+    so it runs whether or not ``entity_linking_enabled`` is on.
+
     Returns:
         Dict with items_processed, links_created, facts_still_orphan,
-        embeddings_backfilled, errors.
+        embeddings_backfilled, turn_embeddings_backfilled, errors.
     """
-    from ..memory.cross_user import CrossUserStore
+    from ..memory.backend import cross_user_store
+
+    turn_embeddings_backfilled = 0
+    try:
+        turn_embeddings_backfilled = _backfill_turn_embeddings()
+        if turn_embeddings_backfilled:
+            logger.info(f"🔗 Backfilled {turn_embeddings_backfilled} turn embedding(s)")
+    except Exception as e:
+        logger.warning(f"Turn embedding backfill failed (will retry next run): {e}")
 
     settings = get_settings()
     if not settings.entity_linking_enabled:
         logger.debug("Entity linking is disabled")
         return {"items_processed": 0, "links_created": 0,
-                "facts_still_orphan": 0, "skipped": "disabled"}
+                "facts_still_orphan": 0, "skipped": "disabled",
+                "turn_embeddings_backfilled": turn_embeddings_backfilled}
 
     embeddings_backfilled = 0
     try:
@@ -2806,7 +2922,7 @@ def link_facts_to_entities() -> dict[str, Any]:
     facts_processed = 0
     facts_still_orphan = 0
     errors: list[str] = []
-    store = CrossUserStore()
+    store = cross_user_store()
 
     # All orphan facts (no 7-day window) — bounded by a config cap.
     facts_to_link = store.orphan_facts(settings.entity_linking_max_facts)
@@ -2841,7 +2957,7 @@ def link_facts_to_entities() -> dict[str, Any]:
                 facts_still_orphan += 1
                 continue
 
-            store.link_fact_to_entities(fact_id, matched_ids)
+            store.link_fact_to_entities(fact_id, matched_ids, user_id=user_id)
             links_created += len(matched_ids)
             logger.debug(f"Backfill linked fact '{claim[:50]}...' to {len(matched_ids)} entities")
 
@@ -2859,5 +2975,6 @@ def link_facts_to_entities() -> dict[str, Any]:
         "links_created": links_created,
         "facts_still_orphan": facts_still_orphan,
         "embeddings_backfilled": embeddings_backfilled,
+        "turn_embeddings_backfilled": turn_embeddings_backfilled,
         "errors": errors,
     }

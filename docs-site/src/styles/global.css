@@ -45,7 +45,7 @@
   --c-providers: #fbbf24;   /* amber-400   — providers    */
   --c-prompts: #2dd4bf;     /* teal-400    — prompts      */
   --c-memory: #22d3ee;      /* cyan-400    — memory       */
-  --c-translation: #34d399; /* emerald-400 — translation  */
+  --c-orchestration: #34d399; /* emerald-400 — orchestration */
 
   /* Gold energy ramp — reserved for *flow*: streaming tokens, delegation edges,
      the rising motes, and the one hero moment. Everything else stays cool cosmic

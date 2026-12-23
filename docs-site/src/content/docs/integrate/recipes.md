@@ -17,11 +17,6 @@ curl -N -X POST http://localhost:12319/api/agent/chat/stream \
   -H "Content-Type: application/json" \
   -d '{"message": "Draft a release note", "model": "llama3.2"}'
 
-# Translate (NLLB-200 language codes)
-curl -s -X POST http://localhost:12319/api/tools/translate \
-  -H "Content-Type: application/json" \
-  -d '{"text": "Hello, world!", "targetLanguage": "fra_Latn"}'
-
 # Recall the user's history on a topic
 curl -s -X POST http://localhost:12319/api/memory/user-history \
   -H "Content-Type: application/json" \

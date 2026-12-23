@@ -23,14 +23,14 @@ def _noop_log(_msg: str) -> None:
 
 def count_conversations() -> int:
     """Number of conversations in the connected cluster."""
-    from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-    return CrossUserStore().count_conversations()
+    from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+    return cross_user_store().count_conversations()
 
 
 def wipe_cluster(log: Log = _noop_log, err: Log = _noop_log) -> None:
     """DESTROY all memory data: every Neo4j node + the PG mirror tables."""
-    from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-    result = CrossUserStore().wipe_all()
+    from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+    result = cross_user_store().wipe_all()
     if result.pg_error:
         err(f"  postgres wipe note: {result.pg_error}")
     log(f"  wiped Neo4j nodes={result.graph_nodes}, postgres rows={result.pg_rows}")
@@ -38,8 +38,8 @@ def wipe_cluster(log: Log = _noop_log, err: Log = _noop_log) -> None:
 
 def list_user_ids() -> list[str]:
     """Every user id in the store. Snapshots are cluster-wide because the wipe is."""
-    from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-    return CrossUserStore().list_user_ids()
+    from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
+    return cross_user_store().list_user_ids()
 
 
 def testing_core_path(name: str) -> Path:
@@ -79,7 +79,8 @@ def make_snapshot(path: Path | str, log: Log = _noop_log) -> Path:
 def restore_snapshot(path: Path | str, log: Log = _noop_log, err: Log = _noop_log) -> int:
     """Wipe the cluster (removes eval residue) and re-import a snapshot bundle.
 
-    Returns the number of restored nodes.
+    Returns the number of restored records: nodes, and since envelope v3 the
+    edges between them.
     """
     from agentx_ai.kit.agent_memory.portability import MemoryImporter
 
@@ -90,5 +91,5 @@ def restore_snapshot(path: Path | str, log: Log = _noop_log, err: Log = _noop_lo
     for env in users:
         summary = MemoryImporter(env["user_id"]).import_export(env, mode="merge")
         restored += sum(c["total"] for c in summary["imported"].values())
-    log(f"  restored {len(users)} user(s), {restored} node(s) from {path}")
+    log(f"  restored {len(users)} user(s), {restored} record(s) from {path}")
     return restored

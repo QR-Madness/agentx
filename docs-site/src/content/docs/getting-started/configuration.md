@@ -11,10 +11,10 @@ Copy `.env.example` to `.env` in the project root. Variables are grouped by subs
 Chat doesn't read an environment variable for its default model. It uses the **Global Default
 Model** set in **Settings → Model Roles**; see
 [which model runs a turn](../features/providers.md#which-model-runs-a-turn). `DEFAULT_MODEL` sets
-the model for `/api/agent/run` only, in `provider:model` form:
+only the model `/api/agent/status` reports, in `provider:model` form:
 
 ```bash
-DEFAULT_MODEL=lmstudio:llama-3.2-1b-instruct   # /api/agent/run only; chat ignores it
+DEFAULT_MODEL=lmstudio:llama-3.2-1b-instruct   # /api/agent/status only; chat ignores it
 ```
 
 ### LM Studio (Local Models)
@@ -91,7 +91,7 @@ EMBEDDING_CACHE_TTL_SECONDS=900     # cache entry lifetime
 AGENTX_DEVICE=auto    # auto (CUDA if available, else CPU) | cpu | cuda | cuda:0
 ```
 
-Selects the device for **both** the local embedding model and the NLLB-200 translation models. `auto` uses CUDA when `torch.cuda.is_available()` is true. Verify the live choice at `GET /api/health` → `compute: {device, cuda_available}`. See [GPU Acceleration](../development/gpu.md) for setup (including the Windows CUDA-torch gotcha).
+Selects the device for the local embedding model. `auto` uses CUDA when `torch.cuda.is_available()` is true. Verify the live choice at `GET /api/health` → `compute: {device, cuda_available}`. See [GPU Acceleration](../development/gpu.md) for setup (including the Windows CUDA-torch gotcha).
 
 ### Django / Application
 
@@ -105,7 +105,6 @@ API_PORT=12319
 ### Security
 
 ```bash
-AGENTX_MAX_TEXT_LENGTH=100000        # Max input length (translation)
 AGENTX_MAX_CHAT_LENGTH=10000         # Max input length (chat)
 AGENTX_RATE_LIMIT_ENABLED=false      # Enable rate limiting
 AGENTX_RATE_LIMIT_DEFAULT=100/m      # Default rate limit

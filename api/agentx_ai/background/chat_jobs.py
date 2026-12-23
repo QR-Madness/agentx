@@ -188,7 +188,8 @@ def _run_job(job: dict[str, Any]) -> None:
             status="done",
             completed_at=datetime.now(UTC).isoformat(),
             response=result.answer or "",
-            session_id=job.get("session_id") or result.task_id,
+            # The conversation the job's turns are stored under.
+            session_id=result.session_id or job.get("session_id") or "",
             total_tokens=str(getattr(result, "total_tokens", 0) or 0),
             total_time_ms=str(getattr(result, "total_time_ms", 0) or 0),
         )

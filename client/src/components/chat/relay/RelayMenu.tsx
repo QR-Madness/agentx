@@ -110,7 +110,7 @@ interface RelayMenuProps {
 
 /** One control-center tile: icon + label (+hint), tinted when ON. */
 function RelayTile({
-  icon, label, hint, on, warn, wide, disabled, title, onClick, pill,
+  icon, label, hint, on, warn, wide, disabled, locked, title, onClick, pill,
 }: {
   icon: ReactNode;
   label: string;
@@ -119,6 +119,9 @@ function RelayTile({
   warn?: boolean;
   wide?: boolean;
   disabled?: boolean;
+  /** Disabled because the setting can no longer change, not because it is
+      unavailable: the tile keeps its strength and its state color. */
+  locked?: boolean;
   title?: string;
   onClick?: () => void;
   pill?: string;
@@ -126,7 +129,7 @@ function RelayTile({
   return (
     <button
       className={
-        `relay-tile${wide ? ' relay-tile--wide' : ''}${on ? ' on' : ''}${warn ? ' warn' : ''}`
+        `relay-tile${wide ? ' relay-tile--wide' : ''}${on ? ' on' : ''}${warn ? ' warn' : ''}${locked ? ' locked' : ''}`
       }
       onClick={onClick}
       disabled={disabled}
@@ -362,6 +365,8 @@ export function RelayMenu({
           on={useMemory}
           warn={!useMemory}
           disabled={!canToggleMemory}
+          locked={!canToggleMemory}
+          pill={canToggleMemory ? undefined : 'Locked'}
           onClick={onToggleMemory}
           title={
             canToggleMemory

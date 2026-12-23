@@ -55,7 +55,6 @@ export interface HealthResponse {
   api: { status: string };
   compute?: { device: string; cuda_available: boolean };
   embeddings?: { provider: string; model: string; dimensions: number } | null;
-  translation?: { status: string; models?: Record<string, unknown> };
   memory?: {
     neo4j?: { status: string };
     postgres?: { status: string };
@@ -371,22 +370,6 @@ export interface MCPTool {
   description: string;
   server: string;
   inputSchema?: Record<string, unknown>;
-}
-
-export interface AgentRunRequest {
-  task: string;
-  reasoning_strategy?: string;
-  drafting_strategy?: string;
-  model?: string;
-  tools?: string[];
-}
-
-export interface AgentRunResponse {
-  result: string;
-  reasoning_trace?: ReasoningStep[];
-  tools_used?: ToolUsage[];
-  tokens_used?: number;
-  duration_ms?: number;
 }
 
 export interface ReasoningStep {
@@ -968,25 +951,6 @@ export interface ServerWorkflow {
   updated_at: string | null;
 }
 
-export interface TranslateRequest {
-  text: string;
-  targetLanguage: string;
-  sourceLanguage?: string;
-}
-
-export interface TranslateResponse {
-  original: string;
-  translatedText: string;
-  sourceLanguage?: string;
-  targetLanguage: string;
-}
-
-export interface LanguageDetectResponse {
-  original: string;
-  detected_language: string;
-  confidence: number;
-}
-
 // === Config Types ===
 
 export interface ConfigUpdate {
@@ -1423,6 +1387,9 @@ export interface MemoryExport {
   strategies: unknown[];
   procedures?: unknown[];
   tool_invocations: unknown[];
+  /** Schema 3: what relates two entities, and which conversations mention one. */
+  entity_relationships?: unknown[];
+  entity_mentions?: unknown[];
   pg_conversation_logs: unknown[];
   pg_tool_invocations: unknown[];
 }

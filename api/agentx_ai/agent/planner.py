@@ -270,6 +270,9 @@ class TaskPlan:
     reasoning_strategy: str = "auto"
     estimated_tokens: int = 0
     goal_id: str | None = None  # Linked goal in memory system
+    # Channel of the memory the plan's goals were opened on; whoever closes
+    # them builds its memory on this channel. None when no goal was opened.
+    memory_channel: str | None = None
 
     def to_dict(self) -> dict:
         """Serialize for Redis storage."""
@@ -280,6 +283,7 @@ class TaskPlan:
             "reasoning_strategy": self.reasoning_strategy,
             "estimated_tokens": self.estimated_tokens,
             "goal_id": self.goal_id,
+            "memory_channel": self.memory_channel,
         }
 
     @classmethod
@@ -292,6 +296,7 @@ class TaskPlan:
             reasoning_strategy=data.get("reasoning_strategy", "auto"),
             estimated_tokens=int(data.get("estimated_tokens", 0) or 0),
             goal_id=data.get("goal_id"),
+            memory_channel=data.get("memory_channel"),
         )
 
     def get_next_subtask(self) -> Subtask | None:
@@ -690,7 +695,9 @@ class TaskPlanner:
             memory: Optional AgentMemory instance
 
         Returns:
-            The plan with goal_id set if memory was available
+            The plan with goal_id set if memory was available, and
+            memory_channel set to the channel of the memory the goals were
+            opened on
         """
         if memory is None:
             return plan
@@ -706,6 +713,7 @@ class TaskPlanner:
             )
             memory.add_goal(goal)
             plan.goal_id = goal.id
+            plan.memory_channel = memory.channel
             logger.debug(f"Created goal {goal.id} for task plan")
 
             # Create child goals for each subtask (skip if plan has only one step;

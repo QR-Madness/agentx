@@ -15,16 +15,9 @@ agentx_ai/
 │   ├── session.py        #   SessionManager, Session
 │   ├── context.py        #   ContextManager, memory injection
 │   └── output_parser.py  #   <think> tag extraction
-├── reasoning/            # Reasoning strategies
-│   ├── orchestrator.py   #   Strategy selection by task type
-│   ├── chain_of_thought.py
-│   ├── tree_of_thought.py
-│   ├── react.py
-│   └── reflection.py
-├── drafting/             # Drafting strategies
-│   ├── speculative.py    #   Draft + verify decoding
-│   ├── pipeline.py       #   Multi-stage generation
-│   └── candidate.py      #   N-best candidate voting
+├── reasoning/            # Thinking patterns
+│   ├── chat_patterns.py  #   Per-turn ThinkingPlan resolution
+│   └── selection.py      #   Auto pattern selection
 ├── providers/            # Model provider abstraction
 │   ├── base.py           #   ModelProvider ABC, Message, CompletionResult
 │   ├── registry.py       #   ProviderRegistry, model→provider resolution
@@ -42,7 +35,6 @@ agentx_ai/
 │   ├── loader.py         #   YAML persistence (system_prompts.yaml)
 │   └── defaults.py       #   Built-in default profiles and sections
 ├── kit/
-│   ├── translation.py    #   TranslationKit, LanguageLexicon
 │   ├── memory_utils.py   #   get_agent_memory(), check_memory_health()
 │   └── agent_memory/     #   Full memory system (see memory architecture)
 └── utils/
@@ -59,18 +51,15 @@ graph LR
     V --> MC[mcp/]
     V --> PM[prompts/]
     V --> MM[memory/]
-    V --> TK[translation]
     V --> CF[config]
+    V --> R[reasoning/]
 
     AG --> PR
     AG --> MC
     AG --> PM
     AG --> MM
-    AG --> R[reasoning/]
-    AG -.-> D[drafting/]
 
     R --> PR
-    D --> PR
     MC --> SR[server_registry]
 
     MM --> Neo4j & PG & Redis
@@ -82,11 +71,9 @@ Heavy subsystems are initialized lazily using `@lazy_singleton` from `utils/deco
 
 | Singleton | Location | What it wraps |
 |-----------|----------|---------------|
-| `get_translation_kit()` | `views.py` | `TranslationKit` — loads ~600MB HuggingFace models |
 | `get_mcp_manager()` | `mcp/__init__.py` | `MCPClientManager` — starts background asyncio loop |
 | `get_registry()` | `providers/__init__.py` | `ProviderRegistry` — loads `models.yaml`, probes providers |
 | `get_prompt_manager()` | `prompts/__init__.py` | `PromptManager` — loads `system_prompts.yaml` |
-| `get_agent_memory()` | `kit/memory_utils.py` | `AgentMemory` — connects Neo4j, PostgreSQL, Redis |
 
 Each singleton supports:
 - `get_xxx()` — create on first call, return cached thereafter
@@ -95,6 +82,8 @@ Each singleton supports:
 - `get_xxx.reset()` — clear cached instance (for testing)
 
 The `@lazy_singleton_with_fallback` variant catches init exceptions and returns `None`, used for optional services like memory that may fail when databases are down.
+
+`get_agent_memory()` (`kit/memory_utils.py`) builds a new `AgentMemory` on each call, for the user, conversation, channel and agent it is given, and returns `None` when construction fails. Construction opens no connection; the database clients, the embedder and the cross-encoder reranker underneath are process-wide and lazy.
 
 ## View Patterns
 

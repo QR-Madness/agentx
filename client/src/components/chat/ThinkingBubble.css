@@ -1,88 +1,74 @@
-/* ThinkingBubble.css - Collapsible thinking display */
+/* ThinkingBubble.css — the reasoning disclosure.
+ *
+ * At rest it is one quiet line under the agent's name, in the grammar of the
+ * memory row and the tool chips (icon, label, count, chevron): the answer
+ * leads and the reasoning is one click away. Color is kept for state: amber
+ * marks reasoning that is being written right now, never a finished turn.
+ */
 
 .thinking-bubble {
-  margin-bottom: 0.75rem;
-  border-radius: 8px;
-  background: linear-gradient(
-    135deg,
-    var(--feedback-warning-tint) 0%,
-    var(--feedback-warning-tint) 100%
-  );
-  border: 1px solid var(--feedback-warning-tint);
-  overflow: hidden;
-  transition: all 0.2s ease;
-}
-
-.thinking-bubble:hover {
-  border-color: var(--feedback-warning-border);
-}
-
-.thinking-bubble.expanded {
-  background: linear-gradient(
-    135deg,
-    var(--feedback-warning-tint) 0%,
-    var(--feedback-warning-tint) 100%
-  );
+  margin-bottom: 0.5rem;
 }
 
 .thinking-header {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 0.625rem 0.875rem;
+  gap: 0.5rem;
+  min-height: 30px;
+  /* The label sits on the text column; the hover surface reaches past it. */
+  margin-left: -0.5rem;
+  padding: 0.25rem 0.5rem;
   background: transparent;
   border: none;
+  border-radius: 8px;
   color: var(--text-secondary);
-  cursor: pointer;
   font-size: 0.8125rem;
-  transition: color 0.2s;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
 
 .thinking-header:hover {
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.thinking-header-left {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
+.thinking-icon,
 .thinking-chevron {
-  color: var(--feedback-warning);
-  transition: transform 0.2s;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
 }
 
-.thinking-bubble.expanded .thinking-chevron {
-  transform: rotate(0deg);
-}
-
+/* The memory and tool rows seat their icon in an 18px box. The same room here
+   keeps the labels of all three rows on one line down the page. */
 .thinking-icon {
-  color: var(--feedback-warning);
+  margin: 0 2px;
 }
 
 .thinking-label {
   font-weight: 500;
-  color: var(--feedback-warning);
 }
 
 .thinking-meta {
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   color: var(--text-tertiary);
-  opacity: 0.8;
 }
 
+.thinking-meta::before {
+  content: '·';
+  margin-right: 0.5rem;
+}
+
+/* The reasoning itself: an indented aside, not a card. */
 .thinking-content {
-  padding: 0 0.875rem 0.875rem;
+  margin: 0.25rem 0 0.75rem;
+  padding-left: 0.875rem;
+  border-left: 2px solid var(--border-emphasis);
   font-size: 0.875rem;
   line-height: 1.6;
   color: var(--text-secondary);
-  border-top: 1px solid var(--feedback-warning-tint);
-  margin-top: 0;
-  animation: thinking-expand 0.2s ease;
   max-height: 500px;
   overflow-y: auto;
+  animation: thinking-expand 0.2s ease;
 }
 
 @keyframes thinking-expand {
@@ -98,45 +84,27 @@
 
 .thinking-paragraph {
   margin: 0.5rem 0;
-  padding-left: 0.75rem;
-  border-left: 2px solid var(--feedback-warning-border);
 }
 
 .thinking-paragraph:first-child {
-  margin-top: 0.75rem;
+  margin-top: 0;
 }
 
 .thinking-paragraph:last-child {
   margin-bottom: 0;
 }
 
-/* Thinking steps styling */
-.thinking-content code {
-  background: var(--feedback-warning-tint);
-  padding: 0.125em 0.375em;
-  border-radius: 3px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.85em;
+/* Live: the one state that takes color. The bulb pulses; nothing else moves. */
+.thinking-bubble.streaming .thinking-icon,
+.thinking-bubble.streaming .thinking-label {
+  color: var(--feedback-warning);
 }
 
-/* Dark variant for better visibility */
-.thinking-bubble.dark {
-  background: linear-gradient(
-    135deg,
-    var(--feedback-warning-tint) 0%,
-    var(--feedback-warning-tint) 100%
-  );
-}
-
-/* Streaming state */
-.thinking-bubble.streaming {
-  border-color: var(--feedback-warning-border);
-  animation: thinking-glow 2s ease-in-out infinite;
-}
-
+/* A window on the newest lines (the component keeps it scrolled to the end),
+   so reasoning in progress never crowds out the answer that follows it. */
 .thinking-bubble.streaming .thinking-content {
-  max-height: 500px;
-  overflow-y: auto;
+  border-left-color: var(--feedback-warning-border);
+  max-height: min(40vh, 16rem);
 }
 
 .thinking-icon.pulse {
@@ -154,11 +122,17 @@
   }
 }
 
-@keyframes thinking-glow {
-  0%, 100% {
-    box-shadow: 0 0 4px var(--feedback-warning-tint);
+/* Where a finger does the pointing, and at the width where base.css makes
+   every button 44px, this is as tall as any other button. */
+@media (pointer: coarse), (max-width: 640px) {
+  .thinking-header {
+    min-height: 44px;
   }
-  50% {
-    box-shadow: 0 0 12px var(--feedback-warning-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-icon.pulse,
+  .thinking-content {
+    animation: none;
   }
 }

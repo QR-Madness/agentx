@@ -1,10 +1,9 @@
 """Shared compute-device selection for on-device models.
 
-Both the translation kit (NLLB-200 + language detection) and the local
-embedding model (`sentence-transformers`) run on-device. Historically the
-translation models were never moved off the CPU and the embedder relied on
-`sentence-transformers`' silent auto-detect, so there was no single, visible,
-configurable answer to "what device are we running on?".
+The local embedding model (`sentence-transformers`) runs on-device.
+Historically it relied on `sentence-transformers`' silent auto-detect, so
+there was no single, visible, configurable answer to "what device are we
+running on?".
 
 `resolve_device()` is that single answer. It reads the ``AGENTX_DEVICE`` env var
 (``auto`` | ``cpu`` | ``cuda`` | ``cuda:N``), defaulting to ``auto`` which picks

@@ -105,17 +105,23 @@ export function MemoryInjectionBlock({ facts, entities, relevantTurns, queryUsed
         <div className="memory-icon">
           <Database size={14} />
         </div>
+        {/* The row says what was supplied, not what was asked: the query is
+            nearly always the message right above it, so it waits in the details. */}
         <div className="memory-info">
           <span className="memory-title">Memory</span>
-          {queryUsed && <span className="memory-preview">"{queryUsed}"</span>}
           <span className="memory-meta">
             {countParts.length > 0
               ? countParts.map(part => <span key={part}>{part}</span>)
               : <span>nothing relevant</span>}
           </span>
         </div>
-        <button className="memory-toggle">
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <button
+          type="button"
+          className="memory-toggle"
+          aria-expanded={expanded}
+          aria-label={expanded ? 'Hide what memory supplied' : 'Show what memory supplied'}
+        >
+          {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         </button>
       </div>
 
