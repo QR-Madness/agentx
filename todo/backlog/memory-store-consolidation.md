@@ -456,7 +456,7 @@ runs the suite against both backends.
         threads' cores were not recorded. Confined that way, a fused recall takes about 164 ms
         on PostgreSQL against about 230 ms on the graph in two of the three arms (221 against
         290 in the third, which ran first). `hybrid_only` also ends in the cross-encoder and
-        is level at p95, with a median 8 % lower; its stages were not timed.
+        is level at p95, with a median 8 % lower; its stages were not timed on the idle machine.
       - **Where the time goes.** On the idle machine the fused arms spend 84 to 94 ms executing
         statements on PostgreSQL against 144 to 156 ms on the graph, PostgreSQL issuing 64
         statements where the graph issues 15 (38 to 64 against 10 to 15 across the nine arms).
