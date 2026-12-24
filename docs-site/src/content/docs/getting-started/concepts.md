@@ -54,7 +54,7 @@ you and your work, and approaches that worked. On every turn it recalls the piec
 and works them into its context, without being asked. See [Memory](../features/memory.md).
 
 **Memory channel.** A scope that keeps related memories together, so a work project and a
-personal thread don't blur into each other. Recall always draws on your global channel as well,
+personal conversation don't blur into each other. Recall always draws on your global channel as well,
 so an agent keeps your preferences wherever it works. Each project has its own channel, and each
 agent has a private one for what it learns about itself.
 See [Channels & Projects](../features/memory.md#channels--projects).

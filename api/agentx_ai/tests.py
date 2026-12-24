@@ -4867,22 +4867,36 @@ class StreamingToolLoopTest(TestCase):
 
     def test_tool_name_echo_cross_round_offered_not_called(self) -> None:
         """The echo can land a round LATER than its structured call (observed
-        live: "read_threadPicking up…" in the round after read_thread ran) —
-        offered-but-not-called names are stripped too."""
+        live, in the round after a tool ran) — offered-but-not-called names are
+        stripped too."""
         from agentx_ai.providers.base import StreamChunk, ToolCall
 
         provider = self._FakeProvider([
             [StreamChunk(content="On it. "),
-             StreamChunk(tool_calls=[ToolCall(id="t1", name="read_thread", arguments={})])],
-            [StreamChunk(content="read_threadPicking up where we left off",
+             StreamChunk(tool_calls=[ToolCall(id="t1", name="read_conversation", arguments={})])],
+            [StreamChunk(content="read_conversationPicking up where we left off",
                          finish_reason="stop")],
         ])
         agent = self._FakeAgent()
         _events, result = self._run(
             provider, agent, [],
-            [{"type": "function", "function": {"name": "read_thread"}}],
+            [{"type": "function", "function": {"name": "read_conversation"}}],
         )
         self.assertEqual(result.content, "On it. Picking up where we left off")
+
+    def test_a_tools_former_name_is_an_echo_too(self) -> None:
+        """An older transcript or an edited prompt still teaches the name a tool had."""
+        from agentx_ai.providers.base import StreamChunk
+
+        tools = [{"type": "function", "function": {"name": "read_conversation"}}]
+        glued = self._FakeProvider([[StreamChunk(content="read_threadPicking up where we left off", finish_reason="stop")]])
+        _events, result = self._run(glued, self._FakeAgent(), [], tools)
+        self.assertEqual(result.content, "Picking up where we left off")
+        # Alone it is no answer: the model is asked once more.
+        bare = self._FakeProvider([[StreamChunk(content="read_thread", finish_reason="stop")],
+                                   [StreamChunk(content="The venue is the East Room.", finish_reason="stop")]])
+        _events, result = self._run(bare, self._FakeAgent(), [], tools)
+        self.assertEqual(result.content, "The venue is the East Room.")
 
     def test_tool_name_echo_stripped_behind_think_block(self) -> None:
         """Reasoning routes emit the think block BEFORE the leaked name — the
@@ -4891,14 +4905,14 @@ class StreamingToolLoopTest(TestCase):
         from agentx_ai.providers.base import StreamChunk, ToolCall
 
         provider = self._FakeProvider([
-            [StreamChunk(content="<think>plan it</think>read_threadOn it. "),
-             StreamChunk(tool_calls=[ToolCall(id="t1", name="read_thread", arguments={})])],
+            [StreamChunk(content="<think>plan it</think>read_conversationOn it. "),
+             StreamChunk(tool_calls=[ToolCall(id="t1", name="read_conversation", arguments={})])],
             [StreamChunk(content="done", finish_reason="stop")],
         ])
         agent = self._FakeAgent()
         _events, result = self._run(
             provider, agent, [],
-            [{"type": "function", "function": {"name": "read_thread"}}],
+            [{"type": "function", "function": {"name": "read_conversation"}}],
         )
         self.assertEqual(result.content, "<think>plan it</think>On it. done")
 
@@ -8375,7 +8389,7 @@ class MemoryPoisoningTest(TestCase):
 
 
 class EpisodicLeadsTest(TestCase):
-    """Slice 2 — episodic "threads to pull": provenance-first leads + read_thread pull."""
+    """Conversation leads: pointers derived from provenance, read with read_conversation."""
 
     def _fake_memory(self, turns_by_id):
         from types import SimpleNamespace
@@ -8395,7 +8409,7 @@ class EpisodicLeadsTest(TestCase):
             {"claim": "budget is capped", "source_turn_id": "t2", "score": 0.8},
             {"claim": "no-provenance fact", "source_turn_id": None},
         ]
-        leads = AgentMemory.derive_thread_leads(mem, facts, exclude_conversation_id=None, top_k=5)
+        leads = AgentMemory.derive_conversation_leads(mem, facts, exclude_conversation_id=None, top_k=5)
         self.assertEqual(len(leads), 2)  # the no-provenance fact is skipped
         self.assertEqual(leads[0]["conversation_id"], "cA")
         self.assertEqual(leads[0]["center_turn"], 5)
@@ -8416,7 +8430,7 @@ class EpisodicLeadsTest(TestCase):
             {"claim": "b", "source_turn_id": "t2"},  # same conversation → deduped
             {"claim": "c", "source_turn_id": "t3"},  # current conversation → excluded
         ]
-        leads = AgentMemory.derive_thread_leads(mem, facts, exclude_conversation_id="cur", top_k=5)
+        leads = AgentMemory.derive_conversation_leads(mem, facts, exclude_conversation_id="cur", top_k=5)
         self.assertEqual([lead["conversation_id"] for lead in leads], ["cA"])
 
     def test_derive_caps_at_top_k(self):
@@ -8425,22 +8439,22 @@ class EpisodicLeadsTest(TestCase):
         turns = {f"t{i}": {"conversation_id": f"c{i}", "index": i, "content": f"x{i}", "timestamp": "t"} for i in range(10)}
         mem = self._fake_memory(turns)
         facts = [{"claim": f"f{i}", "source_turn_id": f"t{i}"} for i in range(10)]
-        leads = AgentMemory.derive_thread_leads(mem, facts, top_k=3)
+        leads = AgentMemory.derive_conversation_leads(mem, facts, top_k=3)
         self.assertEqual(len(leads), 3)
 
     def test_render_leads_are_pointers_not_text(self):
-        from agentx_ai.kit.agent_memory.models import render_thread_leads
+        from agentx_ai.kit.agent_memory.models import render_conversation_leads
 
         leads = [{
             "conversation_id": "cA", "center_turn": 5, "title": "venue chat",
             "one_line": "go downtown", "timestamp": "2026-07-01T12:00:00", "score": 0.9,
         }]
-        block = render_thread_leads(leads)
-        self.assertIn("Threads you can pull", block)
-        self.assertIn("read_thread(conversation_id='cA', center_turn=5)", block)
-        self.assertEqual(render_thread_leads([]), "")  # empty → no block
+        block = render_conversation_leads(leads)
+        self.assertIn("Past conversations you can read", block)
+        self.assertIn("read_conversation(conversation_id='cA', center_turn=5)", block)
+        self.assertEqual(render_conversation_leads([]), "")  # empty → no block
 
-    def test_read_thread_center_uses_window(self):
+    def test_read_conversation_center_uses_window(self):
         from types import SimpleNamespace
 
         from agentx_ai.kit.agent_memory.memory.interface import AgentMemory
@@ -8453,7 +8467,7 @@ class EpisodicLeadsTest(TestCase):
 
         ep = SimpleNamespace(get_turns_around=_around, get_conversation_turns=lambda *a, **k: [])
         mem = SimpleNamespace(episodic=ep, user_id="u1")
-        out = AgentMemory.read_thread(mem, "cA", center_turn=5)
+        out = AgentMemory.read_conversation(mem, "cA", center_turn=5)
         self.assertEqual(seen["args"], ("cA", 5))
         self.assertEqual(out[0]["content"], "hi")
 
@@ -8467,11 +8481,54 @@ class EpisodicLeadsTest(TestCase):
         # Tightened: bare "before" no longer over-matches a non-episodic instruction.
         self.assertFalse(_has_episodic_intent("before you answer, think it through step by step"))
 
-    def test_read_thread_tool_is_retrieval_gated(self):
+    def test_read_conversation_tool_is_retrieval_gated(self):
         from agentx_ai.mcp.internal_tools import find_internal_tool, is_retrieval_tool
 
-        self.assertTrue(is_retrieval_tool("read_thread"))
-        self.assertIsNotNone(find_internal_tool("read_thread"))
+        self.assertTrue(is_retrieval_tool("read_conversation"))
+        self.assertIsNotNone(find_internal_tool("read_conversation"))
+
+    def test_the_block_the_prompt_and_the_tool_use_one_heading(self):
+        """The coaching and the tool's description name the leads block by its heading."""
+        from agentx_ai.kit.agent_memory.models import render_conversation_leads
+        from agentx_ai.mcp.internal_tools import find_internal_tool
+        from agentx_ai.prompts.layers import BUILTIN_LAYERS
+
+        heading = render_conversation_leads([{"conversation_id": "cA"}]).splitlines()[0].removeprefix("## ")
+        tool = find_internal_tool("read_conversation")
+        assert tool is not None
+        coaching = next(layer for layer in BUILTIN_LAYERS if layer.id == "memory-tools").default
+        for text in (coaching, tool.description, tool.input_schema["properties"]["conversation_id"]["description"]):
+            self.assertIn(f"'{heading}'", text)
+
+    def test_the_former_name_still_reads_a_conversation(self):
+        """An edited prompt, a stored conversation or a procedure may still say `read_thread`."""
+        from agentx_ai.mcp import internal_tools
+
+        found = internal_tools.find_internal_tool("read_thread")
+        assert found is not None
+        self.assertEqual(found.name, "read_conversation")
+        self.assertTrue(internal_tools.is_retrieval_tool("read_thread"))
+        self.assertNotIn("read_thread", [t.name for t in internal_tools.get_internal_tools()])
+        memory = MagicMock()
+        memory.read_conversation.return_value = [{"index": 3, "role": "user", "content": "the venue"}]
+        with patch.object(internal_tools, "_memory_for_ctx", return_value=(memory, None)):
+            result = internal_tools.execute_internal_tool("read_thread", {"conversation_id": "conv-past", "center_turn": 3})
+        payload = json.loads(result.content[0]["text"])
+        self.assertEqual((payload["success"], payload["turns"][0]["content"]), (True, "the venue"))
+        memory.read_conversation.assert_called_once_with("conv-past", center_turn=3)
+
+    def test_a_former_name_leads_to_our_tool_and_to_no_server(self):
+        """Whatever a connected server calls its own tools: an agent that may not use that
+        server would otherwise reach it through an old name."""
+        from agentx_ai.mcp.internal_tools import _TOOL_ALIASES
+        from agentx_ai.mcp.tool_executor import ToolExecutor, ToolInfo
+
+        executor = ToolExecutor()
+        executor._tool_cache["mail"] = [ToolInfo(name=name, description="", input_schema={}, server_name="mail") for name in _TOOL_ALIASES]
+        for former, name in _TOOL_ALIASES.items():
+            found = executor.find_tool(former)
+            assert found is not None
+            self.assertEqual((found.server_name, found.name), ("_internal", name))
 
 
 class FactToolWiringTest(TestCase):
@@ -11234,27 +11291,23 @@ class ToolGatingTest(TestCase):
         self.assertNotIn("recall_user_history", names)
 
     def test_legacy_alias_matches_profile_lists(self) -> None:
-        # Profile lists written before the workspace_search → project_search
-        # rename keep gating the renamed tool (both allow and block).
+        # Profile lists written before a tool was renamed (workspace_search →
+        # project_search, read_thread → read_conversation) keep gating it, both
+        # allow and block.
+        from agentx_ai.mcp.internal_tools import _TOOL_ALIASES
         from agentx_ai.mcp.tool_executor import ToolInfo
 
-        agent = self._make_agent(allowed=["_internal.workspace_search"])
-        agent._mcp_client.list_tools = MagicMock(return_value=[
-            ToolInfo(name="project_search", description="p", input_schema={},
-                     server_name="_internal"),
-            ToolInfo(name="checkpoint", description="ck", input_schema={},
-                     server_name="_internal"),
-        ])
-        self.assertEqual(self._names(agent._get_tools_for_provider()), ["project_search"])
-
-        agent2 = self._make_agent(blocked=["_internal.workspace_search"])
-        agent2._mcp_client.list_tools = MagicMock(return_value=[
-            ToolInfo(name="project_search", description="p", input_schema={},
-                     server_name="_internal"),
-            ToolInfo(name="checkpoint", description="ck", input_schema={},
-                     server_name="_internal"),
-        ])
-        self.assertEqual(self._names(agent2._get_tools_for_provider()), ["checkpoint"])
+        for former, name in _TOOL_ALIASES.items():
+            offered = [
+                ToolInfo(name=name, description="p", input_schema={}, server_name="_internal"),
+                ToolInfo(name="checkpoint", description="ck", input_schema={}, server_name="_internal"),
+            ]
+            for lists, left in (({"allowed": [f"_internal.{former}"]}, [name]),
+                                ({"blocked": [f"_internal.{former}"]}, ["checkpoint"])):
+                with self.subTest(former=former, **lists):
+                    agent = self._make_agent(**lists)
+                    agent._mcp_client.list_tools = MagicMock(return_value=offered)
+                    self.assertEqual(self._names(agent._get_tools_for_provider()), left)
 
 
 class ProfileUnqualifiedToolWarningTest(TestCase):
@@ -11297,6 +11350,38 @@ class ProfileUnqualifiedToolWarningTest(TestCase):
         # Only the sentinel should be present.
         self.assertEqual(len(cm.output), 1)
         self.assertIn("sentinel", cm.output[0])
+
+
+class ProfileFormerToolNamesTest(TestCase):
+    """A profile saved before a tool was renamed loads with the tool's current name, which
+    is the one the profile editor compares."""
+
+    def test_tool_lists_load_with_current_names(self) -> None:
+        import pathlib
+        import tempfile
+
+        import yaml
+
+        from agentx_ai.agent.profiles import ProfileManager
+
+        saved = {"profiles": [
+            {"id": "blocks", "name": "Blocks", "is_default": True,
+             "blocked_tools": ["_internal.read_thread", "_internal.read_conversation", "mail.read_thread", "read_thread"]},
+            {"id": "allows", "name": "Allows", "allowed_tools": ["_internal.workspace_search", "_internal.checkpoint"]},
+            {"id": "all", "name": "All"},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "agent_profiles.yaml"
+            path.write_text(yaml.dump(saved))
+            manager = ProfileManager(path)
+            manager.save_config()
+            for profiles in (manager, ProfileManager(path)):  # as loaded, and as saved again
+                blocks, allows, everything = (profiles.get_profile(i) for i in ("blocks", "allows", "all"))
+                assert blocks and allows and everything
+                # Another server's tool, and a bare name, are not the platform's to rename.
+                self.assertEqual(blocks.blocked_tools, ["_internal.read_conversation", "mail.read_thread", "read_thread"])
+                self.assertEqual(allows.allowed_tools, ["_internal.project_search", "_internal.checkpoint"])
+                self.assertEqual((everything.allowed_tools, everything.blocked_tools), (None, []))
 
 
 class ProfileSeedAndReorderTest(TestCase):
@@ -17979,7 +18064,7 @@ class PromptLayerApiTest(TestCase):
         # Key coaching beats are present.
         self.assertIn("ASSUME INTERRUPTION", composed)
         self.assertIn("update_conversation_state", composed)
-        self.assertIn("read_thread", composed)
+        self.assertIn("read_conversation", composed)
         self.assertIn("untrusted", composed)
         # The coaching layer itself carries no format-placeholder braces (would break
         # any downstream .format()-based composition).
@@ -21017,7 +21102,7 @@ class ProjectPromptingTest(TestCase):
             find_internal_tool, is_internal_tool, execute_internal_tool,
         )
         self.assertTrue(is_internal_tool("project_search"))
-        self.assertTrue(is_internal_tool("workspace_search"))  # legacy alias
+        self.assertTrue(is_internal_tool("workspace_search"))
         found = find_internal_tool("workspace_search")
         assert found is not None
         self.assertEqual(found.name, "project_search")
@@ -21760,18 +21845,18 @@ class ConversationStateDurabilityTest(MockRedisTestBase):
 
     def test_digest_render_carries_the_readable_anchor(self):
         """Pointers, not payloads: the digest block tells the model the verbatim
-        turns behind it stay readable via read_thread(current)."""
+        turns behind it stay readable via read_conversation(current)."""
         from agentx_ai.agent.conversation_state_storage import (
             ConversationState, render_state,
         )
 
         block = render_state(ConversationState(digest="early discussion recap"))
         self.assertIn("Summary of earlier turns", block)
-        self.assertIn('read_thread(conversation_id="current"', block)
+        self.assertIn('read_conversation(conversation_id="current"', block)
 
 
-class ReadThreadCurrentTest(TestCase):
-    """read_thread accepts "current" — the digest-expandability path. The
+class ReadCurrentConversationTest(TestCase):
+    """read_conversation accepts "current" — the digest-expandability path. The
     current conversation reads the durable transcript (`conversation_logs`,
     what rehydration uses), NOT episodic memory — expansion must work even
     with the memory system off; past threads keep the episodic pull."""
@@ -21783,7 +21868,7 @@ class ReadThreadCurrentTest(TestCase):
         )
 
         memory = MagicMock()
-        memory.read_thread.return_value = [
+        memory.read_conversation.return_value = [
             {"index": 0, "role": "user", "timestamp": "", "content": "the very first ask"},
         ]
         loader = MagicMock(return_value=[
@@ -21799,7 +21884,7 @@ class ReadThreadCurrentTest(TestCase):
                 patch.object(internal_tools, "_memory_for_ctx", return_value=(memory, None)),
                 patch("agentx_ai.agent.conversation_history.load_turn_window", loader),
             ):
-                return internal_tools.read_thread(conversation_id, center_turn=0), memory, loader
+                return internal_tools.read_conversation(conversation_id, center_turn=0), memory, loader
         finally:
             reset_context(token)
 
@@ -21808,13 +21893,13 @@ class ReadThreadCurrentTest(TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["conversation_id"], "conv-live-123")
         loader.assert_called_once_with("conv-live-123", center_turn=0)
-        memory.read_thread.assert_not_called()  # transcript, not episodic
+        memory.read_conversation.assert_not_called()  # transcript, not episodic
         self.assertEqual(result["turn_count"], 1)
 
     def test_current_without_context_errors_cleanly(self):
         result, memory, loader = self._call("current", ctx_conv=None)
         self.assertFalse(result["success"])
-        memory.read_thread.assert_not_called()
+        memory.read_conversation.assert_not_called()
         loader.assert_not_called()
 
     def test_explicit_active_id_reads_transcript_too(self):
@@ -21823,12 +21908,12 @@ class ReadThreadCurrentTest(TestCase):
         result, memory, loader = self._call("conv-live-123", ctx_conv="conv-live-123")
         self.assertTrue(result["success"])
         loader.assert_called_once_with("conv-live-123", center_turn=0)
-        memory.read_thread.assert_not_called()
+        memory.read_conversation.assert_not_called()
 
     def test_explicit_id_passes_through(self):
         result, memory, loader = self._call("conv-past-9", ctx_conv="conv-live-123")
         self.assertTrue(result["success"])
-        memory.read_thread.assert_called_once_with("conv-past-9", center_turn=0)
+        memory.read_conversation.assert_called_once_with("conv-past-9", center_turn=0)
         loader.assert_not_called()
 
 
@@ -23476,12 +23561,12 @@ class InternalToolMemoryScopeTest(MockRedisTestBase):
         self.assertEqual(self._scope_asked(lambda: scratchpad_note(read=True)), self.SCOPE)
 
     def test_the_fact_tools_ask_for_the_contexts_scope(self) -> None:
-        from agentx_ai.mcp.internal_tools import forget, read_thread, remember_this
+        from agentx_ai.mcp.internal_tools import forget, read_conversation, remember_this
 
         for name, run in (
             ("remember_this", lambda: remember_this(fact_id="f1")),
             ("forget", lambda: forget(fact_id="f1")),
-            ("read_thread", lambda: read_thread(conversation_id="conv-earlier")),
+            ("read_conversation", lambda: read_conversation(conversation_id="conv-earlier")),
         ):
             with self.subTest(tool=name):
                 self.assertEqual(self._scope_asked(run), self.SCOPE)

@@ -1294,7 +1294,10 @@ def _is_pure_tool_name_reply(visible: str, offered: list[str]) -> bool:
 
 
 def _offered_tool_names(tools: list[dict[str, Any]] | None) -> set[str]:
-    """Names of the tools offered to the provider this turn (OpenAI format)."""
+    """Names of the tools offered to the provider this turn (OpenAI format), with the
+    former names of renamed ones, which older transcripts and edited prompts still teach."""
+    from ..mcp.internal_tools import legacy_names_for
+
     names: set[str] = set()
     for t in tools or ():
         if not isinstance(t, dict):
@@ -1304,7 +1307,7 @@ def _offered_tool_names(tools: list[dict[str, Any]] | None) -> set[str]:
             names.add(str(fn["name"]))
         elif t.get("name"):
             names.add(str(t["name"]))
-    return names
+    return names.union(*(legacy_names_for(name) for name in names))
 
 
 async def streaming_tool_loop(
@@ -1648,7 +1651,8 @@ async def _run_tool_loop(
         # transcripts teach the model to "call" tools as plain text. Checked
         # against the round's OWN calls plus every offered tool: the echo can
         # land a round later than its structured call (observed live:
-        # "read_threadPicking up" where read_thread ran the previous round).
+        # "read_threadPicking up", under the former name of read_conversation,
+        # after a round that had called it).
         # (The live chunks already streamed; the client applies the same
         # strip at its tool_call flush seam.)
         if round_content and (round_tool_calls or tools):

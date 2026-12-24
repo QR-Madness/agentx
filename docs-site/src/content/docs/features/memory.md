@@ -32,7 +32,7 @@ are unavailable, chat keeps working, quietly, without it.
 ## Channels & Projects
 
 Memory is organized into **channels** — scopes that group related memories so a work project
-and a personal thread don't bleed into each other:
+and a personal conversation don't bleed into each other:
 
 - **`_global`** — user-wide memory: your preferences, your style, durable facts about you.
 - **A project channel** — everything tied to one [Project](workspaces.md): its own facts, entities,

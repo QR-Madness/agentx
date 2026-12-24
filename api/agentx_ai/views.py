@@ -267,8 +267,8 @@ def _append_conversation_state_block(blocks, conv_id, cfg, shrink_tail, fresh_di
         logger.debug(f"Conversation state injection skipped: {st_err}")
 
 
-# Episodic "threads to pull" (Slice 2): the query shows the user wants to revisit a
-# past discussion. Hard-gated so we don't surface a leads menu every turn — only
+# Conversation leads: the query shows the user wants to revisit a past
+# conversation. Hard-gated so we don't surface a leads menu every turn — only
 # when the phrasing implies episodic recall ("when did we…", "earlier we…", "you
 # said…"). The leads themselves are derived from provenance (no extra search).
 _EPISODIC_INTENT_RE = re.compile(
@@ -291,15 +291,15 @@ def _append_post_coverage_memory_blocks(
 ):
     """Register the memory blocks that go in AFTER JIT summary coverage: the
     structured conversation state (Slice 1a/1c, carrying ``fresh_digest`` coverage) and
-    the episodic thread leads (Slice 2). Combined into one call so the chat-stream
+    the conversation leads. Combined into one call so the chat-stream
     generator stays within pyright's conditional-path budget."""
     _append_conversation_state_block(blocks, conv_id, cfg, shrink_tail, fresh_digest=fresh_digest)
-    _append_thread_leads_block(blocks, agent, memory_bundle, query, conv_id, cfg, shrink_lines)
+    _append_conversation_leads_block(blocks, agent, memory_bundle, query, conv_id, cfg, shrink_lines)
 
 
-def _append_thread_leads_block(blocks, agent, memory_bundle, query, conv_id, cfg, shrink_fn):
-    """Append the episodic thread-leads ledger block (Slice 2): lightweight POINTERS
-    to past discussions the matched facts came from, so the agent can `read_thread`
+def _append_conversation_leads_block(blocks, agent, memory_bundle, query, conv_id, cfg, shrink_fn):
+    """Append the conversation-leads ledger block: lightweight POINTERS to the past
+    conversations the matched facts came from, so the agent can `read_conversation`
     the verbatim detail on demand. Provenance-first (no extra search); gated on
     episodic intent so it's not injected every turn. Low priority (dropped first).
     Best-effort + conditional — lives here for the generator's path budget."""
@@ -312,20 +312,20 @@ def _append_thread_leads_block(blocks, agent, memory_bundle, query, conv_id, cfg
     if agent.memory is None or not _has_episodic_intent(query):
         return
     try:
-        from .kit.agent_memory.models import render_thread_leads
-        leads = agent.memory.derive_thread_leads(
+        from .kit.agent_memory.models import render_conversation_leads
+        leads = agent.memory.derive_conversation_leads(
             memory_bundle.facts, exclude_conversation_id=conv_id, top_k=5,
         )
         if not leads:
             return
-        memory_bundle.thread_leads = leads
-        content = render_thread_leads(leads)
+        memory_bundle.conversation_leads = leads
+        content = render_conversation_leads(leads)
         if content:
             blocks.append(LedgerBlock(
-                key="thread_leads", priority=28, content=content, shrink_fn=shrink_fn,
+                key="conversation_leads", priority=28, content=content, shrink_fn=shrink_fn,
             ))
     except Exception as tl_err:  # noqa: BLE001 — best-effort
-        logger.debug(f"Thread leads injection skipped: {tl_err}")
+        logger.debug(f"Conversation leads injection skipped: {tl_err}")
 
 
 async def _compose_plan_if_complex(message, messages, *, provider, model_id, agent, use_memory, emit):
@@ -733,7 +733,7 @@ def _append_coverage_read_blocks(blocks: list, session) -> None:
             shrink_fn=shrink_tail,
         ))
     if session.metadata.get("history_overflow"):
-        from .agent.conversation_state_storage import READ_THREAD_CURRENT_CALL
+        from .agent.conversation_state_storage import READ_CURRENT_CONVERSATION_CALL
 
         blocks.append(LedgerBlock(
             key="history_overflow_notice",
@@ -742,7 +742,7 @@ def _append_coverage_read_blocks(blocks: list, session) -> None:
                 "Note: this conversation is longer than the rehydration "
                 "window — its earliest turns are not in view (and not in the "
                 "summary). They remain readable: "
-                f"{READ_THREAD_CURRENT_CALL} pulls "
+                f"{READ_CURRENT_CONVERSATION_CALL} pulls "
                 "the verbatim turns (earliest start at N=0); memory recall "
                 "finds the facts."
             ),
@@ -3193,7 +3193,7 @@ async def agent_chat_stream(request):
                         shrink_fn=shrink_lines_newest_n,
                     ))
 
-            # Structured conversation state (Slice 1a) + episodic thread leads (Slice 2),
+            # Structured conversation state (Slice 1a) + conversation leads,
             # both registered after JIT coverage. `_state_digest` (when state compaction
             # ran this turn) is the guaranteed INV-CTX-1 coverage of the just-evicted
             # turns — passed so the block surfaces it even if its Redis read hiccups.
