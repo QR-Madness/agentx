@@ -12600,6 +12600,63 @@ class MultiModalContentTest(TestCase):
         payload = json.loads(result.content[0]["text"])
         self.assertFalse(payload["success"])
 
+class BuiltInToolRegistrationTest(TestCase):
+    """What a model calls by a tool's name is the function that takes what the tool's schema offers."""
+
+    def test_every_tool_takes_what_its_schema_offers(self) -> None:
+        import inspect
+
+        from agentx_ai.mcp import internal_tools as it
+
+        self.assertGreater(len(it._INTERNAL_TOOLS), 30)
+        for name, tool in it._INTERNAL_TOOLS.items():
+            self.assertIn(tool.handler.__name__, (name, f"{name}_tool"))
+            takes = inspect.signature(tool.handler).parameters.values()
+            named = {p.name for p in takes if p.kind is not p.VAR_KEYWORD}
+            needs = {p.name for p in takes if p.kind is not p.VAR_KEYWORD and p.default is p.empty}
+            for backend in (None, *it._SEARCH_BACKENDS):  # the web tools offer what the backend can do
+                schema = it._advertise_tool(tool, backend).input_schema
+                with self.subTest(name, backend=backend):
+                    self.assertLessEqual(needs, set(schema.get("required", [])))
+                    if len(named) == len(takes):  # it takes nothing beside what it names
+                        self.assertLessEqual(set(schema.get("properties", {})), named)
+
+    def _search(self, backend: str, **arguments) -> list[str]:
+        """What a model's call asks the backend."""
+        from agentx_ai.mcp import internal_tools as it
+
+        asked: list[str] = []
+
+        def answer(query, count, **options):
+            asked.append(query)
+            self.assertEqual(count, 3)
+            return {"results": [{"title": "Minutes", "url": "https://archive.example/1"}]}
+
+        it._SEARCH_CACHE.clear()
+        self.addCleanup(it._SEARCH_CACHE.clear)
+        config = WebSearchCapabilityTest._cfg(**{"search.backend": backend, "search.fallback_enabled": False})
+        with patch("agentx_ai.config.get_config_manager", return_value=config), \
+                patch.dict(it._SEARCH_BACKENDS, {backend: answer}), patch.object(it, "_record_search_spend"):
+            result = execute_internal_tool("web_search", {"max_results": 3, **arguments})
+        self.assertTrue(result.success, result.error)
+        self.assertIn("https://archive.example/1", result.content[0]["text"])
+        return sorted(asked)
+
+    def test_a_models_web_search_reaches_the_backend(self) -> None:
+        from agentx_ai.mcp import internal_tools as it
+
+        for backend in it._SEARCH_BACKENDS:
+            with self.subTest(backend):
+                self.assertEqual(self._search(backend, query="minutes of the committee"), ["minutes of the committee"])
+
+    def test_more_queries_are_taken_as_models_send_them(self) -> None:
+        for queries, asked in ((["budget", "vote"], ["budget", "vote"]), ('["budget", "vote"]', ["budget", "vote"]),
+                               ("budget vote", ["budget vote"]), ("2024", ["2024"])):
+            with self.subTest(queries):
+                self.assertEqual(self._search("tavily", queries=queries), asked)
+                self.assertEqual(self._search("tavily", query="minutes", queries=queries), sorted(["minutes", *asked]))
+
+
 class WebSearchCapabilityTest(TestCase):
     """Capability-aware web tools (Slice 4): the active-backend pre-check that
     advertises only what the active search backend supports, the Tavily SDK +
