@@ -1,5 +1,6 @@
 """The memory classes, one module each. ``sql.py`` holds what they share and ``scope.py``
-their sessions; callers outside this package build one through ``backend.py``."""
+their sessions. A caller outside this package uses ``AgentMemory``, or builds a single
+class through ``backend.py``."""
 
 from .interface import AgentMemory
 from .episodic import EpisodicMemory

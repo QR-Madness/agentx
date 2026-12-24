@@ -2,7 +2,8 @@
 
 This package serializes a user's memory (episodic, semantic, procedural, goals)
 plus the conversation transcript into a single versioned envelope, and re-imports
-it idempotently: every record is written by its stable id. Exports are text-only —
+it idempotently: every record is written by what names it (its stable id, a transcript
+row's conversation and place, an edge's two ends and kind). Exports are text-only —
 embeddings are regenerated from text on import, so files are small, deterministic,
 diffable, and portable across embedding models.
 

@@ -9564,7 +9564,8 @@ class MemoryBackendTest(TestCase):
         self.assertEqual(backend.memory_store(), "postgres")
 
     def test_no_memory_class_reaches_up_to_what_is_built_on_it(self):
-        """The class modules sit below ``memory/backend.py`` and ``memory/interface.py``."""
+        """The class modules sit below the factories (``memory/backend.py``), recall and
+        retrieval, and ``memory/interface.py``, and import none of them in any form."""
         import ast
 
         from agentx_ai.kit.agent_memory.memory import backend
@@ -9574,14 +9575,22 @@ class MemoryBackendTest(TestCase):
             if isinstance(node, ast.ImportFrom) and node.level == 1
         } | {"entity_maintenance", "eval_harness", "sql", "scope", "turn_log"}
         self.assertEqual(len(below), 13)
+        above = {"backend", "interface", "recall", "retrieval", "AgentMemory", "MemoryRetriever", "RecallLayer"}
+
+        def imported(source: str) -> set[str]:
+            return {
+                part.rpartition(".")[2]
+                for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import | ast.ImportFrom)
+                for part in (getattr(node, "module", None) or "", *(alias.name for alias in node.names))
+            }
+
+        for form in ("from .backend import goal_memory", "from . import backend", "from ..memory.backend import x",
+                     "from agentx_ai.kit.agent_memory.memory.interface import x", "import a.memory.backend as b",
+                     "from .recall import RecallLayer", "from . import AgentMemory"):
+            self.assertTrue(imported(form) & above, form)
         package = Path(backend.__file__).parent
         for name in sorted(filter(None, below)):
-            tree = ast.parse((package / f"{name}.py").read_text(encoding="utf-8"))
-            named = {
-                part for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                for part in (node.module or "", *(alias.name for alias in node.names))
-            }
-            self.assertFalse(named & {"backend", "interface", "AgentMemory"}, name)
+            self.assertFalse(imported((package / f"{name}.py").read_text(encoding="utf-8")) & above, name)
 
     def test_the_interface_holds_no_query_of_its_own(self):
         source = inspect.getsource(inspect.getmodule(AgentMemory))

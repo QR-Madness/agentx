@@ -49,7 +49,7 @@ def embedder_name() -> str:
 
 
 def prepare_vector_search(session: Session) -> None:
-    """Make the nearest-neighbour queries of this transaction keep scanning the
+    """Make the nearest-neighbor queries of this transaction keep scanning the
     index until they have enough rows that pass the row filters.
 
     The index knows distances, not owners: row-level security and every other
