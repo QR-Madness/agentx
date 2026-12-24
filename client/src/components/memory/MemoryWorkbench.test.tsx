@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { MemoryEntity, MemoryFact, MemoryStrategy } from '../../lib/api';
+import type { MemoryEntity, MemoryExtractReceipt, MemoryFact, MemoryStrategy } from '../../lib/api';
 import { MemoryWorkbench } from './MemoryWorkbench';
 
 // The workbench's data hooks stay real and only the API beneath them is stubbed,
 // so each refetch shows up as another call to the matching list endpoint.
 const api = vi.hoisted(() => ({
   consolidateNow: vi.fn(),
+  extractMemory: vi.fn(),
   importMemory: vi.fn(),
   getMemoryStats: vi.fn(),
   listMemoryChannels: vi.fn(),
@@ -27,7 +28,8 @@ vi.mock('../../contexts/NotificationContext', () => {
   return { useNotify: () => value };
 });
 
-vi.mock('../ui/ConfirmDialog', () => ({ useConfirm: () => vi.fn().mockResolvedValue(false) }));
+const confirm = vi.hoisted(() => vi.fn());
+vi.mock('../ui/ConfirmDialog', () => ({ useConfirm: () => confirm }));
 
 const entity: MemoryEntity = {
   id: 'e1', name: 'Ada Lovelace', type: 'person', channel: '_default',
@@ -62,6 +64,7 @@ function areaTab(name: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  confirm.mockResolvedValue(false);
   server.written = false;
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false, media: query, onchange: null,
@@ -183,4 +186,41 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
     expect(await screen.findByText(entity.name)).toBeInTheDocument();
     expect(api.listMemoryEntities).toHaveBeenCalledTimes(4);
   });
+});
+
+describe('MemoryWorkbench — what Extract asks before it runs', () => {
+  const preview: MemoryExtractReceipt = {
+    user_id: 'default', channels: ['ledgers'], file: 'data/vault/memcore_ledgers.json', sha256: null,
+    counts: { facts: 2, pg_conversation_logs: 5 }, wiped_counts: {}, transcript_rows_left: 0,
+    exported_at: '2026-12-24T12:00:00Z', verified: false, wiped: false, dry_run: true, error: null,
+  };
+
+  /** Pick a channel, choose Extract, and show the body of the question it asks. */
+  async function ask(left: number) {
+    api.listMemoryChannels.mockResolvedValue({
+      channels: [{ name: 'ledgers', is_default: false, item_counts: { turns: 5, entities: 0, facts: 2 } }],
+    });
+    api.extractMemory.mockResolvedValue({ receipt: { ...preview, transcript_rows_left: left } });
+    const user = await openWorkbench();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Memory channel' }));
+    fireEvent.click(await screen.findByRole('option', { name: /ledgers/ }));
+    await user.click(await screen.findByRole('button', { name: 'Extract' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    render(<div data-testid="question">{confirm.mock.calls[0][0].body}</div>);
+    return screen.getByTestId('question');
+  }
+
+  it('says how much leaves live memory, and nothing of what stays when nothing does', async () => {
+    const question = await ask(0);
+    expect(question).toHaveTextContent('removes it from live memory (7 items: 2 facts, 5 pg conversation logs)');
+    expect(question).not.toHaveTextContent('in the history');
+    // The answer was no: the preview is all that was asked of the server.
+    expect(api.extractMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[1, '1 message stays in the history'], [3, '3 messages stay in the history']])(
+    'says when %i of the channel\'s messages stay', async (left, told) => {
+      expect(await ask(left)).toHaveTextContent(told);
+    },
+  );
 });

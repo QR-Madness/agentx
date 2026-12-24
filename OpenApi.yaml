@@ -5408,7 +5408,8 @@ paths:
       summary: Export the user's memory graph to a round-trippable JSON envelope
       description: >
         Serializes conversations/turns, facts/entities, strategies, procedures,
-        goals and tool-invocations (plus the transcript) keyed by
+        goals and tool-invocations (plus the transcript of the conversations
+        memory holds), each in the export by its own channel, keyed by
         stable ids, with two edge collections: `entity_relationships` (what
         relates two entities) and `entity_mentions` (which conversations
         mention one). An edge is exported when either of its ends is in the
@@ -5510,14 +5511,18 @@ paths:
         verifies the written artifact against the live store, and only then
         wipes those channels (their memory and their transcript rows), in the strict
         order export → write → verify → wipe → receipt. The export is
-        exact-channel (never includes _global), and holds every edge between
-        the user's own records that touches a node of those channels, since
-        the wipe takes them. The verify holds the artifact to what the wipe
-        takes, as read at the verify: each kind of record by its count, and
-        the transcript row for row. On any
-        verify mismatch the
-        artifact is kept and nothing is deleted. Channels are
-        consolidation-frozen for the duration.
+        exact-channel (never includes _global), and holds what relates two
+        entities, or a conversation to an entity it mentions, when either end is
+        in those channels. Every record goes by its own channel, a turn and its
+        transcript row included: a conversation that continues in another
+        channel stays, with what it holds and mentions there. The verify and the
+        wipe are one transaction that sees the store at one moment: it reads the
+        channels again, holds the artifact to that record for record, and
+        deletes exactly that. If the channels were written to since the export,
+        the artifact is kept and nothing is deleted; what is written to them
+        later stays. A link that a record of another channel has to a wiped
+        record (a fact elsewhere about an entity here) goes with it and is not
+        in the artifact. Channels are consolidation-frozen for the duration.
       requestBody:
         required: true
         content:
@@ -5550,7 +5555,11 @@ paths:
                     type: object
                     description: >-
                       {user_id, channels, file, sha256, counts, wiped_counts,
-                      exported_at, verified, wiped, dry_run, error}
+                      transcript_rows_left, exported_at, verified, wiped,
+                      dry_run, error}. `transcript_rows_left` counts the
+                      channels' transcript rows, the user's or nobody's, in
+                      conversations the user's memory does not hold; they are
+                      in no export of the user's and stay where they are
                     additionalProperties: true
         '400':
           description: Bad channels, "_all", or a real run without confirm

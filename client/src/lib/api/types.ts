@@ -1411,6 +1411,8 @@ export interface MemoryExtractReceipt {
   sha256: string | null;
   counts: Record<string, number>;
   wiped_counts: Record<string, number>;
+  /** Transcript rows of the channels that stay where they are: memory does not hold their conversations. */
+  transcript_rows_left: number;
   exported_at: string;
   verified: boolean;
   wiped: boolean;

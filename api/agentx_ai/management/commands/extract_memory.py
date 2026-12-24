@@ -28,6 +28,13 @@ class Command(BaseCommand):
         "Real runs require --yes."
     )
 
+    def _tell_rows_left(self, receipt) -> None:
+        if receipt.transcript_rows_left:
+            self.stdout.write(
+                f"Left in place: {receipt.transcript_rows_left} transcript row(s) of conversations "
+                "memory does not hold."
+            )
+
     def add_arguments(self, parser):
         parser.add_argument(
             "--channel",
@@ -90,6 +97,7 @@ class Command(BaseCommand):
             for name, n in receipt.counts.items():
                 if n:
                     self.stdout.write(f"  {name}: {n}")
+            self._tell_rows_left(receipt)
             return
 
         if not receipt.verified:
@@ -105,7 +113,8 @@ class Command(BaseCommand):
         for name, n in receipt.counts.items():
             if n:
                 self.stdout.write(f"  {name}: {n}")
-        self.stdout.write("Wiped from live stores:")
+        self.stdout.write("Taken out of the channels:")
         for name, n in receipt.wiped_counts.items():
             if n:
                 self.stdout.write(f"  {name}: {n}")
+        self._tell_rows_left(receipt)

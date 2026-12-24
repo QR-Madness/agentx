@@ -9,7 +9,8 @@ portable across embedding models).
 Modes:
     - ``merge``   — upsert; leaves nodes outside the envelope untouched.
     - ``replace`` — deletes the user's nodes in the target channel(s) first, so
-      the channel ends up matching the envelope exactly.
+      the channel ends up holding what the envelope holds. A conversation that
+      continues in another channel keeps what it holds and mentions there.
 
 The memory writes are the portability store's (``memory.backend``); this module
 regenerates embeddings, restores the transcript and reports. A transcript row is
@@ -54,7 +55,8 @@ def wipe_transcript(channel: str | list[str] | None) -> dict[str, int]:
 
     The wipe is by channel alone, whatever user a row names, so None / "_all"
     clears every row, as the memory store's wipe-all does.
-    Returns per-table deleted counts. Shared by replace-mode import and Extract.
+    Returns per-table deleted counts. Replace-mode import's; Extract deletes the rows
+    its artifact holds and no others (`PortabilityStore.wipe_channels`).
     """
     from ..query_utils import SQLFilterBuilder
 

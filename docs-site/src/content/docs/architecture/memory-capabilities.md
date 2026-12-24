@@ -277,9 +277,10 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   channels an export names, so entities come back related), and exports/wipes accept a channel
   **set** (the substrate for Memory Cores). A build refuses an envelope newer than its own
   rather than drop what it cannot hold. **Extract** takes a channel set
-  *out* of the live system: export to the vault → verify the artifact (each kind of record
-  by its count, the transcript row for row) → only then wipe (the memory tables and the transcript together),
-  with the channels consolidation-frozen for the duration. The
+  *out* of the live system: export to the vault → verify the artifact, record for record →
+  only then wipe exactly that (the memory tables and the transcript, in the transaction that
+  verified it), with the channels consolidation-frozen for the duration. Every record goes by
+  its own channel, so a conversation that continues in another channel keeps what it holds there. The
   **debug harness** (below) drives the whole pipeline end-to-end.
 
 ### Debug harness

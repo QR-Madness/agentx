@@ -519,7 +519,7 @@ job ran the suite against both backends.
       - **Left:** the names, done next (below); the import summary's `pg_tool_invocations`,
         which is always 0; `eval_recall --compare`,
         which has one store left to compare; Extract's refusal of a channel whose
-        conversations continue elsewhere (open question 7); the per-tool statistics
+        conversations continue elsewhere (open question 7), lifted (below); the per-tool statistics
         (`memory_tools`), which no envelope carries, so an import brings tool calls back
         without them; `/api/health` sends `postgres_size_mb` as text and the other sizes as
         numbers; a full test pass leaves rows in the audit log.
@@ -531,6 +531,24 @@ job ran the suite against both backends.
       `memory_rows`, `log_rows`, `log_error`. In the tests, each contract and its one runner are
       one class (`SemanticContractTest`), without the waits and switches that only the graph
       needed. No statement, setting or response changed. The entity graph keeps its name.
+- [x] **After the cut — Extract by each row's channel** (v0.21.341, 2026-12-24, open question 7).
+      Extract accepts a channel whose conversations continue in another. The export, the count and
+      the wipe read the transcript in the portability store, each row by its own channel, as they
+      read the turns; a channel's export no longer carries another channel's transcript rows. The
+      verify and the wipe became one transaction that sees the store at one moment: it reads the
+      channels again, holds the artifact to that record for record, and deletes exactly that. The
+      review of the first version showed why: it compared numbers, and a fact deleted and another
+      learned in between left them equal; and a tool call recorded in a transaction still open went
+      with its conversation, unseen. What an export holds of the transcript is as before: the conversations
+      memory holds. A channel with rows of other conversations made Extract refuse; those rows now
+      stay, and the receipt counts them (`transcript_rows_left`). *Rejected:* exporting every
+      transcript row of the user's, which would put a conversation that is in the log alone
+      ("No Memorization", ADR-6) into a memory file. Known limit, as before: a conversation that
+      goes on after an extract can give its new turns the extracted ones' places, and the artifact
+      then no longer imports into that store. **Left:** a fact of another channel about an entity
+      that is extracted loses that link, and no file has it; and the import asks only memory
+      whether a place is taken, so a later message that is in the transcript alone (its projection
+      failed) would be written over.
 
 ~~Slice 5 — copy command~~ and ~~Slice 7 — removal after a deprecation window~~ are withdrawn
 (ADR-22): there is nothing to copy and no window to wait out.
@@ -1333,7 +1351,8 @@ confirm when its class is built.
       one fast tool made at once with the same latency can take each other's input, and an
       audit row with no partner keeps the audit table's turn index, which is 0 where the
       graph had none.
-    **Left as found, on both stores:** Extract refuses a channel one of whose conversations
+    **Left as found, on both stores** (the first was lifted after the cut, open question 7):
+    Extract refuses a channel one of whose conversations
     also holds rows of another channel (the file's transcript rows are read by conversation,
     the live count by each row's channel, so the two disagree and nothing is wiped). It is
     safe, and it is what keeps the graph's wipe from taking the other channel's turns, so it
@@ -1407,3 +1426,4 @@ Each names the slice that has to settle it.
    wipe. Lift it on PostgreSQL, or leave Extract refusing until the cut?
    **Settled 2026-12-22: after the cut.** Extract keeps refusing until PostgreSQL is the only
    store and the refusal is lifted then, so there is one behaviour to build and to test.
+   **Done 2026-12-24** (v0.21.341, "After the cut — Extract by each row's channel").

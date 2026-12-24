@@ -1037,6 +1037,22 @@ class _FactStoreResult:
     skipped_contradictions: int = 0
 
 
+def _outside_extracts(records: list[Any]) -> list[Any]:
+    """The conversations a sweep may take now: not those of a channel being extracted.
+    A sweep that wrote to one meanwhile would have the extract refused, as its file no
+    longer holds what the channel holds. Fail-open — Redis trouble never stalls
+    consolidation."""
+    from ..portability.extract import is_channel_frozen
+
+    kept = [r for r in records if not is_channel_frozen(r["user_id"], r["channel"])]
+    if len(kept) != len(records):
+        logger.info(
+            "Consolidation: skipping %d conversation(s) in extract-frozen channels",
+            len(records) - len(kept),
+        )
+    return kept
+
+
 def _fetch_pending_conversations(
     only_conversation_id: str | None = None,
 ) -> tuple[list[Any], int]:
@@ -1065,26 +1081,7 @@ def _fetch_pending_conversations(
     # user turns not yet marked ``t.consolidated`` and collect only those — an
     # already-fully-consolidated conversation yields no rows, so an idempotent
     # re-sweep is a no-op (no re-pouring old turns; dedup is not the safety net).
-    records = cross_user.pending_user_conversations(only_conversation_id)
-
-    # Channels under an active Extract are consolidation-frozen: a sweep landing
-    # facts mid-extract would be silent loss (they'd miss the verified artifact
-    # yet still be wiped). Fail-open — Redis trouble never stalls consolidation.
-    try:
-        from ..portability.extract import is_channel_frozen
-
-        kept = [
-            r for r in records
-            if not is_channel_frozen(r["user_id"], r["channel"])
-        ]
-        if len(kept) != len(records):
-            logger.info(
-                "Consolidation: skipping %d conversation(s) in extract-frozen channels",
-                len(records) - len(kept),
-            )
-        records = kept
-    except Exception:  # noqa: BLE001
-        pass
+    records = _outside_extracts(cross_user.pending_user_conversations(only_conversation_id))
 
     logger.info(f"Consolidation: {len(records)} conversations need processing")
     return records, len(conversations_found)
@@ -2084,7 +2081,8 @@ async def consolidate_episodic_to_semantic(
         # Turn-level idempotency (assistant self-knowledge): only assistant turns
         # not yet marked ``t.self_consolidated``; collect only those. Discovery
         # spans every user, so it reads through CrossUserStore.
-        assistant_records = cross_user_store().pending_assistant_conversations(only_conversation_id)
+        assistant_records = _outside_extracts(
+            cross_user_store().pending_assistant_conversations(only_conversation_id))
         logger.info(f"Self-extraction: {len(assistant_records)} conversations with assistant turns")
 
         extraction_service = get_extraction_service()

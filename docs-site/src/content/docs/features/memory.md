@@ -105,7 +105,8 @@ elsewhere — for backups, moving between instances, or hand-editing and pushing
   target instance's model, so files stay small, git-diffable, and portable across embedding
   models.
 - **Merge or replace.** `merge` upserts and leaves the rest alone; `replace` first wipes the
-  target channel so it ends up matching the file exactly.
+  target channel, so it ends up holding what the file holds. A conversation that continues in
+  another channel keeps what it holds there.
 
 Use the drawer's Export / Import buttons, or the CLI (`task memory:export` / `task memory:import`
 — see [Task Commands](../development/tasks.md#export--import-memory)).
@@ -118,14 +119,23 @@ choose **Extract**. AgentX first shows how much will move, counted by kind, and 
 confirm. Then it:
 
 1. exports the channel to a file in the server's vault (`data/vault/`);
-2. reads that file back and checks it against what's in live memory;
-3. removes the channel from live memory only if the check passes, and writes a receipt beside the
-   file.
+2. reads that file back and checks it, record by record, against what's in live memory;
+3. removes from live memory exactly what the file holds, only if the check passes, and writes a
+   receipt beside the file.
 
-If the check fails, nothing is deleted and the file is kept. While an extract runs, consolidation
-leaves that channel alone, so nothing new lands between the export and the removal. Vault files
-are never removed automatically, and each is an ordinary memory export, so importing it brings the
-channel back.
+A conversation can hold more than one channel, for example one that began in Global and went on in
+a project. Extract takes the messages that belong to the channel you picked and leaves the rest of
+the conversation where it is. It takes what memory holds: a conversation that is only in your chat
+history stays there, and AgentX says how many messages that is before you confirm.
+
+If the check fails, nothing is deleted and the file is kept. That happens when the channel was
+written to in the meantime, by a chat for example: run the extract again. (Consolidation skips the
+channel's conversations while an extract runs.) A fact in another channel that is about something in
+this one stays, but loses its link to it.
+
+Vault files are never removed automatically, and each is an ordinary memory export, so importing it
+brings the channel back. Import it before you go on with one of its conversations: new messages can
+take the places of the extracted ones, and an import that would have to move a message is refused.
 
 ## Settings
 

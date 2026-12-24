@@ -3,7 +3,7 @@ Django management command to import a memory export produced by ``export_memory`
 
 Idempotently MERGEs every node on its stable id. ``--mode merge`` (default)
 upserts and leaves other data untouched; ``--mode replace`` wipes the target
-channel(s) for the user first, so the channel ends up matching the file exactly.
+channel(s) for the user first, so the channel ends up holding what the file holds.
 
 Exports are text-only, so every embedding is regenerated from the node's
 canonical text with this instance's model on import.
