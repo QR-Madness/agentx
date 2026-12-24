@@ -625,9 +625,9 @@ class RecallLayer:
         limit: int,
     ) -> list[dict[str, Any]]:
         """The facts about the matched entities (`SemanticMemory.get_facts_about_entities`),
-        `entity_ids` best match first: among equally confident facts, those about
-        a better match survive the `limit`. A failure there costs this technique,
-        not the recall."""
+        `entity_ids` best match first: among facts of equal confidence and salience,
+        those about a better match survive the `limit`. A failure there costs this
+        technique, not the recall."""
         try:
             return list(self.memory.semantic.get_facts_about_entities(
                 entity_ids=entity_ids, user_id=user_id, channels=channels, limit=limit,

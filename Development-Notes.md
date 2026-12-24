@@ -980,13 +980,15 @@ per-query p95 latency passes when it is no higher than the baseline's; abstentio
 per-category means are reported without verdicts. It ends `GATE: PASS` (exit 0) or
 `GATE: MISS` naming each miss (exit 1), and refuses runs it cannot compare with a reason
 (exit 2: an empty side, a run naming no store, mixed stores, the same store twice, a
-one-run baseline, a different corpus or query count, or runs not made the same way: every
+one-run baseline, a different corpus or query count, nothing left to judge (no quality
+measure scored in every run, or no arm with latencies in every run; an arm that lacks
+latencies in some run is left out of the latency verdict), or runs not made the same way: every
 run compared must agree on `flags.top_k`, `negative_k`, `only` and `category` and on every
 key of `base_settings`, and a refusal names the keys and the runs that differ; only
 `memory_store` differs on purpose). `--output-dir` also writes the
 comparison as `*_recall_compare.json`. The rules are pure functions in
-`evals/recall_compare.py`. On a machine in use the pooled p95 swings with the load: the gate's
-own record (the plan's Slice 4 entry) reads latency per query over several runs.
+`evals/recall_compare.py`. On a machine in use the pooled p95 swings with the load, so compare
+runs made on an idle machine (the plan's Slice 4 entry shows how much it matters).
 
 **Embedding call-site contract:** pass **lists** to `embed()` — the queue only coalesces
 requests that are concurrently in flight from different threads; a sequential

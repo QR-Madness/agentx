@@ -140,7 +140,9 @@ def compare_runs(baseline: list[dict], candidate: list[dict]) -> dict:
     Raises :class:`CompareError` for runs that cannot be compared: an empty side, a
     run naming no store, a side whose runs name different stores, both sides naming
     the same store, a baseline of fewer than two runs, runs over different corpora or
-    numbers of queries, runs made with different flags or base settings, or no arm or k value that every run shares.
+    numbers of queries, runs made with different flags or base settings, no arm or k
+    value that every run shares, or nothing left to judge: no quality measure scored
+    in every run, or no arm with query latencies in every run.
     """
     base_store = _store_of("baseline", baseline)
     cand_store = _store_of("candidate", candidate)
@@ -213,7 +215,7 @@ def compare_runs(baseline: list[dict], candidate: list[dict]) -> dict:
             b_vals = [a["metrics"].get(metric) for a in b_runs]
             c_vals = [a["metrics"].get(metric) for a in c_runs]
             if any(v is None for v in b_vals + c_vals):
-                left_out.append(f"arm {name} {metric}: no positive queries in some run")
+                left_out.append(f"arm {name} {metric}: not scored in some run")
                 continue
             b, c = _spread(b_vals), _spread(c_vals)
             noise = b["highest"] - b["lowest"]
@@ -232,23 +234,28 @@ def compare_runs(baseline: list[dict], candidate: list[dict]) -> dict:
         if all(v is not None for v in b_abs + c_abs):
             abstention.append({"arm": name, "baseline": _spread(b_abs), "candidate": _spread(c_abs)})
 
-        b_pool = sorted(x for a in b_runs for x in _latencies(a))
-        c_pool = sorted(x for a in c_runs for x in _latencies(a))
-        b_run_p95 = [_percentile(_latencies(a), 95) for a in b_runs]
-        c_run_p95 = [_percentile(_latencies(a), 95) for a in c_runs]
-        b_p95, c_p95 = _percentile(b_pool, 95), _percentile(c_pool, 95)
-        lat_passed = c_p95 <= b_p95 + TOLERANCE
-        latency.append({
-            "arm": name,
-            "baseline": {"samples": len(b_pool), "p50": _percentile(b_pool, 50), "p95": b_p95,
-                         "run_p95_lowest": min(b_run_p95), "run_p95_highest": max(b_run_p95)},
-            "candidate": {"samples": len(c_pool), "p50": _percentile(c_pool, 50), "p95": c_p95,
-                          "run_p95_lowest": min(c_run_p95), "run_p95_highest": max(c_run_p95)},
-            "verdict": "PASS" if lat_passed else "MISS",
-        })
-        if not lat_passed:
-            misses.append(f"{name} p95 latency: candidate {c_p95:.1f} ms is above the "
-                          f"baseline's {b_p95:.1f} ms")
+        b_timed = [_latencies(a) for a in b_runs]
+        c_timed = [_latencies(a) for a in c_runs]
+        if not all(b_timed + c_timed):
+            left_out.append(f"arm {name} latency: no query latencies in some run")
+        else:
+            b_pool = sorted(x for timed in b_timed for x in timed)
+            c_pool = sorted(x for timed in c_timed for x in timed)
+            b_run_p95 = [_percentile(timed, 95) for timed in b_timed]
+            c_run_p95 = [_percentile(timed, 95) for timed in c_timed]
+            b_p95, c_p95 = _percentile(b_pool, 95), _percentile(c_pool, 95)
+            lat_passed = c_p95 <= b_p95 + TOLERANCE
+            latency.append({
+                "arm": name,
+                "baseline": {"samples": len(b_pool), "p50": _percentile(b_pool, 50), "p95": b_p95,
+                             "run_p95_lowest": min(b_run_p95), "run_p95_highest": max(b_run_p95)},
+                "candidate": {"samples": len(c_pool), "p50": _percentile(c_pool, 50), "p95": c_p95,
+                              "run_p95_lowest": min(c_run_p95), "run_p95_highest": max(c_run_p95)},
+                "verdict": "PASS" if lat_passed else "MISS",
+            })
+            if not lat_passed:
+                misses.append(f"{name} p95 latency: candidate {c_p95:.1f} ms is above the "
+                              f"baseline's {b_p95:.1f} ms")
 
         cats: dict[str, dict] = {}
         for cat in sorted(set().union(*((a["metrics"].get("by_category") or {}) for a in b_runs + c_runs))):
@@ -264,6 +271,12 @@ def compare_runs(baseline: list[dict], candidate: list[dict]) -> dict:
             if row:
                 cats[cat] = row
         by_category[name] = cats
+
+    # A gate with nothing on one of its two sides would pass on the other alone.
+    if not quality:
+        raise CompareError("no quality measure is scored in every run of an arm they share")
+    if not latency:
+        raise CompareError("no arm has query latencies in every run")
 
     return {
         "baseline": {"store": base_store, "runs": [_label(r, i) for i, r in enumerate(baseline)]},

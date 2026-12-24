@@ -7602,6 +7602,26 @@ class RecallCompareTest(SimpleTestCase):
         self._refused(r"base_settings\.cross_encoder_enabled is true in .*, \"<absent>\" in candidate c2",
                       *self._made_differently(lambda r: r["base_settings"].pop("cross_encoder_enabled")))
 
+    def test_an_arm_with_no_latencies_in_a_run_gets_no_latency_verdict(self) -> None:
+        both = ("fused_default", "hybrid_only")
+        candidate = _recall_run("postgres", "c1", arms=both)
+        candidate["arms"][1]["queries"] = []
+        result = self._compare([_recall_run("neo4j", "b1", arms=both), _recall_run("neo4j", "b2", arms=both)],
+                               [candidate])
+        self.assertEqual([lat["arm"] for lat in result["latency"]], ["fused_default"])
+        self.assertIn("arm hybrid_only latency: no query latencies in some run", result["left_out"])
+        self.assertEqual({q["arm"] for q in result["quality"]}, set(both))
+        self.assertEqual(result["gate"], "PASS")
+
+    def test_refuses_when_nothing_is_left_to_judge(self) -> None:
+        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
+        unscored = _recall_run("postgres", "c1")
+        for metric in ("mrr", "recall@1", "recall@5"):
+            unscored["arms"][0]["metrics"][metric] = None
+        self._refused("no quality measure is scored in every run", baseline, [unscored])
+        self._refused("no arm has query latencies in every run",
+                      baseline, [_recall_run("postgres", "c1", latencies=())])
+
     def test_refuses_when_no_arm_or_k_value_is_shared(self) -> None:
         baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
         self._refused("no arm was run in the same way by every run",
@@ -13285,6 +13305,12 @@ class SemanticContract:
             ids(chair_first, 10),
             [*(fact.id for fact in about_chair), about_both.id, about_committee.id, about_room.id],
         )
+        # An entity named twice counts where it first stands, and one that
+        # matches nothing takes no place in the order.
+        room_then_chair = [about_both.id, about_room.id, *(fact.id for fact in about_chair)]
+        self.assertEqual(ids([self.room.id, self.chair.id, self.room.id], 10), room_then_chair)
+        self.assertEqual(ids([f"nobody-{self.tag}", self.room.id, self.chair.id], 10), room_then_chair)
+        self.assertEqual(ids(room_first, 0), [])
 
     def test_the_salient_core_is_the_most_salient_current_facts_and_entities(self):
         self._cast()
