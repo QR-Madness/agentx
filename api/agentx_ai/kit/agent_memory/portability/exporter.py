@@ -6,8 +6,8 @@ foreign-key-like props are captured as helper keys on the owning record (e.g. a
 fact's ``entity_ids`` from its ABOUT edges, a goal's ``parent_goal_id`` from
 SUBGOAL_OF). Two relationships join records that each stand alone, and are carried
 as collections of their own: what relates two entities, and which conversations
-mention an entity. The reads are the portability store's (``memory.backend``);
-this module shapes the envelope and reads the transcript.
+mention an entity. The reads are the portability store's (``memory.backend``), the
+transcript's included; this module shapes the envelope.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import logging
 from typing import Any, cast
 
 from ..memory.backend import portability_store
+from ..memory.portability_store import Collections
 from ..query_utils import convert_all_datetimes
 from .schema import MemoryExport, current_embedder_info
 
@@ -70,31 +71,21 @@ class MemoryExporter:
     # -- node collections ------------------------------------------------
 
     def export(self) -> MemoryExport:
-        """Run every collection query and assemble the envelope."""
-        export = MemoryExport(
-            user_id=self.user_id,
-            channel=self.channel,
-            channels=self.channels if self.channels and len(self.channels) > 1 else None,
-            embedder=current_embedder_info(),
-        )
-        collections = portability_store().read_collections(
-            self.user_id, self.channels, include_global=self.include_global
-        )
-        export.conversations = [self._node(n) for n in collections["conversations"]]
-        export.turns = [self._node(n) for n in collections["turns"]]
-        export.entities = [self._node(n) for n in collections["entities"]]
-        export.facts = [self._node(n) for n in collections["facts"]]
-        export.goals = [self._node(n) for n in collections["goals"]]
-        export.strategies = [self._node(n) for n in collections["strategies"]]
-        export.procedures = [self._node(n) for n in collections["procedures"]]
-        export.tool_invocations = [self._node(n) for n in collections["tool_invocations"]]
-        # Edges (envelope v3): what relates two entities, and which conversations mention one.
-        export.entity_relationships = [self._node(n) for n in collections["entity_relationships"]]
-        export.entity_mentions = [self._node(n) for n in collections["entity_mentions"]]
-
-        # The transcript's rows, each in the scope by its own channel, as a turn is.
-        export.pg_conversation_logs = [self._node(n) for n in collections["pg_conversation_logs"]]
-
+        """Read the scope's records and shape the envelope."""
+        export = self.envelope(portability_store().read_collections(
+            self.user_id, self.channels, include_global=self.include_global, vectors=False,
+        ))
         logger.info("Memory export for user=%s channels=%s: %s",
                     self.user_id, self.channels or "_all", export.counts())
         return export
+
+    def envelope(self, collections: Collections) -> MemoryExport:
+        """The envelope of records as the store reads them: a list to each family, under
+        the envelope's names."""
+        return MemoryExport.model_validate({
+            "user_id": self.user_id,
+            "channel": self.channel,
+            "channels": self.channels if self.channels and len(self.channels) > 1 else None,
+            "embedder": current_embedder_info(),
+            **{family: [self._node(record) for record in records] for family, records in collections.items()},
+        })

@@ -535,16 +535,20 @@ job ran the suite against both backends.
       Extract accepts a channel whose conversations continue in another. The export, the count and
       the wipe read the transcript in the portability store, each row by its own channel, as they
       read the turns; a channel's export no longer carries another channel's transcript rows. The
-      wipe takes what the artifact holds, or nothing: memory and the transcript go in one
-      transaction, the transcript by the names of the artifact's rows, and it is rolled back when
-      it would take another number of any family, so a channel written to between the verify and the
-      wipe is left whole. What an export holds of the transcript is as before: the conversations
+      verify and the wipe became one transaction that sees the store at one moment: it reads the
+      channels again, holds the artifact to that record for record, and deletes exactly that. The
+      review of the first version showed why: it compared numbers, and a fact deleted and another
+      learned in between left them equal; and a tool call recorded in a transaction still open went
+      with its conversation, unseen. What an export holds of the transcript is as before: the conversations
       memory holds. A channel with rows of other conversations made Extract refuse; those rows now
       stay, and the receipt counts them (`transcript_rows_left`). *Rejected:* exporting every
       transcript row of the user's, which would put a conversation that is in the log alone
       ("No Memorization", ADR-6) into a memory file. Known limit, as before: a conversation that
       goes on after an extract can give its new turns the extracted ones' places, and the artifact
-      then no longer imports into that store.
+      then no longer imports into that store. **Left:** a fact of another channel about an entity
+      that is extracted loses that link, and no file has it; and the import asks only memory
+      whether a place is taken, so a later message that is in the transcript alone (its projection
+      failed) would be written over.
 
 ~~Slice 5 — copy command~~ and ~~Slice 7 — removal after a deprecation window~~ are withdrawn
 (ADR-22): there is nothing to copy and no window to wait out.

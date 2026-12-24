@@ -4,19 +4,21 @@ The hard invariant, in order and non-negotiable:
 
     export → write → verify → wipe → receipt
 
-The wipe never runs until the written artifact re-parses cleanly from disk and
-the verify holds it to what the wipe takes. The export runs in **exact-channel**
-mode (``include_global=False``), and every record goes by its own channel, a turn,
-a tool call and a transcript row included. So a channel can be extracted out of a
-conversation that continues in another: what the conversation holds there stays, and
-the conversation with it.
+Nothing is deleted until the written artifact re-parses cleanly from disk and holds,
+record for record, what is about to go. The export runs in **exact-channel** mode
+(``include_global=False``), and every record goes by its own channel, a turn, a tool
+call and a transcript row included. So a channel can be extracted out of a conversation
+that continues in another: what the conversation holds there stays, and the
+conversation with it.
 
-- **The verify** holds memory to the artifact by a count of each family, and the
-  transcript row for row.
-- **The wipe takes what the artifact holds, or nothing.** Memory and the transcript go
-  in one transaction (``PortabilityStore.wipe_channels``), the transcript by the names
-  of the artifact's rows. It is rolled back when it would take another number of any
-  family: the channels were written to since.
+- **The verify and the wipe are one transaction** that sees the store as it is at one
+  moment (``PortabilityStore.wipe_channels``). It reads the channels again, the artifact
+  is held to that (`verify_artifact`), and exactly that is deleted, memory and transcript.
+  A channel that was written to since the export is therefore refused, and what is written
+  to it later stays.
+- **A record is compared whole**, but for the marks a recall leaves on it (`_USE`).
+- **What goes and is not in the artifact** is a link that a record of another channel
+  has to one of these: a fact elsewhere about an entity here.
 - **A conversation memory does not hold** is in no export. Its transcript rows stay
   where they are, and the receipt says how many (``transcript_rows_left``).
 
@@ -25,14 +27,13 @@ beside a ``.receipt.json`` sidecar; nothing hard-deletes them automatically (the
 grace window).
 
 While an extract runs, its channels are **consolidation-frozen** via Redis keys
-(``extract_freeze:{user_id}:{channel}``) so a sweep can't land facts mid-extract
-(silent loss). Deeper write-freezes (``store_turn``) are deliberately deferred —
-see ``todo/backlog/cores.md``.
+(``extract_freeze:{user_id}:{channel}``), so that a sweep does not write to them
+mid-extract and have it refused. Deeper write-freezes (``store_turn``) are deliberately
+deferred — see ``todo/backlog/cores.md``.
 
 The verify step is envelope-agnostic on purpose: it compares whatever families the
-store counts (``PortabilityStore.count_channels``) with the artifact's own counts,
-so future core envelopes (Agent/Project Cores) plug into the same
-verify-before-wipe machinery. The counts and the wipe are the portability store's
+envelope has, so future core envelopes (Agent/Project Cores) plug into the same
+verify-before-wipe machinery. The reads and the wipe are the portability store's
 (``memory.backend``), the transcript's included; this module keeps the freeze, the
 artifact and the receipt.
 """
@@ -52,7 +53,7 @@ from pydantic import BaseModel, Field
 from ..audit import MemoryAuditLogger, MemoryType, OperationType
 from ..connections import RedisConnection
 from ..memory.backend import portability_store
-from ..memory.portability_store import ChannelsChanged, TranscriptRow
+from ..memory.portability_store import ChannelsChanged, Collections
 from .exporter import MemoryExporter
 from .schema import MemoryExport
 
@@ -64,12 +65,17 @@ _FREEZE_KEY = "extract_freeze:{user_id}:{channel}"
 
 DEFAULT_VAULT_DIR = Path("data") / "vault"
 
-# The transcript's family in the envelope's counts and the store's.
-_TRANSCRIPT = "pg_conversation_logs"
+# What a recall writes on a record it returns (`stamp_access`). It is no part of what the
+# record says, and may have moved on since the export.
+_USE = frozenset({"last_accessed", "access_count"})
 
 
 class ExtractError(ValueError):
     """Bad extract request (channels missing / '_all' not allowed in v1)."""
+
+
+class _NotVerified(RuntimeError):
+    """The artifact does not hold what the channels hold."""
 
 
 class ExtractReceipt(BaseModel):
@@ -149,31 +155,29 @@ def _write_artifact(path: Path, export: MemoryExport) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_artifact(
-    path: Path, live_counts: dict[str, int], live_rows: Counter[TranscriptRow],
-) -> tuple[bool, dict[str, int], list[str]]:
-    """Re-read the artifact from disk and reconcile it against the live stores.
+def _records(envelope: MemoryExport, family: str) -> Counter[str]:
+    """A family's records, each as one text to be compared whole, less the marks of `_USE`."""
+    return Counter(
+        json.dumps({key: value for key, value in record.items() if key not in _USE}, sort_keys=True)
+        for record in getattr(envelope, family)
+    )
 
-    Returns ``(ok, artifact_counts, mismatches)``. Envelope-agnostic: compares
-    exactly the families present in both count dicts. The transcript is held row
-    for row instead: the artifact's rows must be `live_rows`, name for name.
+
+def verify_artifact(path: Path, live: MemoryExport) -> tuple[dict[str, int], list[str]]:
+    """Read the artifact back from disk and hold it to `live`, record for record.
+
+    Returns the artifact's counts, and a line for each family in which the two differ:
+    none, and the artifact holds what `live` holds.
     """
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    envelope = MemoryExport.model_validate(payload)
-    artifact_counts = envelope.counts()
-    mismatches = [
-        f"{family}: artifact={artifact_counts[family]} live={live}"
-        for family, live in live_counts.items()
-        if family in artifact_counts and family != _TRANSCRIPT and artifact_counts[family] != live
-    ]
-    held = Counter((row["conversation_id"], row["turn_index"]) for row in envelope.pg_conversation_logs)
-    if held != live_rows:
-        mismatches.append(
-            f"{_TRANSCRIPT}: artifact={sum(held.values())} live={sum(live_rows.values())} "
-            f"({sum((live_rows - held).values())} live not in the artifact, "
-            f"{sum((held - live_rows).values())} of the artifact not live in the channels)"
-        )
-    return (not mismatches, artifact_counts, mismatches)
+    artifact = MemoryExport.model_validate_json(path.read_text(encoding="utf-8"))
+    now = MemoryExport.model_validate_json(live.model_dump_json())  # as the artifact was written and read
+    mismatches = []
+    for family in artifact.counts():
+        ours, theirs = _records(artifact, family), _records(now, family)
+        if ours != theirs:
+            mismatches.append(f"{family}: {(ours - theirs).total()} only in the file, "
+                              f"{(theirs - ours).total()} only in the channels")
+    return artifact.counts(), mismatches
 
 
 def extract_memory(
@@ -185,8 +189,8 @@ def extract_memory(
     """Extract `channels` for `user_id`: export → write → verify → wipe → receipt.
 
     ``dry_run`` returns the counts + prospective vault path without writing or
-    wiping anything. On any verify mismatch the artifact is kept and NOTHING is
-    deleted (``verified=False`` on the receipt).
+    wiping anything. Where the artifact does not hold what the channels hold, it is
+    kept and NOTHING is deleted (``verified=False`` on the receipt).
     """
     chans = _normalize_channels(channels)
     vault = Path(vault_dir) if vault_dir else DEFAULT_VAULT_DIR
@@ -202,54 +206,47 @@ def extract_memory(
     freeze_channels(user_id, chans)
     try:
         # 1. Export — exact-channel scope: the artifact must equal the wiped set.
-        export = MemoryExporter(
-            user_id=user_id, channels=chans, include_global=False
-        ).export()
+        exporter = MemoryExporter(user_id=user_id, channels=chans, include_global=False)
+        export = exporter.export()
 
         # 2. Write + hash.
         path = _artifact_path(vault, chans)
         receipt.file = str(path)
         receipt.sha256 = _write_artifact(path, export)
+        receipt.transcript_rows_left = store.count_transcript_rows_outside_memory(user_id, chans)
 
-        # 3. Verify from disk against the live stores. A file that won't even
-        #    re-parse is a verify failure, not a crash — the artifact is kept
-        #    and nothing gets deleted either way.
-        rows: Counter[TranscriptRow] = Counter()
+        # 3. Verify from disk against what the wipe is about to delete, in its
+        #    transaction. A file that won't even re-parse is a verify failure, not a
+        #    crash — the artifact is kept and nothing gets deleted either way.
+        def verify(held: Collections) -> None:
+            try:
+                receipt.counts, mismatches = verify_artifact(path, exporter.envelope(held))
+            except (OSError, ValueError) as e:
+                raise _NotVerified(f"unreadable artifact: {e}") from e
+            if mismatches:
+                raise _NotVerified(f"the channels are not what the file holds ({'; '.join(mismatches)})")
+            receipt.verified = True
+
+        # 4. Wipe — only what was verified.
         try:
-            rows = store.transcript_rows(user_id, chans)
-            receipt.transcript_rows_left = store.count_transcript_rows_outside_memory(user_id, chans)
-            ok, artifact_counts, mismatches = verify_artifact(
-                path, store.count_channels(user_id, chans), rows,
+            receipt.wiped_counts = store.wipe_channels(user_id, chans, verify)
+        except (_NotVerified, ChannelsChanged) as e:
+            receipt.verified = False
+            receipt.error = f"verify failed: {e}"
+            logger.error(
+                "Extract verify FAILED (user=%s channels=%s): %s — artifact kept, "
+                "nothing deleted", user_id, chans, receipt.error,
             )
-        except Exception as e:  # noqa: BLE001
-            ok, artifact_counts, mismatches = False, {}, [f"unreadable artifact: {e}"]
-        receipt.counts = artifact_counts
-        receipt.verified = ok
-        if not ok:
-            return _refused(receipt, "; ".join(mismatches))
-
-        # 4. Wipe — only now, and only what the artifact holds.
-        try:
-            receipt.wiped_counts = store.wipe_channels(user_id, chans, artifact_counts, rows)
-        except ChannelsChanged as e:
-            return _refused(receipt, f"the channels changed before the wipe: {e}")
+            return receipt
         receipt.wiped = True
         return receipt
+    except Exception as e:
+        # Nothing was deleted: the wipe is one transaction. The caller hears the rest.
+        receipt.error = f"extract failed: {type(e).__name__}"
+        raise
     finally:
         thaw_channels(user_id, chans)
         _finish_receipt(receipt)
-
-
-def _refused(receipt: ExtractReceipt, why: str) -> ExtractReceipt:
-    """The receipt of an extract whose artifact is not what the channels hold: the
-    artifact is kept, and nothing was deleted."""
-    receipt.verified = False
-    receipt.error = f"verify failed: {why}"
-    logger.error(
-        "Extract verify FAILED (user=%s channels=%s): %s — artifact kept, "
-        "nothing deleted", receipt.user_id, receipt.channels, receipt.error,
-    )
-    return receipt
 
 
 def _finish_receipt(receipt: ExtractReceipt) -> None:

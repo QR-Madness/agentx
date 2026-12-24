@@ -26,7 +26,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 from unittest import skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -5654,10 +5654,7 @@ class MemoryExtractTest(MemoryTestBase):
         self.assertEqual(receipt.counts["pg_conversation_logs"], 1)  # the seeded conversation's row
         self.assertFalse(receipt.verified)
         self.assertFalse(receipt.wiped)
-        self.assertIn(
-            "pg_conversation_logs: artifact=1 live=1 (1 live not in the artifact, "
-            "1 of the artifact not live in the channels)", receipt.error or "",
-        )
+        self.assertIn("(pg_conversation_logs: 1 only in the file, 1 only in the channels)", receipt.error or "")
         self.assertEqual((self._pg_log_count("chan_ext_rows"), self._pg_log_count("chan_ext_b")), (1, 1))
         self.assertEqual(self._count_channel("Fact", "chan_ext_rows"), 1)
         self.assertEqual(self._count_channel("Turn", "chan_ext_rows"), 1)
@@ -5749,62 +5746,72 @@ class MemoryExtractTest(MemoryTestBase):
 
 
 class ExtractVerifyTest(TestCase):
-    """Extract's verify and the transcript, without a database: the rows a wipe of the
-    channels takes are read by name, and the artifact is held to them row for row."""
+    """Extract's verify, without a database: the artifact is read back from disk and held,
+    record for record, to what the wipe is about to delete."""
 
-    def test_extract_verify_holds_the_transcript_row_for_row(self):
-        import tempfile
-        from collections import Counter
-        from pathlib import Path
+    MINUTES, AGENDA = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34", "0b7a1e5f-2d0b-4c58-9e3a-4b7d6f1c2a9e"
 
-        from agentx_ai.kit.agent_memory.portability import MemoryExport
-        from agentx_ai.kit.agent_memory.portability.extract import verify_artifact
-
-        minutes, agenda = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34", "0b7a1e5f-2d0b-4c58-9e3a-4b7d6f1c2a9e"
-        export = MemoryExport.model_validate({
-            "user_id": "u1",
-            "embedder": {"provider_model": "contract:rows", "dimensions": 1024},
-            "facts": [{"id": "f1", "claim": "The committee meets on Tuesdays"}],
-            "pg_conversation_logs": [
-                {"conversation_id": minutes, "turn_index": 0, "content": "Who chairs the committee?"},
-                {"conversation_id": minutes, "turn_index": 1, "content": "The eldest member."},
-            ],
+    def _envelope(self, **families: list[dict[str, Any]]) -> MemoryExport:
+        return MemoryExport.model_validate({
+            "user_id": "u1", "embedder": {"provider_model": "contract:rows", "dimensions": 1024}, **families,
         })
-        logs = Counter({(minutes, 0): 1, (minutes, 1): 1})
-        counts = {"facts": 1, "pg_conversation_logs": 2}
+
+    def _held(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            "facts": [{"id": "f1", "claim": "The committee meets on Tuesdays", "salience": 0.5,
+                       "access_count": 2, "last_accessed": "2026-12-24T09:00:00+00:00"}],
+            "pg_conversation_logs": [
+                {"conversation_id": self.MINUTES, "turn_index": 0, "content": "Who chairs the committee?"},
+                {"conversation_id": self.MINUTES, "turn_index": 1, "content": "The eldest member."},
+            ],
+        }
+
+    def _verify(self, live: dict[str, list[dict[str, Any]]]) -> list[str]:
+        from agentx_ai.kit.agent_memory.portability.extract import verify_artifact
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "memcore.json"
-            path.write_text(export.model_dump_json(), encoding="utf-8")
+            path.write_text(self._envelope(**self._held()).model_dump_json(), encoding="utf-8")
+            counts, mismatches = verify_artifact(path, self._envelope(**live))
+        self.assertEqual((counts["facts"], counts["pg_conversation_logs"], counts["turns"]), (1, 2, 0))
+        return mismatches
 
-            def verify(live_rows=logs):
-                return verify_artifact(path, counts, live_rows)
+    def test_an_artifact_that_holds_what_is_there_verifies(self):
+        self.assertEqual(self._verify(self._held()), [])
+        shuffled = self._held()
+        shuffled["pg_conversation_logs"].reverse()  # the order says nothing
+        self.assertEqual(self._verify(shuffled), [])
 
-            ok, artifact_counts, mismatches = verify()
-            self.assertEqual((ok, mismatches), (True, []))
-            self.assertEqual(artifact_counts["pg_conversation_logs"], 2)
+    def test_as_many_records_are_not_the_same_records(self):
+        for family, change, told in (
+            ("facts", {"id": "f2"}, "facts: 1 only in the file, 1 only in the channels"),
+            ("facts", {"claim": "The committee meets on Thursdays"}, "facts: 1 only in the file, 1 only in the channels"),
+            ("facts", {"salience": 0.9}, "facts: 1 only in the file, 1 only in the channels"),
+            ("pg_conversation_logs", {"conversation_id": self.AGENDA},
+             "pg_conversation_logs: 1 only in the file, 1 only in the channels"),
+            ("pg_conversation_logs", {"content": "Who takes the minutes?"},
+             "pg_conversation_logs: 1 only in the file, 1 only in the channels"),
+        ):
+            with self.subTest(family, **change):
+                live = self._held()
+                live[family][0].update(change)
+                self.assertEqual(self._verify(live), [told])
 
-            # As many rows, but one of them another conversation's.
-            ok, _, mismatches = verify(Counter({(minutes, 0): 1, (agenda, 1): 1}))
-            self.assertFalse(ok)
-            self.assertEqual(mismatches, [
-                "pg_conversation_logs: artifact=2 live=2 (1 live not in the artifact, "
-                "1 of the artifact not live in the channels)",
-            ])
-            # A row the channels hold and the artifact does not, and the reverse.
-            _, _, mismatches = verify(logs + Counter({(agenda, 0): 1}))
-            self.assertEqual(mismatches, [
-                "pg_conversation_logs: artifact=2 live=3 (1 live not in the artifact, "
-                "0 of the artifact not live in the channels)",
-            ])
-            _, _, mismatches = verify(Counter({(minutes, 0): 1}))
-            self.assertEqual(mismatches, [
-                "pg_conversation_logs: artifact=2 live=1 (0 live not in the artifact, "
-                "1 of the artifact not live in the channels)",
-            ])
-            # A family the store counts is held by its count.
-            ok, _, mismatches = verify_artifact(path, {**counts, "facts": 2}, logs)
-            self.assertEqual((ok, mismatches), (False, ["facts: artifact=1 live=2"]))
+    def test_a_record_more_or_less_is_told_with_its_family(self):
+        live = self._held()
+        live["facts"].append({"id": "f2", "claim": "The committee has seven members"})
+        live["pg_conversation_logs"].pop()
+        live["entity_mentions"] = [{"conversation_id": self.MINUTES, "entity_id": "e1"}]
+        self.assertEqual(self._verify(live), [
+            "facts: 0 only in the file, 1 only in the channels",
+            "entity_mentions: 0 only in the file, 1 only in the channels",
+            "pg_conversation_logs: 1 only in the file, 0 only in the channels",
+        ])
+
+    def test_the_marks_a_recall_leaves_are_no_difference(self):
+        live = self._held()
+        live["facts"][0].update(access_count=3, last_accessed="2026-12-24T09:05:00+00:00")
+        self.assertEqual(self._verify(live), [])
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
@@ -15153,8 +15160,7 @@ class PortabilityContractTest(TestCase):
         self.assertNotEqual(state(forgotten), state(remembered))
 
         # Across a wipe, the fact comes back as forgotten as it was, and when.
-        self._wipe(self.ada)
-        self.portability.write_collections(self.ada, forgotten)
+        self.portability.write_collections(self.ada, forgotten, replace=True)
         self.assertEqual(state(self._envelope(self.ada)), state(forgotten))
         self.assertIsNotNone(self.semantic.get_fact_by_id(fact.id, self.ada)["forgotten_at"])
         # An import writes the row as exported: a file made before the forgetting restores
@@ -15163,11 +15169,8 @@ class PortabilityContractTest(TestCase):
         self.assertEqual(state(self._envelope(self.ada)), state(remembered))
 
     def _wiped(self, channel: str) -> dict[str, int]:
-        """Wipe Ada's `channel` as Extract does, held to what is there now."""
-        return self.portability.wipe_channels(
-            self.ada, [channel], self.portability.count_channels(self.ada, [channel]),
-            self.portability.transcript_rows(self.ada, [channel]),
-        )
+        """Wipe Ada's `channel` as Extract does, whatever it holds."""
+        return self.portability.wipe_channels(self.ada, [channel], lambda held: None)
 
     def _forget_transcript(self, conversation: str) -> None:
         with get_postgres_session() as session:
@@ -15357,7 +15360,7 @@ class PortabilityContractTest(TestCase):
         self.assertEqual({family: self._held()[family] for family in rows}, rows)
         # And what was read is a file too: across a wipe it writes the same rows.
         exported = self._envelope(self.ada)
-        self._wipe(self.ada)
+        self.portability.write_collections(self.ada, self._file(), replace=True)
         self.assertEqual({family: len(kept) for family, kept in self._held().items() if kept}, {})
         self.portability.write_collections(self.ada, exported)
         self.assertEqual({family: self._held()[family] for family in rows}, rows)
@@ -15447,7 +15450,7 @@ class PortabilityContractTest(TestCase):
         # Grace's records of those ids are as they were, every column of them.
         self.assertEqual(self._held(self.grace), theirs_before)
 
-    def test_a_wipe_takes_what_the_count_counted_whatever_conversation_a_turn_sits_in(self):
+    def test_a_wipe_takes_each_turn_by_its_channel_whatever_conversation_it_sits_in(self):
         # A conversation is of the channel it began in; each turn carries its own.
         self._seed()
         self.episodic.store_turn(
@@ -15456,10 +15459,11 @@ class PortabilityContractTest(TestCase):
             user_id=self.ada, channel=self.elsewhere,
         )
         counted = self.portability.count_channels(self.ada, [self.channel])
-        self.assertEqual((counted["conversations"], counted["turns"]), (1, 1))
-        self.assertEqual(self._wiped(self.channel), counted)
-        # The conversation still holds a turn of another channel: it is that channel's now,
-        # and what mentioned the channel's entities from it went with the channel.
+        self.assertEqual((counted["conversations"], counted["turns"], counted["entity_mentions"]), (1, 1, 4))
+        # The conversation still holds a turn of another channel: it is that channel's now.
+        # What it mentioned of the channel's entities went with them; that it mentions the
+        # archive, which is in no channel that went, stays.
+        self.assertEqual(self._wiped(self.channel), {**counted, "entity_mentions": 3})
         held = self._held()
         self.assertEqual(
             sorted((row["id"], row["channel"]) for row in held["conversations"]),
@@ -15467,7 +15471,7 @@ class PortabilityContractTest(TestCase):
         )
         self.assertEqual(sorted((row["conversation_id"], row["index"]) for row in held["turns"]),
                          sorted([(self.conversation, 1), (self.audit, 0)]))
-        self.assertEqual(self._edges(self.ada), ({self.indexes}, {self.there}))
+        self.assertEqual(self._edges(self.ada), ({self.indexes}, {self.there, (self.conversation, self.archive.id)}))
         # Then that channel: nothing is left in the conversation, and it goes.
         counted = self.portability.count_channels(self.ada, [self.elsewhere])
         self.assertEqual((counted["conversations"], counted["turns"]), (2, 2))
@@ -15827,9 +15831,26 @@ class PortabilityContractTest(TestCase):
             receipt = extract_memory(self.ada, list(channels), vault_dir=vault, dry_run=dry_run)
             return receipt, {} if dry_run else json.loads(Path(receipt.file or "").read_text(encoding="utf-8"))
 
+    def _whole_rows(self, conversation: str) -> list[dict[str, Any]]:
+        """The conversation's transcript rows, every column but the table's own key."""
+        return [{column: value for column, value in row.items() if column != "id"} for row in self._transcript(conversation)]
+
     def _rows_of(self, *conversations: str) -> dict[str, list[tuple[int, str, str]]]:
         return {conversation: [(row["turn_index"], row["channel"], row["content"])
                                for row in self._transcript(conversation)] for conversation in conversations}
+
+    def _said_in_full(self, conversation: str) -> None:
+        """Two more transcript rows of the conversation, of each channel one, with every column said."""
+        with get_postgres_session() as session:
+            for place, channel in ((10, self.channel), (11, self.elsewhere)):
+                session.execute(text(
+                    "INSERT INTO conversation_logs (conversation_id, turn_index, timestamp, role, content, content_hash, "
+                    "token_count, model, channel, agent_id, metadata, user_id) VALUES (CAST(:c AS uuid), :place, "
+                    "'2026-03-01 09:30:00.123456+02:30', 'assistant', :content, :hash, 7, 'contract:model', :channel, "
+                    "'clerk', CAST(:metadata AS jsonb), :user)"
+                ), {"c": conversation, "place": place, "content": f'Said at {place}:\n\t"in full"', "hash": "ab" * 32,
+                    "channel": channel, "user": self.ada,
+                    "metadata": json.dumps({"usage": {"cost": 0.0123, "none": None}, "parts": [1, "2", None, {"a": []}]})})
 
     def _two_that_cross(self) -> None:
         """A conversation that begins in the channel and goes on elsewhere, and one the
@@ -15842,11 +15863,13 @@ class PortabilityContractTest(TestCase):
 
     def test_a_channel_is_extracted_out_of_conversations_that_continue_in_another(self):
         self._two_that_cross()
+        self._said_in_full(self.conversation)
         said, held = self._rows_of(self.conversation, self.audit), self._held()
+        whole = {conversation: self._whole_rows(conversation) for conversation in said}
 
         receipt, file = self._extract(self.channel)
         self.assertEqual((receipt.verified, receipt.wiped, receipt.error), (True, True, None))
-        self.assertEqual((receipt.wiped_counts["turns"], receipt.wiped_counts["pg_conversation_logs"]), (4, 4))
+        self.assertEqual((receipt.wiped_counts["turns"], receipt.wiped_counts["pg_conversation_logs"]), (4, 5))
         self.assertEqual({row["channel"] for row in file["pg_conversation_logs"]}, {self.channel})
         # What either conversation holds elsewhere stands, at its place, and so do both conversations.
         self.assertEqual(self._rows_of(*said), {
@@ -15858,9 +15881,9 @@ class PortabilityContractTest(TestCase):
         self.assertEqual({row["id"]: row["channel"] for row in left["conversations"]},
                          {self.conversation: self.elsewhere, self.audit: self.elsewhere})
 
-        # The file puts back what was taken, where it was.
+        # The file puts back what was taken, where it was and with every column it had.
         self._import(file)
-        self.assertEqual(self._rows_of(*said), said)
+        self.assertEqual({conversation: self._whole_rows(conversation) for conversation in said}, whole)
         after = self._held()
         for family in ("conversations", "turns"):
             self.assertEqual([{**row, "embedding": None} for row in after[family]],
@@ -15873,71 +15896,223 @@ class PortabilityContractTest(TestCase):
         self._say(self.audit, 0, "Hers, but not for memory to hold.", user=self.ada)
         self._say(self.audit, 1, "A row of no user, in that conversation.")
         self._said(self.theirs, self.channel, "Is the vault locked?", user=self.grace)
+        self._say(self.theirs, 1, "A row of no user, in a conversation that only another user's memory holds.")
         others = self._rows_of(self.audit, self.theirs)
         preview, _ = self._extract(self.channel, dry_run=True)
-        self.assertEqual((preview.counts["pg_conversation_logs"], preview.transcript_rows_left), (2, 2))
+        self.assertEqual((preview.counts["pg_conversation_logs"], preview.transcript_rows_left), (2, 3))
 
         receipt, file = self._extract(self.channel)
         self.assertEqual((receipt.verified, receipt.wiped, receipt.error), (True, True, None))
         self.assertEqual({(row["conversation_id"], row["turn_index"]) for row in file["pg_conversation_logs"]},
                          {(self.conversation, 0), (self.conversation, 1)})
-        self.assertEqual((receipt.wiped_counts["pg_conversation_logs"], receipt.transcript_rows_left), (2, 2))
+        self.assertEqual((receipt.wiped_counts["pg_conversation_logs"], receipt.transcript_rows_left), (2, 3))
         self.assertEqual(self._rows_of(self.conversation), {self.conversation: [
             (2, self.channel, "A row of another user, in that conversation."),
         ]})
         self.assertEqual(self._rows_of(*others), others)
         self.assertEqual(len(self._held(self.grace)["turns"]), 1)
 
-    def _extract_while(self, change: Any) -> Any:
-        """Extract the channel, with `change` made after the verify and before the wipe."""
+    # -- a channel that is written to while it is extracted ------------------------------
+
+    def _extract_with(self, change: Callable[[], None], at: str, *, each_time: bool = False) -> tuple[Any, dict[str, Any], int]:
+        """Extract the channel while somebody else makes `change`: as soon as the file is
+        written (`_write_artifact`), or once the wipe has read the channel and holds the
+        file to that (`verify_artifact`). Also returns how often the step was taken."""
         from agentx_ai.kit.agent_memory.portability import extract as extract_mod
 
-        verify = extract_mod.verify_artifact
+        step, taken = getattr(extract_mod, at), []
 
-        def verified(*args: Any) -> Any:
-            answer = verify(*args)
-            change()
+        def then(*args: Any) -> Any:
+            answer = step(*args)
+            if each_time or not taken:
+                change()
+            taken.append(True)
             return answer
 
-        with patch.object(extract_mod, "verify_artifact", side_effect=verified):
-            return self._extract(self.channel)[0]
+        with patch.object(extract_mod, at, side_effect=then):
+            receipt, file = self._extract(self.channel)
+        return receipt, file, len(taken)
 
-    def test_a_channel_that_changed_after_the_verify_is_left_whole(self):
-        def set_row(place: int, column: str, value: str | None) -> None:
-            with get_postgres_session() as session:
-                session.execute(text(
-                    f"UPDATE conversation_logs SET {column} = :value "  # noqa: S608 — names from this test
-                    "WHERE conversation_id = CAST(:c AS UUID) AND turn_index = :place"
-                ), {"value": value, "c": self.conversation, "place": place})
+    def _learn(self, claim: str, channel: str | None = None, about: Sequence[str] = ()) -> Fact:
+        fact = Fact(claim=claim, source="user_stated", confidence=0.9, embedding=self._direction(128), entity_ids=list(about))
+        self.semantic.store_fact(fact, user_id=self.ada, channel=channel or self.channel)
+        return fact
 
+    def _call_a_tool(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+
+        ProceduralMemory().record_invocation(
+            self.conversation, None, "search_minutes", {"query": "chair"}, {"hits": 1}, True, 12,
+            channel=self.channel, turn_index=0, user_id=self.ada,
+        )
+
+    def _set_row(self, place: int, column: str, value: str | None) -> None:
+        with get_postgres_session() as session:
+            session.execute(text(
+                f"UPDATE conversation_logs SET {column} = :value "  # noqa: S608 — names from this class
+                "WHERE conversation_id = CAST(:c AS UUID) AND turn_index = :place"
+            ), {"value": value, "c": self.conversation, "place": place})
+
+    def test_a_channel_written_to_since_the_export_is_left_whole(self):
+        """Whatever was written, and whether the file was just made or the wipe under way: as many
+        records are not the same records, and nothing is deleted that is in no file."""
         self._said(self.conversation, self.channel, "Who chairs the committee?")
         self._say(self.conversation, 1, "A row of no user.")
-        for change, back, told in (
-            # Memory changes, then the transcript alone: a row that leaves for another
-            # channel, and one of no user that is another user's by now.
-            (lambda: self._said(self.conversation, self.channel, "Since when?"), None, "turns: artifact=1 live=2"),
-            (lambda: set_row(0, "channel", self.elsewhere), lambda: set_row(0, "channel", self.channel),
-             "pg_conversation_logs: artifact=3 live=2"),
-            (lambda: set_row(1, "user_id", self.grace), lambda: set_row(1, "user_id", None),
-             "pg_conversation_logs: artifact=3 live=2"),
-        ):
-            with self.subTest(told):
-                receipt = self._extract_while(change)
-                self.assertEqual((receipt.verified, receipt.wiped, receipt.wiped_counts), (False, False, {}))
-                self.assertIn("the channels changed before the wipe: ", receipt.error or "")
-                self.assertIn(told, receipt.error or "")
-                # Neither half is wiped: both of memory's turns and all three rows stand.
-                self.assertEqual((len(self._held()["turns"]), len(self._transcript(self.conversation))), (2, 3))
-            if back:
-                back()
+        facts = [self._learn("The committee meets on Mondays.")]
 
-    def test_a_row_that_comes_after_the_verify_stays(self):
+        def another_fact() -> None:
+            self.semantic.delete_fact(facts.pop().id, self.ada)
+            facts.append(self._learn("The committee meets on Thursdays."))
+
+        def another_conversation() -> None:
+            """The conversation is deleted, and an open chat goes on in its place."""
+            self.episodic.delete_conversation(self.conversation, self.ada)
+            self._forget_transcript(self.conversation)
+            self._said(self.conversation, self.channel, "Something else altogether.")
+            self._say(self.conversation, 1, "A row of no user.")
+
+        one_each = "1 only in the file, 1 only in the channels"
+        for at in ("_write_artifact", "verify_artifact"):
+            for change, back, told in (
+                (another_fact, None, f"facts: {one_each}"),
+                (lambda at=at: self.semantic.update_fact(facts[0].id, self.ada, claim=f"It meets at noon, says {at}."), None,
+                 f"facts: {one_each}"),
+                (lambda: self._said(self.conversation, self.channel, "Since when?"), None,
+                 "turns: 0 only in the file, 1 only in the channels"),
+                (self._call_a_tool, None, "tool_invocations: 0 only in the file, 1 only in the channels"),
+                (another_conversation, None, "turns: "),
+                (lambda: self._set_row(0, "channel", self.elsewhere), lambda: self._set_row(0, "channel", self.channel),
+                 "pg_conversation_logs: 1 only in the file, 0 only in the channels"),
+                (lambda: self._set_row(1, "user_id", self.grace), lambda: self._set_row(1, "user_id", None),
+                 "pg_conversation_logs: 1 only in the file, 0 only in the channels"),
+            ):
+                with self.subTest(told, at=at):
+                    after: list[Any] = []
+
+                    def changed(change: Any = change, after: list[Any] = after) -> None:
+                        change()
+                        after.append((self._held(), self._rows_of(self.conversation)))
+
+                    receipt, _, _ = self._extract_with(changed, at)
+                    self.assertEqual((receipt.verified, receipt.wiped, receipt.wiped_counts), (False, False, {}))
+                    self.assertIn("verify failed: the channels are not what the file holds (", receipt.error or "")
+                    self.assertIn(told, receipt.error or "")
+                    self.assertEqual((self._held(), self._rows_of(self.conversation)), after[0])
+                if back:
+                    back()
+
+    def test_what_is_written_to_a_channel_while_it_is_wiped_stays(self):
         self._said(self.conversation, self.channel, "Who chairs the committee?")
-        receipt = self._extract_while(lambda: self._say(self.conversation, 1, "Off the record.", user=self.ada))
+        self._learn("The committee meets on Mondays.")
+
+        def meanwhile() -> None:
+            self._learn("The committee has seven members.")
+            self._said(self.audit, self.channel, "Who signs it?")
+            self._say(self.conversation, 1, "Off the record.", user=self.ada)
+
+        receipt, file, _ = self._extract_with(meanwhile, "verify_artifact")
         self.assertEqual((receipt.verified, receipt.wiped, receipt.error), (True, True, None))
-        self.assertEqual((receipt.counts["pg_conversation_logs"], receipt.wiped_counts["pg_conversation_logs"]), (1, 1))
-        self.assertEqual(self._rows_of(self.conversation), {self.conversation: [(1, self.channel, "Off the record.")]})
-        self.assertEqual(self._held()["turns"], [])
+        self.assertEqual((receipt.wiped_counts["facts"], receipt.wiped_counts["turns"],
+                          receipt.wiped_counts["pg_conversation_logs"]), (1, 1, 1))
+        self.assertEqual([fact["claim"] for fact in file["facts"]], ["The committee meets on Mondays."])
+        held = self._held()
+        self.assertEqual([fact["claim"] for fact in held["facts"]], ["The committee has seven members."])
+        self.assertEqual([turn["content"] for turn in held["turns"]], ["Who signs it?"])
+        self.assertEqual(self._rows_of(self.conversation, self.audit), {
+            self.conversation: [(1, self.channel, "Off the record.")], self.audit: [(0, self.channel, "Who signs it?")],
+        })
+
+    def test_the_wipe_shows_what_it_deletes_whatever_the_channels_are_called(self):
+        """No channel, an empty list and `_all` mean every channel, to the read and the wipe alike."""
+        self._said(self.conversation, self.channel, "Who chairs the committee?")
+        self._learn("The ledger is kept in the vault.", channel=self.elsewhere)
+
+        def refuse(held: dict[str, list[dict[str, Any]]]) -> None:
+            raise LookupError(sorted(row["channel"] for family in ("turns", "facts") for row in held[family]))
+
+        for channels in ([], ["_all"], [self.channel, self.elsewhere]):
+            with self.subTest(channels), self.assertRaisesRegex(LookupError, re.escape(str(sorted([self.channel, self.elsewhere])))):
+                self.portability.wipe_channels(self.ada, channels, refuse)
+        self.assertEqual((len(self._held()["turns"]), len(self._held()["facts"])), (1, 1))
+
+    def test_a_recall_during_the_wipe_puts_it_off_and_does_not_refuse_it(self):
+        from agentx_ai.kit.agent_memory.memory.sql import stamp_access
+
+        fact = self._learn("The committee meets on Mondays.")
+
+        def recalled() -> None:
+            with self.scope.user_scope(self.ada) as session:
+                stamp_access(session, "memory_facts", [fact.id])
+
+        # One that never comes to rest is given up, with everything in its place.
+        receipt, _, times = self._extract_with(recalled, "verify_artifact", each_time=True)
+        self.assertEqual((times, receipt.verified, receipt.wiped), (3, False, False))
+        self.assertEqual(receipt.error, "verify failed: the channels were written to each time they were to be wiped")
+        self.assertEqual(self._held()["facts"][0]["access_count"], 3)
+
+        receipt, file, times = self._extract_with(recalled, "verify_artifact")
+        self.assertEqual((times, receipt.verified, receipt.wiped, receipt.error), (2, True, True, None))
+        self.assertEqual(([f["id"] for f in file["facts"]], self._held()["facts"]), ([fact.id], []))
+
+    def test_a_tool_call_whose_transaction_is_still_open_is_not_lost(self):
+        """The wipe would take the call with its conversation, and no file has it."""
+        import time
+
+        from agentx_ai.kit.agent_memory.memory import procedural
+
+        self._said(self.conversation, self.channel, "Who chairs the committee?")
+        done: dict[str, Any] = {}
+        worker = threading.Thread(target=lambda: done.update(receipt=self._extract(self.channel)[0]))
+        with self.scope.user_scope(self.ada) as session:
+            session.execute(procedural._RECORD_INVOCATION, {
+                "user_id": self.ada, "conversation_id": self.conversation, "turn_index": 0,
+                "tool_name": "search_minutes", "tool_input": '{"query": "chair"}', "tool_output": '{"hits": 1}',
+                "success": True, "latency_ms": 12, "channel": self.channel,
+            })
+            worker.start()
+            waiting = text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                           "AND wait_event_type = 'Lock' AND query LIKE '%memory_conversations%'")
+            for _ in range(200):
+                with get_postgres_session() as other:
+                    if other.execute(waiting).scalar_one() or not worker.is_alive():
+                        break
+                time.sleep(0.02)
+            self.assertTrue(worker.is_alive(), "the wipe did not wait for the open transaction")
+        worker.join(30)
+        receipt = done["receipt"]
+        self.assertEqual((receipt.verified, receipt.wiped), (False, False))
+        self.assertIn("tool_invocations: 0 only in the file, 1 only in the channels", receipt.error)
+        held = self._held()
+        self.assertEqual((held["tool_invocations"][0]["tool_output"], len(held["turns"])), ({"hits": 1}, 1))
+
+    def test_what_a_conversation_mentions_elsewhere_stays_with_it(self):
+        self._two_that_cross()
+        ledger, room = self._entity("Ledger", "Concept", 124), self._entity("East Room", "Location", 121)
+        with self.open_store() as store:
+            store.store_entities([ledger], self.conversation, self.ada, self.elsewhere)
+            store.store_entities([room], self.conversation, self.ada, self.channel)
+            store.store_entities([room], self.audit, self.ada, self.channel)
+        before = self._edges(self.ada)[1]
+        kept, gone = (self.conversation, ledger.id), {(self.conversation, room.id), (self.audit, room.id)}
+        self.assertEqual(before, {kept, *gone})
+        receipt, file = self._extract(self.channel)
+        self.assertEqual((receipt.counts["entity_mentions"], receipt.wiped_counts["entity_mentions"]), (3, 2))
+        self.assertEqual((self._mentioned(file["entity_mentions"]), self._edges(self.ada)[1]), (before, {kept}))
+        self._import(file)
+        self.assertEqual(self._edges(self.ada)[1], before)
+
+    def test_an_extract_that_fails_says_so_on_its_receipt(self):
+        from agentx_ai.kit.agent_memory.portability import extract as extract_mod
+
+        self._learn("The committee meets on Mondays.")
+        finish, receipts = extract_mod._finish_receipt, []
+        with patch.object(extract_mod, "_finish_receipt", side_effect=lambda r: (receipts.append(r), finish(r))), \
+                patch.object(type(self.portability), "_wipe_scope", side_effect=RuntimeError("the disk is full")), \
+                self.assertRaisesRegex(RuntimeError, "the disk is full"):
+            self._extract(self.channel)
+        (receipt,) = receipts
+        self.assertEqual((receipt.wiped, receipt.error), (False, "extract failed: RuntimeError"))
+        self.assertEqual(len(self._held()["facts"]), 1)
 
     def test_an_artifact_is_refused_where_its_places_were_taken_since(self):
         self._two_that_cross()

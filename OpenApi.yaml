@@ -5511,17 +5511,18 @@ paths:
         verifies the written artifact against the live store, and only then
         wipes those channels (their memory and their transcript rows), in the strict
         order export → write → verify → wipe → receipt. The export is
-        exact-channel (never includes _global), and holds every edge between
-        the user's own records that touches a node of those channels, since
-        the wipe takes them. Every record goes by its own channel, a turn and
-        its transcript row included: a conversation that continues in another
-        channel keeps what it holds there. The verify holds the artifact to
-        what the wipe takes: each kind of record by its count, and the
-        transcript row for row. The wipe takes what the artifact holds or
-        nothing: memory and the transcript go in one transaction, which is
-        rolled back when it would take another number of any kind. On any
-        mismatch the artifact is kept and nothing is deleted. Channels are
-        consolidation-frozen for the duration.
+        exact-channel (never includes _global), and holds what relates two
+        entities, or a conversation to an entity it mentions, when either end is
+        in those channels. Every record goes by its own channel, a turn and its
+        transcript row included: a conversation that continues in another
+        channel stays, with what it holds and mentions there. The verify and the
+        wipe are one transaction that sees the store at one moment: it reads the
+        channels again, holds the artifact to that record for record, and
+        deletes exactly that. If the channels were written to since the export,
+        the artifact is kept and nothing is deleted; what is written to them
+        later stays. A link that a record of another channel has to a wiped
+        record (a fact elsewhere about an entity here) goes with it and is not
+        in the artifact. Channels are consolidation-frozen for the duration.
       requestBody:
         required: true
         content:

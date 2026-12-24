@@ -53,6 +53,7 @@ MEMORY_TABLES: tuple[str, ...] = (
 # Static statements: a role name is an identifier and cannot be a bound parameter.
 _SET_MEMORY_ROLE = text("SET LOCAL ROLE agentx_memory")
 _SET_SYSTEM_ROLE = text("SET LOCAL ROLE agentx_memory_system")
+_SET_LOGIN_ROLE = text("SET LOCAL ROLE NONE")
 _NAME_USER = text("SELECT set_config('agentx.user_id', :user_id, true)")
 
 
@@ -72,6 +73,12 @@ def enter_user_scope(executor: Session | Connection, user_id: str) -> None:
     _require_user(user_id)
     executor.execute(_SET_MEMORY_ROLE)
     executor.execute(_NAME_USER, {"user_id": user_id})
+
+
+def leave_scope(executor: Session | Connection) -> None:
+    """Return the current transaction of `executor` to the login role, for the one thing
+    a memory role may not do in it: delete from the transcript."""
+    executor.execute(_SET_LOGIN_ROLE)
 
 
 def enter_system_scope(executor: Session | Connection) -> None:

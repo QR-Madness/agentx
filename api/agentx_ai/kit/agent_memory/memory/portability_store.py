@@ -22,14 +22,16 @@ of the transcript's rows, artifacts and receipts.
 - **A wipe deletes what the export reads.** Turns and tool calls go by their own
   channel, as the export and the count read them. A conversation of the channel
   that still holds a turn of another channel is not deleted with it: it leaves
-  for that channel.
+  for that channel, and what it mentions there stays with it. What goes and is in no
+  export is a link that a record of another channel has to one of these.
 - **A transcript row goes by its own channel as well**, whatever other channels its
   conversation is in. An export holds the rows of the conversations the user's memory
   holds, the user's own and those that name nobody (written before a row named its
   user). A row of another conversation is in no export, and Extract leaves it.
-- **Extract's wipe takes what its artifact holds, or nothing**: memory and the
-  transcript go in one transaction, which is rolled back when it would take another
-  number of any family than the artifact has.
+- **Extract's wipe takes what its artifact holds, or nothing.** The transaction that
+  deletes the channels, memory and transcript, first reads them again, and sees them as
+  they are at one moment: the caller holds the artifact to that, record by record. What
+  is written after that moment stays, or stops the wipe.
 - **A tool call is one row.** It carries its input, output and error. A file
   exported by a release whose memory ran on the graph store has each call twice
   (``tool_invocations``, ``pg_tool_invocations``) and `_tool_calls` joins them.
@@ -48,17 +50,17 @@ import json
 import logging
 import re
 from bisect import bisect_left
-from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from ..connections import get_postgres_session
 from ..models import compute_claim_hash, storable_json, storable_text
-from .scope import enter_user_scope, user_scope
+from .scope import enter_user_scope, leave_scope, user_scope
 from .sql import embedder_name, require_user, vector_literal
 
 if TYPE_CHECKING:
@@ -170,15 +172,19 @@ _FAMILY_TABLES = (
     ("tool_invocations", "memory_tool_invocations"),
 )
 
-# What names a transcript row, in the table and in the envelope: its conversation and
-# its place there.
-TranscriptRow = tuple[str, int]
-
 # The user's transcript rows and those that name nobody, and whether the user's memory
 # holds a row's conversation (asked in the user's scope, which sees no one else's).
 _THEIRS = "(user_id = :user_id OR user_id IS NULL)"
 _IN_MEMORY = """EXISTS (SELECT 1 FROM memory_conversations held
                          WHERE held.id = CAST(conversation_logs.conversation_id AS text))"""
+
+
+def _holds_something(alias: str) -> str:
+    """Whether a turn or a tool call is in the conversation `alias` names."""
+    return f"""(EXISTS (SELECT 1 FROM memory_turns t
+                         WHERE t.user_id = {alias}.user_id AND t.conversation_id = {alias}.id)
+                OR EXISTS (SELECT 1 FROM memory_tool_invocations i
+                            WHERE i.user_id = {alias}.user_id AND i.conversation_id = {alias}.id))"""  # noqa: S608 — constants
 
 
 def _linked(rel: str, src_type: str, dst_type: str, alias: str) -> str:
@@ -728,8 +734,29 @@ _COUNT_MENTIONS = text(f"""
 """)  # noqa: S608 — constants
 
 
+# Extract's wipe. Its transaction sees the store as it was at its first query.
+_ONE_MOMENT = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+# How PostgreSQL ends such a transaction where a later change stands in its way
+# (serialization_failure, deadlock_detected), and how often it is tried again: a recall
+# that stamps a fact as used is such a change, and is gone the next time.
+_OVERTAKEN = frozenset({"40001", "40P01"})
+_WIPE_ATTEMPTS = 3
+
+# A place names one row: the transcript has one to each.
+_DELETE_TRANSCRIPT = text("""
+    WITH gone AS (
+        DELETE FROM conversation_logs
+         USING unnest(CAST(:conversations AS uuid[]), CAST(:places AS integer[])) AS named(conversation, place)
+         WHERE conversation_id = named.conversation AND turn_index = named.place
+        RETURNING 1)
+    SELECT count(*) FROM gone
+""")
+
+Collections = dict[str, list[dict[str, Any]]]
+
+
 class ChannelsChanged(RuntimeError):
-    """The channels no longer hold what the caller has a copy of. Nothing was deleted."""
+    """The channels were written to while they were being wiped. Nothing was deleted."""
 
 
 class PortabilityStore:
@@ -743,99 +770,109 @@ class PortabilityStore:
         user_id: str,
         channels: list[str] | None,
         include_global: bool = True,
-    ) -> dict[str, list[dict[str, Any]]]:
+        vectors: bool = True,
+    ) -> Collections:
         """Every record `user_id` holds in `channels` (None = every channel), each as
         the envelope holds it and each family in order of id: the row's columns
-        under the envelope's names, a vector as a list of numbers, the keys that
-        carry a record's links, and no key for an absent value. With
-        `include_global`, ``_global`` rides along with the named channels. An edge
-        is read when either end is in `channels`, or both ends are in what is read.
-        The transcript's rows come last (``pg_conversation_logs``), in order of
+        under the envelope's names, a vector as a list of numbers (none without
+        `vectors`), the keys that carry a record's links, and no key for an absent
+        value. With `include_global`, ``_global`` rides along with the named channels.
+        An edge is read when either end is in `channels`, or both ends are in what is
+        read. The transcript's rows come last (``pg_conversation_logs``), in order of
         their conversation and place."""
-        chans = _named(channels)
+        user = require_user(user_id)
+        with user_scope(user) as session:
+            return self._read(session, user, _named(channels), include_global=include_global, vectors=vectors)
+
+    @staticmethod
+    def _read(
+        session: Session, user_id: str, chans: list[str] | None, *, include_global: bool, vectors: bool,
+    ) -> Collections:
+        """`read_collections`, in a session that is in the user's scope."""
         params: dict[str, Any] = {} if chans is None else {"channels": chans}
 
         def scope(column: str = "channel") -> str:
             return _scope(column, chans, include_global=include_global)
 
-        vector = "CAST(embedding AS text) AS embedding"
+        def vector(column: str = "embedding") -> str:
+            return f"CAST({column} AS text) AS embedding" if vectors else "NULL AS embedding"
+
         by_id = 'ORDER BY id COLLATE "C"'
-        out: dict[str, list[dict[str, Any]]] = {}
-        with user_scope(require_user(user_id)) as session:
-            out["conversations"] = _rows(session, f"""
-                SELECT id, channel, agent_id, started_at, consolidated, self_consolidated,
-                       NULLIF(archived, FALSE) AS archived,
-                       NULLIF(patterns_extracted, FALSE) AS patterns_extracted,
-                       outcome_success, outcome_task_type
-                  FROM memory_conversations WHERE {scope()} {by_id}
-            """, params)  # noqa: S608 — the scope is this module's own text; values are bound
-            out["turns"] = _rows(session, f"""
-                SELECT id, conversation_id, turn_index AS index, timestamp, role, content, token_count,
-                       channel, agent_id, agent_name, NULLIF(archived, FALSE) AS archived,
-                       CASE WHEN role <> 'assistant' THEN consolidated_at END AS consolidated,
-                       CASE WHEN role = 'assistant' THEN consolidated_at END AS self_consolidated,
-                       {vector}
-                  FROM memory_turns WHERE {scope()} {by_id}
-            """, params)  # noqa: S608
-            out["entities"] = _rows(session, f"""
-                SELECT id, name, type, aliases, description, salience, CAST(properties AS text) AS properties,
-                       channel, first_seen, last_accessed, access_count,
-                       NULLIF(promoted_from, CAST('{{}}' AS text[])) AS promoted_from, promoted_at,
-                       last_promoted, {vector}
-                  FROM memory_entities WHERE {scope()} {by_id}
-            """, params)  # noqa: S608
-            out["facts"] = _rows(session, f"""
-                SELECT f.id, f.claim, f.claim_hash, f.confidence, f.source, f.source_turn_id, f.channel,
-                       f.created_at, f.last_accessed, f.access_count, f.salience, f.temporal_context,
-                       f.superseded_at, f.superseded_by_id, f.supersedes_id, f.flagged_for_review,
-                       f.forgotten_at, NULLIF(f.promoted_from, CAST('{{}}' AS text[])) AS promoted_from,
-                       f.promoted_at, f.last_promoted, CAST(f.embedding AS text) AS embedding,
-                       {_linked('ABOUT', 'fact', 'entity', 'f')} AS entity_ids,
-                       {_linked('DERIVED_FROM', 'fact', 'conversation', 'f')} AS conversation_ids
-                  FROM memory_facts f WHERE {scope('f.channel')} ORDER BY f.id COLLATE "C"
-            """, params)  # noqa: S608
-            out["goals"] = _rows(session, f"""
-                SELECT id, description, status, priority, parent_goal_id, channel, conversation_id,
-                       created_at, deadline, completed_at, result, {vector}
-                  FROM memory_goals WHERE {scope()} {by_id}
-            """, params)  # noqa: S608
-            out["strategies"] = _rows(session, f"""
-                SELECT s.id, s.description, s.context_pattern, s.tool_sequence, s.success_count,
-                       s.failure_count, s.channel, s.created_at, s.last_used,
-                       CAST(s.embedding AS text) AS embedding,
-                       {_linked('SUCCEEDED_IN', 'strategy', 'conversation', 's')} AS succeeded_in,
-                       {_linked('FAILED_IN', 'strategy', 'conversation', 's')} AS failed_in
-                  FROM memory_strategies s WHERE {scope('s.channel')} ORDER BY s.id COLLATE "C"
-            """, params)  # noqa: S608
-            out["procedures"] = _rows(session, f"""
-                SELECT p.id, p.trigger, CAST(p.trigger_features AS text) AS trigger_features, p.body,
-                       p.rationale, p.channel, p.channel AS scope, p.agent_id, p.strength, p.evidence_refs,
-                       p.signal_kinds, p.created_at, p.last_reinforced, CAST(p.embedding AS text) AS embedding,
-                       {_linked('DISTILLED_FROM', 'procedure', 'conversation', 'p')} AS conversation_ids
-                  FROM memory_procedures p WHERE {scope('p.channel')} ORDER BY p.id COLLATE "C"
-            """, params)  # noqa: S608
-            out["tool_invocations"] = _rows(session, f"""
-                SELECT conversation_id, turn_index, timestamp, tool_name, tool_input, tool_output,
-                       success, latency_ms, error_message, channel
-                  FROM memory_tool_invocations WHERE {scope()}
-                 ORDER BY conversation_id COLLATE "C", turn_index, tool_name COLLATE "C", timestamp
-            """, params)  # noqa: S608
-            edges = _edge_selects(chans, include_global=include_global)
-            out["entity_relationships"] = [
-                {**row.pop("props", {}), **row}
-                for row in _rows(session, edges["entity_relationships"] + """
-                 ORDER BY e.src_id COLLATE "C", e.dst_id COLLATE "C", e.rel COLLATE "C", e.predicate COLLATE "C"
-                """, params)
-            ]
-            out["entity_mentions"] = _rows(session, edges["entity_mentions"] + """
-                 ORDER BY e.src_id COLLATE "C", e.dst_id COLLATE "C"
+        out: Collections = {}
+        out["conversations"] = _rows(session, f"""
+            SELECT id, channel, agent_id, started_at, consolidated, self_consolidated,
+                   NULLIF(archived, FALSE) AS archived,
+                   NULLIF(patterns_extracted, FALSE) AS patterns_extracted,
+                   outcome_success, outcome_task_type
+              FROM memory_conversations WHERE {scope()} {by_id}
+        """, params)  # noqa: S608 — the scope is this module's own text; values are bound
+        out["turns"] = _rows(session, f"""
+            SELECT id, conversation_id, turn_index AS index, timestamp, role, content, token_count,
+                   channel, agent_id, agent_name, NULLIF(archived, FALSE) AS archived,
+                   CASE WHEN role <> 'assistant' THEN consolidated_at END AS consolidated,
+                   CASE WHEN role = 'assistant' THEN consolidated_at END AS self_consolidated,
+                   {vector()}
+              FROM memory_turns WHERE {scope()} {by_id}
+        """, params)  # noqa: S608
+        out["entities"] = _rows(session, f"""
+            SELECT id, name, type, aliases, description, salience, CAST(properties AS text) AS properties,
+                   channel, first_seen, last_accessed, access_count,
+                   NULLIF(promoted_from, CAST('{{}}' AS text[])) AS promoted_from, promoted_at,
+                   last_promoted, {vector()}
+              FROM memory_entities WHERE {scope()} {by_id}
+        """, params)  # noqa: S608
+        out["facts"] = _rows(session, f"""
+            SELECT f.id, f.claim, f.claim_hash, f.confidence, f.source, f.source_turn_id, f.channel,
+                   f.created_at, f.last_accessed, f.access_count, f.salience, f.temporal_context,
+                   f.superseded_at, f.superseded_by_id, f.supersedes_id, f.flagged_for_review,
+                   f.forgotten_at, NULLIF(f.promoted_from, CAST('{{}}' AS text[])) AS promoted_from,
+                   f.promoted_at, f.last_promoted, {vector('f.embedding')},
+                   {_linked('ABOUT', 'fact', 'entity', 'f')} AS entity_ids,
+                   {_linked('DERIVED_FROM', 'fact', 'conversation', 'f')} AS conversation_ids
+              FROM memory_facts f WHERE {scope('f.channel')} ORDER BY f.id COLLATE "C"
+        """, params)  # noqa: S608
+        out["goals"] = _rows(session, f"""
+            SELECT id, description, status, priority, parent_goal_id, channel, conversation_id,
+                   created_at, deadline, completed_at, result, {vector()}
+              FROM memory_goals WHERE {scope()} {by_id}
+        """, params)  # noqa: S608
+        out["strategies"] = _rows(session, f"""
+            SELECT s.id, s.description, s.context_pattern, s.tool_sequence, s.success_count,
+                   s.failure_count, s.channel, s.created_at, s.last_used,
+                   {vector('s.embedding')},
+                   {_linked('SUCCEEDED_IN', 'strategy', 'conversation', 's')} AS succeeded_in,
+                   {_linked('FAILED_IN', 'strategy', 'conversation', 's')} AS failed_in
+              FROM memory_strategies s WHERE {scope('s.channel')} ORDER BY s.id COLLATE "C"
+        """, params)  # noqa: S608
+        out["procedures"] = _rows(session, f"""
+            SELECT p.id, p.trigger, CAST(p.trigger_features AS text) AS trigger_features, p.body,
+                   p.rationale, p.channel, p.channel AS scope, p.agent_id, p.strength, p.evidence_refs,
+                   p.signal_kinds, p.created_at, p.last_reinforced, {vector('p.embedding')},
+                   {_linked('DISTILLED_FROM', 'procedure', 'conversation', 'p')} AS conversation_ids
+              FROM memory_procedures p WHERE {scope('p.channel')} ORDER BY p.id COLLATE "C"
+        """, params)  # noqa: S608
+        out["tool_invocations"] = _rows(session, f"""
+            SELECT conversation_id, turn_index, timestamp, tool_name, tool_input, tool_output,
+                   success, latency_ms, error_message, channel
+              FROM memory_tool_invocations WHERE {scope()}
+             ORDER BY conversation_id COLLATE "C", turn_index, tool_name COLLATE "C", timestamp
+        """, params)  # noqa: S608
+        edges = _edge_selects(chans, include_global=include_global)
+        out["entity_relationships"] = [
+            {**row.pop("props", {}), **row}
+            for row in _rows(session, edges["entity_relationships"] + """
+             ORDER BY e.src_id COLLATE "C", e.dst_id COLLATE "C", e.rel COLLATE "C", e.predicate COLLATE "C"
             """, params)
-            out["pg_conversation_logs"] = _rows(session, f"""
-                SELECT CAST(conversation_id AS text) AS conversation_id, turn_index, timestamp, role, content,
-                       content_hash, token_count, model, channel, agent_id, metadata
-                  FROM conversation_logs WHERE {scope()} AND {_THEIRS} AND {_IN_MEMORY}
-                 ORDER BY conversation_id, turn_index
-            """, {**params, "user_id": user_id})  # noqa: S608
+        ]
+        out["entity_mentions"] = _rows(session, edges["entity_mentions"] + """
+             ORDER BY e.src_id COLLATE "C", e.dst_id COLLATE "C"
+        """, params)
+        out["pg_conversation_logs"] = _rows(session, f"""
+            SELECT CAST(conversation_id AS text) AS conversation_id, turn_index, timestamp, role, content,
+                   content_hash, token_count, model, channel, agent_id, metadata
+              FROM conversation_logs WHERE {scope()} AND {_THEIRS} AND {_IN_MEMORY}
+             ORDER BY conversation_id, turn_index
+        """, {**params, "user_id": user_id})  # noqa: S608
         return out
 
     # -- Extract ---------------------------------------------------------
@@ -861,63 +898,51 @@ class PortabilityStore:
             rows = session.execute(text(" UNION ALL ".join(parts)), params).all()
         return {family: int(held) for family, held in rows}
 
-    def transcript_rows(self, user_id: str, channels: list[str]) -> Counter[TranscriptRow]:
-        """The names of the transcript rows an exact export of `channels` holds."""
-        rows = text(f"""
-            SELECT CAST(conversation_id AS text) AS conversation_id, turn_index FROM conversation_logs
-             WHERE {_scope('channel', channels, include_global=False)} AND {_THEIRS} AND {_IN_MEMORY}
-        """)  # noqa: S608 — the scope is this module's own text; values are bound
-        with user_scope(require_user(user_id)) as session:
-            found = session.execute(rows, {"user_id": user_id, "channels": channels}).all()
-        return Counter((row.conversation_id, row.turn_index) for row in found)
-
     def count_transcript_rows_outside_memory(self, user_id: str, channels: list[str]) -> int:
         """How many transcript rows of `channels`, the user's or nobody's, are in a
-        conversation the user's memory does not hold: no export holds them, and Extract
-        leaves them where they are."""
+        conversation the user's memory does not hold: no export of theirs holds them, and
+        Extract leaves them where they are."""
         outside = text(f"""
             SELECT count(*) FROM conversation_logs
              WHERE {_scope('channel', channels, include_global=False)} AND {_THEIRS} AND NOT {_IN_MEMORY}
-        """)  # noqa: S608 — as above
+        """)  # noqa: S608 — the scope is this module's own text; values are bound
         with user_scope(require_user(user_id)) as session:
             return int(session.execute(outside, {"user_id": user_id, "channels": channels}).scalar_one())
 
     def wipe_channels(
-        self, user_id: str, channels: list[str], held: Mapping[str, int], rows: Iterable[TranscriptRow],
+        self, user_id: str, channels: list[str], check: Callable[[Collections], None],
     ) -> dict[str, int]:
-        """Extract's wipe: delete from `channels` what an artifact holds, or nothing.
+        """Extract's wipe: show `check` what `channels` hold, and delete exactly that.
 
-        `held` is the artifact's count of each family and `rows` the names of its
-        transcript rows. Memory goes by channel (`_wipe_scope`) and the transcript by
-        name, in one transaction. When that would take another number of any family
-        than the artifact holds, it is rolled back and raises `ChannelsChanged`: the
-        channels were written to since the artifact was made. Returns the counts."""
-        gone = text(f"""
-            WITH gone AS (
-                DELETE FROM conversation_logs
-                 USING unnest(CAST(:conversations AS uuid[]), CAST(:places AS integer[])) AS named(conversation, place)
-                 WHERE conversation_id = named.conversation AND turn_index = named.place
-                   AND {_scope('channel', channels, include_global=False)} AND {_THEIRS}
-                RETURNING 1)
-            SELECT count(*) FROM gone
-        """)  # noqa: S608 — as above
-        user, names = require_user(user_id), list(rows)
-        with get_postgres_session() as session:
-            # The transcript first, before the session takes the memory role, which reads
-            # and appends to the transcript and deletes nothing there.
-            transcript = int(session.execute(gone, {
-                "user_id": user, "channels": channels,
-                "conversations": [conversation for conversation, _ in names], "places": [place for _, place in names],
-            }).scalar_one())
-            enter_user_scope(session, user)
-            wiped = {**self._wipe_scope(session, channels), "pg_conversation_logs": transcript}
-            changed = [
-                f"{family}: artifact={held.get(family, 0)} live={count}"
-                for family, count in wiped.items() if held.get(family, 0) != count
-            ]
-            if changed:
-                raise ChannelsChanged("; ".join(changed))  # rolls both back
-        return wiped
+        One transaction reads the channels as an exact export does (`read_collections`,
+        without the vectors), hands that to `check`, which raises to refuse it, and deletes
+        it, memory and transcript. It sees the store as it is at one moment. So a record
+        written to the channels later stays where it is; and where one of these was changed
+        since, or one was added that cannot stay without them (a tool call of a conversation
+        that goes), PostgreSQL ends the transaction with nothing deleted, and it is tried
+        again: `check` then sees the change. Raises `ChannelsChanged` when that does not
+        come to rest. Returns how many of each family went."""
+        user = require_user(user_id)
+        for _ in range(_WIPE_ATTEMPTS):
+            try:
+                with get_postgres_session() as session:
+                    session.execute(_ONE_MOMENT)
+                    enter_user_scope(session, user)
+                    held = self._read(session, user, _named(channels), include_global=False, vectors=False)
+                    check(held)
+                    wiped = self._wipe_scope(session, channels)
+                    leave_scope(session)
+                    rows = held["pg_conversation_logs"]
+                    wiped["pg_conversation_logs"] = int(session.execute(_DELETE_TRANSCRIPT, {
+                        "conversations": [row["conversation_id"] for row in rows],
+                        "places": [row["turn_index"] for row in rows],
+                    }).scalar_one())
+                return wiped
+            except DBAPIError as e:
+                if getattr(e.orig, "pgcode", None) not in _OVERTAKEN:
+                    raise
+                logger.info("Extract's wipe was overtaken by another write to its channels")
+        raise ChannelsChanged("the channels were written to each time they were to be wiped")
 
     def _wipe_scope(self, session: Session, channel: str | list[str] | None) -> dict[str, int]:
         """Delete the scope's rows in `channel` (exact match, no ``_global`` spill;
@@ -925,30 +950,33 @@ class PortabilityStore:
         two edge families among them: the edges the deleted rows take with them.
 
         A row goes by its own channel, a turn and a tool call included, which is how
-        the export and the count read them, so every count here is the count Extract
-        verified. A conversation of the channel is deleted when nothing is left in
-        it. One that still holds a turn or a tool call of another channel is not: it
-        leaves the channel for that one's, and is counted, as it is no longer here."""
+        the export and the count read them. A conversation of the channel is deleted
+        when nothing is left in it. One that still holds a turn or a tool call of another
+        channel is not: it leaves the channel for that one's, and is counted, as it is no
+        longer here. Its mentions of entities that stay are left to it, and not counted:
+        they are all that an export of the channel has and this does not delete."""
         chans = _named(channel)
         params: dict[str, Any] = {} if chans is None else {"channels": chans}
         exact = _scope("channel", chans, include_global=False)
         wiped: dict[str, int] = {}
-        # The edges first, while both of their ends are there to be asked for their
-        # channel: the edges the export and the count read, deleted as such and not
-        # left to the rows' trigger, which would spare those of a conversation that
-        # is handed on.
-        for family in _EDGES:
+
+        def edges(family: str, going: str = "TRUE") -> int:
+            """The family's edges in scope, while both of their ends are there to be asked."""
             _, ends, where = _edges_where(family, chans, include_global=False)
-            wiped[family] = int(session.execute(text(
-                f"WITH gone AS (DELETE FROM memory_edges e USING {ends} WHERE {where} RETURNING 1) "  # noqa: S608
-                "SELECT count(*) FROM gone"
-            ), params).scalar_one())
+            return _deleted(session, f"memory_edges e USING {ends}", f"{where} AND {going}", params)
+
+        wiped["entity_relationships"] = edges("entity_relationships")
         for family, table in (
-            ("facts", "memory_facts"), ("entities", "memory_entities"), ("strategies", "memory_strategies"),
+            ("facts", "memory_facts"), ("strategies", "memory_strategies"),
             ("goals", "memory_goals"), ("procedures", "memory_procedures"),
             ("turns", "memory_turns"), ("tool_invocations", "memory_tool_invocations"),
         ):
             wiped[family] = _deleted(session, table, exact, params)
+        wiped["entity_mentions"] = edges(
+            "entity_mentions",
+            f"({_scope('other.channel', chans, include_global=False)} OR NOT {_holds_something('one')})",
+        )
+        wiped["entities"] = _deleted(session, "memory_entities", exact, params)
         here = _scope("c.channel", chans, include_global=False)
         handed_on = int(session.execute(text(f"""
             WITH moved AS (
@@ -960,11 +988,7 @@ class PortabilityStore:
                            (SELECT i.channel FROM memory_tool_invocations i
                              WHERE i.user_id = c.user_id AND i.conversation_id = c.id
                              ORDER BY i.timestamp, i.id LIMIT 1))
-                 WHERE {here}
-                   AND (EXISTS (SELECT 1 FROM memory_turns t
-                                 WHERE t.user_id = c.user_id AND t.conversation_id = c.id)
-                        OR EXISTS (SELECT 1 FROM memory_tool_invocations i
-                                    WHERE i.user_id = c.user_id AND i.conversation_id = c.id))
+                 WHERE {here} AND {_holds_something('c')}
                 RETURNING 1)
             SELECT count(*) FROM moved
         """), params).scalar_one())  # noqa: S608 — the scope is this module's own text; values are bound

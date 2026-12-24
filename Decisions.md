@@ -393,30 +393,35 @@ own preview-deployment header, and overriding it makes previews indexable.
 ### ADR-14 — Extract's verify-before-wipe order, and the contents-vs-residue ruling
 **Decision:** **Extract** (evicting a channel set from the live system, `portability/extract.py`)
 composes the shipped primitives in one non-negotiable order: **export → write → verify → wipe →
-receipt**. The wipe never runs until the artifact re-parses *from disk* and reconciles against the
-live store, memory by its per-family counts and the transcript row for row; any mismatch keeps the
-artifact and deletes **nothing** (`verified: false` on the receipt). Three invariants make the
-verify meaningful:
+receipt**. Nothing is deleted until the artifact re-parses *from disk* and holds, record for record,
+what is about to go; any difference keeps the artifact and deletes **nothing** (`verified: false` on
+the receipt). Three invariants make the verify meaningful:
 1. **Artifact ≡ wiped set.** The export runs exact-channel (`include_global=False`) — the plain
-   export's inclusive default would make the artifact a superset the counts could never reconcile.
+   export's inclusive default would make the artifact a superset that could never reconcile. The
+   verify and the wipe are **one transaction at REPEATABLE READ**: it reads the channels again, the
+   artifact is held to that, and exactly that is deleted. Counts are not enough (one fact deleted and
+   another learned in between leaves every count as it was), and neither is a verify outside the
+   wipe's transaction. A record written later is not seen, and stays; a later change to one of these,
+   or a record that cannot stay without one (a tool call of a conversation that goes), ends the
+   transaction (40001), which is then tried again and sees it. Only the marks a recall leaves
+   (`last_accessed`, `access_count`) are not compared.
    The edge collections (envelope v3) keep the rule from the wipe's side: deleting a node takes
-   every edge that touches it, so an edge is in a scope when **either** end is, and the export,
-   the count Extract verifies and the count the wipe reports are of those same edges
-   (`PortabilityContractTest`). An edge has one owner and joins two of that user's records, so no
+   every edge that touches it, so an edge is in a scope when **either** end is. What an export of
+   the channels has and the wipe does not take is a mention whose two ends stay; what goes and is in
+   no export is a link that a record of another channel has to one of these (a fact elsewhere about
+   an entity here). (`PortabilityContractTest`.) An edge has one owner and joins two of that user's records, so no
    edge leaves with an end that is in somebody else's memory. A plain export, where `_global` rides along, adds the edges between two records
    that both ride, and nothing that relates `_global` to a channel it did not name.
 2. **Memory and transcript together, each record by its own channel.** The wipe covers the memory
    tables **and** the channels' transcript rows. A conversation can hold several channels: a turn,
-   a tool call and a transcript row go by their own, and what the conversation holds elsewhere
-   stays with it. The wipe takes what the artifact holds, or nothing: both halves go in one
-   transaction, the transcript by the names of the artifact's rows, and it is rolled back when it
-   would take another number of any family. An export holds the transcript of the conversations
-   memory holds and of no other, so a log without a projection (ADR-6) is in no artifact: its rows
-   stay, and the receipt counts them. (Replace-mode import clears the channel in both,
-   `wipe_transcript`.)
+   a tool call and a transcript row go by their own, and what the conversation holds and mentions
+   elsewhere stays with it. An export holds the transcript of the conversations memory holds and of
+   no other, so a log without a projection (ADR-6) is in no artifact: its rows stay, and the receipt
+   counts them. (Replace-mode import clears the channel in both, `wipe_transcript`.)
 3. **Quiesce during.** Extracted channels are consolidation-frozen (Redis
-   `extract_freeze:{user}:{channel}`, fail-open, TTL-capped) so a sweep can't land facts between
-   export and wipe. Deeper write-freezes (`store_turn`) are deliberately deferred.
+   `extract_freeze:{user}:{channel}`, fail-open, TTL-capped) so a sweep doesn't write to them between
+   export and wipe and have the extract refused. Deeper write-freezes (`store_turn`) are deliberately
+   deferred.
 Artifacts + `.receipt.json` sidecars stay in the **vault** (`data/vault/`, bind-mounted); nothing
 hard-deletes them automatically — that grace window is the undo story.
 **Contents vs residue** (what an extracted/deleted conversation-scope takes with it): conversation
