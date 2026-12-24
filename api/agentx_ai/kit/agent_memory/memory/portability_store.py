@@ -937,6 +937,11 @@ class PortabilityStore:
                         "conversations": [row["conversation_id"] for row in rows],
                         "places": [row["turn_index"] for row in rows],
                     }).scalar_one())
+                    for family, went in wiped.items():
+                        shown = len(held[family])
+                        # Fewer mentions: a conversation that stays keeps those of entities that stay.
+                        if went != shown and not (family == "entity_mentions" and went < shown):
+                            raise RuntimeError(f"the wipe would take {went} {family}, and had shown {shown}")
                 return wiped
             except DBAPIError as e:
                 if getattr(e.orig, "pgcode", None) not in _OVERTAKEN:
@@ -953,8 +958,8 @@ class PortabilityStore:
         the export and the count read them. A conversation of the channel is deleted
         when nothing is left in it. One that still holds a turn or a tool call of another
         channel is not: it leaves the channel for that one's, and is counted, as it is no
-        longer here. Its mentions of entities that stay are left to it, and not counted:
-        they are all that an export of the channel has and this does not delete."""
+        longer here. Its mentions of entities that stay are left to it, and not counted.
+        These two are all that an export of the channel has and this does not delete."""
         chans = _named(channel)
         params: dict[str, Any] = {} if chans is None else {"channels": chans}
         exact = _scope("channel", chans, include_global=False)

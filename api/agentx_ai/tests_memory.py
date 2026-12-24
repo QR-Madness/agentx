@@ -8325,14 +8325,19 @@ class MemoryScopeBoundaryTest(TestCase):
         re.IGNORECASE,
     )
     _SYSTEM_NAMES = frozenset({"system_scope", "enter_system_scope", "SYSTEM_ROLE"})
+    # Who may go back to the login role inside a transaction. Where that role is a
+    # superuser it sees every user's rows, as the system scope does.
+    LOGIN_ROLE_CALLERS = ("kit/agent_memory/memory/portability_store.py",)
+    _LOGIN_NAMES = frozenset({"leave_scope"})
 
     @classmethod
-    def _measure(cls, source: str) -> tuple[int, int]:
-        """(string literals holding scope SQL, references to a system-scope name)."""
+    def _measure(cls, source: str) -> tuple[int, int, int]:
+        """(string literals holding scope SQL, references to a system-scope name, references
+        to a way back to the login role)."""
         import io
         import tokenize
 
-        raw = system = 0
+        raw = system = login = 0
         fstring: list[str] | None = None
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type == tokenize.STRING:
@@ -8344,11 +8349,12 @@ class MemoryScopeBoundaryTest(TestCase):
             elif tok.type == tokenize.FSTRING_END and fstring is not None:
                 raw += bool(cls._RAW_SQL.search("".join(fstring)))
                 fstring = None
-            elif tok.type == tokenize.NAME and tok.string in cls._SYSTEM_NAMES:
-                system += 1
-        return raw, system
+            elif tok.type == tokenize.NAME:
+                system += tok.string in cls._SYSTEM_NAMES
+                login += tok.string in cls._LOGIN_NAMES
+        return raw, system, login
 
-    def _counts(self) -> dict[str, tuple[int, int]]:
+    def _counts(self) -> dict[str, tuple[int, int, int]]:
         counts = {}
         for path in sorted(self.BASE.rglob("*.py")):
             if path.name.startswith("tests") or path.name == "test_utils.py":
@@ -8361,7 +8367,7 @@ class MemoryScopeBoundaryTest(TestCase):
     def test_measure_counts_scope_sql_and_system_names_not_comments(self):
         source = (
             '# SET LOCAL ROLE agentx_memory_system in a comment is not a statement\n'
-            'from .scope import system_scope, user_scope\n'
+            'from .scope import leave_scope, system_scope, user_scope\n'
             'def f(session, role):\n'
             '    session.execute("SET LOCAL ROLE agentx_memory")\n'
             '    session.execute(f"set role {role}")\n'
@@ -8372,15 +8378,15 @@ class MemoryScopeBoundaryTest(TestCase):
             '        return s, "a role is set elsewhere"\n'
         )
         # Four statements count; the UPDATE of a column named role does not.
-        self.assertEqual(self._measure(source), (4, 2))
+        self.assertEqual(self._measure(source), (4, 2, 1))
 
     def test_scope_sql_lives_in_the_scope_module(self):
         counts = self._counts()
         self.assertGreaterEqual(
-            counts.get(self.SCOPE_MODULE, (0, 0))[0], 3,
+            counts.get(self.SCOPE_MODULE, (0, 0, 0))[0], 3,
             "the scan no longer recognises the scope module's own statements",
         )
-        elsewhere = {m: raw for m, (raw, _) in counts.items() if raw and m != self.SCOPE_MODULE}
+        elsewhere = {m: raw for m, (raw, _, _) in counts.items() if raw and m != self.SCOPE_MODULE}
         self.assertEqual(
             elsewhere, {},
             "A memory role, the agentx.user_id setting or a role switch is spelled out "
@@ -8390,11 +8396,19 @@ class MemoryScopeBoundaryTest(TestCase):
 
     def test_only_the_cross_user_store_reaches_for_the_system_scope(self):
         allowed = {self.SCOPE_MODULE, *self.SYSTEM_SCOPE_CALLERS}
-        others = sorted(m for m, (_, system) in self._counts().items() if system and m not in allowed)
+        others = sorted(m for m, (_, system, _) in self._counts().items() if system and m not in allowed)
         self.assertEqual(
             others, [],
             "The system scope sees every user's memory. Work that crosses users is a "
             "method on CrossUserStore, the only caller it may have (ADR-21).",
+        )
+
+    def test_only_the_portability_store_goes_back_to_the_login_role(self):
+        callers = sorted(m for m, (_, _, login) in self._counts().items() if login and m != self.SCOPE_MODULE)
+        self.assertEqual(
+            callers, sorted(self.LOGIN_ROLE_CALLERS),
+            "After leave_scope a statement can see every user's memory. Extract's wipe uses it, "
+            "for the transcript alone; anything else belongs inside a user's scope (ADR-21).",
         )
 
 
@@ -16100,6 +16114,51 @@ class PortabilityContractTest(TestCase):
         self.assertEqual((self._mentioned(file["entity_mentions"]), self._edges(self.ada)[1]), (before, {kept}))
         self._import(file)
         self.assertEqual(self._edges(self.ada)[1], before)
+
+    def test_an_extract_leaves_every_family_of_another_channel(self):
+        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
+        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+
+        self._said(self.conversation, self.channel, "Who chairs the committee?")
+        when, vector = "2026-03-01T09:30:00+00:00", self._direction(127)
+        for channel in (self.channel, self.elsewhere):
+            GoalMemory().add_goal(Goal(description=f"Meet, says {channel}.", embedding=vector), self.ada, channel)
+            self._learn(f"The committee meets, says {channel}.", channel=channel)
+            # Of the conversation, a tool call is all that is left elsewhere.
+            ProceduralMemory().record_invocation(self.conversation, None, "search_minutes", {"in": channel}, {"hits": 1},
+                                                 True, 5, channel=channel, turn_index=0, user_id=self.ada)
+        self.portability.write_collections(self.ada, self._file(
+            strategies=[{"id": f"strategy-{channel}", "description": "Look in the minutes.", "channel": channel,
+                         "created_at": when, "embedding": vector} for channel in (self.channel, self.elsewhere)],
+            procedures=[{"id": f"procedure-{channel}", "trigger": "When asked", "body": "Read the minutes.", "channel": channel,
+                         "created_at": when, "embedding": vector} for channel in (self.channel, self.elsewhere)],
+        ))
+        families = ("goals", "facts", "strategies", "procedures", "tool_invocations")
+        before = self._held()
+        receipt, _ = self._extract(self.channel)
+        self.assertEqual((receipt.wiped, receipt.error), (True, None))
+        self.assertEqual({family: receipt.wiped_counts[family] for family in families}, dict.fromkeys(families, 1))
+        after = self._held()
+        for family in families:
+            self.assertEqual(after[family], [row for row in before[family] if row["channel"] == self.elsewhere], family)
+        self.assertEqual([(row["id"], row["channel"]) for row in after["conversations"]], [(self.conversation, self.elsewhere)])
+
+    def test_a_wipe_that_takes_other_than_it_showed_is_undone(self):
+        """The last check, for a fault in the wipe itself."""
+        self._two_that_cross()
+        self._learn("The committee meets on Mondays.")
+        self._learn("The ledger is kept in the vault.", channel=self.elsewhere)
+        before = self._held(), self._rows_of(self.conversation, self.audit)
+        wipe = type(self.portability)._wipe_scope
+        for name, instead in {
+            "every channel": lambda store, session, channels: wipe(store, session, None),
+            "another channel": lambda store, session, channels: wipe(store, session, ["another channel"]),
+            "a mention too many": lambda store, session, channels: {**wipe(store, session, channels), "entity_mentions": 1},
+        }.items():
+            with self.subTest(name), patch.object(type(self.portability), "_wipe_scope", instead), \
+                    self.assertRaisesRegex(RuntimeError, "the wipe would take"):
+                self._extract(self.channel)
+            self.assertEqual((self._held(), self._rows_of(self.conversation, self.audit)), before)
 
     def test_an_extract_that_fails_says_so_on_its_receipt(self):
         from agentx_ai.kit.agent_memory.portability import extract as extract_mod

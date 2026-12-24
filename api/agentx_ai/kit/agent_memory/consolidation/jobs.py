@@ -1067,9 +1067,9 @@ def _fetch_pending_conversations(
     # re-sweep is a no-op (no re-pouring old turns; dedup is not the safety net).
     records = cross_user.pending_user_conversations(only_conversation_id)
 
-    # Channels under an active Extract are consolidation-frozen: a sweep landing
-    # facts mid-extract would be silent loss (they'd miss the verified artifact
-    # yet still be wiped). Fail-open — Redis trouble never stalls consolidation.
+    # Channels under an active Extract are consolidation-frozen: a sweep that wrote
+    # to them meanwhile would have the extract refused (its file no longer holds what
+    # they hold). Fail-open — Redis trouble never stalls consolidation.
     try:
         from ..portability.extract import is_channel_frozen
 

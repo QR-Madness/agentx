@@ -105,7 +105,8 @@ elsewhere — for backups, moving between instances, or hand-editing and pushing
   target instance's model, so files stay small, git-diffable, and portable across embedding
   models.
 - **Merge or replace.** `merge` upserts and leaves the rest alone; `replace` first wipes the
-  target channel so it ends up matching the file exactly.
+  target channel, so it ends up holding what the file holds. A conversation that continues in
+  another channel keeps what it holds there.
 
 Use the drawer's Export / Import buttons, or the CLI (`task memory:export` / `task memory:import`
 — see [Task Commands](../development/tasks.md#export--import-memory)).
@@ -128,9 +129,9 @@ the conversation where it is. It takes what memory holds: a conversation that is
 history stays there, and AgentX says how many messages that is before you confirm.
 
 If the check fails, nothing is deleted and the file is kept. That happens when the channel was
-written to in the meantime, by a chat for example: run the extract again. (Consolidation leaves the
-channel alone while an extract runs.) A fact in another channel that is about something in this one
-stays, but loses its link to it.
+written to in the meantime, by a chat for example: run the extract again. (Consolidation skips the
+channel's conversations while an extract runs.) A fact in another channel that is about something in
+this one stays, but loses its link to it.
 
 Vault files are never removed automatically, and each is an ordinary memory export, so importing it
 brings the channel back. Import it before you go on with one of its conversations: new messages can

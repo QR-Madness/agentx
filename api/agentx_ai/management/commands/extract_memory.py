@@ -113,7 +113,7 @@ class Command(BaseCommand):
         for name, n in receipt.counts.items():
             if n:
                 self.stdout.write(f"  {name}: {n}")
-        self.stdout.write("Wiped from live stores:")
+        self.stdout.write("Taken out of the channels:")
         for name, n in receipt.wiped_counts.items():
             if n:
                 self.stdout.write(f"  {name}: {n}")

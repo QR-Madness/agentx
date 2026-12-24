@@ -9,7 +9,8 @@ portable across embedding models).
 Modes:
     - ``merge``   — upsert; leaves nodes outside the envelope untouched.
     - ``replace`` — deletes the user's nodes in the target channel(s) first, so
-      the channel ends up matching the envelope exactly.
+      the channel ends up holding what the envelope holds. A conversation that
+      continues in another channel keeps what it holds and mentions there.
 
 The memory writes are the portability store's (``memory.backend``); this module
 regenerates embeddings, restores the transcript and reports. A transcript row is

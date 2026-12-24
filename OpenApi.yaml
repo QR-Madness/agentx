@@ -5557,9 +5557,9 @@ paths:
                       {user_id, channels, file, sha256, counts, wiped_counts,
                       transcript_rows_left, exported_at, verified, wiped,
                       dry_run, error}. `transcript_rows_left` counts the
-                      channels' transcript rows in conversations the user's
-                      memory does not hold; they are in no export and stay
-                      where they are
+                      channels' transcript rows, the user's or nobody's, in
+                      conversations the user's memory does not hold; they are
+                      in no export of the user's and stay where they are
                     additionalProperties: true
         '400':
           description: Bad channels, "_all", or a real run without confirm
