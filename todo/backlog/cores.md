@@ -17,8 +17,8 @@
 **Channels are the partitioning primitive, and the machinery is already channel-scoped.** The
 portability kit (`kit/agent_memory/portability/` — `[v0.21.22–24]`) exports every node family
 (conversations, turns, entities, facts, goals, strategies, tool invocations + the PG audit mirror)
-through one channel filter (`exporter.py`), and the deletion half exists as replace-mode import's
-scoped `DETACH DELETE` with `include_global=False` — no `_global` spill (`importer.py::_wipe`).
+through one channel filter (`exporter.py`), and the deletion half is replace-mode import's
+channel-scoped wipe (`PortabilityStore`, `wipe_pg_mirror`).
 Because ecosystem conventions route everything through channels (`_self_{agent_id}` per agent,
 `_project_{ws_id}` per project, workflow channels for teams), **every core type's memory slice is
 well-defined for free** — one exporter serves them all. Envelopes are text-only (embeddings
@@ -68,7 +68,7 @@ written artifact re-parses cleanly and its node counts reconcile against the liv
 - **Quiesce:** the channel under extraction is write-frozen for the duration (a consolidation sweep
   landing facts mid-extract is silent loss). The worker's idempotent-marking discipline makes this
   tractable, but it must be explicit.
-- **Cross-store sweep:** Neo4j + PG wipe together today; Redis sidecars do not. Extract reuses the
+- **Cross-store sweep:** the memory tables and the transcript wipe together; Redis sidecars do not. Extract reuses the
   conversation-DELETE sidecar-clearing sweep and the contents-vs-residue ruling below.
 
 **Contents-vs-residue ruling** — ratified as **ADR-14** (`Decisions.md`) with Slice 1
@@ -148,8 +148,7 @@ argument, `[v0.21.237]`).
       "memory log" of snapshots.
 - [ ] **Import conflict policy** — skip / overwrite / rename for cross-instance id collisions
       (merge currently overwrites). *Required, not optional, once cores move between machines.*
-- [ ] **Recompute PG audit-mirror embeddings on import** — import leaves
-      `conversation_logs.embedding` NULL (recall uses recomputed Neo4j `turn_embeddings`); fill
-      from content if anything starts querying the PG vector column.
+- [x] ~~**Recompute transcript embeddings on import**~~ — settled 2026-12-24: the transcript holds no
+      vector. A turn's vector lives once, in `memory_turns`, and the import computes it.
 - [ ] **Per-user export** — export/import is single-user (`DEFAULT_USER_ID`) until auth lands;
       scope by authenticated user when multi-user ships.

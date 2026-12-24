@@ -44,8 +44,7 @@ const BUSY_VERB: Record<string, string> = {
 
 const SERVICE_INFO: Record<string, { label: string; desc: string }> = {
   api: { label: "AgentX Server", desc: "the agent platform itself" },
-  neo4j: { label: "Knowledge Graph", desc: "long-term memory · Neo4j" },
-  postgres: { label: "Memory Store", desc: "vector memory · PostgreSQL" },
+  postgres: { label: "Memory Store", desc: "long-term memory · PostgreSQL" },
   redis: { label: "Cache", desc: "working memory · Redis" },
   nginx: { label: "Gateway", desc: "secure access proxy" },
   cloudflared: { label: "Tunnel", desc: "Cloudflare connection" },
@@ -53,8 +52,6 @@ const SERVICE_INFO: Record<string, { label: string; desc: string }> = {
 
 const PORT_INFO: [key: keyof Cluster["ports"], label: string][] = [
   ["api", "AgentX API"],
-  ["neo4j_http", "Neo4j browser"],
-  ["neo4j_bolt", "Neo4j bolt"],
   ["postgres", "PostgreSQL"],
   ["redis", "Redis"],
 ];

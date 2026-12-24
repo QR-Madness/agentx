@@ -30,7 +30,7 @@
 
 ## 0. Core Invariants (do not break)
 
-1. **Memory is optional.** Every memory op degrades gracefully when Neo4j/PG/Redis are down;
+1. **Memory is optional.** Every memory op degrades gracefully when PostgreSQL or Redis is down;
    nothing memory-related may block a chat turn. (§3.11 formalizes this into levels.)
 2. **Channels are traceable scopes, not isolation boundaries** — except `_self_{agent_id}`,
    which IS an attribution boundary. The procedural-memory scope hierarchy
@@ -59,10 +59,10 @@ class recurs wherever two stores must agree (orphaned `ABOUT` edges needed the
 
 **Change.** Invert the write path:
 - A turn write **succeeds when the `conversation_logs` row commits.** Nothing else.
-- Neo4j graph + vector indexes + working-memory mirrors become **derived, rebuildable
+- Memory's own tables, their vectors and the working-memory mirrors become **derived, rebuildable
   projections** built by consolidation (which already sweeps unconsolidated turns).
-- `manage.py rebuild_memory_projections [--channel] [--since]` reconstructs the graph from
-  the log — subsuming dual-write repair, embedder migration, and graph-schema evolution.
+- `manage.py rebuild_memory_projections [--channel] [--since]` reconstructs them from
+  the log — subsuming dual-write repair, embedder migration, and schema evolution.
 - This also resolves Todo §Engineering "Decouple transcript persistence from memory
   extraction": a transcript-only durable record *is* the log; "No Memorization" = log
   without projection.
@@ -84,10 +84,11 @@ in the projection (Turn UUIDs, `c.consolidated` watermark), not content.
 **Status (memory store plan, Slice 3f-2): the write path is implemented for turns.** A turn is
 stored when its `conversation_logs` row commits; the row carries `turn_id` and `user_id`
 (Alembic `0015`, nullable and not backfilled: rows from before keep both empty), positions are
-allocated under the conversation's lock, and the projection follows best effort (the graph after
-the commit; on PostgreSQL in a savepoint of the same transaction). The chat stream stores an
-exchange in one call, and `project_turn` exists on the PostgreSQL store. Not built: the `projected_at` marker,
-`rebuild_memory_projections`, and "No Memorization" (log without projection). Detail:
+allocated under the conversation's lock, and the projection follows best effort (in a
+savepoint of the same transaction). The chat stream stores an exchange in one call, and
+`project_turn` is the one projector. PostgreSQL is the only store since 2026-12-24, so the
+sequencing above is a record: its steps that cross-fill from the graph no longer apply. Not
+built: the `projected_at` marker, `rebuild_memory_projections`, and "No Memorization" (log without projection). Detail:
 [Development-Notes](Development-Notes.md), "A turn is stored when its transcript row commits".
 
 ### 1.2 Cross-store invariant checker `[REFINES: Todo "Memory-mending agent (memory janitor)"]`
@@ -95,10 +96,10 @@ exchange in one call, and `project_turn` exists on the PostgreSQL store. Not bui
 The janitor agent (Todo §Memory Area UX) needs a deterministic substrate before an LLM
 proposes mends. Ship a `verify_invariants` consolidation job (daily) asserting:
 
-- Per-conversation turn counts match Neo4j `(:Turn)` ↔ `conversation_logs`.
-- No `(:Fact)` with zero `[:ABOUT]` edges (the recovered class — assert the
+- Per-conversation turn counts match `memory_turns` ↔ `conversation_logs`.
+- No fact with zero `ABOUT` edges (the recovered class — assert the
   `_resolve_fact_entity_ids` fix holds).
-- No `[:SUPERSEDES]` cycles; no `superseded_at`/retired fact reachable by recall.
+- No `SUPERSEDES` cycles; no `superseded_at`/retired fact reachable by recall.
 - Every `_self_{agent_id}` channel maps to a live/aliased Agent entity.
 - Embedding dims match the active embedder (1.3); `procedure_candidates` aren't stuck
   `pending` beyond N days; **the consolidation worker is alive** (the Slice-1 fix ④ showed
@@ -111,14 +112,16 @@ home for **verify-on-import** (Todo §Open Platform): run the checker scoped to 
 
 ### 1.3 Embedder provenance on every vector `[NEW]`
 
-`vector(1024)` is hardcoded (4 Neo4j indexes + 3 PG tables); provider switch = destructive
-reset; the 0.92 duplicate gate and `procedural_dedupe_threshold` are silently bge-m3-calibrated.
+**Partly delivered** with the PostgreSQL store: every memory row that holds a vector names its
+embedder (`embedder`, provider and model), and the migrations build the vector columns at the
+configured width. Still open: a change of embedder is a reset, because nothing re-embeds the rows
+of another one, and the 0.92 duplicate gate and `procedural_dedupe_threshold` are silently bge-m3-calibrated.
 
-- Store `(embedder_name, embedder_version, dims)` on every embedded node/row (the export
-  envelope already records `embedder` — push it into live stores).
+- Extend the name to `(embedder_name, embedder_version, dims)`, and to the vectors outside the
+  memory tables (`document_chunks`).
 - Similarity thresholds become a per-embedder config map.
 - With 1.1, migration = background re-embed projection. Synergy: Todo §Memory-as-VCS's
-  planned **per-node content hash** ("recompute only changed embeddings") is the same
+  planned **per-record content hash** ("recompute only changed embeddings") is the same
   mechanism — build the hash once, both import and migration use it.
 
 ### 1.4 Typed `ChannelRef` `[NEW]`
@@ -151,33 +154,27 @@ class ChannelRef:
   workflow > project > `_default`). `ChannelRef.kind="project"` should parse/emit this wire
   format when 1.4 lands; `document_chunks` scoping (retrieval side) is still open.
 
-### 1.5 Repository layer — ban raw Cypher/SQL outside `kit/agent_memory/` `[NEW]`
+### 1.5 Repository layer — ban raw SQL outside `kit/agent_memory/` `[PARTIAL]`
 
-`views.py` still holds raw psycopg cursors, hand-written Cypher, and direct SQLAlchemy;
+`views.py` still holds raw psycopg cursors and direct SQLAlchemy;
 tenancy depends on each query remembering `user_id` (`DEFAULT_USER_ID = "default"` + TODO,
 and Todo §Open Platform "Per-user export" confirms multi-user is coming). Scoped repository
 methods where a query **cannot exist without `(user_id, ChannelRef)`**, + a CI grep banning
-`Neo4jConnection.session()` / `raw_connection()` outside the kit. Do this *before* the
+`raw_connection()` outside the kit. Do this *before* the
 Settings Manifest / multi-user waves so the audit surface is one module.
 
 **Cypher half delivered** (2026-11-20) as Slice 1 of
 [todo/backlog/memory-store-consolidation.md](todo/backlog/memory-store-consolidation.md) (ADR-21),
-with a tighter line than the one above: the memory classes, not the whole kit, because the
-consolidation jobs and the portability code have to run on either store. No module outside them
-holds Cypher or opens a Neo4j session (`tests_memory.MemoryStoreBoundaryTest`, empty baseline).
+with a tighter line than the one above: the memory classes, not the whole kit. The consolidation
+jobs, the portability code and the views ask those classes for memory rows and query none
+themselves.
 **Schema delivered** (2026-11-28) as Slice 2: ten `memory_*` tables whose rows cannot exist
 without a `user_id`, with forced row-level security entered only through `memory/scope.py`
-(`tests_memory.MemoryScopeBoundaryTest`, `MemoryStoreSchemaLiveTest`). The running application
-does not read them until the cut. The conversion is a hard cut (ADR-22),
-so 1.1's log-first write path and 1.3's embedder provenance are built into the twins rather than
-retrofitted onto the graph.
-**Twins written** (Slice 3): episodic (2026-11-28), semantic, procedural and goal memory, the
-sweep's store and the overview (2026-11-29), the cross-user store (2026-12-21), the two classes
-behind its doors, entity maintenance and the eval harness, and the store of export, import and
-Extract (2026-12-22) run on those tables behind `memory/backend.py`, each held to one contract
-that runs on both stores. What is left of the slice is writing the transcript and the turn
-together (3f). In a twin a method cannot run without a user: the salient core, the reflex core
-and the searches were readable by channel alone on the graph.
+(`tests_memory.MemoryScopeBoundaryTest`, `MemoryStoreSchemaLiveTest`). The conversion was a hard cut (ADR-22),
+so 1.1's log-first write path and 1.3's embedder provenance are built into the classes.
+**Classes delivered** (Slice 3, 2026-11-28 to 2026-12-23) and **Neo4j removed** (2026-12-24): the
+memory classes run on those tables behind `memory/backend.py`, each held to a contract, and a
+method cannot run without a user, the salient core, the reflex core and the searches included.
 **Still open:** raw SQL outside the kit (the eval harnesses' PostgreSQL cleanup, parts of
 `views.py`), and methods that cannot exist without `(user_id, ChannelRef)`; the channel and
 conversation endpoints still span users (tenancy findings in the plan), due when their
@@ -223,7 +220,7 @@ timestamps (label only). Stamp `temporal_provenance='backfill_v1'` so a later pa
 replay §3.9) refines only those rows. **Scoring is two-path keyed by provenance** — `backfill_v1`
 uses today's label table (bit-identical ranking, by construction), `extracted` uses the overlap
 function; default-flip gated on `eval_recall` (§2.7). Corrections set `valid_to=now()` (the one
-moment world-time *is* known). Ship as the first numbered migration under §2.6; the importer runs
+moment world-time *is* known). Ship as an Alembic revision; the importer runs
 old exports through the **same** backfill function (one mapping, two callers).
 
 ### 1.8 Context Ledger `[SHIPPED v0.21.90 — was: shipped `assemble_turn_context` + Todo Foundation #3 "Stable memory core" + "Context Inspector"]`
@@ -244,7 +241,7 @@ sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`a
   droppable supplement that now yields to the transcript. Recall is deduped against the core by id.
 - ✅ **Context Inspector** seam: `LedgerResult.allocations` carries per-block requested/granted/status
   + budget/used totals (logged today; a UI view is the remaining follow-up).
-- ✅ Superseded (`superseded_at`) / retired (`temporal_context=past`, salience 0.05) facts are excluded
+- ✅ Superseded (`superseded_at`) / forgotten (`forgotten_at`) facts are excluded
   from the core at the query; the allocator reads the configurable `context.verbatim_budget_ratio`
   (no hardcoded "70%" in the path).
 - ⏭ **Follow-ups:** migrate `agent/core.py` + `alloy/executor.py` to native ledger blocks (they keep
@@ -270,7 +267,8 @@ Access → salience → rank → access entrenches early facts. Pick ≥2:
   mattered — survived ledger allocation, or surfaced in an `active` citation (the shipped
   citation exhibits give this signal for free).
 - **Exploration floor:** reserve 1 top-k slot for a low-salience/high-similarity fact.
-- **Batch/sample reinforcement writes** (one Neo4j write per item per turn is waste).
+- ~~**Batch reinforcement writes.**~~ Done: a search stamps all the rows it returns in one statement
+  (`stamp_access`). Sampling them stays an option.
 
 ### 2.3 Empirical confidence calibration `[NEW]`
 `explicit=0.95/implied=0.85/inferred=0.70/uncertain=0.50` is static. The eval harness +
@@ -298,12 +296,12 @@ deletion from a background job conflicts with auditability, the event log (1.1),
 Memory-as-VCS. Unify on tombstones (`retired_at`, recall-excluded, retention-swept); hard
 delete only for explicit user `{hard:true}`.
 
-### 2.6 Versioned graph migrations `[REFINES: Todo "Memory capability registry"]`
-Backfills are one-off commands ("did this cluster get it?" is unanswerable). Mirror Django:
-`graph_migrations/` registry of ordered idempotent Cypher + a `(:SchemaVersion)` node,
-applied by `init_memory_schema`/entrypoint. Convert existing backfills into numbered
-migrations. The capability registry (Todo, deferred) and this share a shape — a code-side
-registry the manifest/docs validate against; build them as siblings.
+### 2.6 Versioned migrations and the capability registry `[REFINES: Todo "Memory capability registry"]`
+**The migration half is settled by the move to PostgreSQL:** memory's schema is Alembic's, one
+numbered history that every database records (ADR-9), so there is no second registry to build.
+Backfills are still one-off commands ("did this cluster get it?" is unanswerable); one that every
+install needs is written as a revision. What is left here is the capability registry (Todo,
+deferred), a code-side registry the manifest and the docs validate against.
 
 **Registry schema — RESOLVED ([Repo-Questions Q1](Repo-Questions.md#q1--memory-capability-registry-the-minimal-schema-memory-roadmap-t2)):**
 a passive, import-time `@capability` registry in `kit/agent_memory/capabilities.py` whose only job
@@ -553,18 +551,18 @@ style); the bandit replaces the rules once 2.2's reward signal has volume.
 ### 3.6 Personalized PageRank over the entity graph `[REFINES: Todo "Multi-hop Entity Traversal"]`
 The backlog wants lightweight path-finding; PPR (HippoRAG-style) is the stronger form:
 seed on matched entities, rank facts by stationary probability over
-`ABOUT`/`RELATES_TO`/`SUPERSEDES` (Neo4j GDS, fallback to bounded traversal). Surfaces
+`ABOUT`/`RELATES_TO`/`SUPERSEDES` (fallback to bounded traversal). Surfaces
 *bridge facts* between the query's entities — what Tier-3 `deep_recall` hops on. Gate
 behind `recall.ppr_enabled`. **Scoped as a spike** — see the PPR spike in
 [todo/backlog/memory-recall.md](todo/backlog/memory-recall.md): build it *out-of-store*
-(materialized subgraph → scipy/networkx) rather than against GDS, so the same ranking code runs on
-either store and the run doubles as the decision gate for phase 19.5. Note the recorded multi-hop
+(the subgraph read from `memory_edges`, ranked in scipy/networkx). It waits for a denser entity graph,
+not for a store. Note the recorded multi-hop
 0.29 predates §2.11's pool widening `[v0.21.155]` and must be re-baselined before comparison.
 
 ### 3.7 Graph community summaries `[NEW — fills the altitude gap]`
 Recap (shipped) is conversation-level; facts are shard-level; nothing sits between.
 Consolidation job: community detection (Leiden) per channel → LLM-summarized
-`(:CommunitySummary)` nodes (re-summarized only on membership-hash change). Three recall
+community summaries, one row each (re-summarized only on membership-hash change). Three recall
 altitudes: fact → community → recap. The Ledger's `shrink_fn` gets a principled degradation
 (facts → community summary under budget pressure), and the Tier-1 watchdog digest gets a
 cheap, pre-computed source. Also the natural unit for the **Ambassador's
@@ -611,8 +609,8 @@ the Ledger consults, published by health:
 
 | Level | Available | Behavior |
 |---|---|---|
-| L0 | all | full recall (techniques + graph + procedures) |
-| L1 | PG+Redis | vector-only over `conversation_logs` embeddings; no graph/entities |
+| L0 | PostgreSQL + Redis | full recall (techniques + entity graph + procedures) |
+| L1 | PostgreSQL | full recall without working memory or the caches |
 | L2 | Redis | working memory + checkpoints + flash facts (3.2) |
 | L3 | none | transcript only; turns queue for later projection (safe under 1.1) |
 
@@ -637,7 +635,7 @@ extension, cost/gaps, tech-debt sweep) takes precedence. This roadmap interleave
 | Wave | Items | Notes |
 |---|---|---|
 | **W1 observe** | 1.2 invariant checker · 2.2 score logging · **2.7 eval_recall baseline** · Context Inspector (Todo) | Cheap; everything after becomes measurable. 2.7 moved up from W4 (both research surveys: instrument before optimizing — every W4–W6 accuracy change is otherwise a guess). Inspector + ledger bookkeeping co-design. |
-| **W2 foundations** | 1.4 ChannelRef · 1.6 Redis tiers · 2.5 tombstones · 2.6 graph migrations · 2.8/2.9 (tracked) | Highest bug-prevention per line. 2.8 before W4's ledger. |
+| **W2 foundations** | 1.4 ChannelRef · 1.6 Redis tiers · 2.5 tombstones · 2.6 capability registry · 2.8/2.9 (tracked) | Highest bug-prevention per line. 2.8 before W4's ledger. |
 | **W3 invert** | 1.1 event-log write path + rebuild · 1.3 embedder provenance | The structural payoff; W1 verifies it. Unblocks "No Memorization" durability + Memory-as-VCS hashing. |
 | **W4 quality + Foundation #3** | 1.8 Context Ledger **with the stable-core block (Tier 1 watchdog)** · 1.7 bitemporal · 2.1 watermark · 2.3/2.4 · **2.11 two-stage rerank** · **2.10 extraction v2 (first slices: schema/structured outputs + write-time salience)** | The ledger and the Todo stable-core item are one deliverable — don't build them separately. 2.11 first among the accuracy items (largest documented lever, gated on the W1 baseline); 2.10's remaining slices (propositions, NLI, merge vocab, gleaning) trail into W5 as evals confirm. |
 | **W5 reactive** | 3.1 idle trigger · 3.2 flash facts · 3.3 surprise gating · 3.11 ladder · **Active Recall Tier 2** (Todo) | Tier 2 is the 80/20 per Todo; 3.4 prefetch immediately after to hide its latency. |
@@ -660,12 +658,12 @@ extension, cost/gaps, tech-debt sweep) takes precedence. This roadmap interleave
 | 1.6 | `connections.py` · `agent/checkpoint_storage.py` · `agent/plan_state.py` · `agent/session.py` (summary) · compose Redis config · `ambassador_storage` tiering |
 | 1.7 / 3.10 | `models.py` (Fact) · `extraction/service.py` · contradiction pipeline (`check_contradictions`, `check_correction`) |
 | 1.8 / 3.4 / 3.11 | `agent/context.py` (assembler → Ledger) · `views.py` stream assembly · the Tier-1 watchdog block |
-| 2.x lifecycle | `consolidation/jobs.py` · `memory/semantic.py` · new `graph_migrations/` |
+| 2.x lifecycle | `consolidation/jobs.py` · `memory/semantic.py` |
 | 2.10 | `extraction/service.py` (schema, parse-path retirement, salience field, gleaning) · `consolidation/jobs.py` (merge vocabulary, NLI gate) · `providers/base.py` + `lmstudio_provider.py` (`response_format` plumbing) · `memory/interface.py::learn_fact` (salience param) |
 | 2.11 | `memory/recall.py` (pool widening + post-RRF stage) · `memory/retrieval.py` (cross-encoder relocation, verbatim-turn fusion review) · `config.py` (pool/model knobs) |
 | 2.7 / 3.5 | `recall/layer.py` · new `management/commands/eval_recall.py` · shared snapshot/restore module (Todo wants it extracted anyway) |
 | 3.1–3.3 | `consolidation/worker.py` · new `memory/flash.py` · relevance pre-filter |
-| 3.6–3.7 | `memory/semantic.py` + Neo4j GDS · new `CommunitySummary` job · 16.7 `survey_conversations` consumer |
+| 3.6–3.7 | `memory/semantic.py` · new `CommunitySummary` job · 16.7 `survey_conversations` consumer |
 | 3.8–3.9 | `memory/procedural.py` (violation logging, activation-nerve tuning) · `consolidation/jobs.py` (replay) · `streaming/steering.py` (steer↔trigger match) |
 
 ---
@@ -705,7 +703,7 @@ there in the same PR.
 | Token estimators, dead-knob sweep (2.8, 1.8) | [`todo/backlog/foundation.md`](todo/backlog/foundation.md) (#6) + [`todo/backlog/engineering-hardening.md`](todo/backlog/engineering-hardening.md) |
 | Survey/community summaries → Ambassador (3.7) | [`todo/phases/phase-16-multi-agent.md`](todo/phases/phase-16-multi-agent.md) (16.7 Slice 4) |
 | Workspace channel scoping (1.4) | [`todo/backlog/workspaces.md`](todo/backlog/workspaces.md) |
-| Store consolidation, Neo4j → PostgreSQL (builds 1.5; moves where 1.1's projections and 1.3's vectors live) | [`todo/backlog/memory-store-consolidation.md`](todo/backlog/memory-store-consolidation.md) |
+| Store consolidation, Neo4j → PostgreSQL (done 2026-12-24; built most of 1.5, and where 1.1's projections and 1.3's vectors live) | [`todo/backlog/memory-store-consolidation.md`](todo/backlog/memory-store-consolidation.md) |
 
 ### 7.2 Open reconciliation items (enrichment queue)
 
@@ -727,7 +725,7 @@ sections above. Each names the section to edit and the cross-referenced backlog 
       best-effort today; add *"every live profile name appears in its Agent entity's `aliases`"* to
       the checker, not just "channel maps to a live entity."
 - [ ] **§1.1 also enables multi-cluster + fixes the disabled-memory banner.** `rebuild_memory_projections`
-      + §2.6 migrations are the primitives Phase-17 `prod:*`/`cluster:*` and "Multiple server support"
+      + the Alembic migrations are the primitives Phase-17 `prod:*`/`cluster:*` and "Multiple server support"
       ([`misc.md`](todo/backlog/misc.md)) need — draw that edge. And once L3/projection split exists,
       the *"disabled-memory banner"* ([`misc.md`](todo/backlog/misc.md)) reads real projection state,
       not a flag.

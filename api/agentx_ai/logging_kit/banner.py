@@ -46,12 +46,9 @@ def _providers() -> str:
 def _db_status() -> str:
     rh = os.environ.get("REDIS_HOST", "localhost")
     ph = os.environ.get("POSTGRES_HOST", "localhost")
-    nh = os.environ.get("NEO4J_HOST", "localhost")
     rp = int(os.environ.get("REDIS_PORT", "6379") or 6379)
     pp = int(os.environ.get("POSTGRES_PORT", "5432") or 5432)
-    np_ = int(os.environ.get("NEO4J_BOLT_PORT", "7687") or 7687)
     return (
-        f"Neo4j {_ok(_probe(nh, np_))}   "
         f"Postgres {_ok(_probe(ph, pp))}   "
         f"Redis {_ok(_probe(rh, rp))}"
     )

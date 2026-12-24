@@ -1,31 +1,21 @@
-"""Semantic memory on PostgreSQL: ``memory_entities``, ``memory_facts`` and the
-``memory_edges`` that join them.
-
-The twin of ``memory/semantic.py``. Same public methods and the same shapes back;
-what it does differently, it does on purpose (Decisions.md ADR-22):
+"""Semantic memory: ``memory_entities``, ``memory_facts`` and the ``memory_edges``
+that join them.
 
 - **Every call names a user**, the salient core included, and runs in that user's
-  row-level-security scope. The graph let a search span every user and read the
-  salient core by channel alone.
-- **An id belongs to its user.** The graph matched an entity or a fact by id
-  alone, so one user's upsert could overwrite another's entity and a fact could
-  be linked to another user's entity. Here an id is looked up among the user's
-  own rows, and a link joins two of them.
+  row-level-security scope.
+- **An id belongs to its user.** An id is looked up among the user's own rows, and
+  a link joins two of them.
 - **Search is scoped, and complete** (``nearest_rows``). A recalled fact also
   carries its ``source_turn_id``, so a lead back to the conversation it came from
-  can be drawn from any match; the graph's searches left it out.
+  can be drawn from any match.
 - **Reading never waits on a writer.** A search stamps the rows it returns
-  (``stamp_access``) and skips any that another transaction holds. The graph
-  stamped the candidates it went on to discard as well.
+  (``stamp_access``) and skips any that another transaction holds.
 - **The keyword search ranks by the user's own facts.** Each keyword weighs by how
   rare it is among the facts being searched, not among every user's.
-- **The neighbourhood says what it follows:** relationships between entities, each
-  related entity once, nearest first, and live facts only. The graph followed any
-  relationship through any node, the user's own included, so two hops reached
-  every entity a user had; and it returned superseded and forgotten facts.
+- **The neighborhood says what it follows:** relationships between entities, each
+  related entity once, nearest first, and live facts only.
 - **Forgetting is a state.** A forgotten fact has a time of forgetting and is
-  otherwise as it was. The graph marked it as about the past and cut its salience
-  and confidence, and its searches tested for that pair.
+  otherwise as it was.
 - **Rows come back without their vector**, and with times as ISO strings.
 """
 
@@ -33,15 +23,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ...config import get_settings
 from ...models import Entity, Fact
 from ...query_utils import convert_all_datetimes
 from ..scope import user_scope
-from ..semantic import SemanticMemory
 from . import (
     channel_clause,
     embedder_name,
@@ -53,18 +43,20 @@ from . import (
     vector_literal,
 )
 
+if TYPE_CHECKING:
+    from ...audit import MemoryAuditLogger
+
 logger = logging.getLogger(__name__)
 
 # A fact that recall may return: not superseded, and not forgotten. Forgetting is
-# a state of its own (`forgotten_at`). On the graph it was a code, "about the past
-# and barely salient", which a fact that had simply aged could also satisfy.
+# a state of its own (`forgotten_at`), which a fact that has merely aged is not in.
 _LIVE = "{f}superseded_at IS NULL AND {f}forgotten_at IS NULL"
 
 # What recall reads of a fact, and of an entity.
 _RECALLED_FACT = "id, claim, confidence, source, channel, salience, temporal_context, source_turn_id"
 _RECALLED_ENTITY = "id, name, type, description, salience, channel"
-# A node of the neighbourhood: what a caller reads of the row the graph returned.
-# The vector, the owner and the properties are left out.
+# An entity or a fact of the neighborhood, as a caller reads it. The vector, the owner and
+# the properties are left out.
 _GRAPH_ENTITY = (
     "id, name, type, aliases, description, salience, channel, first_seen, last_accessed, access_count"
 )
@@ -73,7 +65,7 @@ _GRAPH_FACT = (
     "last_accessed, access_count, salience, temporal_context"
 )
 
-# Lowercase letters and digits only, as `semantic.entity_slug` computes it. What
+# Lowercase letters and digits only, as `entity_slug` computes it. What
 # counts as a letter is the database's own classification (in a `C`-locale database,
 # the ASCII ones). The colons are escaped for SQLAlchemy, which reads a bare one as
 # the start of a parameter.
@@ -85,15 +77,15 @@ _MAX_KEYWORDS = 24
 _BM25_K1 = 1.2
 _BM25_B = 0.75
 
-# How many facts about one entity its neighbourhood carries (the graph's figure).
+# How many facts about one entity its neighborhood carries.
 _FACTS_PER_ENTITY = 50
 
 
 def _text(value: Any) -> str | None:
     """`value` if it is text, else nothing. An id, a name or a description can come
     straight from a model's JSON, where a number or a list may stand where a string
-    was asked for. Such a value names no row, as on the graph, instead of failing
-    the statement it is bound to."""
+    was asked for. Such a value names no row, instead of failing the statement
+    it is bound to."""
     return value if isinstance(value, str) else None
 
 
@@ -386,9 +378,50 @@ def _row(mapping: Any) -> dict[str, Any]:
     return convert_all_datetimes(dict(mapping))
 
 
-class PgSemanticMemory(SemanticMemory):
-    """Entities, facts and what joins them, on PostgreSQL. See the module
-    docstring for what differs from the graph on purpose."""
+def entity_slug(name: str) -> str:
+    """Canonical entity-name slug: lowercase, alphanumerics only.
+
+    Shared by `find_entity_by_name_or_alias` (Python side of the slug match)
+    and the consolidation batch-local pending index (`_resolve_and_prepare_entities`)
+    so in-batch and stored matching agree on what counts as "the same name".
+    """
+    return "".join(ch for ch in name.strip().lower() if ch.isalnum())
+
+
+class PgSemanticMemory:
+    """Entities, facts and what joins them. See the module docstring."""
+
+    def __init__(self, audit_logger: MemoryAuditLogger | None = None):
+        """Args:
+            audit_logger: Optional audit logger for operation tracking.
+        """
+        self._audit_logger = audit_logger
+
+    def _validate_entity_type(self, entity_type: str) -> str:
+        """
+        Validate and sanitize entity type against allowed types.
+
+        Args:
+            entity_type: The entity type to validate
+
+        Returns:
+            Validated entity type (defaults to 'Entity' if invalid)
+        """
+        # Get allowed types from settings
+        allowed_types = set(get_settings().entity_types)
+
+        # Normalize: uppercase first letter, lowercase rest
+        normalized = entity_type.strip().title().replace(" ", "").replace("_", "")
+
+        if normalized in allowed_types:
+            return normalized
+
+        # Log warning but don't fail - use generic type
+        logger.warning(
+            f"Entity type '{entity_type}' not in allowed types {allowed_types}, "
+            f"using 'Entity' instead"
+        )
+        return "Entity"
 
     # -- entities ---------------------------------------------------------
 
@@ -966,7 +999,7 @@ class PgSemanticMemory(SemanticMemory):
         channel: str | None = None,
         max_related: int = 50,
     ) -> dict[str, Any]:
-        """The neighbourhood of the user's entities `entity_ids`: the entities
+        """The neighborhood of the user's entities `entity_ids`: the entities
         themselves, the entities related to them within `depth` relationships (at
         most 3), and the live facts about them.
 
@@ -1084,8 +1117,7 @@ class PgSemanticMemory(SemanticMemory):
     ) -> dict[str, Any]:
         """An entity of the user's with the facts about it (most confident first,
         at most 50) and its relationships to other entities (at most 50, each with
-        its name and its target). `depth` is accepted and not used, as on the
-        graph."""
+        its name and its target). `depth` is accepted and not used."""
         with user_scope(require_user(user_id)) as session:
             entity = session.execute(_ENTITY_BY_ID, {"entity_id": _text(entity_id)}).mappings().first()
             if entity is None:

@@ -105,7 +105,7 @@ export default function MemoryOverviewSection() {
           </div>
           <div className="flex items-center justify-between gap-4 py-2">
             <span className="text-sm text-fg-secondary">Server Data</span>
-            <span className="text-sm text-fg">PostgreSQL + Neo4j</span>
+            <span className="text-sm text-fg">PostgreSQL</span>
           </div>
           <div className="flex items-center justify-between gap-4 py-2">
             <span className="text-sm text-fg-secondary">Cache</span>

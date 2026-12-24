@@ -1,11 +1,10 @@
-"""PostgreSQL twins of the memory classes (Decisions.md ADR-21, Slice 3).
+"""The memory classes, one module each, on the tables of Alembic ``0009`` and the
+row-level-security scopes of ``memory/scope.py``.
 
-One module per memory class, each a subclass with the same public methods, built
-on the tables of Alembic ``0009`` and the row-level-security scopes of
-``memory/scope.py``. Nothing in this package may reach Neo4j
-(``tests_memory.MemoryTwinBoundaryTest``).
+Callers name a class through ``memory/<name>.py`` or build one through
+``memory/backend.py``; a module here never imports from either.
 
-Shared here: the few things every twin needs.
+Shared here: the few things every class needs.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ _ITERATIVE_SCAN = text("SET LOCAL hnsw.iterative_scan = relaxed_order")
 
 
 def require_user(user_id: str | None) -> str:
-    """The owner of a row or a query. The graph let a caller leave it out and then
-    spanned every user; these tables have no rows without an owner."""
+    """The owner of a row or a query. The memory tables have no rows without
+    an owner, so a call that names nobody is refused."""
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("the PostgreSQL memory store needs a user id for every operation")
     return user_id
@@ -31,8 +30,8 @@ def require_user(user_id: str | None) -> str:
 def texts(values: Any) -> list[str]:
     """The members of `values` that are text. An id or a name can come straight
     from a model's JSON, where a number or a list may stand where a string was
-    asked for. Such a value names no row, as on the graph, instead of failing the
-    statement it is bound to."""
+    asked for. Such a value names no row, instead of failing the statement it is
+    bound to."""
     return [value for value in (values or []) if isinstance(value, str)]
 
 
@@ -147,8 +146,8 @@ def nearest_rows(
 
 
 def similarity(distance: Any) -> float:
-    """The score recall expects for a cosine distance: the graph's scale, where 1
-    is identical and 0.5 is unrelated, so thresholds mean the same on both stores."""
+    """The score recall expects for a cosine distance: 1 is identical and
+    0.5 is unrelated, the scale every similarity threshold in the settings is on."""
     return 1.0 - float(distance) / 2.0
 
 

@@ -52,7 +52,7 @@ Measured on `master` at v0.21.323. Lines are Python without tests; commits are t
 | `kit/shell/` | 836 | 0 | **Freeze** | A sandbox service behind the `Sandbox` seam, when hosting. |
 | `auth/` | 885 | 5 | **Freeze** | An identity provider in front of it, when hosting. |
 | `manager/` | 1,791, and about 2,100 of interface | 31 | **Freeze** | Self-hosted clusters only (ADR-10). |
-| Service images | | | **Adopt** | A permissively licensed Redis drop-in. Neo4j leaves with the memory store consolidation. |
+| Service images | | | **Adopt** | A permissively licensed Redis drop-in. Neo4j left with the memory store consolidation (2026-12-24). |
 | Client surfaces | | | Not audited here | The interface track owns them. |
 
 ### The work, in order
@@ -68,8 +68,8 @@ proposed work in the recommended order: an item starts when it is picked up, and
       ([#213](https://github.com/QR-Madness/agentx/pull/213), v0.21.326), 1,938 lines removed, and
       with them a model that held 3.03 GB once loaded. Its license is non-commercial, and the chat
       model translates.
-- [ ] **Finish the memory store consolidation** (its own plan). Neo4j, its image and its driver leave
-      with it.
+- [x] **Finish the memory store consolidation** (its own plan): done 2026-12-24 (v0.21.340).
+      PostgreSQL is the only memory store; Neo4j, its image and its driver left with it.
 - [ ] **Generate the client's API types from `OpenApi.yaml`** (two to four days). ADR-8's decision
       stands: the spec stays hand-written and the authority, and nothing generates it from code.
       One sentence of ADR-8 reads wider than that ("code is checked against it, never generated

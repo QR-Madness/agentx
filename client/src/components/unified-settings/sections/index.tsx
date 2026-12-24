@@ -186,7 +186,7 @@ export const SECTION_HIERARCHY: SectionHierarchy = {
         label: 'Overview',
         icon: <Database size={18} />,
         component: lazy(() => import('./MemoryOverviewSection')),
-        keywords: ['storage', 'data', 'retention', 'postgresql', 'neo4j', 'redis']
+        keywords: ['storage', 'data', 'retention', 'postgresql', 'redis']
       },
       {
         id: 'context',

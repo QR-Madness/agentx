@@ -28,11 +28,6 @@ SETTINGS_CACHE_TTL = 60.0
 class Settings(BaseSettings):
     """Configuration settings for the agent memory system."""
 
-    # Neo4j
-    neo4j_uri: str = "bolt://localhost:7687"
-    neo4j_user: str = "neo4j"
-    neo4j_password: str = "changeme"  # noqa: S105 — dev default; real value from NEO4J_PASSWORD env
-
     # PostgreSQL
     postgres_uri: str = "postgresql://agent:changeme@localhost:5432/agent_memory"
 
@@ -49,18 +44,10 @@ class Settings(BaseSettings):
     # Redis
     redis_uri: str = "redis://localhost:6379"
 
-    # Which store the memory classes run on: "neo4j" or "postgres" (MEMORY_STORE).
-    # A development seam while the PostgreSQL twins are built (Decisions.md ADR-21,
-    # ADR-22), not a supported choice: "postgres" refuses to start until every
-    # twin exists, and the setting goes when Neo4j does. Read once per process
-    # (memory/backend.py).
-    memory_store: str = "neo4j"
-
     # Connection timeouts (seconds)
     connection_timeout: int = 5
 
     # Connection pooling
-    neo4j_max_connection_lifetime: int = 300  # seconds before a pooled conn is recycled
     postgres_pool_size: int = 10
     postgres_pool_max_overflow: int = 20
 

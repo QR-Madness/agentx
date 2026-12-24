@@ -5,7 +5,7 @@ any other orphan) out via the config-derived service set."""
 
 from agentx_manager import health, registry
 
-STACK = "postgres\nredis\nneo4j\napi\n"
+STACK = "postgres\nredis\napi\n"
 
 
 def _row(service: str, state: str = "running", health_str: str = "") -> str:
@@ -30,13 +30,13 @@ def test_status_manager_only_project_is_down(bundle, fake_runner):
 
 def test_status_filters_manager_from_mixed_output(bundle, fake_runner):
     [cluster] = registry.discover(bundle)
-    rows = [_row("manager")] + [_row(s, health_str="healthy") for s in ("postgres", "redis", "neo4j", "api")]
+    rows = [_row("manager")] + [_row(s, health_str="healthy") for s in ("postgres", "redis", "api")]
     fake_runner.queue(stdout="\n".join(rows))
     fake_runner.queue(stdout=STACK)
     fake_runner.queue(stdout="running healthy")  # docker inspect myhost-api
     result = health.status(cluster, fake_runner)
     assert result.phase == "up"
-    assert sorted(s.service for s in result.services) == ["api", "neo4j", "postgres", "redis"]
+    assert sorted(s.service for s in result.services) == ["api", "postgres", "redis"]
 
 
 def test_status_config_failure_keeps_current_behavior(bundle, fake_runner):

@@ -305,7 +305,7 @@ def dedup_recall_against_core(recall_bundle, core_bundle) -> None:
     """Drop facts/entities from ``recall_bundle`` already present in ``core_bundle``.
 
     Mutates ``recall_bundle`` in place. Both bundles project an ``id`` on each fact
-    and entity (the Cypher in semantic.py returns ``f.id``/``e.id``), so dedup is by
+    and entity (the queries of semantic memory return it), so dedup is by
     id. Safe no-op when either bundle is falsy or lacks the lists.
     """
     if not recall_bundle or not core_bundle:

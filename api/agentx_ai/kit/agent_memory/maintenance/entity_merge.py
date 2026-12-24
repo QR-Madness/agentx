@@ -76,11 +76,11 @@ def merge_entity_group(
     """Merge a duplicate group into its survivor (``ids[0]``).
 
     Folds aliases/description/access counts, rewrites every relationship from
-    each duplicate onto the survivor, deletes the duplicates, then collapses
-    parallel rels. Returns ``{duplicates, rewritten, collapsed}``.
+    each duplicate onto the survivor (folding it into one the survivor already
+    has) and deletes the duplicates. Returns ``{duplicates, rewritten, collapsed}``.
 
-    ``user_id`` is the group's owner. The graph finds an entity by id alone and
-    ignores it; on PostgreSQL an id belongs to its user, and the store requires it.
+    ``user_id`` is the group's owner: an id belongs to its user, and the store
+    requires it.
     """
     survivor_id = ids[0]
     dup_ids = ids[1:]

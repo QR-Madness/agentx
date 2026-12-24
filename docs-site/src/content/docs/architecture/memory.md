@@ -11,7 +11,10 @@ Technical architecture documentation for AgentX's cognitive memory system.
 
 ## System Architecture
 
-The memory system is organized into four layers:
+Memory is stored in **PostgreSQL** with the pgvector extension; working memory is in **Redis**. The
+class for each kind of lasting memory is imported from `memory/<name>.py` and implemented in
+`memory/postgres/<name>.py`; `WorkingMemory` is in `memory/working.py`. The memory system is
+organized into four layers:
 
 ### 1. Interface Layer
 - **AgentMemory** - Main unified API
@@ -27,68 +30,83 @@ Stores conversation history with full context:
 
 ```python
 class EpisodicMemory:
-    def store_turn(turn: Turn, channel: str = "_global") -> None
-    def store_turn_log(turn: Turn, channel: str = "_global") -> None
-    def vector_search(query_embedding, top_k, user_id, channels, time_window_hours) -> List[Dict]
-    def get_conversation(conversation_id: str) -> List[Turn]
-    def get_recent_turns(user_id, channels, hours, limit) -> List[Dict]
+    def store_turns(turns, user_id, channel="_global", agent_id=None) -> List[Turn]
+    def store_turn(turn, user_id, channel="_global", agent_id=None) -> None
+    def vector_search(query_embedding, top_k, user_id, time_window_hours, channel) -> List[Dict]
+    def get_conversation(conversation_id, user_id, channel) -> List[Turn]
+    def get_recent_turns(user_id, hours, limit, channel) -> List[Dict]
 ```
 
 **Storage:**
-- Neo4j: Graph structure with Turn nodes and relationships (with channel property)
-- PostgreSQL: Audit log and time-series backup (with channel column)
+- `conversation_logs`: the transcript, the lasting record of every turn
+- `memory_conversations` and `memory_turns`: memory's own copy of the conversation, which recall
+  searches and consolidation reads
+
+A turn is stored when its transcript row commits. Its memory row is written in the same transaction,
+best effort: if it cannot be written, the transcript row stands.
 
 **Indexing:**
-- Vector index on turn embeddings (1024 dimensions)
-- BRIN index on timestamps for efficient time-range queries
-- B-tree index on conversation_id and channel
+- HNSW index on turn embeddings (cosine distance)
+- One position per turn: `(user_id, conversation_id, turn_index)` is unique
+- `(user_id, timestamp)` for recent turns, and small partial indexes that hold only the turns still
+  to consolidate
 
 #### Semantic Memory (`memory/semantic.py`)
 Manages entities, facts, and conceptual knowledge:
 
 ```python
 class SemanticMemory:
-    def upsert_entity(entity: Entity, channel: str = "_global") -> Entity
-    def store_fact(fact: Fact, channel: str = "_global") -> None
-    def vector_search_facts(query_embedding, top_k, channels, min_confidence) -> List[Dict]
-    def vector_search_entities(query_embedding, top_k, channels) -> List[Dict]
-    def get_entity_graph(entity_ids, depth) -> Dict
-    def create_relationship(source_id, target_id, rel_type, properties) -> None
-    def promote_to_global(fact_id: str, reason: str) -> None
+    def upsert_entity(entity, user_id, channel="_global") -> Entity
+    def store_fact(fact, user_id, channel="_global") -> None
+    def supersede_fact(original_fact_id, new_fact, user_id, channel, reason) -> Optional[Fact]
+    def forget_fact(fact_id, user_id, channel) -> Optional[Dict]
+    def vector_search_facts(query_embedding, top_k, min_confidence, user_id, channel) -> List[Dict]
+    def vector_search_entities(query_embedding, top_k, user_id, channel) -> List[Dict]
+    def keyword_search_facts(keywords, user_id, channels, limit) -> List[Dict]
+    def get_entity_graph(entity_ids, depth, user_id, channel, max_related) -> Dict
+    def create_relationship(source_id, target_id, rel_type, properties, user_id, channel) -> None
 ```
 
 **Storage:**
-- Neo4j: Entity and Fact nodes with typed relationships and channel property
-- Supports multi-hop graph traversal
+- `memory_entities` and `memory_facts`, each row with its channel and its vector
+- `memory_edges`: how they are related, one row per relationship
 
-**Key Relationships:**
-- `RELATED_TO`, `PART_OF`, `LOCATED_IN`, `WORKS_FOR`, `KNOWS`, `CREATED_BY`, `REFERENCES`
-- `DERIVED_FROM` (Fact → Turn)
-- `ABOUT` (Fact → Entity)
-- `PROMOTED_FROM` (Fact in _global → original Fact in project channel)
+**Search:**
+- By meaning: cosine distance over the vectors (see [Vector Search](#vector-search))
+- By keyword: BM25 over the claims of the user's own facts, so a word weighs by how rare it is among
+  them
+- By relationship: `get_entity_graph` follows relationships between entities, up to three steps, and
+  returns each related entity once, by its shortest path
+
+A forgotten or superseded fact stays on record with the time it happened; recall does not return
+it, and the fact listing still shows it.
 
 #### Procedural Memory (`memory/procedural.py`)
 Tracks tool usage and successful strategies:
 
 ```python
 class ProceduralMemory:
-    def record_invocation(conversation_id, turn_id, tool_name, tool_input,
-                         tool_output, success, latency_ms, channel) -> None
+    def record_invocation(conversation_id, turn_id, tool_name, tool_input, tool_output,
+                          success, latency_ms, channel, turn_index, user_id) -> None
+    def learn_procedure(trigger, body, rationale, channel, agent_id, ..., user_id) -> Procedure
+    def find_procedures(query, channels, top_k, min_score, user_id) -> List[Procedure]
+    def get_reflex_procedures(channels, limit, user_id) -> List[Dict]
     def learn_strategy(description, context_pattern, tool_sequence,
-                       from_conversation_id, success, channel) -> Strategy
-    def find_strategies(task_description, channels, top_k) -> List[Strategy]
-    def reinforce_strategy(strategy_id, success) -> None
-    def get_tool_stats(task_type, channel) -> List[Dict]
+                       from_conversation_id, success, user_id, channel) -> Strategy
+    def find_strategies(task_description, top_k, user_id, channel) -> List[Strategy]
+    def reinforce_strategy(strategy_id, success, user_id, channel) -> bool
+    def get_tool_stats(task_type, user_id, channel) -> List[Dict]
 ```
 
 **Storage:**
-- Neo4j: Strategy and Tool nodes with performance metrics and channel property
-- PostgreSQL: Tool invocation audit log with channel column
+- `memory_strategies` and `memory_procedures`, each row with its channel and its vector
+- `memory_tool_invocations`: every tool call, with its input, output, outcome and latency
+- `memory_tools`: a user's running statistics for each tool, which outlive the conversations
 
 **Learning Mechanism:**
 - Tracks success/failure counts for strategies
 - Calculates success rates for recommendation
-- Links strategies to task types and tool sequences
+- Links strategies and procedures to the conversations they came from
 
 #### Working Memory (`memory/working.py`)
 Fast, ephemeral storage for current session:
@@ -103,14 +121,10 @@ class WorkingMemory:
     def delete(key) -> None
     def get_context() -> Dict
     def clear_session() -> None
-    def set_active_goal(goal_id, goal_description) -> None
-    def get_active_goal() -> Optional[Dict]
-    def push_thought(thought) -> None
-    def get_thoughts(limit) -> List[Dict]
 ```
 
 **Storage:**
-- Redis lists for turns and thoughts (keys include channel segment)
+- A Redis list for turns (keys include channel segment)
 - Redis strings (with TTL) for context values
 - Automatic expiration after 1 hour (configurable)
 
@@ -139,7 +153,7 @@ class MemoryRetriever:
 
 **Base Strategies:**
 1. **Vector Similarity**: Embed query and search each memory type
-2. **Graph Traversal**: Expand from matched entities to related nodes
+2. **Relationships**: Expand from matched entities to the entities related to them
 3. **Temporal Filtering**: Boost recent memories, filter by time window
 4. **Reranking**: Ensure diversity, limit items per conversation
 
@@ -157,7 +171,7 @@ Enhanced retrieval layer that wraps the base `MemoryRetriever` with additional t
 | Technique | Description | When Useful |
 |-----------|-------------|-------------|
 | Hybrid search | BM25 + vector with RRF fusion | Keyword-heavy queries |
-| Entity-centric | Graph traversal from matched entities | "Tell me about X" queries |
+| Entity-centric | Facts about the entities that match the query | "Tell me about X" queries |
 | Query expansion | Rewrites questions as statements | Improves vector match quality |
 | HyDE | Generates hypothetical answer, searches for similar real content | Abstract or vague queries |
 | Self-query | LLM extracts structured filters from natural language | "What did I say last week about..." |
@@ -172,9 +186,9 @@ LLM-based extraction of entities, facts, and relationships from conversation tex
 - **Confidence calibration** — Maps LLM certainty labels to numeric scores: explicit=0.95, implied=0.85, inferred=0.70, uncertain=0.50
 - **Temporal context** — Extracts temporal tags (`current`, `past`, `future`) per fact
 - **Subject attribution** — Each fact carries a `subject` (`user` / `agent` / `third_party`). Both user and assistant turns are extracted, and consolidation routes a fact by its subject — agent facts to `_self_{agent_id}`, user/third-party facts to the active channel — rather than by which turn it came from. This keeps the user's memory and the agent's self-knowledge from bleeding into each other.
-- **Bulletproof entity linking** — A fact's mentioned entity names resolve to `(:Fact)-[:ABOUT]->(:Entity)` edges via batch map → name/alias/slug lookup → auto-created stub entity, so facts are never silently orphaned from their entities (`fact_entity_links_recovered` / `fact_entity_stubs_created` metrics track recoveries/stubs).
+- **Bulletproof entity linking** — A fact's mentioned entity names resolve to `ABOUT` edges from the fact to each entity via batch map → name/alias/slug lookup → auto-created stub entity, so facts are never silently orphaned from their entities (`fact_entity_links_recovered` / `fact_entity_stubs_created` metrics track recoveries/stubs).
 - **Contradiction detection** — Compares new facts against recent existing facts; resolution via prefer_new, prefer_old, or flag_review
-- **User correction handling** — Detects correction patterns ("actually...", "no, I meant..."); supersedes old facts via `[:SUPERSEDES]` relationship
+- **User correction handling** — Detects correction patterns ("actually...", "no, I meant..."); supersedes old facts, with a `SUPERSEDES` edge from the new fact to the old one
 - Uses `claude-3-5-haiku-latest` by default (configurable via `extraction_model` setting)
 
 #### Reinforcement Signals
@@ -193,10 +207,11 @@ class ConsolidationWorker:
     jobs = {
         "consolidate": {"func": consolidate_episodic_to_semantic, "interval_minutes": 15},
         "patterns": {"func": detect_patterns, "interval_minutes": 60},
+        "promote": {"func": promote_to_global, "interval_minutes": 60},
         "decay": {"func": apply_memory_decay, "interval_minutes": 1440},
         "cleanup": {"func": cleanup_old_memories, "interval_minutes": 1440},
-        "promote": {"func": promote_prominent_facts, "interval_minutes": 60},
-        "audit_partitions": {"func": manage_audit_partitions, "interval_minutes": 1440}
+        "audit_partitions": {"func": manage_audit_partitions, "interval_minutes": 1440},
+        "distill_procedures": {"func": distill_procedures, "interval_minutes": 30},
     }
 ```
 
@@ -205,8 +220,9 @@ class ConsolidationWorker:
 - **detect_patterns**: Learns strategies from successful conversations
 - **apply_memory_decay**: Reduces salience/confidence over time
 - **cleanup_old_memories**: Archives old conversations, deletes low-salience entities
-- **promote_prominent_facts**: Promotes high-confidence project facts to `_global`
+- **promote_to_global**: Promotes prominent entities and facts from project channels to `_global`
 - **manage_audit_partitions**: Creates future partitions, drops old ones per retention policy
+- **distill_procedures**: Distills staged corrections and rules into procedures
 
 ### 5. Audit Layer
 
@@ -242,100 +258,140 @@ Channels organize memory into traceable scopes:
 | `<project>` | Project-specific memory containers (e.g., `my-rust-project`) |
 
 **Key behaviors:**
-- Channels are **traceable scopes, not isolation boundaries**
+- Channels are **traceable scopes, not isolation boundaries**. The boundary is the user: every memory
+  row belongs to one, and the database keeps users apart (see [Row-Level Security](#row-level-security))
 - Retrieval queries both active channel + `_global`, merging results
 - Cross-channel intersections are logged in audit trail
 - Prominent project facts auto-promote to `_global` based on thresholds
 
 ## Database Schemas
 
-### Neo4j Graph Schema
+The schema is managed by Alembic (`alembic/`): a frozen baseline and one revision per change. Vector
+columns are created at the width the deployment's embedder uses (`EMBEDDING_DIMENSIONS`, 1024 by
+default).
 
-#### Node Types
+### Memory Tables
 
-**Conversation**
-```cypher
-(:Conversation {
-    id: string (unique),
-    user_id: string,
-    channel: string,  -- '_global' or project name
-    started_at: datetime,
-    title: string,
-    consolidated: datetime,
-    patterns_extracted: boolean,
-    archived: boolean
-})
+Ten tables hold memory. Every row has an owner: `user_id` is never empty, and it leads the primary
+key of every table but `memory_tool_invocations`, whose rows are numbered. Foreign keys carry it, so
+a reference cannot leave its user. `embedder` names the model that made a row's vector. The columns
+below are the main ones.
+
+#### memory_conversations
+```sql
+CREATE TABLE memory_conversations (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    agent_id            TEXT,
+    started_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    consolidated        TIMESTAMPTZ,            -- last sweep of its user turns
+    self_consolidated   TIMESTAMPTZ,            -- last sweep of its assistant turns
+    archived            BOOLEAN     NOT NULL DEFAULT FALSE,
+    patterns_extracted  BOOLEAN     NOT NULL DEFAULT FALSE,
+    outcome_success     BOOLEAN,                -- NULL: no outcome recorded
+    outcome_task_type   TEXT,
+    PRIMARY KEY (user_id, id)
+);
 ```
 
-**Turn**
-```cypher
-(:Turn {
-    id: string (unique),
-    user_id: string,
-    channel: string,
-    index: integer,
-    timestamp: datetime,
-    role: string,
-    content: text,
-    embedding: vector(1024),
-    token_count: integer,
-    archived: boolean
-})
+#### memory_turns
+```sql
+CREATE TABLE memory_turns (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    conversation_id     TEXT        NOT NULL,   -- → memory_conversations, deleted with it
+    turn_index          INTEGER     NOT NULL,   -- the transcript's position
+    timestamp           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    role                TEXT        NOT NULL,
+    content             TEXT        NOT NULL,
+    token_count         INTEGER,
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    agent_id            TEXT,
+    agent_name          TEXT,
+    consolidated_at     TIMESTAMPTZ,            -- when consolidation read it
+    archived            BOOLEAN     NOT NULL DEFAULT FALSE,
+    embedding           vector(1024),
+    embedder            TEXT,
+    PRIMARY KEY (user_id, id),
+    UNIQUE (user_id, conversation_id, turn_index)
+);
 ```
 
-**Entity**
-```cypher
-(:Entity {
-    id: string (unique),
-    user_id: string,
-    channel: string,
-    name: string,
-    type: string,
-    aliases: list<string>,
-    description: text,
-    embedding: vector(1024),
-    salience: float,
-    first_seen: datetime,
-    last_accessed: datetime,
-    access_count: integer,
-    properties: map
-})
+#### memory_entities
+```sql
+CREATE TABLE memory_entities (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    name                TEXT        NOT NULL,
+    type                TEXT        NOT NULL,
+    aliases             TEXT[]      NOT NULL DEFAULT '{}',
+    description         TEXT,
+    salience            DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+    properties          JSONB       NOT NULL DEFAULT '{}',
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    first_seen          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_accessed       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    access_count        INTEGER     NOT NULL DEFAULT 0,
+    promoted_from       TEXT[]      NOT NULL DEFAULT '{}',  -- channels it was promoted from
+    embedding           vector(1024),
+    embedder            TEXT,
+    PRIMARY KEY (user_id, id)
+);
 ```
 
-**Fact**
-```cypher
-(:Fact {
-    id: string (unique),
-    user_id: string,
-    channel: string,
-    claim: text,
-    confidence: float,
-    source: string,
-    source_turn_id: string,
-    embedding: vector(1024),
-    created_at: datetime
-})
+#### memory_facts
+```sql
+CREATE TABLE memory_facts (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    claim               TEXT        NOT NULL,
+    claim_hash          TEXT,                   -- for the duplicate check
+    confidence          DOUBLE PRECISION NOT NULL DEFAULT 0.8,
+    source              TEXT        NOT NULL,
+    source_turn_id      TEXT,                   -- the turn it came from
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_accessed       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    access_count        INTEGER     NOT NULL DEFAULT 0,
+    salience            DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+    temporal_context    TEXT,                   -- current | past | future
+    superseded_at       TIMESTAMPTZ,
+    superseded_by_id    TEXT,
+    supersedes_id       TEXT,
+    forgotten_at        TIMESTAMPTZ,
+    flagged_for_review  BOOLEAN     NOT NULL DEFAULT FALSE,
+    promoted_from       TEXT[]      NOT NULL DEFAULT '{}',
+    embedding           vector(1024),
+    embedder            TEXT,
+    claim_tsv           tsvector GENERATED ALWAYS AS (to_tsvector('simple', claim)) STORED,
+    PRIMARY KEY (user_id, id)
+);
 ```
 
-**Goal**
-```cypher
-(:Goal {
-    id: string (unique),
-    user_id: string,
-    channel: string,
-    description: text,
-    status: string,          -- 'active', 'completed', 'abandoned', 'blocked'
-    priority: integer,
-    created_at: datetime,
-    completed_at: datetime,  -- Set by complete_goal()
-    result: text,            -- Completion result/summary
-    deadline: datetime,
-    embedding: vector(1024)
-})
+#### memory_goals
+```sql
+CREATE TABLE memory_goals (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    description         TEXT        NOT NULL,
+    status              TEXT        NOT NULL DEFAULT 'active',  -- active | completed | abandoned | blocked
+    priority            INTEGER     NOT NULL DEFAULT 3,
+    parent_goal_id      TEXT,                   -- → memory_goals; cleared when the parent goes
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    conversation_id     TEXT,                   -- the conversation that opened it
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deadline            TIMESTAMPTZ,
+    completed_at        TIMESTAMPTZ,            -- set by complete_goal()
+    result              TEXT,                   -- completion result/summary
+    embedding           vector(1024),
+    embedder            TEXT,
+    PRIMARY KEY (user_id, id)
+);
 ```
 
 **Goal Lifecycle:**
-- `add_goal(goal)` → Creates Goal node, links to User
+- `add_goal(goal)` → Stores the goal, under its parent if it has one
 - `get_goal(goal_id)` → Retrieves Goal by ID with parent info
 - `complete_goal(goal_id, status, result)` → Updates status, sets completed_at and result; a goal that is already closed can be closed again
 - `TaskPlanner` creates a goal for a plan, and one sub-goal per step of a multi-step plan, when memory is provided
@@ -343,92 +399,125 @@ Channels organize memory into traceable scopes:
 - The plan executor closes the plan's goal when the plan ends: `completed` when at least one step completed, `blocked` when none did, `abandoned` when the plan is cancelled, or stopped while steps are still to run
 - A plan stopped before its steps are done also has the goals of its unfinished steps closed as `abandoned`; resuming it through `POST /api/agent/plans/{plan_id}/resume` settles those goals again when the resumed run ends, and a plan continued by a new chat message is a new plan with its own goals
 
-**Strategy**
-```cypher
-(:Strategy {
-    id: string (unique),
-    user_id: string,
-    channel: string,
-    description: text,
-    context_pattern: string,
-    tool_sequence: list<string>,
-    embedding: vector(1024),
-    success_count: integer,
-    failure_count: integer,
-    created_at: datetime,
-    last_used: datetime
-})
+#### memory_strategies and memory_procedures
+```sql
+CREATE TABLE memory_strategies (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    description         TEXT        NOT NULL,
+    context_pattern     TEXT        NOT NULL,
+    tool_sequence       TEXT[]      NOT NULL DEFAULT '{}',
+    success_count       INTEGER     NOT NULL DEFAULT 0,
+    failure_count       INTEGER     NOT NULL DEFAULT 0,
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_used           TIMESTAMPTZ,
+    embedding           vector(1024),
+    embedder            TEXT,
+    PRIMARY KEY (user_id, id)
+);
+
+CREATE TABLE memory_procedures (
+    user_id             TEXT        NOT NULL,
+    id                  TEXT        NOT NULL,
+    trigger             TEXT        NOT NULL,   -- the situation it applies to
+    trigger_features    JSONB       NOT NULL DEFAULT '{}',
+    body                TEXT        NOT NULL,   -- what to do then
+    rationale           TEXT        NOT NULL DEFAULT '',
+    channel             TEXT        NOT NULL DEFAULT '_global',
+    agent_id            TEXT,
+    strength            INTEGER     NOT NULL DEFAULT 1,  -- grows each time it is reinforced
+    evidence_refs       TEXT[]      NOT NULL DEFAULT '{}',
+    signal_kinds        TEXT[]      NOT NULL DEFAULT '{}',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_reinforced     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    embedding           vector(1024),
+    embedder            TEXT,
+    PRIMARY KEY (user_id, id)
+);
 ```
 
-**Tool**
-```cypher
-(:Tool {
-    name: string (unique),
-    usage_count: integer,
-    success_count: integer,
-    avg_latency_ms: float
-})
+#### memory_tools and memory_tool_invocations
+```sql
+CREATE TABLE memory_tools (
+    user_id             TEXT        NOT NULL,
+    name                TEXT        NOT NULL,
+    usage_count         INTEGER     NOT NULL DEFAULT 0,
+    success_count       INTEGER     NOT NULL DEFAULT 0,
+    avg_latency_ms      DOUBLE PRECISION,
+    PRIMARY KEY (user_id, name)
+);
+
+CREATE TABLE memory_tool_invocations (
+    id                  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id             TEXT        NOT NULL,
+    conversation_id     TEXT        NOT NULL,   -- → memory_conversations, deleted with it
+    turn_index          INTEGER,
+    timestamp           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    tool_name           TEXT        NOT NULL,
+    tool_input          JSONB,
+    tool_output         JSONB,
+    success             BOOLEAN,
+    latency_ms          INTEGER,
+    error_message       TEXT,
+    channel             TEXT        NOT NULL DEFAULT '_global'
+);
 ```
 
-#### Relationship Types
-
-- `(:Conversation)-[:HAS_TURN]->(:Turn)`
-- `(:Turn)-[:FOLLOWED_BY]->(:Turn)`
-- `(:Conversation)-[:MENTIONS]->(:Entity)`
-- `(:Fact)-[:DERIVED_FROM]->(:Turn)`
-- `(:Fact)-[:ABOUT]->(:Entity)`
-- `(:Fact)-[:PROMOTED_FROM]->(:Fact)` — Links global fact to original project fact
-- `(:User)-[:HAS_GOAL]->(:Goal)`
-- `(:Goal)-[:SUBGOAL_OF]->(:Goal)`
-- `(:Goal)-[:BLOCKED_BY]->(:Goal)`
-- `(:Strategy)-[:USES_TOOL]->(:Tool)`
-- `(:Strategy)-[:SUCCEEDED_IN]->(:Conversation)`
-- `(:Conversation)-[:USED_TOOL]->(:ToolInvocation)-[:INVOKED]->(:Tool)`
-
-#### Channel Indexes
-
-```cypher
-// Channel indexes for scoped queries
-CREATE INDEX turn_channel IF NOT EXISTS FOR (t:Turn) ON (t.channel);
-CREATE INDEX entity_channel IF NOT EXISTS FOR (e:Entity) ON (e.channel);
-CREATE INDEX fact_channel IF NOT EXISTS FOR (f:Fact) ON (f.channel);
-CREATE INDEX strategy_channel IF NOT EXISTS FOR (s:Strategy) ON (s.channel);
-CREATE INDEX conversation_channel IF NOT EXISTS FOR (c:Conversation) ON (c.channel);
-CREATE INDEX goal_channel IF NOT EXISTS FOR (g:Goal) ON (g.channel);
-
-// Composite indexes for common query patterns
-CREATE INDEX conversation_user_channel IF NOT EXISTS FOR (c:Conversation) ON (c.user_id, c.channel);
-CREATE INDEX entity_user_channel IF NOT EXISTS FOR (e:Entity) ON (e.user_id, e.channel);
-CREATE INDEX fact_user_channel IF NOT EXISTS FOR (f:Fact) ON (f.user_id, f.channel);
+#### memory_edges
+```sql
+CREATE TABLE memory_edges (
+    user_id             TEXT        NOT NULL,
+    src_type            TEXT        NOT NULL,   -- conversation | entity | fact | strategy | procedure
+    src_id              TEXT        NOT NULL,
+    rel                 TEXT        NOT NULL,   -- the kind of relationship
+    predicate           TEXT        NOT NULL DEFAULT '',  -- what it says: "works for", "part of"
+    dst_type            TEXT        NOT NULL,
+    dst_id              TEXT        NOT NULL,
+    channel             TEXT,
+    confidence          DOUBLE PRECISION,
+    props               JSONB       NOT NULL DEFAULT '{}',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, src_type, src_id, rel, predicate, dst_type, dst_id)
+);
 ```
 
-#### Vector Indexes
+| `rel` | From → to | Meaning |
+|-------|-----------|---------|
+| `ABOUT` | fact → entity | What the fact is about |
+| `RELATES_TO` | entity → entity | How two entities are related; the meaning is in `predicate` |
+| `MENTIONS` | conversation → entity | The entity came up in the conversation |
+| `DERIVED_FROM` | fact → conversation | Where the fact was learned |
+| `SUPERSEDES` | fact → fact | The correction, and the fact it replaced |
+| `SUCCEEDED_IN`, `FAILED_IN` | strategy → conversation | Where the strategy was used, and how it went |
+| `DISTILLED_FROM` | procedure → conversation | Where the procedure was learned |
 
-```cypher
-// Turn embeddings (episodic memory)
-CREATE VECTOR INDEX turn_embeddings IF NOT EXISTS
-FOR (t:Turn) ON (t.embedding)
-OPTIONS {indexConfig: {`vector.dimensions`: 1024, `vector.similarity_function`: 'cosine'}};
+Deleting a record deletes the edges that touch it. Ownership, a goal's parent and a turn's
+conversation are columns, not edges.
 
-// Entity embeddings (semantic memory)
-CREATE VECTOR INDEX entity_embeddings IF NOT EXISTS
-FOR (e:Entity) ON (e.embedding)
-OPTIONS {indexConfig: {`vector.dimensions`: 1024, `vector.similarity_function`: 'cosine'}};
+#### Indexes
 
-// Fact embeddings
-CREATE VECTOR INDEX fact_embeddings IF NOT EXISTS
-FOR (f:Fact) ON (f.embedding)
-OPTIONS {indexConfig: {`vector.dimensions`: 1024, `vector.similarity_function`: 'cosine'}};
+- **Vectors**: HNSW on cosine distance for turns, entities, facts, strategies and procedures
+- **Scope**: `(user_id, channel)` on conversations, entities, facts, strategies and procedures
+- **Lookups**: the user's facts by claim hash, entities by name, goals by status, conversation and
+  parent, tool calls by conversation and by tool, edges by either end
+- **Text**: GIN on the word list of each claim (`claim_tsv`)
 
-// Strategy embeddings (procedural memory)
-CREATE VECTOR INDEX strategy_embeddings IF NOT EXISTS
-FOR (s:Strategy) ON (s.embedding)
-OPTIONS {indexConfig: {`vector.dimensions`: 1024, `vector.similarity_function`: 'cosine'}};
-```
+#### Row-Level Security
 
-### PostgreSQL Schema
+Every memory table forces row-level security. A transaction names one user and then sees and writes
+that user's rows only; a transaction that names nobody sees nothing. Work that spans users, such as
+finding the conversations to consolidate, runs under a separate database role. Both roles are entered
+in one module (`memory/scope.py`), and neither can log in. See
+[Database Stack](./databases.md#postgresql-1) for what a PostgreSQL of your own has to allow.
+
+### Other Tables
 
 #### conversation_logs
+
+The transcript. History, restore and conversation search read it. It holds no vectors: a turn's vector
+lives once, in `memory_turns`.
+
 ```sql
 CREATE TABLE conversation_logs (
     id BIGSERIAL PRIMARY KEY,
@@ -441,61 +530,19 @@ CREATE TABLE conversation_logs (
     token_count INTEGER,
     model VARCHAR(100),
     channel VARCHAR(100) NOT NULL DEFAULT '_global',
+    agent_id VARCHAR(100),
     metadata JSONB DEFAULT '{}',
-    embedding vector(1024),
+    user_id TEXT,
+    turn_id TEXT,                        -- the turn's id in memory_turns
     UNIQUE(conversation_id, turn_index)
 );
 
 CREATE INDEX idx_logs_timestamp ON conversation_logs USING BRIN (timestamp);
 CREATE INDEX idx_logs_conversation ON conversation_logs (conversation_id);
 CREATE INDEX idx_logs_channel ON conversation_logs (channel);
-CREATE INDEX idx_logs_embedding ON conversation_logs USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-```
-
-#### memory_timeline
-```sql
-CREATE TABLE memory_timeline (
-    id BIGSERIAL PRIMARY KEY,
-    memory_type VARCHAR(50) NOT NULL,
-    neo4j_node_id VARCHAR(100),
-    event_time TIMESTAMPTZ NOT NULL,
-    summary TEXT,
-    embedding vector(1024),
-    importance_score FLOAT DEFAULT 0.5,
-    access_count INTEGER DEFAULT 0,
-    last_accessed TIMESTAMPTZ,
-    channel VARCHAR(100) NOT NULL DEFAULT '_global',
-    archived BOOLEAN DEFAULT FALSE,
-    metadata JSONB DEFAULT '{}'
-);
-
-CREATE INDEX idx_timeline_time ON memory_timeline USING BRIN (event_time);
-CREATE INDEX idx_timeline_type ON memory_timeline (memory_type);
-CREATE INDEX idx_timeline_importance ON memory_timeline (importance_score DESC);
-CREATE INDEX idx_timeline_channel ON memory_timeline (channel);
-CREATE INDEX idx_timeline_embedding ON memory_timeline USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-```
-
-#### tool_invocations
-```sql
-CREATE TABLE tool_invocations (
-    id BIGSERIAL PRIMARY KEY,
-    conversation_id UUID NOT NULL,
-    turn_index INTEGER NOT NULL,
-    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    tool_name VARCHAR(100) NOT NULL,
-    tool_input JSONB NOT NULL,
-    tool_output JSONB,
-    success BOOLEAN,
-    latency_ms INTEGER,
-    error_message TEXT,
-    channel VARCHAR(100) NOT NULL DEFAULT '_global'
-);
-
-CREATE INDEX idx_tools_conversation ON tool_invocations (conversation_id);
-CREATE INDEX idx_tools_name ON tool_invocations (tool_name);
-CREATE INDEX idx_tools_timestamp ON tool_invocations USING BRIN (timestamp);
-CREATE INDEX idx_tools_channel ON tool_invocations (channel);
+CREATE INDEX idx_logs_agent ON conversation_logs (agent_id);
+CREATE UNIQUE INDEX idx_logs_user_turn ON conversation_logs (user_id, turn_id) WHERE turn_id IS NOT NULL;
+CREATE INDEX idx_conversation_logs_content_fts ON conversation_logs USING GIN (to_tsvector('simple', content));
 ```
 
 #### user_profiles
@@ -557,19 +604,19 @@ CREATE TABLE schema_version (
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
-> **Note:** `schema_version` is now **vestigial** — PostgreSQL migrations are managed by **Alembic**
-> (its own `alembic_version` table; baseline in `alembic/baseline.sql`). Neo4j tracks its version on a
-> `_SchemaMeta` node. See Decisions.md ADR-9.
+> **Note:** `schema_version` is **vestigial**. The schema's version is Alembic's own
+> `alembic_version` table; the baseline is `alembic/baseline.sql`. See Decisions.md ADR-9.
 
 ## Data Flow
 
 ### 1. Storing a Conversation Turn
 
 ```
-User Input → AgentMemory.store_turn()
-    ├─→ Generate embedding (if missing)
-    ├─→ EpisodicMemory.store_turn() → Neo4j (graph structure)
-    ├─→ EpisodicMemory.store_turn_log() → PostgreSQL (audit log)
+User Input → AgentMemory.store_turns()
+    ├─→ Generate embeddings (best effort; a turn without one gets it later)
+    ├─→ EpisodicMemory.store_turns() → PostgreSQL, one transaction
+    │   ├─→ conversation_logs (the transcript row: the turn is stored when it commits)
+    │   └─→ memory_conversations + memory_turns (best effort)
     └─→ WorkingMemory.add_turn() → Redis (session cache)
 ```
 
@@ -595,13 +642,13 @@ ConsolidationWorker (every 15 min)
     └─→ consolidate_episodic_to_semantic()
         ├─→ Query unconsolidated conversations (with user_id, channel)
         ├─→ Create AgentMemory instance per user/channel
-        ├─→ Extract entities → AgentMemory.upsert_entity() (with embeddings)
+        ├─→ Extract entities → ConsolidationStore.store_entities() (with embeddings)
         ├─→ Extract facts → AgentMemory.learn_fact() (with embeddings)
         └─→ Mark conversation as consolidated
 ```
 
-The consolidation job uses the AgentMemory interface rather than direct Neo4j writes,
-ensuring consistent embedding generation and data model compliance.
+The consolidation job reaches the database only through the memory classes, which keeps embedding
+generation and the data model consistent.
 
 ## Memory Decay
 
@@ -621,21 +668,23 @@ decayed_value = initial_value * (decay_rate ** days_since_access)
 
 **Decay Targets:**
 - Entity salience: Daily decay for entities not accessed in 24h
-- Fact confidence: Weekly decay for inferred facts (slower decay)
+- Fact confidence: Daily decay for inferred facts more than a week old (slower decay)
 
 ## Performance Considerations
 
-### Vector Search Optimization
+### Vector Search
 
-- Use ANN (Approximate Nearest Neighbors) with IVFFlat index
-- Over-fetch (2x top_k) to account for filtering
-- Cache embeddings for frequently accessed items
+- A search ranks the rows of one user, within the channels asked for
+- When 2,000 rows or fewer qualify they are ranked exactly, without the index
+- Above that the HNSW index is asked, and it keeps scanning until enough of the user's rows are found;
+  if it still comes back short, the rows are ranked exactly
+- A result shorter than `top_k` therefore means there was nothing more to find
 
-### Graph Traversal Limits
+### Relationship Limits
 
-- Limit depth to 2-3 hops to prevent slow queries
-- Use `LIMIT` clauses in all Cypher queries
-- Consider materialized paths for deep hierarchies
+- An expansion goes at most three steps out from each starting entity (recall asks for two)
+- Each starting entity brings a bounded number of its nearest related entities (50 by default, 100 at
+  most)
 
 ### Redis Memory Management
 
@@ -643,30 +692,30 @@ decayed_value = initial_value * (decay_rate ** days_since_access)
 - Configure LRU eviction policy: `maxmemory-policy allkeys-lru`
 - Monitor memory usage with `INFO memory`
 
-### PostgreSQL Time-Series Optimization
+### PostgreSQL
 
 - BRIN indexes for timestamp columns (highly efficient for time-series)
-- Partition large tables by time range
+- `memory_audit_log` is partitioned by day
+- `memory_entities` and `memory_facts` leave a fifth of each page free, so recording that a row was
+  recalled usually does not touch the vector index
 - Use `EXPLAIN ANALYZE` to optimize slow queries
 
 ## Scaling Considerations
 
 ### Horizontal Scaling
 
-- **Neo4j**: Use Neo4j Enterprise with clustering (read replicas)
 - **PostgreSQL**: Use read replicas for analytics queries
 - **Redis**: Use Redis Cluster for distributed caching
 
 ### Vertical Scaling
 
-- **Neo4j**: Allocate 2-4GB heap, 1GB+ page cache
 - **PostgreSQL**: Tune `shared_buffers`, `work_mem`, `effective_cache_size`
 - **Redis**: Allocate 512MB-2GB depending on working memory size
 
 ### Data Retention
 
 - Archive conversations older than 90 days (configurable)
-- Delete entities with salience < 0.1 not accessed in 30 days
+- Delete entities with salience < 0.1 not accessed in 30 days that no fact is about
 - Keep audit logs in PostgreSQL for compliance (longer retention)
 
 ## Security Considerations
@@ -675,13 +724,14 @@ decayed_value = initial_value * (decay_rate ** days_since_access)
 - Encrypt sensitive data in PostgreSQL
 - Use connection pooling to prevent exhaustion
 - Implement rate limiting on retrieval operations
-- Sanitize user input to prevent Cypher injection
+- Bind every value as a query parameter
+- Keep users apart with [row-level security](#row-level-security)
 
 ## Monitoring
 
 Key metrics to track:
 
-- **Memory size**: Total nodes/relationships in Neo4j
+- **Memory size**: Size of the `memory_*` tables (`memory_size_mb` in the storage figures)
 - **Query performance**: P50, P95, P99 latencies for retrieval
 - **Consolidation lag**: Time between conversation end and consolidation
 - **Cache hit rate**: Redis cache effectiveness

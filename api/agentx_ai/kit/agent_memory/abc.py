@@ -47,7 +47,7 @@ class MemoryStore(ABC):
     Abstract base class for memory storage backends.
 
     Implement this to create custom storage backends (e.g., different
-    vector databases, alternative graph stores).
+    vector databases).
 
     Example:
         class PineconeMemoryStore(MemoryStore):

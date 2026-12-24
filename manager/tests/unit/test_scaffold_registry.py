@@ -13,8 +13,7 @@ from agentx_manager.state import changed_services, compute_hashes, load_state, s
 def test_new_cluster_layout_and_env(repo: Path):
     result = scaffold.new_cluster(repo, "prod", gateway=True, tunnel="named")
     d = result.cluster_dir
-    assert (d / "db" / "neo4j" / "data").is_dir()
-    assert (d / "db" / "postgres").is_dir()
+    assert sorted(p.name for p in (d / "db").iterdir()) == ["postgres", "redis"]
     assert (d / "config" / "agent_profiles.yaml").is_file()
     assert (d / "nginx.conf").is_file()
     assert (d / "cloudflared" / "config.yml").is_file()

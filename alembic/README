@@ -2,9 +2,8 @@ Alembic — memory PostgreSQL schema
 ==================================
 
 Alembic owns the memory Postgres schema (the `agent_memory` DB accessed via
-SQLAlchemy in `api/agentx_ai/kit/agent_memory/`). Neo4j is NOT here — it stays on
-the home-grown runner (`manage.py migrate_schema`, Neo4j-only). Django's own
-SQLite ORM is separate (`manage.py migrate`). See Decisions.md ADR-9.
+SQLAlchemy in `api/agentx_ai/kit/agent_memory/`): the one store memory is kept in.
+Django's own SQLite ORM is separate (`manage.py migrate`). See Decisions.md ADR-9.
 
 Layout
 ------
@@ -21,7 +20,7 @@ Layout
 
 Day-to-day
 ----------
-Apply pending migrations (PG):     task db:migrate:pg     # alembic upgrade head
+Apply pending migrations:          task db:migrate        # alembic upgrade head
 Status (current vs head):          task db:migrate:pg:status
 New migration:                     task db:revision -- "add foo table"
   then edit versions/<id>_*.py:
@@ -29,7 +28,6 @@ New migration:                     task db:revision -- "add foo table"
         op.execute("ALTER TABLE ... ADD COLUMN ...")        # plain DDL, or
         from helpers import with_vector_dims                 # for vector columns
         op.get_bind().execute(sa.text(with_vector_dims(sql)))
-Apply both stores:                 task db:migrate          # PG (alembic) + Neo4j
 
 Rules (enforced by scripts/check_alembic.py in `task docs:check`)
 ----------------------------------------------------------------
@@ -69,6 +67,11 @@ updated in place beside a vector index wants the same setting.
 `self_consolidated`: a turn is read by one sweep, and its role says which. The
 two partial indexes that hold the turns still to read keep their names. A
 conversation keeps its two coarse marks.
+
+0016 leaves the transcript (`conversation_logs`) without a vector: a turn's vector
+is on its row in `memory_turns`, the only place a search reads it. It also drops
+`tool_invocations` (a tool call is a row of `memory_tool_invocations`) and
+`memory_timeline`. A downgrade makes the column and the two tables again, empty.
 
 Under row-level security only a leakproof condition can be an index condition:
 equality is, `lower()`, `LIKE` and the text-search match are not. An index on an

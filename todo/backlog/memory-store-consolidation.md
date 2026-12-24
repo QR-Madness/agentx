@@ -2,15 +2,16 @@
 
 > Part of the AgentX TODO — index: [Todo.md](../../Todo.md)
 >
-> **Status: IN PROGRESS.** Ratified 2026-11-12 (decisions D1–D5, recorded as ADR-21 in
-> [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which makes the conversion a
+> **Status: the cut is made (2026-12-24, v0.21.340).** PostgreSQL is the only memory store.
+> Ratified 2026-11-12 (decisions D1–D5, recorded as ADR-21 in
+> [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which made the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
-> Built so far: Slices 0, 1 and 2, every twin of Slice 3 (3a to 3e), and the whole suite on
-> both stores in CI (3f-1), the log-first turn write (3f-2), and the import stamping the
-> transcript rows it writes (3f-3), and the parity gate (Slice 4): recall scores the same on both
-> stores, and PostgreSQL is as fast or faster. Next: the cut (Slice 5).
+> The slices below are the record of how it was done, written as each one landed: "the graph" is
+> Neo4j, and a "twin" is the PostgreSQL class that replaced a graph class. Still open: the rename of
+> the `Pg` classes, the unticked rows of the [vocabulary](#vocabulary), what each slice lists as
+> left, and the [open questions](#open-questions) that are not struck out.
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
-> were partly wrong (corrected under [What Neo4j does today](#what-neo4j-does-today)).
+> were partly wrong (corrected under [What Neo4j did](#what-neo4j-did)).
 
 ---
 
@@ -21,13 +22,14 @@ behind the existing memory classes, prove it with the live test suite and a reca
 then cut over in one breaking release that removes Neo4j. No graph extension (Apache AGE) and no
 new abstraction layer.
 
-The cut resets memory: nothing is copied out of Neo4j (ADR-22). The project has no users with
+The cut resets memory: nothing is copied out of Neo4j (ADR-22). The project had no users with
 saved memory, so the schema is designed for where the store is going, not around what the
 prototype's graph happens to hold. Transcripts (`conversation_logs`) are already in PostgreSQL and
 are not touched; anyone who wants to carry memory across can export before upgrading and import
-after, since the envelope is text and re-embeds on import (INV-4).
+after, since the envelope is text and re-embeds on import (INV-4). The steps:
+[Self-Hosting](../../docs-site/src/content/docs/deployment/self-hosting.md#from-a-version-that-runs-neo4j).
 
-### What Neo4j does today
+### What Neo4j did
 
 Measured on master `6c647966`, from the schema a fresh database ends up with and a scan of every
 Cypher string in `api/agentx_ai/` (tests excluded).
@@ -54,9 +56,9 @@ Cypher string in `api/agentx_ai/` (tests excluded).
 - There is one variable-length traversal, not zero; and 25 relationship types in queries, not 20.
 - 188 Cypher strings, not 173 `MATCH` sites.
 
-PostgreSQL today: 15 tables (conversation logs and state, audit log, timeline, procedure
+PostgreSQL then: 15 tables (conversation logs and state, audit log, timeline, procedure
 candidates, tool invocations, usage events, workspaces and document chunks, auth). The repo already
-has a working pgvector retrieval path and a working `tsvector` search to model on.
+had a working pgvector retrieval path and a working `tsvector` search to model on.
 
 ### Why move — ranked
 
@@ -112,9 +114,8 @@ data-migration machinery would be complication without a beneficiary.
 
 - **No new layer.** `AgentMemory` already delegates to `EpisodicMemory`, `SemanticMemory`,
   `ProceduralMemory` and the goal store. Those classes become the only door to the store
-  (Slice 1); PostgreSQL twins implement the same public methods (Slice 3). `AgentMemory` picks the
-  set from one boot-frozen setting, `memory_store = neo4j | postgres`, read at startup like
-  `embedding_provider`.
+  (Slice 1); PostgreSQL twins implement the same public methods (Slice 3). Until the cut a
+  boot-frozen setting, `memory_store`, picked the set; now there is one.
 - **Ids belong to a user.** A row's identity is `(user_id, id)`: the ids the memory classes hand
   out stay what they are (so the audit mirror, exports and client links keep working), but two
   users may hold the same id, which is what an imported pack needs.
@@ -148,7 +149,7 @@ data-migration machinery would be complication without a beneficiary.
 
 ### Vocabulary
 
-Agreed with the user on 2026-11-29. The cut resets memory, so a stored name can change freely
+Agreed with the user on 2026-11-29. The cut resets memory, so a stored name could change freely
 until then; each rename lands where its code is next written, and is ticked off here.
 
 | | Was | Is | Lands | Why |
@@ -157,22 +158,22 @@ until then; each rename lands where its code is next written, and is ticked off 
 | [x] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | Alembic `0012`, at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
 | [x] | `memory_edges.label` | `predicate` | Alembic `0012` | It holds "works for" and "part of"; predicate is the standard word |
 | [x] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | Alembic `0013`, with the sweep's store (3d-1) | They are times named like flags, and a turn's role already says which applies |
-| [x] | `Procedure.scope` | `channel` | 3c, in the kit; the listings return `scope` beside it until the client moves at the cut | Every other model says channel |
-| [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | The cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
+| [x] | `Procedure.scope` | `channel` | 3c, in the kit; the listings return `scope` beside it until the client moves | Every other model says channel |
+| [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | After the cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
 
-Also agreed, all for the cut: a closed list for a fact's `source` (it is free text, with five
+Also agreed, all for after the cut: a closed list for a fact's `source` (it is free text, with five
 values in use); "core memory" as the one prose name for what rides every turn (salient core,
 reflex core and stable core today; the `salient_core_*` setting keys stay); and a memory glossary
 in `Development-Notes.md`. Spelling is American from here on, the repository's majority.
 
 Names that stay: episodic, semantic, procedural and working memory; consolidation, salience,
 supersede, promotion, channel; and the entity graph, which is still a graph whatever stores it.
-"Twin" and the `Pg` prefix are scaffolding and go at the cut.
+"Twin" went with the cut; the `Pg` prefix is scaffolding and goes in the pull request after it.
 
 ### Slices
 
-One PR per slice, or per sub-slice where one is named. From Slice 3 on, CI's `backend-live` job
-runs the suite against both backends.
+One PR per slice, or per sub-slice where one is named. From Slice 3 to the cut, CI's `backend-live`
+job ran the suite against both backends.
 
 - [x] **Slice 0 — live tests in CI** (PR #96, 2026-11-11). The database-backed tests now run
       against real services on every PR. Without this, nothing below could be verified.
@@ -271,7 +272,7 @@ runs the suite against both backends.
       security. Nothing reads them yet. Open question 1 (turns) is settled: two tables. The design
       and what it leaves for Slice 3 are recorded under [the schema](#slice-2--the-schema) and
       [row-level security](#slice-2--row-level-security).
-- [ ] **Slice 3 — PostgreSQL twins** (6–10 days). One memory class per PR, behind `memory_store`,
+- [x] **Slice 3 — PostgreSQL twins** (6–10 days). One memory class per PR, behind `memory_store`,
       each built on `memory/scope.py`. The contract is the existing suite, run on both backends,
       except where [Slice 3 inherits](#what-slice-3-inherits) says the twin does better on
       purpose. Since the cut resets memory (ADR-22), a twin owes the graph's behaviour, not the
@@ -290,7 +291,7 @@ runs the suite against both backends.
         contract that runs on both stores. Before them, Alembic `0012` and the first three names
         of the [vocabulary](#vocabulary). Decisions:
         [procedural memory and goals](#slice-3c--procedural-memory-and-goals).
-  - [ ] **3d — the sweep and the cross-user store**, in three pull requests (about 69 public
+  - [x] **3d — the sweep and the cross-user store**, in three pull requests (about 69 public
         methods in five classes; decisions under
         [the sweep and the cross-user store](#slice-3d--the-sweep-and-the-cross-user-store)):
     - [x] **3d-1 — the sweep's own store** (2026-11-29): `PgConsolidationStore` behind
@@ -326,7 +327,7 @@ runs the suite against both backends.
           `portability/` asks `portability_store()`, and `TWINS_MISSING` is empty: `postgres`
           can be selected, as a development seam. What the twin does differently on purpose is
           note 15.
-  - [ ] **3f — the log-first turn write and switching on**, in two parts:
+  - [x] **3f — the log-first turn write and switching on**, in two parts:
     - [x] **3f-1 — the whole suite on both stores** (2026-12-22): CI's live job runs the suite a
           second time with `MEMORY_STORE=postgres`, on the databases as the first run leaves
           them. Tests of the graph store itself carry `test_utils.graph_store_only` and skip on
@@ -471,15 +472,58 @@ runs the suite against both backends.
         user. Also left: how the models' threads are laid out on a processor with fast and
         slow cores, where the cross-encoder call takes 93 to 95 ms on the fast cores with eight
         threads against 163 to 192 ms with twelve over all of them.
-- [ ] **Slice 5 — the cut** (2–3 days; was Slices 5–7). One breaking release: PostgreSQL is the
-      memory store, memory starts empty, and Neo4j goes in the same change (its classes, the
-      `memory_store` switch, the image and APOC, `queries/neo4j_*`, `migrate_schema`). With it go
-      the duplicates the two-store design needed: `conversation_logs.embedding` and its index (the
-      vector then lives once, in `memory_turns`), the `tool_invocations` audit table
-      (`memory_tool_invocations` carries its columns), and the never-written `memory_timeline`.
-      Docs, measured footprint, and a release note that says plainly that memory resets and how to
-      carry it over (export before, import after). The graph's data folder is left where it is
-      (open question 6).
+- [x] **Slice 5 — the cut** (done 2026-12-24, v0.21.340; was Slices 5–7). One breaking release:
+      PostgreSQL is the memory store, memory starts empty, and Neo4j went in the same change.
+      - **What went.** The graph classes, the Neo4j connection and its settings (`neo4j_uri`,
+        `neo4j_user`, `neo4j_password`, `neo4j_max_connection_lifetime`), the `memory_store`
+        switch, the `neo4j` service with its image and APOC, `queries/neo4j_*`,
+        `migrate_schema` and the schema loader, and the `neo4j` and `pytz` packages. Each
+        module under `memory/` hands on its PostgreSQL class under the name it had
+        (`memory/episodic.py`: `PgEpisodicMemory as EpisodicMemory`), and `memory/backend.py`
+        builds those classes only.
+      - **The schema.** Revision `0016_transcript_without_vectors` drops what the two-store
+        design duplicated: `conversation_logs.embedding` and its index (the vector lives once,
+        in `memory_turns`), the `tool_invocations` table (`memory_tool_invocations` carries
+        its columns) and the never-written `memory_timeline`. Its downgrade brings the column
+        and the tables back empty.
+      - **The commands.** `init_memory_schema` changes nothing: it compares the vector columns
+        with the embedder's configured size and pings Redis. `bootstrap` runs the Django
+        migrations, Alembic and that check. `/api/health` reports PostgreSQL and Redis, and
+        the size of the memory tables as `memory_size_mb`.
+      - **Tests.** The suite is 2,105 tests and runs on PostgreSQL and Redis alone; seven skip
+        without a model provider. Before the cut it was 2,327, run once per store, 207 of
+        them on the graph only. Each of the ten store contracts keeps one runner.
+      - **The upgrade, run end to end** on a throwaway install with made-up memory. The build
+        before this one (v0.21.339, on Neo4j) stored and exported it. This build's `bootstrap`
+        took the database from revision 0015 to 0016: the transcript kept its 8 rows, both
+        conversations were listed with their messages, and memory was empty. The import
+        brought back 5 entities, 9 facts, 2 goals, 8 turns, 2 relationships and 2 tool calls
+        with their input and output; recall returned the expected fact first, a chat turn (with
+        a stand-in model) was given the imported facts, and importing the file again created
+        nothing. The same
+        file cut down to the first envelope version (no procedures, relationships or
+        mentions) imported too. The steps for a user: [From a version that runs Neo4j
+        ](../../docs-site/src/content/docs/deployment/self-hosting.md#from-a-version-that-runs-neo4j).
+      - **Recall is where the gate left it.** One `eval_recall` run on this build: each of the
+        36 measures lies within the range of the gate's five PostgreSQL runs. Latency was not
+        measured again.
+      - **Footprint.** An empty, idle Neo4j 5.15 container with the removed service's settings
+        (512 MB to 2 GB of heap, 1 GB of page cache, APOC) held about 820 MiB on the test
+        machine, and its image is 799 MB; the service was limited to 4 GB with 2 GB reserved.
+        Not measured: Neo4j holding data, and how much more PostgreSQL holds in its place.
+      - **Not carried by an upgrade:** procedures from an export written before v0.21.251,
+        relationships between entities from one written before v0.21.322, and the old log of
+        tool calls unless it is exported. The graph's container and data folder are left
+        where they are (open question 6).
+      - **Left:** the rename (the `Pg` prefix, `memory/postgres/`, `graph_size_mb()`,
+        `WipeResult.graph_nodes`, `wipe_pg_mirror`, the import summary's `pg_tool_invocations`);
+        test docstrings and two contract switches (`owning_is_a_relationship`,
+        `tools_come_in_name_order`) that still speak of two stores; `eval_recall --compare`,
+        which has one store left to compare; Extract's refusal of a channel whose
+        conversations continue elsewhere (open question 7); the per-tool statistics
+        (`memory_tools`), which no envelope carries, so an import brings tool calls back
+        without them; `/api/health` sends `postgres_size_mb` as text and the other sizes as
+        numbers; a full test pass leaves rows in the audit log.
 
 ~~Slice 5 — copy command~~ and ~~Slice 7 — removal after a deprecation window~~ are withdrawn
 (ADR-22): there is nothing to copy and no window to wait out.
@@ -1348,7 +1392,7 @@ Each names the slice that has to settle it.
    of its own, but only while the graph exists. Repair before the cut, or accept the loss?
    **Settled 2026-12-22: accept, and keep the graph's data.** Nothing is repaired now. The cut takes
    Neo4j out of the stack and leaves the graph's data folder where it is, so a repair from that
-   folder stays possible; the release note says the folder is kept.
+   folder stays possible; the self-hosting guide says the folder is kept.
 7. **Conversations that hold more than one channel** (before 3f). A conversation begun in one
    channel and continued in a project has turns in both. Extract refuses such a channel today
    (note 15). On PostgreSQL the wipe is exact, so the refusal could be lifted there by reading

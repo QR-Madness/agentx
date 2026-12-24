@@ -3,7 +3,7 @@
 // Ported from the design handoff (landing.jsx / common.jsx / system-map.jsx).
 
 /** Product version — keep in sync with ../../../versions.yaml (api.version). */
-export const version = '0.21.339';
+export const version = '0.21.340';
 
 export type Feature = {
   key: string;
@@ -83,7 +83,7 @@ export const HERO_STATS: { l: string; v: string }[] = [
   { l: 'deploy', v: 'Self-hosted · your infra' },
   { l: 'backend', v: 'Django 5.2' },
   { l: 'client', v: 'Tauri v2 · React 19' },
-  { l: 'memory', v: 'Neo4j · pgvector · Redis' },
+  { l: 'memory', v: 'PostgreSQL · pgvector · Redis' },
   { l: 'license', v: 'MIT' },
 ];
 
@@ -104,8 +104,7 @@ export const LIFECYCLE: LifecycleStep[] = [
 export type Store = { c: string; n: string; d: string };
 
 export const STORES: Store[] = [
-  { c: 'var(--c-memory)', n: 'Neo4j 5.15', d: 'entity graphs · semantic + procedural' },
-  { c: 'var(--c-agent)', n: 'PostgreSQL + pgvector', d: 'vectors · episodic · audit log' },
+  { c: 'var(--c-memory)', n: 'PostgreSQL + pgvector', d: 'episodic · semantic · procedural · audit log' },
   { c: 'var(--c-drafting)', n: 'Redis 7', d: 'working memory cache · session state' },
 ];
 
@@ -259,7 +258,6 @@ export const POWERED_BY: Dependency[] = [
   { name: 'Tailwind CSS', href: 'https://tailwindcss.com/' },
   { name: 'Hugging Face', href: 'https://huggingface.co/' },
   { name: 'sentence-transformers', href: 'https://www.sbert.net/' },
-  { name: 'Neo4j', href: 'https://neo4j.com/' },
   { name: 'PostgreSQL', href: 'https://www.postgresql.org/' },
   { name: 'pgvector', href: 'https://github.com/pgvector/pgvector' },
   { name: 'Redis', href: 'https://redis.io/' },

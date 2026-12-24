@@ -1,6 +1,6 @@
 """Golden-set corpus for the ``eval_recall`` harness (Memory-Roadmap §2.7).
 
-Plain data + frozen dataclasses — no Django/Neo4j imports. Facts/entities/turns
+Plain data + frozen dataclasses — no Django or store imports. Facts/entities/turns
 are referenced by human-readable **keys**; the harness seeds them and builds the
 ``key → stored-id`` maps from the returned objects (ids are minted at store
 time), then resolves golden expectations to ids for scoring.

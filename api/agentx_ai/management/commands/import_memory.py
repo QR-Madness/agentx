@@ -110,6 +110,5 @@ class Command(BaseCommand):
         for name, c in summary["imported"].items():
             self.stdout.write(f"  {name}: +{c['created']} new / {c['total']} total")
         self.stdout.write(
-            f"  pg_conversation_logs: {summary['pg_conversation_logs']}, "
-            f"pg_tool_invocations: {summary['pg_tool_invocations']}"
+            f"  pg_conversation_logs: {summary['pg_conversation_logs']}"
         )

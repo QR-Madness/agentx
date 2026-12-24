@@ -20,7 +20,7 @@
 ## Invariants
 
 ### INV-1 — Memory is optional; it never blocks a turn
-Every memory op degrades gracefully when Neo4j/PG/Redis are down. A failed recall/extraction/
+Every memory op degrades gracefully when PostgreSQL or Redis is down. A failed recall/extraction/
 consolidation must not fail the chat turn. (Memory-Roadmap §0.1 formalizes this into L0–L3 levels.)
 **Guard:** memory integration tests skip-gracefully without Docker (`tests_memory.py`); per-stage
 fallback via `resolve_with_fallback`. *Partial — the explicit L-level contract (§3.11) is not yet tested.*
@@ -226,8 +226,8 @@ addresses the original objection. An unchosen cloud model would spend the user's
 **Source:** Model Resolution (`Development-Notes.md`); ModelFallbackTest; NoModelChosenTest.
 
 ### ADR-6 — `conversation_logs` is the transcript record; memory extraction is decoupled (direction)
-**Decision (target):** a turn's durable truth is its `conversation_logs` row; graph/vector/working-
-memory are **rebuildable projections**. "No Memorization" = log without projection.
+**Decision (target):** a turn's durable truth is its `conversation_logs` row; memory's own row of
+the turn, its vector and working memory are **rebuildable projections**. "No Memorization" = log without projection.
 **Why:** the dual-write gap already bit us once (the 15.10 restore-404). This is the spine of
 Memory-Roadmap §1.1; recorded here as the *intended* direction so new write paths don't deepen the
 dual-write coupling. **Status:** the implemented write path for turns (memory store plan, Slice
@@ -247,11 +247,12 @@ Not part of it: "No Memorization" (log without projection) and rebuilding the pr
 `S311` (random is agent-id/jitter, never crypto); `S101` (asserts are deliberate); `UP042` (moving a
 `(str, Enum)` to `StrEnum` changes `str()`/f-string output of its members, which can reach prompts
 and logs, so that's a deliberate change, never a lint fix). `S608` is
-**per-file-ignored** on the three audited raw-SQL files (`views.py`, `memory/semantic.py`,
-`eval_consolidation.py`) — their SQL binds all values (`%s`/`:name`/Cypher
-`$params`) and interpolates only static fragments/identifiers; per-line `noqa` was rejected because
+**per-file-ignored** on the audited raw-SQL files that `pyproject.toml` names (`views.py` and the
+eval commands) — their SQL binds all values (`%s`/`:name`) and interpolates only static
+fragments/identifiers; per-line `noqa` was rejected there because
 the violations sit on multi-line `f"""` openings (can't append a comment without churning hot query
-code). `S608` stays active everywhere else to catch *new* raw SQL.
+code). `S608` stays active everywhere else to catch *new* raw SQL; the PostgreSQL memory classes
+answer it statement by statement, with a `noqa` on the statement, in most cases with the reason.
 **Why:** in a utilitarian repo, a linter that emits hundreds of findings against intentional idioms
 trains you to ignore it. Lean rules that *earn their keep* stay green and get read. The real fix for
 the raw-SQL surface is the §1.5 repository layer (Memory-Roadmap), not `noqa`-decoration.
@@ -273,16 +274,15 @@ authoritative and demote the spec to an artifact, contradicting the spec-first p
 doc here takes. Endpoint count doesn't flip this; only a public/multi-tenant API would (the authz
 rewrite would carry DRF then). **Source:** [Repo-Questions Q2](Repo-Questions.md#q2--openapi-without-drf-hand-maintained--parity-check-or-adopt-a-generator).
 
-### ADR-9 — PostgreSQL schema is Alembic; Neo4j stays on the home-grown runner
+### ADR-9 — The PostgreSQL schema is Alembic
 **Decision:** the memory **Postgres** schema is managed by **Alembic** (`alembic upgrade head`; wired
 into the Docker entrypoint + `task db:migrate:pg`). The cutover **adopted the existing schema in place**:
 revision `0001_baseline` applies the frozen `alembic/baseline.sql` (the former `postgres_builder.sql`,
 all `CREATE … IF NOT EXISTS`), so `upgrade head` no-ops a populated DB and only stamps `alembic_version`.
 Every future PG change is a **new revision**; `alembic/baseline.sql` is **frozen** (sha-gated by
 `scripts/check_alembic.py`, which also enforces a **single head** — both run in `task docs:check`).
-**Neo4j** keeps the home-grown Cypher runner (`migrate_schema`, now Neo4j-only): the Python Neo4j
-migration libs are 0.1.x/single-maintainer and `neo4j-migrations`/Liquibase are JVM — wrong for a
-`uv`/`bun` stack with ~3 graph migrations.
+Alembic is the only schema runner for memory. As first decided, Neo4j kept a small Cypher runner of
+its own (`migrate_schema`); it left with Neo4j (ADR-21, v0.21.340).
 **Why:** the bootstrap-vs-migrations **dual source** let `usage_events` ship into the baseline file yet
 never reach a running DB until a manual re-init. Alembic gives one forward-only, auto-applied PG system;
 the frozen baseline + single-head gate make that class of bug impossible.
@@ -394,21 +394,18 @@ own preview-deployment header, and overriding it makes previews indexable.
 **Decision:** **Extract** (evicting a channel set from the live system, `portability/extract.py`)
 composes the shipped primitives in one non-negotiable order: **export → write → verify → wipe →
 receipt**. The wipe never runs until the artifact re-parses *from disk* and its per-family counts
-reconcile against the live stores; any mismatch keeps the artifact and deletes **nothing**
+reconcile against the live store; any mismatch keeps the artifact and deletes **nothing**
 (`verified: false` on the receipt). Three invariants make the verify meaningful:
 1. **Artifact ≡ wiped set.** The export runs exact-channel (`include_global=False`) — the plain
    export's inclusive default would make the artifact a superset the counts could never reconcile.
    The edge collections (envelope v3) keep the rule from the wipe's side: deleting a node takes
    every edge that touches it, so an edge is in a scope when **either** end is, and the export,
    the count Extract verifies and the count the wipe reports are of those same edges
-   (`PortabilityContract`). *Those* are the edges between the user's own records: the graph's
-   sweep finds entities by id alone, so it can relate two users' entities, and such an edge
-   goes with either end while being in nobody's artifact or count (the PostgreSQL store cannot
-   hold one). A plain export, where `_global` rides along, adds the edges between two records
+   (`PortabilityContract`). An edge has one owner and joins two of that user's records, so no
+   edge leaves with an end that is in somebody else's memory. A plain export, where `_global` rides along, adds the edges between two records
    that both ride, and nothing that relates `_global` to a channel it did not name.
-2. **Cross-store together.** The wipe covers Neo4j **and** the PostgreSQL mirror
-   (`wipe_pg_mirror`); replace-mode import adopts the same PG wipe (its Neo4j-only wipe was a
-   latent asymmetry).
+2. **Memory and transcript together.** The wipe covers the memory tables **and** the channels'
+   transcript rows (`wipe_pg_mirror`); replace-mode import clears the same two.
 3. **Quiesce during.** Extracted channels are consolidation-frozen (Redis
    `extract_freeze:{user}:{channel}`, fail-open, TTL-capped) so a sweep can't land facts between
    export and wipe. Deeper write-freezes (`store_turn`) are deliberately deferred.
@@ -417,7 +414,7 @@ hard-deletes them automatically — that grace window is the undo story.
 **Contents vs residue** (what an extracted/deleted conversation-scope takes with it): conversation
 state + rolling summaries are **contents** (travel); ambassador Inquiry threads, working memory /
 run state / job queues, the Redis tool-output store, and PG `procedure_candidates` are **residue**
-(cleared or regenerable — candidates re-stage from live use; distilled `Procedure` nodes are the
+(cleared or regenerable — candidates re-stage from live use; distilled procedures are the
 contents); usage-ledger rows are **neither** — billing history belongs to the operator, never to a
 core. **Why:** the wipe is the dangerous half of portability; sequencing + exact-scope equality is
 what makes "dump a core" safe to offer at all, and the residue ruling keeps envelopes portable
@@ -710,23 +707,23 @@ master sat red for nine days in November 2026 before anyone looked, hence the is
 **Guard:** `security-audit.yml` (with its issue alarm) + `release:check`; stale allowlist ids warn
 (`--strict` fails).
 
-### ADR-21 — The memory store consolidates into PostgreSQL: plain tables, no graph engine (direction)
+### ADR-21 — The memory store consolidates into PostgreSQL: plain tables, no graph engine
 **Decision (ratified 2026-11-12):** the memory store — nodes, relationships, vectors and full-text
 search — moves from Neo4j into PostgreSQL as plain tables with pgvector and built-in text search,
 behind the existing memory classes (`EpisodicMemory`, `SemanticMemory`, `ProceduralMemory`, the goal
-store), selected by one boot-frozen `memory_store` setting while both exist. The schema depends on
+store); a boot-frozen `memory_store` setting chose the store while both existed. The schema depends on
 two extensions only, `vector` and `pg_trgm`, so the provider stays a pricing choice. Tenant isolation
 becomes row-level security (`FORCE ROW LEVEL SECURITY`, the scope set per transaction; cross-user
 jobs under one named system role). **Amended by ADR-22 (2026-11-28):** the conversion is a hard cut.
 Neo4j is removed in the release that makes PostgreSQL the store, not after a deprecation window,
-and memory starts empty there, with no copy command. Measurements, design and slices:
+and memory starts empty there, with no copy command. **Carried out 2026-12-24 (v0.21.340).** Measurements, design and slices:
 [`todo/backlog/memory-store-consolidation.md`](todo/backlog/memory-store-consolidation.md).
-**Why:** Neo4j is used here as a document store with vector and keyword indexes, not as a graph
-engine: 188 Cypher strings, one bounded traversal (depth ≤ 3), no path or graph algorithms. Its
-vector search ranks across every user and channel and filters afterwards (a fixed 2× over-fetch),
-Community edition cannot enforce tenant isolation in the engine, and it is a second stateful service
-(0.87 GB resident for a 33 MB store) doing work that PostgreSQL, already required, can do. The PPR
-spike that was to decide this failed on graph density, not on storage
+**Why (as measured at ratification):** Neo4j was used here as a document store with vector and
+keyword indexes, not as a graph engine: 188 Cypher strings, one bounded traversal (depth ≤ 3), no
+path or graph algorithms. Its vector search ranked across every user and channel and filtered afterwards (a fixed 2× over-fetch),
+Community edition could not enforce tenant isolation in the engine, and it was a second stateful
+service (0.87 GB resident for a 33 MB store) doing work that PostgreSQL, already required, can do.
+The PPR spike that was to decide this failed on graph density, not on storage
 ([`todo/backlog/memory-recall.md`](todo/backlog/memory-recall.md)).
 **Rejected:** Apache AGE — it keeps Cypher for the relationship queries only, provides neither
 vector nor full-text search, stores properties as `agtype` (awkward for RLS and indexes), needs a
@@ -734,38 +731,26 @@ custom image when self-hosted, and narrows the managed providers. Keeping both b
 every memory change would be written twice. A new store-abstraction layer — the memory classes
 already are one.
 **Does not change:** INV-4 (exports stay text-only) and ADR-9 (PostgreSQL changes are Alembic
-revisions; the Neo4j runner lives until the cut).
-**Status:** in progress. Slices 0 (live-database tests in CI), 1 (one door: every Cypher query
-behind the memory classes) and 2 (the schema: ten tables with forced row-level security, Alembic
-`0009` and `0010`) have shipped, and Slice 3 is down to its last step: `memory/backend.py` picks
-the store once per process from `MEMORY_STORE`, and every memory class has its PostgreSQL twin:
-episodic, semantic, procedural and goal memory, the consolidation sweep's store, the memory
-overview, the cross-user store and the two classes behind its doors (entity maintenance, the
-eval harness), and the store of export, import and Extract (whose envelope gained what relates
-entities, version 3, on the graph first, since the file made before the cut is the one that
-crosses it). `postgres` can therefore be selected, as a development seam and no more: the
-application runs on Neo4j until the transcript and the turn are written together (3f), and a
-class added without a twin is refused again (`TWINS_MISSING`). The cut happens only after the recall-parity
-gate (`eval_recall` on both backends); if parity cannot be reached, the work stops before it with
-Neo4j in place and nothing lost.
+revisions).
+**Status:** done (v0.21.340). PostgreSQL is the only memory store. The recall-parity gate that the cut
+waited for was met first (Slice 4, `eval_recall` on both stores); the slices and their measurements
+are in the plan. With Neo4j went its schema files and migration runner, the `memory_store` setting,
+and what only the two-store design had a use for: the tables `tool_invocations` and
+`memory_timeline`, and the vector column of `conversation_logs`. The classes live in `kit/agent_memory/memory/postgres/`, and
+callers build one through `memory/backend.py`.
 **Row-level security, as built (Slice 2):** memory queries run as one of two roles that cannot log
 in, entered with `SET LOCAL ROLE` through `kit/agent_memory/memory/scope.py` and nowhere else:
 `agentx_memory` for one named user's rows (`user_scope`), `agentx_memory_system` for every user's
 (`system_scope`). The first exists because the bundled stack logs in as a superuser, and a
 superuser bypasses row-level security even when it is forced. Identity is `(user_id, id)` and
 foreign keys carry `user_id`, because foreign-key checks bypass row-level security too.
-**Guard:** `tests_memory.MemoryStoreBoundaryTest` — no Cypher string or Neo4j session opening
-outside the memory classes (the ratchet's baseline reached zero with Slice 1; schema-init and
-migration commands exempt). Cross-user work enters only through `CrossUserStore` (its
-`entity_maintenance()` and `eval_harness()` included), the one future user of the RLS system role:
-`tests_memory.MemoryScopeBoundaryTest` fails on a role, the `agentx.user_id` setting or a role
-switch spelled out outside `scope.py`, and on the system scope named outside the cross-user store.
-`tests_memory.MemoryStoreSchemaLiveTest` (CI's live job) checks the policies against a real
-database: every memory table forced, a transaction confined to the user it named, nothing for one
-that named nobody. `tests_memory.MemoryTwinBoundaryTest` keeps the twins off the graph and makes
-each override every method that ran on it; the contract tests (`EpisodicContract`) run one set of
-assertions against both stores. Planned: once the last twin lands, CI's `backend-live` job runs
-the whole suite on both backends.
+**Guard:** cross-user work enters only through `CrossUserStore` (its `entity_maintenance()` and
+`eval_harness()` included), the one user of the RLS system role: `tests_memory.MemoryScopeBoundaryTest`
+fails on a role, the `agentx.user_id` setting or a role switch spelled out outside `scope.py`, and on
+the system scope named outside the cross-user store. `tests_memory.MemoryStoreSchemaLiveTest` (CI's
+live job) checks the policies against a real database: every memory table forced, a transaction
+confined to the user it named, nothing for one that named nobody. The contract tests
+(`EpisodicContract` and its siblings) hold what each memory class promises its callers.
 
 ### ADR-22 — The memory store conversion is a hard cut: memory resets, nothing is copied
 **Decision (ruled 2026-11-28; amends ADR-21):** the release that makes PostgreSQL the memory store
@@ -783,18 +768,20 @@ where the product is going (tenant isolation, one transaction, one store), not t
 - The PostgreSQL schema is designed for the end state. Where the graph and good design disagree,
   design wins: every row has an owner, identity is per user, a turn position is stored once. The
   differences the twins take on are listed in the plan under "What Slice 3 inherits".
-- The `memory_store` switch exists only while the twins are being built, so they can land one at
-  a time and CI can run the suite on both backends. It is removed at the cut, never shipped as a
-  choice.
-- The parity gate stays: it protects recall quality, which a reset does not excuse. Both stores
-  are seeded from the same corpus, since neither is copied into the other.
+- The `memory_store` switch existed only while the PostgreSQL classes were being built, so they
+  could land one at a time and CI could run the suite on both stores. It was removed at the cut and
+  never shipped as a choice.
+- The parity gate stayed: it protects recall quality, which a reset does not excuse. Both stores
+  were seeded from the same corpus, since neither was copied into the other.
 - Anyone who wants to carry memory across exports before upgrading and imports after. That is the
-  existing text envelope (INV-4), not a migration path the project maintains.
+  existing text envelope (INV-4), not a migration path the project maintains. The steps, and what
+  the update leaves in place, are in
+  [Self-Hosting](docs-site/src/content/docs/deployment/self-hosting.md#from-a-version-that-runs-neo4j).
 - **This expires.** It holds while nobody has saved memory. Once a release has users who do, it no
-  longer licenses a reset and the question has to be decided again, so the cut should not drift.
+  longer licenses a reset and the question has to be decided again.
 **Rejected:** the copy command (days of work, and a standing obligation to preserve the graph's
 leftovers as data: ownerless `_global` nodes, duplicated turns, relationships only Cypher
 explains). A deprecation window (two backends to keep in step for every memory change, for data
 nobody has).
-**Status:** decided; takes effect at the cut (Slice 5 of
+**Status:** done; it took effect with v0.21.340 (Slice 5 of
 [`todo/backlog/memory-store-consolidation.md`](todo/backlog/memory-store-consolidation.md)).

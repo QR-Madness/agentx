@@ -1,30 +1,27 @@
-"""Goal memory on PostgreSQL: ``memory_goals``.
-
-The twin of ``memory/goal.py``. Same public methods and the same models back;
-what it does differently, it does on purpose (Decisions.md ADR-22):
+"""Goal memory: ``memory_goals``.
 
 - **A goal says what it is a part of, wherever it is read.** The parent is a
-  column here. On the graph only ``get_goal`` reported it; the two listings
-  fetched the parent and then dropped it.
+  column.
 - **A parent is one of the user's own goals.** A parent id that names none of
-  them is stored as no parent, as on the graph, and a goal whose parent is later
-  removed simply stops having one.
-- **A deadline is kept.** The graph did not store it.
+  them is stored as no parent, and a goal whose parent is later removed simply
+  stops having one.
 - **Goals come back without their vector.** It is stored and never searched.
 """
 
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
 from ...audit import MemoryType, OperationType
 from ...models import Goal
-from ..goal import GoalMemory
 from ..scope import user_scope
 from . import channel_clause, embedder_name, require_user, vector_literal
+
+if TYPE_CHECKING:
+    from ...audit import MemoryAuditLogger
 
 # A goal as the model has it, without its vector.
 _GOAL_COLUMNS = (
@@ -58,9 +55,14 @@ def _own_channel(channel: str | None) -> tuple[str, dict[str, Any]]:
     return channel_clause(channel or "_global")
 
 
-class PgGoalMemory(GoalMemory):
-    """A user's goals, on PostgreSQL. See the module docstring for what differs
-    from the graph on purpose."""
+class PgGoalMemory:
+    """A user's goals and objectives. See the module docstring."""
+
+    def __init__(self, audit_logger: MemoryAuditLogger | None = None):
+        """Args:
+            audit_logger: Optional audit logger for operation tracking.
+        """
+        self._audit_logger = audit_logger
 
     def add_goal(
         self,

@@ -32,7 +32,7 @@ cp .env.example .env   # defaults are fine — secrets are generated on first St
 docker compose up -d
 ```
 
-Nothing to edit: the Django secret key and database passwords are generated
+Nothing to edit: the Django secret key and database password are generated
 into `.env` on the dashboard's first **Start**, and LLM provider API keys are
 added later **in the app** (Settings → Providers — saved server-side), not in
 `.env`. That starts **only the deployment manager** — nothing else yet. On
@@ -110,8 +110,8 @@ docker compose exec manager agentx-manager up
 that only restarts existing containers, it won't swap in a freshly pulled
 image) recreates whichever services actually changed. Dashboard **Up**/
 **Restart** does the same. Schema migrations re-apply automatically on boot
-(idempotent — a warm boot just verifies version stamps and reaches the API in
-seconds); config and data persist under `./data`.
+(idempotent — a warm boot finds nothing to apply, checks the vector columns and
+Redis, and reaches the API in seconds); config and data persist under `./data`.
 
 The compose file names the PostgreSQL image by version
 (`pgvector/pgvector:0.8.7-pg16`). A compose file from before v0.21.321 names the
@@ -136,14 +136,57 @@ will stay on, `REINDEX DATABASE agent_memory;` rebuilds its indexes under that l
 PostgreSQL still warns of a collation version mismatch,
 `ALTER DATABASE agent_memory REFRESH COLLATION VERSION;` records it.
 
+#### From a version that runs Neo4j
+
+These steps are for a stack that has a container named `<name>-neo4j`, where `<name>` is
+`AGENTX_CLUSTER_NAME` (`agentx` in this bundle). AgentX keeps memory in PostgreSQL, and
+**memory starts empty** after this update: the facts, entities, goals and procedures in Neo4j are
+not carried over by themselves. Conversation transcripts are kept; the log of tool calls is not,
+except through the export. To carry memory over, export it **before** you update, because this
+version cannot read the Neo4j data. What the file holds depends on the version that writes it:
+procedures are included from v0.21.251, and the relationships between entities from v0.21.322. An
+export from an earlier version, v0.21.250 included, carries conversations with their turns and tool
+calls, facts, entities, goals and strategies. The steps:
+
+```bash
+# 1. Before the update, on the version you have
+docker compose exec api agentx export --output /app/data/memory-export.json
+
+# 2. Update as above, with the docker-compose.yml of the new bundle
+
+# 3. After the update
+docker compose exec api agentx import --input /app/data/memory-export.json
+```
+
+In a source checkout, the same steps are:
+
+```bash
+task memory:export          # before the update; writes data/memory_exports/<timestamp>_all.json
+# update the checkout, then:
+task install && task db:migrate
+task memory:import -- --input data/memory_exports/<timestamp>_all.json
+```
+
+The import embeds everything again, so a large memory takes a while. The update leaves the old
+container in place. Remove it by name (`<name>-neo4j`; in a source checkout `<name>` is `default` if
+`.env` was copied from `.env.example`, and `agent` if the variable is not set):
+
+```bash
+docker stop -t 60 agentx-neo4j && docker rm agentx-neo4j
+```
+
+Its data folder (`./data/neo4j`, or `clusters/<name>/db/neo4j`) is kept, and nothing reads it. If
+you updated without exporting, the export still needs the previous API image and its
+`docker-compose.yml` running on this folder, so keep both until the import is done. `NEO4J_*` lines
+left in `.env` have no effect.
+
 ### Backups
 
-`agentx export`/`import` (below) cover the **memory graph** only. For a full
-database backup, dump the volumes directly:
+`agentx export`/`import` (below) cover **agent memory** only. For a full
+backup, dump the PostgreSQL database:
 
 ```bash
 docker compose exec postgres pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.sql
-docker compose exec neo4j neo4j-admin database dump neo4j --to-path=/backups
 ```
 
 ### The `agentx` CLI
@@ -301,7 +344,7 @@ that's app auth, not the gateway.
 ### What's in the package
 
 ```
-docker-compose.yml                 # API (pulled image) + Neo4j + PostgreSQL + Redis — profile `production`
+docker-compose.yml                 # API (pulled image) + PostgreSQL + Redis — profile `production`
 docker-compose.manager.yml         # web deployment manager (dashboard) — on by default, starts the stack for you
 docker-compose.gateway.yml         # Nginx token gateway (going public)
 docker-compose.gateway.expose.yml  #   … gateway on a host port (BYO reverse proxy)

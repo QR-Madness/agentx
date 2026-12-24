@@ -16,7 +16,7 @@ Runs `uv sync` and `bun install` to install all dependencies.
 task db:init
 ```
 
-Creates data directories for Neo4j, PostgreSQL, and Redis.
+Creates data directories for PostgreSQL and Redis.
 
 ## Development
 
@@ -27,7 +27,7 @@ task dev
 
 Starts all services:
 
-- Docker containers (Neo4j, Postgres, Redis)
+- Docker containers (Postgres, Redis)
 - Django API on port 12319
 - Tauri development window
 
@@ -152,14 +152,10 @@ Open Redis CLI:
 task db:shell:redis
 ```
 
-### Neo4j
-
-Neo4j Browser: [http://localhost:7474](http://localhost:7474)
-
 ### Clean All Data
 
 !!! danger "Destructive Operation"
-    This permanently deletes all database data!
+    This permanently deletes all PostgreSQL and Redis data!
 
 ```bash
 task db:clean
@@ -169,9 +165,8 @@ You will be prompted for confirmation.
 
 ### Export / Import Memory
 
-Round-trippable, ID-stable snapshots of the agent memory graph (conversations,
-facts, entities and what relates them, strategies, procedures, goals + the PostgreSQL
-audit mirror). Exports are
+Round-trippable, ID-stable snapshots of agent memory (conversations, facts,
+entities and what relates them, strategies, procedures, goals and the transcript). Exports are
 text-only — embeddings are regenerated on import, so files stay small and
 git-diffable.
 
@@ -231,7 +226,7 @@ task db:up
 task test:live
 ```
 
-Runs the full suite against the running Neo4j, PostgreSQL and Redis. The database-backed tests skip everywhere else; here a missing database or embedding model fails the run instead, so a green result proves they ran. CI runs this in its `backend-live` job.
+Runs the full suite against the running PostgreSQL and Redis. The database-backed tests skip everywhere else; here a missing database or embedding model fails the run instead, so a green result proves they ran. CI runs this in its `backend-live` job.
 
 ### Quick Tests (no model loading)
 ```bash

@@ -72,8 +72,8 @@ def _ensure_secrets(cluster: Cluster) -> list[str]:
     """Generate missing secrets into .env so a fresh deployment is zero-config.
 
     DJANGO_SECRET_KEY is generated whenever empty (stable once written —
-    Django refuses an empty key). Database passwords are generated only while
-    the databases have never been initialized (data dirs absent); after that
+    Django refuses an empty key). The database password is generated only while
+    the database has never been initialized (its data dir absent); after that
     an empty value keeps compose's legacy default rather than locking the
     user out of their existing data. Returns the generated key names.
     """
@@ -86,10 +86,8 @@ def _ensure_secrets(cluster: Cluster) -> list[str]:
         updates["DJANGO_SECRET_KEY"] = secrets.token_urlsafe(48)
 
     db_dir = cluster.root / cluster.env.get("AGENTX_DB_DIR", "./data")
-    if not any((db_dir / d).is_dir() for d in ("postgres", "neo4j")):
-        for key in ("NEO4J_PASSWORD", "POSTGRES_PASSWORD"):
-            if not cluster.env.get(key):
-                updates[key] = secrets.token_urlsafe(24)
+    if not (db_dir / "postgres").is_dir() and not cluster.env.get("POSTGRES_PASSWORD"):
+        updates["POSTGRES_PASSWORD"] = secrets.token_urlsafe(24)
 
     if updates:
         upsert_env(cluster.env_file, updates)

@@ -24,7 +24,7 @@
 |-------|-------|
 | **Client** | Tauri v2 · React 19 · TypeScript · Vite · Tailwind v4 |
 | **API** | Django REST · Python · uvicorn (ASGI) |
-| **Data** | Neo4j · PostgreSQL + pgvector · Redis |
+| **Data** | PostgreSQL + pgvector · Redis |
 | **AI / ML** | sentence-transformers · MCP · provider SDKs (OpenAI, Anthropic, OpenRouter, Vercel AI Gateway) |
 | **Tooling** | [Task](https://taskfile.dev) · [uv](https://docs.astral.sh/uv/) · [Bun](https://bun.sh) · [Docker](https://docker.com) |
 

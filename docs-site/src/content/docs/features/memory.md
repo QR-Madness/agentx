@@ -50,7 +50,7 @@ You never file anything by hand. As you talk, AgentX:
 
 - **stores each turn** to episodic memory;
 - **extracts facts and entities** — people, organizations, concepts — each with a confidence
-  score, and links them into a knowledge graph;
+  score, and records how they relate to one another;
 - **learns strategies** — which tool sequences worked for which kinds of task;
 - **tracks goals** you set, from active through completed, abandoned, or blocked.
 
@@ -63,7 +63,7 @@ wording is nothing alike:
 | Technique | What it adds |
 |-----------|--------------|
 | **Hybrid search** | Blends keyword (BM25) and vector similarity via Reciprocal Rank Fusion |
-| **Entity-centric** | Matches entities in the query, then walks the graph for related facts |
+| **Entity-centric** | Matches entities in the query, then brings in the facts about them |
 | **Query expansion** | Rewrites a question as a statement for a cleaner vector match |
 | **HyDE** | Drafts a hypothetical answer, then finds real memories like it |
 | **Self-query** | Pulls structured filters (time, entity type, channel) out of plain language |
@@ -93,10 +93,10 @@ conversations.
 The **Memory drawer** is the window into everything the agent has stored — browse entities and
 their subgraphs, facts filtered by confidence, learned strategies, and per-channel counts.
 
-Memory is also **portable.** Export the whole graph to a single JSON envelope and re-import it
+Memory is also **portable.** Export all of it to a single JSON envelope and re-import it
 elsewhere — for backups, moving between instances, or hand-editing and pushing changes back:
 
-- **Stable IDs** on every node mean import *merges* rather than duplicates — re-importing the
+- **Stable IDs** on every record mean import *merges* rather than duplicates — re-importing the
   same file twice is a no-op.
 - **Relationships travel too.** What relates two entities, and which conversations mention
   one, are part of the file (format version 3). A build refuses a file of a newer format
@@ -139,9 +139,9 @@ channel back.
 
 ## Under the hood
 
-Memory spans three stores — **Neo4j** (the knowledge graph + vector search), **PostgreSQL +
-pgvector** (episodic logs, the audit trail, backup vectors), and **Redis** (working memory and
-session state). The design leans on four principles: it's **extensible** (new memory types or
+Memory lives in **PostgreSQL + pgvector** (turns, entities, facts and how they relate, goals,
+procedures, vector search and the audit trail), with **Redis** for working memory and session state.
+The database itself keeps each user's memory apart, by row-level security. The design leans on four principles: it's **extensible** (new memory types or
 extractors slot in), **transparent** and **auditable** (every operation traceable per
 conversation), and **channel-scoped**.
 

@@ -37,8 +37,6 @@ const ACTION_LABEL: Record<LifecycleAction, string> = {
 
 const PORT_LABELS: [key: keyof Cluster["ports"], label: string][] = [
   ["api", "api"],
-  ["neo4j_http", "neo4j-http"],
-  ["neo4j_bolt", "neo4j-bolt"],
   ["postgres", "postgres"],
   ["redis", "redis"],
 ];

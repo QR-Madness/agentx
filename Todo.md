@@ -11,7 +11,7 @@
 editing it; it stops, and puts `uv.lock` back, if your uv is older than the one that wrote the lock,
 since an older uv rewrites it in an older format). Completed work is tagged inline with the version it shipped in, e.g. `[v0.20.1]`.
 Bump the version when a unit of work completes — patch for additive/back-compat features, and
-bump `protocol_version` only on breaking API changes. Current: **0.21.339** (protocol 1).
+bump `protocol_version` only on breaking API changes. Current: **0.21.340** (protocol 1).
 Two pull requests written in parallel claim the same number, and the later one takes the next:
 `task versions:resolve` settles it when the merge conflicts, and CI's version check
 (`scripts/check_pr_version.py`) catches it when git merges the two silently.
@@ -49,7 +49,7 @@ Two pull requests written in parallel claim the same number, and the later one t
 | [phase-15-plan-execution.md](todo/phases/phase-15-plan-execution.md) | Plan Execution — core complete; deferred follow-ups (parallel subtasks, Alloy resume, mid-tool cancel) |
 | [phase-16-multi-agent.md](todo/phases/phase-16-multi-agent.md) | Multi-Agent + Ambassador — 16.x deferred, 16.6 foundation, **16.7 Ambassador v2** (the live planning) |
 | [phase-18-ux-memory.md](todo/phases/phase-18-ux-memory.md) | UX Improvements & Memory Tuning — prompt stack, ambassador-as-kind, profile control-center |
-| [phase-19-cloud-operation.md](todo/phases/phase-19-cloud-operation.md) | Cloud Operation ("cloud mainframe") — deployment shapes, memory-bundle ingest, Neo4j strategy, cost model |
+| [phase-19-cloud-operation.md](todo/phases/phase-19-cloud-operation.md) | Cloud Operation ("cloud mainframe") — deployment shapes, memory-bundle ingest, tenancy, cost model |
 
 ### Backlog — [`todo/backlog/`](todo/backlog/)
 
@@ -60,7 +60,7 @@ Two pull requests written in parallel claim the same number, and the later one t
 | [cognitive-os.md](todo/backlog/cognitive-os.md) | Cognitive OS — the north-star map (abstractive; pillars cross-reference the concrete tracks) |
 | [workspaces.md](todo/backlog/workspaces.md) | ⭐ File Workspaces & Document RAG |
 | [memory-recall.md](todo/backlog/memory-recall.md) | ⭐ Active Memory Recall (3 tiers) · pairs with `Memory-Roadmap.md` |
-| [memory-store-consolidation.md](todo/backlog/memory-store-consolidation.md) | ⭐ Memory store consolidation — Neo4j → PostgreSQL (**ratified 2026-11-12**, ADR-21; a hard cut since 2026-11-28, ADR-22; Slices 0–2 shipped, every memory class with its PostgreSQL twin, the export envelope at version 3, the log-first turn write next) |
+| [memory-store-consolidation.md](todo/backlog/memory-store-consolidation.md) | ⭐ Memory store consolidation — Neo4j → PostgreSQL (**ratified 2026-11-12**, ADR-21; a hard cut, ADR-22; **cut 2026-12-24**, v0.21.340: PostgreSQL is the only memory store; what is left is follow-up work) |
 | [procedural.md](todo/backlog/procedural.md) | ⭐ Procedural Memory (encode → replay → activate) · pairs with `Memory-Roadmap.md` |
 | [agentic-organizations.md](todo/backlog/agentic-organizations.md) | ⭐ Agentic Organizations — org manager canvas, chain of command, durable delegation threads |
 | [retrieval-extraction.md](todo/backlog/retrieval-extraction.md) | Retrieval Quality · MCP Tools · Extraction Improvements · pairs with `Memory-Roadmap.md` |

@@ -70,7 +70,7 @@ def load_turn_window(
     ``read_thread(conversation_id="current")``.
 
     This reads the same substrate rehydration uses, NOT episodic memory, so
-    aged-out turns stay readable even when the memory system is off or Neo4j
+    aged-out turns stay readable even when the memory system is off or
     holds nothing for the conversation. With ``center_turn``: the window of
     turns around that 0-based index. Without it: the EARLIEST turns — digest
     expansion wants the aged-out start of the thread; the recent turns are

@@ -1,15 +1,12 @@
-"""Database connection management for Neo4j, PostgreSQL, and Redis."""
+"""Database connection management for PostgreSQL and Redis."""
 
 import atexit
 import logging
 import threading
-import time
 from contextlib import contextmanager
-from typing import ClassVar, TypeVar
-from collections.abc import Callable, Generator
+from typing import ClassVar
+from collections.abc import Generator
 import redis
-from neo4j import GraphDatabase, Driver, Session, NotificationMinimumSeverity
-from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
 from sqlalchemy import create_engine, Engine, text
 from sqlalchemy.orm import sessionmaker, Session as SQLSession
 
@@ -18,108 +15,8 @@ from .config import get_settings
 logger = logging.getLogger(__name__)
 
 # Thread locks for singleton initialization (reentrant to avoid deadlocks)
-_neo4j_lock = threading.RLock()
 _postgres_lock = threading.RLock()
 _redis_lock = threading.RLock()
-
-# Transient Neo4j errors worth retrying with backoff.
-_NEO4J_TRANSIENT_ERRORS = (ServiceUnavailable, SessionExpired, TransientError)
-
-T = TypeVar("T")
-
-
-def with_neo4j_retry[T](
-    fn: Callable[[], T],
-    *,
-    retries: int = 3,
-    base_delay: float = 0.1,
-) -> T:
-    """Run `fn`, retrying transient Neo4j errors with exponential backoff.
-
-    Retries on ServiceUnavailable / SessionExpired / TransientError (cluster
-    failover, leader election, dropped connections). Non-transient errors
-    propagate immediately. After `retries` attempts the last error is re-raised.
-
-    `fn` should be self-contained (open its own session) so each attempt starts
-    clean. For simple one-shot queries prefer `Neo4jConnection.execute_query`,
-    which uses the driver's own managed retry.
-    """
-    last_exc: BaseException | None = None
-    for attempt in range(retries):
-        try:
-            return fn()
-        except _NEO4J_TRANSIENT_ERRORS as e:
-            last_exc = e
-            if attempt == retries - 1:
-                break
-            delay = base_delay * (2 ** attempt)
-            logger.warning(
-                f"Transient Neo4j error (attempt {attempt + 1}/{retries}), "
-                f"retrying in {delay:.2f}s: {e}"
-            )
-            time.sleep(delay)
-    assert last_exc is not None  # only reached after a transient failure
-    raise last_exc
-
-
-# Neo4j Connection Manager
-class Neo4jConnection:
-    """Neo4j graph database connection manager."""
-
-    _driver: ClassVar[Driver | None] = None
-
-    @classmethod
-    def get_driver(cls) -> Driver:
-        """Get or create Neo4j driver instance (thread-safe)."""
-        if cls._driver is None:
-            with _neo4j_lock:
-                # Double-check pattern
-                if cls._driver is None:
-                    settings = get_settings()
-                    cls._driver = GraphDatabase.driver(
-                        settings.neo4j_uri,
-                        auth=(settings.neo4j_user, settings.neo4j_password),
-                        connection_timeout=settings.connection_timeout,
-                        max_connection_lifetime=settings.neo4j_max_connection_lifetime,
-                        connection_acquisition_timeout=settings.connection_timeout,
-                        # Suppress warnings about missing labels/properties (expected for empty DB)
-                        notifications_min_severity=NotificationMinimumSeverity.OFF,
-                    )
-        return cls._driver
-
-    @classmethod
-    @contextmanager
-    def session(cls) -> Generator[Session]:
-        """Context manager for Neo4j sessions."""
-        driver = cls.get_driver()
-        session = driver.session()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    @classmethod
-    def health_check(cls) -> dict:
-        """Probe Neo4j connectivity. Returns {"status", "error"}.
-
-        A single fast probe (no retry/backoff) so callers with their own timeout
-        budget get a prompt liveness answer. For operational queries that should
-        survive a cluster failover, wrap the session work in `with_neo4j_retry`.
-        """
-        try:
-            with cls.session() as session:
-                session.run("RETURN 1").consume()
-            return {"status": "healthy", "error": None}
-        except Exception as e:
-            return {"status": "unhealthy", "error": str(e)}
-
-    @classmethod
-    def close(cls):
-        """Close the Neo4j driver connection."""
-        with _neo4j_lock:
-            if cls._driver:
-                cls._driver.close()
-                cls._driver = None
 
 
 # PostgreSQL Connection Manager (lazy initialization)
@@ -243,13 +140,6 @@ def close_all_connections():
     
     results = queue.Queue()
     
-    def _close_neo4j():
-        try:
-            Neo4jConnection.close()
-            results.put("neo4j")
-        except Exception as e:
-            logger.warning(f"Failed to close Neo4j connection on shutdown: {e}", exc_info=True)
-
     def _close_postgres():
         try:
             PostgresConnection.close()
@@ -266,7 +156,7 @@ def close_all_connections():
     
     # Close connections in parallel with daemon threads
     threads = []
-    for close_fn in [_close_neo4j, _close_postgres, _close_redis]:
+    for close_fn in [_close_postgres, _close_redis]:
         t = threading.Thread(target=close_fn, daemon=True)
         t.start()
         threads.append(t)

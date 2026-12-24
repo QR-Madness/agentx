@@ -62,7 +62,6 @@ tasks:
 
         # Check data directories
         [ ! -d "data/postgres" ] && MISSING="${MISSING}\n  ✗ data/postgres/ (run: task db:init)"
-        [ ! -d "data/neo4j" ] && MISSING="${MISSING}\n  ✗ data/neo4j/ (run: task db:init)"
         [ ! -d "data/redis" ] && MISSING="${MISSING}\n  ✗ data/redis/ (run: task db:init)"
 
         # Check dependencies
@@ -345,19 +344,19 @@ tasks:
 # ============================================================================
 
   db:up:
-    desc: "Start database services (Neo4j, PostgreSQL, Redis) — waits until healthy"
+    desc: "Start database services (PostgreSQL, Redis) — waits until healthy"
     aliases: [runners]
     deps: [check]
     cmds:
       # --wait blocks until every service passes its compose healthcheck, so any
       # dependent (db:migrate, db:init:schemas, dev) gets a DB that's actually
-      # accepting connections — no more racing Neo4j's Bolt port on a cold start.
-      # Named explicitly (not `up -d --wait` alone): neo4j/postgres/redis/api
+      # accepting connections, on a cold start too.
+      # Named explicitly (not `up -d --wait` alone): postgres/redis/api
       # all sit behind the `production` profile now (so a bundle's bare
       # `docker compose up -d` starts only the manager) — naming services
       # here starts them regardless of profile, without also starting `api`
       # (dev runs the API from source, not this containerized image).
-      - docker compose up -d --wait neo4j postgres redis
+      - docker compose up -d --wait postgres redis
 
   db:down:
     desc: "Stop database services"
@@ -381,7 +380,6 @@ tasks:
     desc: "Initialize local data directories for databases"
     cmds:
       - echo "📁 Creating data directories..."
-      - mkdir -p data/neo4j/{data,logs,plugins}
       - mkdir -p data/postgres
       - mkdir -p data/redis
       - mkdir -p data/logs
@@ -395,7 +393,7 @@ tasks:
       - task: db:init:schemas
 
   db:init:schemas:
-    desc: "Initialize database schemas (Neo4j, PostgreSQL, Redis)"
+    desc: "Initialize database schemas (PostgreSQL, Redis)"
     deps: [db:up]
     cmds:
       # db:up (dep) already blocked until every service was healthy, so there's
@@ -409,7 +407,7 @@ tasks:
     cmds:
       - echo "🗄️ Initializing memory system schemas..."
       - uv run alembic upgrade head                                  # PostgreSQL (Alembic)
-      - uv run python api/manage.py init_memory_schema --verbose     # Neo4j + Redis
+      - uv run python api/manage.py init_memory_schema --verbose     # Redis + embedding dimensions
       - echo ""
       - echo "✅ Schema initialization complete!"
 
@@ -420,10 +418,10 @@ tasks:
       DJANGO_SETTINGS_MODULE: agentx_api.settings
     cmds:
       - uv run alembic current                                       # PostgreSQL (Alembic)
-      - uv run python api/manage.py init_memory_schema --verify      # Neo4j + Redis
+      - uv run python api/manage.py init_memory_schema --verify      # Redis + embedding dimensions
 
   db:dedupe:entities:
-    desc: "Dry-run dedupe of legacy :Entity duplicates (no graph mutation). Pass --cross-channel via CLI_ARGS."
+    desc: "Dry-run dedupe of duplicate entities (changes nothing). Pass --cross-channel via CLI_ARGS."
     deps: [db:up]
     env:
       DJANGO_SETTINGS_MODULE: agentx_api.settings
@@ -431,7 +429,7 @@ tasks:
       - uv run python api/manage.py dedupe_entities --verbose {{.CLI_ARGS}}
 
   db:dedupe:entities:apply:
-    desc: "Commit dedupe of legacy :Entity duplicates. Pass --cross-channel/--user-id via CLI_ARGS."
+    desc: "Commit dedupe of duplicate entities. Pass --cross-channel/--user-id via CLI_ARGS."
     deps: [db:up]
     env:
       DJANGO_SETTINGS_MODULE: agentx_api.settings
@@ -463,33 +461,23 @@ tasks:
       - uv run python api/manage.py debug_attribution {{.CLI_ARGS}}
 
   db:migrate:
-    desc: "Apply pending schema migrations (PostgreSQL via Alembic + Neo4j)"
+    desc: "Apply pending schema migrations (PostgreSQL via Alembic)"
     deps: [db:up]
     env:
       DJANGO_SETTINGS_MODULE: agentx_api.settings
     cmds:
-      - uv run alembic upgrade head                                  # PostgreSQL (Alembic)
-      - uv run python api/manage.py migrate_schema --verbose         # Neo4j
+      - uv run alembic upgrade head
 
   db:migrate:status:
-    desc: "Show current schema versions (Alembic PG + Neo4j) and pending migrations"
+    desc: "Show the current and the head schema revision (PostgreSQL via Alembic)"
     deps: [db:up]
     env:
       DJANGO_SETTINGS_MODULE: agentx_api.settings
     cmds:
       - uv run alembic current
       - uv run alembic heads
-      - uv run python api/manage.py migrate_schema --status
 
-  db:migrate:dry-run:
-    desc: "Preview pending Neo4j migrations without applying (PG: see `alembic upgrade --sql`)"
-    deps: [db:up]
-    env:
-      DJANGO_SETTINGS_MODULE: agentx_api.settings
-    cmds:
-      - uv run python api/manage.py migrate_schema --dry-run
-
-  # --- PostgreSQL schema via Alembic (Neo4j stays on migrate_schema) ---
+  # --- PostgreSQL schema via Alembic ---
   db:migrate:pg:
     desc: "Apply pending PostgreSQL migrations (Alembic) to head"
     deps: [db:up]
@@ -534,7 +522,7 @@ tasks:
       - uv run python api/manage.py plan_inspect {{.CLI_ARGS}}
 
   memory:export:
-    desc: "Export agent memory to a round-trippable JSON file. Pass --channel/--output/--no-embeddings via CLI_ARGS."
+    desc: "Export agent memory to a round-trippable JSON file. Pass --user-id/--channel/--output via CLI_ARGS."
     deps: [db:up]
     env:
       DJANGO_SETTINGS_MODULE: agentx_api.settings
@@ -563,12 +551,9 @@ tasks:
       - docker compose ps
 
   db:clean:
-    desc: "⚠️  Remove ALL database data (destructive!)"
-    prompt: "This will DELETE all database data. Are you sure?"
+    desc: "⚠️  Remove all PostgreSQL and Redis data (destructive!)"
+    prompt: "This will DELETE all PostgreSQL and Redis data. Are you sure?"
     cmds:
-      - rm -rf data/neo4j/data/*
-      - rm -rf data/neo4j/logs/*
-      - rm -rf data/neo4j/plugins/*
       - rm -rf data/postgres/*
       - rm -rf data/redis/*
       - echo "✅ Database data cleared"
@@ -591,11 +576,6 @@ tasks:
     desc: "Open Redis CLI"
     cmds:
       - docker exec -it agent-redis redis-cli
-
-  db:shell:neo4j:
-    desc: "Open Neo4j Cypher shell"
-    cmds:
-      - docker exec -it agent-neo4j cypher-shell -u neo4j -p "${NEO4J_PASSWORD:-agent_memory}"
 
   db:backup:
     desc: "Backup PostgreSQL database"
@@ -1064,8 +1044,6 @@ tasks:
         [ "$APP_BUSY" = "1" ] && echo "  ↳ run 'task dev:reap' to free app ports"
         echo ""
         echo "Databases:"
-        check_port 7687
-        check_port 7474
         check_port 5432
         check_port 6379
 
@@ -1378,8 +1356,8 @@ tasks:
           exit 1
         fi
         shopt -s nullglob
-        # Legacy layout migration: clusters/<name>/data/{neo4j,postgres,redis}
-        # → clusters/<name>/db/{neo4j,postgres,redis}.
+        # Legacy layout migration: clusters/<name>/data/ (the databases' folders)
+        # → clusters/<name>/db/.
         if [ -d "clusters/{{.CLUSTER}}/data" ] && [ ! -d "clusters/{{.CLUSTER}}/db" ]; then
           echo "Migrating legacy data/ → db/ + config/ layout..."
           if ! mv "clusters/{{.CLUSTER}}/data" "clusters/{{.CLUSTER}}/db"; then

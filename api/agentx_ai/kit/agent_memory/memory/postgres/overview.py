@@ -1,15 +1,10 @@
-"""One user's memory at a glance, on PostgreSQL.
+"""One user's memory at a glance: counts across the memory types, and the user's
+profile.
 
-The twin of ``memory/overview.py``. Same public methods and the same shapes back;
-what it does differently, it does on purpose (Decisions.md ADR-22):
-
-- **The counts are one query**, in the user's row-level-security scope. The graph
-  asked nine.
+- **The counts are one query**, in the user's row-level-security scope.
 - **The user's profile costs no query.** Nothing writes a user's preferences,
-  expertise or interests, and the tables have no home for them, so the twin
-  answers with the user and three empty lists. The graph read them on every
-  recall and always found none; it answered with nothing at all for a user it had
-  not met.
+  expertise or interests, and the tables have no home for them, so the answer is
+  the user and three empty lists.
 """
 
 from __future__ import annotations
@@ -18,7 +13,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from ..overview import MemoryOverview
 from ..scope import user_scope
 from . import require_user
 
@@ -39,10 +33,9 @@ _COUNTS = text("""
 """)
 
 
-class PgMemoryOverview(MemoryOverview):
+class PgMemoryOverview:
     """Totals and per-channel counts for one user's memory, and the user's
-    profile, on PostgreSQL. See the module docstring for what differs from the
-    graph on purpose."""
+    profile."""
 
     def counts(self, user_id: str) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
         """``(totals, by_channel)``. Totals cover entities, facts, strategies,

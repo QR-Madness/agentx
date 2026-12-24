@@ -10,8 +10,7 @@ AgentX is a two-tier system: a Django REST API backend and a Tauri desktop clien
 | **Build**       | Vite + TypeScript        | Fast development and bundling             |
 | **Backend**     | Django 5.2               | REST API framework                        |
 | **AI/ML**       | HuggingFace Transformers · sentence-transformers | Local embeddings + reranking |
-| **Graph DB**    | Neo4j 5.15               | Entity relationships and knowledge graphs |
-| **Vector DB**   | PostgreSQL + pgvector    | Semantic search and episodic memory       |
+| **Database**    | PostgreSQL 16 + pgvector | Memory, vector search and transcripts     |
 | **Cache**       | Redis 7                  | Working memory and session state          |
 | **Task Runner** | Task (Taskfile)          | Development automation                    |
 | **Python**      | uv                       | Fast dependency management                |
@@ -77,7 +76,6 @@ graph TB
     end
 
     subgraph Data["Data Layer"]
-        Neo4j[("Neo4j")]
         PG[("PostgreSQL<br/>+ pgvector")]
         Redis[("Redis")]
     end
@@ -102,8 +100,7 @@ graph TB
 
     MI --> EP & SEM & PROC & WM
     MI --> EXT & CON & REC
-    EP & SEM & PROC --> Neo4j
-    EP & SEM --> PG
+    EP & SEM & PROC --> PG
     WM --> Redis
     CON --> EXT
 ```

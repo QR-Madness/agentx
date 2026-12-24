@@ -57,8 +57,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# An entity as the semantic pass names it: its owner (None for an entity the graph
-# holds with no owner) and its id.
+# An entity as the semantic pass names it: its owner (None where a group
+# names none) and its id.
 _Owned = tuple[str | None, str]
 
 

@@ -1,12 +1,15 @@
-"""Whole-memory bulk reads and writes for one user, on PostgreSQL.
+"""Whole-memory bulk reads and writes for one user: export, import and Extract.
 
-The twin of ``memory/portability_store.py``: the same public methods, the same
-envelope (``portability/schema.py``, version 3) and the same scope rule for an
-edge. What it does differently, it does on purpose (Decisions.md ADR-22):
+Recall, consolidation and the API reach memory one record or one search at a time,
+through the per-type classes. Export, import and Extract move everything a user holds
+in a channel scope at once, against one envelope (``portability/schema.py``, version
+3), so their store queries live together here. The portability modules keep everything
+that isn't a memory query: envelope assembly, embedding regeneration, the transcript,
+artifacts and receipts.
 
 - **A row is written as exported.** Each family declares, column by column, where a
   value comes from (`_Col`): the file decides, or an absent value leaves what the
-  row already has. That covers what the other twins' write methods never take from
+  row already has. That covers what the other classes' write methods never take from
   a caller: access counts, first-seen and created times, a fact's superseded and
   forgotten times, a sweep's marks, and an entity's type even where the
   ``entity_types`` setting does not list it.
@@ -15,29 +18,28 @@ edge. What it does differently, it does on purpose (Decisions.md ADR-22):
   nothing else.
 - **Nothing is minted for a link.** A fact about an entity the user does not have,
   or a strategy that succeeded in a conversation they do not have, is written
-  without that link. The graph makes an empty record to hold it.
+  without that link.
 - **A wipe deletes what the export reads.** Turns and tool calls go by their own
   channel, as the export and the count read them. A conversation of the channel
   that still holds a turn of another channel is not deleted with it: it leaves
-  for that channel. The graph deletes a conversation with every turn in it,
-  whatever the turn's channel, and leaves a turn of the channel that sits in a
-  conversation of another.
-- **A tool call is one row.** It carries its input, output and error. The graph
-  keeps those apart, in the audit table; a file made there has each call twice
+  for that channel.
+- **A tool call is one row.** It carries its input, output and error. A file
+  exported by a release whose memory ran on the graph store has each call twice
   (``tool_invocations``, ``pg_tool_invocations``) and `_tool_calls` joins them.
 - **A fact carries the conversations it was drawn from** (``conversation_ids``),
-  as a procedure and a strategy carry theirs. The graph's export has no such key.
+  as a procedure and a strategy carry theirs.
 - **A place in a conversation holds one turn, and the place is the transcript's.**
   The next turn of a conversation is numbered from the transcript and stored over
-  what holds its place, so an import moves no turn. A graph-made file can hold two
-  turns under one index: one is kept, the turn the file's transcript holds at that
-  place, else the later (`_placed`), and the log says how many were left out.
+  what holds its place, so an import moves no turn. A file can hold two turns under
+  one index: one is kept, the turn the file's transcript holds at that place, else
+  the later (`_placed`), and the log says how many were left out.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -46,7 +48,6 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import text
 
 from ...models import compute_claim_hash, storable_json, storable_text
-from ..portability_store import _RELATIONSHIP_KIND, _STRUCTURAL_KINDS, PortabilityStore
 from ..scope import user_scope
 from . import embedder_name, require_user, vector_literal
 
@@ -57,6 +58,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The kinds of relationship an import creates between two entities: a plain name, and
+# not one of the names that say how the memory itself is built (an entity that "has"
+# an entity, or is "about" one, would be read as structure).
+_RELATIONSHIP_KIND = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STRUCTURAL_KINDS = frozenset({
+    "ABOUT", "DERIVED_FROM", "DISTILLED_FROM", "FAILED_IN", "FOLLOWED_BY", "HAS_CONVERSATION",
+    "HAS_ENTITY", "HAS_EXPERTISE", "HAS_FACT", "HAS_GOAL", "HAS_PREFERENCE", "HAS_PROCEDURE",
+    "HAS_STRATEGY", "HAS_TURN", "INTERESTED_IN", "INVOKED", "MENTIONS", "PARTICIPATED_IN",
+    "RESULTED_IN", "SUBGOAL_OF", "SUCCEEDED_IN", "SUPERSEDES", "USED_TOOL", "USES_TOOL",
+})
+
 # Rows per statement on the way in: each row carries a 1024-number vector as text.
 _BATCH = 200
 
@@ -65,7 +77,7 @@ _BATCH = 200
 
 def _named(channel: str | list[str] | None) -> list[str] | None:
     """The channels a caller names, or None for every channel: no channel, an empty
-    list and ``_all`` all mean that, as they do on the graph."""
+    list and ``_all`` all mean that."""
     if channel is None or channel == "_all":
         return None
     channels = [channel] if isinstance(channel, str) else list(channel)
@@ -85,7 +97,13 @@ def _scope(column: str, channels: list[str] | None, *, include_global: bool) -> 
 def _edge_scope(one: str, other: str, channels: list[str] | None, *, include_global: bool) -> str:
     """The scope of an edge, by the channel columns of its two ends: either end in
     the named channels, or, where ``_global`` rides along with them, both ends in
-    what is read. The rule of the graph's ``_edge_matches``, and for its reasons."""
+    what is read.
+
+    Deleting a channel's entities takes every edge that touches one, so the export that
+    precedes a wipe has to hold them all, and the count Extract verifies has to count
+    the same ones. Where more rides along than was named, an edge between two records
+    that both ride is in the file too. What relates a ``_global`` record to a third
+    channel is not: it would tell of a channel nobody asked for."""
     if channels is None:
         return "TRUE"
     either = (f"{_scope(one, channels, include_global=False)} "
@@ -362,7 +380,7 @@ def _coerced(value: Any, sql_type: str) -> Any:
     """A file's value as its column can take it, or None where it cannot. A file is
     not this build's own output only: a value of the wrong kind (a word where a
     number belongs) would otherwise fail the statement, and with it the whole
-    import. A text that is not a time still does, as on the graph: the file is
+    import. A text that is not a time still does: the file is
     broken, and an import is all of it or none."""
     if value is None:
         return None
@@ -384,7 +402,7 @@ def _coerced(value: Any, sql_type: str) -> Any:
         return value if isinstance(value, str) else (value.isoformat() if hasattr(value, "isoformat") else None)
     if sql_type == _LIST:
         return [storable_text(item) for item in value if isinstance(item, str)] if isinstance(value, list) else None
-    # A JSON column holds an object. The graph kept one as JSON text.
+    # A JSON column holds an object. A file may hold one as JSON text.
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -422,7 +440,7 @@ def _placed(rows: list[dict[str, Any]], transcript: list[dict[str, Any]]) -> tup
 
     A turn's mark is the sweep's for its role (``self_consolidated`` for an
     assistant's turn, ``consolidated`` for any other). The table holds one turn per
-    place in a conversation; the graph did not. The place is the transcript's: the
+    place in a conversation; a file may hold more. The place is the transcript's: the
     next turn of a conversation is numbered from the transcript and stored over
     what holds its place, so a turn is never moved to make room for another. Where
     a file holds more than one turn under an index, one is kept: the turn that says
@@ -460,8 +478,8 @@ def _placed(rows: list[dict[str, Any]], transcript: list[dict[str, Any]]) -> tup
     return turns + list(held.values()), left_out
 
 
-# How far apart the two records of one call may be stamped: the graph's is written
-# after the audit row, each by its own database's clock.
+# How far apart the two records of one call may be stamped in a file that holds it
+# twice: each was stamped by its own database's clock.
 _PAIRED_WITHIN_S = 60.0
 
 
@@ -479,12 +497,11 @@ def _seconds(value: Any) -> float | None:
 def _tool_calls(export: MemoryExport) -> tuple[list[dict[str, Any]], int]:
     """One row per tool call, as the table takes it, and how many were left out.
 
-    A file made on this store holds a call whole. A file made on the graph holds it
-    twice: thin in ``tool_invocations``, and with its input, output and error in
-    ``pg_tool_invocations`` (the audit table). The audit row is written first, and
-    the graph's only if the conversation exists by then, so the audit table holds
-    calls the graph never had (those of a conversation's first exchange) and the
-    two lists cannot be paired by counting. A call's audit row is the one of its
+    An export holds a call whole. A file exported by a release whose memory ran on the
+    graph store holds it twice: thin in ``tool_invocations``, and with its input,
+    output and error in ``pg_tool_invocations`` (that release's audit table). The
+    second list also has calls the first lacks (those of a conversation's first
+    exchange), so the two cannot be paired by counting. A call's audit row is the one of its
     conversation and tool with the same outcome and latency that is nearest in
     time, within a minute. A record with no partner is a call as it is, from either
     list. A call with no conversation, tool or time is left out: a second import
@@ -542,8 +559,8 @@ _EDGE_COLUMNS = frozenset({"source_id", "target_id", "rel", "type", "confidence"
 
 def _relationships(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     """The file's relationships as the statements take them, one per source, target,
-    kind and meaning, and how many were left out: by the graph's rule, so that a
-    file means the same in either store."""
+    kind and meaning, and how many were left out: those without two ends,
+    and those whose kind an import does not create."""
     by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     left_out = 0
     for row in rows:
@@ -564,8 +581,8 @@ def _relationships(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], in
     return list(by_key.values()), left_out
 
 
-# A turn's conversation, where neither the file nor the store has it. The graph
-# made one with no channel; here it takes the channel of its earliest turn.
+# A turn's conversation, where neither the file nor the store has it: it takes the
+# channel of its earliest turn.
 _MINT_CONVERSATIONS = text("""
     INSERT INTO memory_conversations (user_id, id, channel)
     SELECT :user_id, r.conversation_id, (array_agg(COALESCE(r.channel, '_global') ORDER BY r.turn_index))[1]
@@ -624,7 +641,7 @@ _TOOL_CALL_ROWS = """
         tool_output jsonb, success boolean, latency_ms integer, error_message text, channel text)
 """
 # A call has no id. One is the same call when its conversation, tool, turn and time
-# are, as on the graph.
+# are.
 _INSERT_TOOL_CALLS = text(f"""
     INSERT INTO memory_tool_invocations
         (user_id, conversation_id, turn_index, timestamp, tool_name, tool_input, tool_output, success,
@@ -691,11 +708,9 @@ _COUNT_MENTIONS = text(f"""
 """)  # noqa: S608 — constants
 
 
-class PgPortabilityStore(PortabilityStore):
-    """Export, import, and Extract's counting and wiping for one user's memory, on
-    PostgreSQL. See the module docstring for what differs from the graph on purpose."""
-
-    keeps_tool_calls_whole = True
+class PgPortabilityStore:
+    """Export, import, and Extract's counting and wiping for one user's memory. See
+    the module docstring."""
 
     # -- export ----------------------------------------------------------
 

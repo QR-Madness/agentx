@@ -86,9 +86,9 @@ def _is_semantic_duplicate(
         return store.similar_fact_exists(claim_embedding, user_id, channel, threshold)
     except Exception as e:
         logger.warning(
-            f"Semantic duplicate check failed [{type(e).__name__}] "
-            f"(fact_embeddings index missing/offline or param shape mismatch): {e}. "
-            f"If the index is missing, run: python manage.py init_memory_schema"
+            f"Semantic duplicate check failed [{type(e).__name__}]: {e}. "
+            f"If the memory tables are missing, apply the schema: task db:migrate:pg "
+            f"(agentx migrate in the container)"
         )
         return False
 
@@ -428,7 +428,7 @@ def _resolve_and_prepare_entities(
       1. Honor LLM-supplied `existing_entity_id` if it points to an in-scope entity.
       1.5. Batch-local pending index (name/alias/slug against entities already
            prepared in THIS batch) — without it, two mentions of the same new
-           entity in one conversation mint two nodes: the graph lookup below
+           entity in one conversation mint two nodes: the stored lookup below
            can't see unstored batch-mates.
       2. `find_entity_by_name_or_alias` (name → alias → slug).
       3. Otherwise treat as new and prepare an Entity for batch insert.
@@ -445,7 +445,7 @@ def _resolve_and_prepare_entities(
     reused = 0
     semantic = memory.semantic
     # Batch-local index over pending (unstored) entities: lowercase name, every
-    # alias, and the alnum slug of each — same normalizer the graph lookup uses.
+    # alias, and the alnum slug of each — same normalizer the stored lookup uses.
     pending_index: dict[str, Entity] = {}
 
     def _index_pending(ent: Entity) -> None:
@@ -1042,8 +1042,8 @@ def _fetch_pending_conversations(
 ) -> tuple[list[Any], int]:
     """Discover conversations with unconsolidated user turns.
 
-    Returns ``(records, total_in_neo4j)`` where ``records`` are the
-    conversations needing processing (limit 10) and ``total_in_neo4j`` is the
+    Returns ``(records, total_conversations)`` where ``records`` are the
+    conversations needing processing (limit 10) and ``total_conversations`` is the
     count seen by the debug census query. Discovery spans every user, so it
     reads through ``CrossUserStore``.
     """
@@ -1053,7 +1053,7 @@ def _fetch_pending_conversations(
 
     # First, check what conversations exist at all (for debugging)
     conversations_found = cross_user.conversation_census()
-    logger.info(f"Consolidation: Found {len(conversations_found)} conversations in Neo4j")
+    logger.info(f"Consolidation: Found {len(conversations_found)} conversations in memory")
     for conv in conversations_found:
         logger.debug(f"  - {conv['id']}: {conv['turn_count']} turns, consolidated={conv['consolidated']}")
 
@@ -2043,12 +2043,12 @@ async def consolidate_episodic_to_semantic(
     # Phase 1: User-turn consolidation into semantic memory
     # =========================================================================
     with consolidation_store() as store:
-        records, total_in_neo4j = _fetch_pending_conversations(only_conversation_id)
+        records, total_conversations = _fetch_pending_conversations(only_conversation_id)
 
         if progress_callback:
             progress_callback("discovery", {
                 "conversations_found": len(records),
-                "total_in_neo4j": total_in_neo4j,
+                "total_conversations": total_conversations,
             })
 
         extraction_service = get_extraction_service()
@@ -2211,18 +2211,13 @@ def _derive_procedure_scope(signal: str, channel: str | None, agent_id: str | No
 def _resolve_user_for_conversation(conversation_id: Any) -> str | None:
     """Whose a conversation's candidates are: its owner, or None when nobody can be named.
 
-    The graph may hold a conversation with no owner; what was learned from one
-    has always been the default user's, and still is. On PostgreSQL every row has
-    an owner, so the store names nobody only when no user holds the conversation
-    any more, or when two users hold one with that id. A lookup that fails
-    raises: the caller leaves the candidates for a later run.
+    Every row has an owner, so nobody can be named only when no user holds the
+    conversation any more, or when two users hold one with that id. A lookup that
+    fails raises: the caller leaves the candidates for a later run.
     """
-    from ..memory.backend import POSTGRES, cross_user_store, memory_store
+    from ..memory.backend import cross_user_store
 
-    owner = cross_user_store().owner_of_conversation(str(conversation_id))
-    if owner:
-        return owner
-    return None if memory_store() == POSTGRES else "default"
+    return cross_user_store().owner_of_conversation(str(conversation_id)) or None
 
 
 async def distill_procedures(progress_callback: Callable | None = None) -> dict[str, Any]:

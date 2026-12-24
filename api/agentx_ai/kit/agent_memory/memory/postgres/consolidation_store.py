@@ -1,40 +1,37 @@
-"""The consolidation sweep's queries on PostgreSQL.
+"""The consolidation sweep's queries.
 
-The twin of ``memory/consolidation_store.py``. Same public methods and the same
-shapes back; what it does differently, it does on purpose (Decisions.md ADR-22):
+The sweep (``consolidation/jobs.py``: ``consolidate_episodic_to_semantic`` and its
+helpers) opens a store for each phase and threads it through its helpers, which
+call these methods instead of running queries themselves. Every query here works on
+the conversation being consolidated. Finding the conversations to consolidate spans
+every user, so that lives in the cross-user store.
 
 - **No session is held for a phase.** A phase of the sweep waits on a language
-  model between its queries, for minutes at a time. The graph kept one session
-  open across that. Here each call is its own short transaction, so nothing sits
-  idle inside one and holds vacuum back.
+  model between its queries, for minutes at a time. Each call is its own short
+  transaction, so nothing sits idle inside one and holds vacuum back.
 - **Every call names the user** whose conversation is being consolidated, and runs
-  in that user's row-level-security scope. The graph found an entity, a fact, a
-  turn and a conversation by id alone, and matched entity names across every user.
-- **The similarity checks rank the user's own facts** (``nearest_rows``). The graph
-  ranked the nearest facts of every user and filtered afterwards, so another
-  user's near neighbour could crowd out this user's match.
+  in that user's row-level-security scope.
+- **The similarity checks rank the user's own facts** (``nearest_rows``).
 - **A forgotten fact stays forgotten.** The duplicate checks still find it, so the
   same claim extracted again is not stored afresh. It is not offered as a fact a
   new claim might contradict or correct, so it cannot veto one either.
 - **A turn has one mark**, ``consolidated_at`` (Alembic ``0013``). The marker a
   caller names says whose turns it is marking: ``consolidated`` marks user turns
   and ``self_consolidated`` assistant turns, so neither can mark the other's.
-- **A turn is marked only while it holds the text that was read.** Here a turn
-  stored again keeps its id (the graph adds a new one), so a turn rewritten while
-  the sweep was reading it would otherwise be marked with its new text unread.
-- **Relationships are written the way the semantic twin reads them:** one kind,
+- **A turn is marked only while it holds the text that was read.** A turn stored
+  again keeps its id, so a turn rewritten while the sweep was reading it would
+  otherwise be marked with its new text unread.
+- **Relationships are written the way semantic memory reads them:** one kind,
   ``RELATES_TO``, with the meaning in ``predicate`` and the confidence in its own
   column.
-- **A limit keeps the newest.** The graph's entity-scoped read returned whichever
-  facts it met first.
-- **A needle of nothing finds nothing.** The graph matched every fact.
+- **A limit keeps the newest.**
+- **A needle of nothing finds nothing.**
 - **What a model sent in place of a value costs that value, not the batch:** a
   relationship's meaning that is not text is stored as none, and a confidence
-  that is not a number as unknown. On the graph the first failed the batch and
-  the second was stored as it came.
+  that is not a number as unknown.
 
-Names and claims are compared in lower case, folded by the database as in the
-semantic twin: in a database whose locale is ``C`` only the ASCII letters fold.
+Names and claims are compared in lower case, folded by the database as in semantic
+memory: in a database whose locale is ``C`` only the ASCII letters fold.
 """
 
 from __future__ import annotations
@@ -50,9 +47,11 @@ from sqlalchemy import text
 
 from ...models import Entity
 from ...query_utils import convert_all_datetimes
-from ..consolidation_store import TURN_MARKERS, ConsolidationStore
 from ..scope import user_scope
 from . import embedder_name, nearest_rows, require_user, similarity, texts, vector_literal
+
+# The turn markers the sweep stamps: the only names `mark_turns` takes.
+TURN_MARKERS = frozenset({"consolidated", "self_consolidated"})
 
 # The sweep's reach: the channel being consolidated, and what every channel shares.
 _REACH = "({f}channel = :channel OR {f}channel = '_global')"
@@ -198,9 +197,8 @@ def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-class PgConsolidationStore(ConsolidationStore):
-    """The sweep's queries, on PostgreSQL. See the module docstring for what
-    differs from the graph on purpose."""
+class PgConsolidationStore:
+    """The sweep's queries. See the module docstring."""
 
     def __init__(self) -> None:
         # Nothing to hold: each call opens the scope of the user it names.
@@ -226,8 +224,8 @@ class PgConsolidationStore(ConsolidationStore):
         self, user_id: str, channel: str, normalized_claim: str,
     ) -> bool:
         """Whether a fact stored without a claim hash has this claim, compared
-        lowercased and trimmed (`normalized_claim` arrives normalized). The twin
-        stores a hash with every fact, so only an imported fact can lack one."""
+        lowercased and trimmed (`normalized_claim` arrives normalized). Every
+        fact is stored with its hash, so only an imported fact can lack one."""
         with user_scope(require_user(user_id)) as session:
             found = session.execute(
                 _LEGACY_FACT, {"normalized_claim": normalized_claim, "channel": channel},

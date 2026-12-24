@@ -33,7 +33,7 @@ clusters/
     │   ├── organization.yaml # org chart layout, created on the first drag
     │   └── memory_settings.json
     ├── db/                   # bind-mounted database storage
-    │   ├── neo4j/  postgres/  redis/
+    │   ├── postgres/  redis/
     ├── nginx.conf            # OPTIONAL — its presence enables the gateway overlay
     └── cloudflared/          # OPTIONAL — config.yml + user-provided credentials.json
 ```
@@ -82,6 +82,15 @@ The gateway overlays find their files via **`AGENTX_GATEWAY_DIR`** in the cluste
 (set to `./clusters/<name>` by `cluster:new`). The same overlays ship in the isolated
 deployment bundle, where the variable defaults to `./gateway`.
 
+!!! note "Updating a cluster that runs Neo4j"
+    Memory starts empty on a version that keeps it in PostgreSQL only. Export it before the
+    update with `docker exec <name>-api agentx export --output /app/data/memory-export.json`,
+    then update the checkout and run `task cluster:rebuild CLUSTER=<name>` (for a cluster built
+    from source). Import with
+    `docker exec <name>-api agentx import --input /app/data/memory-export.json`, and remove the old
+    container with `docker stop -t 60 <name>-neo4j && docker rm <name>-neo4j`. What is and is not
+    carried over: [From a version that runs Neo4j](self-hosting.md#from-a-version-that-runs-neo4j).
+
 ## Ports
 
 Running several clusters on one host means giving each unique host ports. Override these in the
@@ -89,8 +98,6 @@ cluster's `.env`:
 
 ```bash
 API_PORT=12319
-NEO4J_HTTP_PORT=7474
-NEO4J_BOLT_PORT=7687
 POSTGRES_PORT=5432
 REDIS_PORT=6379
 ```

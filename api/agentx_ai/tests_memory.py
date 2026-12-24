@@ -3,7 +3,7 @@ Phase 11.8+ Memory System Tests
 
 This file contains comprehensive tests for the memory system fixes and features:
 - Security tests (access control, entity type validation)
-- Data integrity tests (embedding storage, turn index passthrough)
+- Data integrity tests (transcript rows, turn index passthrough)
 - Edge case tests (time bounds, division by zero, partition naming)
 - Correctness tests (latency calculation, job metrics, extraction timeout)
 - Performance tests (Redis SCAN, TTL refresh, query validation, graph limits)
@@ -20,7 +20,6 @@ import asyncio
 import inspect
 import io
 import json
-import os
 import queue
 import re
 import tempfile
@@ -30,7 +29,7 @@ from pathlib import Path
 from time import sleep
 from collections.abc import Sequence
 from typing import Any
-from unittest import skipIf, skipUnless
+from unittest import skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -46,7 +45,7 @@ from agentx_ai.kit.agent_memory.config import (
     pin_memory_settings,
     validate_memory_settings,
 )
-from agentx_ai.kit.agent_memory.connections import Neo4jConnection, get_postgres_session
+from agentx_ai.kit.agent_memory.connections import get_postgres_session
 from agentx_ai.kit.agent_memory.consolidation import jobs as consolidation_jobs_module
 from agentx_ai.kit.agent_memory.consolidation.jobs import (
     _build_entity_index,
@@ -106,21 +105,15 @@ from agentx_ai.test_utils import (
     APITestBase,
     LiveMemoryTestBase,
     MemoryTestBase,
-    create_mock_neo4j_session,
     create_mock_postgres_session,
     create_mock_redis_client,
     docker_services_running,
     embeddings_compatible,
     ensure_audit_partitions,
-    forget_memory_rows,
     forget_test_user,
-    graph_store_only,
     has_configured_provider,
     memory_class_path,
-    runs_on_postgres,
-    STERILE_GRAPH_MARK,
     STERILE_MARK,
-    neo4j_running,
     postgres_running,
     require_sterile_stores,
     sterile_store,
@@ -130,294 +123,6 @@ from agentx_ai.test_utils import (
 # =============================================================================
 # Phase 11.8+: Security Tests
 # =============================================================================
-
-@graph_store_only
-class GoalAccessControlTest(TestCase):
-    """Test access control for goal operations."""
-
-    def test_user_can_complete_own_goal(self) -> None:
-        """User A can complete a goal they created."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_record = {"updated_id": "goal-1"}
-        mock_result.single.return_value = mock_record
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j, \
-             patch('agentx_ai.kit.agent_memory.connections.RedisConnection.get_client') as mock_redis:
-            mock_neo4j.return_value = mock_session
-            mock_redis.return_value = create_mock_redis_client()
-
-            memory = AgentMemory(user_id="user-A", channel="_global")
-            result = memory.complete_goal("goal-1", status="completed")
-
-            self.assertTrue(result)
-
-    def test_user_cannot_complete_other_users_goal(self) -> None:
-        """User A cannot complete User B's goal - returns False."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.single.return_value = None  # No goal found
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j, \
-             patch('agentx_ai.kit.agent_memory.connections.RedisConnection.get_client') as mock_redis:
-            mock_neo4j.return_value = mock_session
-            mock_redis.return_value = create_mock_redis_client()
-
-            memory = AgentMemory(user_id="user-B", channel="_global")
-            result = memory.complete_goal("goal-owned-by-user-A", status="completed")
-
-            self.assertFalse(result)
-
-    def test_complete_goal_uses_has_goal_relationship(self) -> None:
-        """Verify the Cypher query includes HAS_GOAL relationship check."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.single.return_value = {"updated_id": "goal-1"}
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j, \
-             patch('agentx_ai.kit.agent_memory.connections.RedisConnection.get_client') as mock_redis:
-            mock_neo4j.return_value = mock_session
-            mock_redis.return_value = create_mock_redis_client()
-
-            memory = AgentMemory(user_id="user-A", channel="_global")
-            memory.complete_goal("goal-1", status="completed")
-
-            call_args = mock_session.run.call_args
-            query = call_args[0][0]
-            self.assertIn(":HAS_GOAL", query)
-            self.assertIn("User", query)
-            self.assertIn("Goal", query)
-
-    def test_complete_goal_respects_channel_filter(self) -> None:
-        """Goal in different channel cannot be completed."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.single.return_value = None
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j, \
-             patch('agentx_ai.kit.agent_memory.connections.RedisConnection.get_client') as mock_redis:
-            mock_neo4j.return_value = mock_session
-            mock_redis.return_value = create_mock_redis_client()
-
-            memory = AgentMemory(user_id="user-A", channel="project-X")
-            result = memory.complete_goal("goal-in-different-channel", status="completed")
-
-            self.assertFalse(result)
-
-            call_args = mock_session.run.call_args
-            kwargs = call_args[1]
-            self.assertEqual(kwargs["channel"], "project-X")
-
-
-@graph_store_only
-class FactSalienceForgetTest(TestCase):
-    """boost_salience / forget_fact / get_fact_provenance (Neo4j mocked)."""
-
-    def _memory(self, mock_session):
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j, \
-             patch('agentx_ai.kit.agent_memory.connections.RedisConnection.get_client') as mock_redis:
-            mock_neo4j.return_value = mock_session
-            mock_redis.return_value = create_mock_redis_client()
-            return AgentMemory(user_id="user-A", channel="_global"), mock_neo4j
-
-    def test_boost_salience_sets_salience_in_cypher(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        # update_fact -> single() {"id"}; then get_fact_by_id -> single() fact dict
-        mock_session.run.return_value.single.side_effect = [
-            {"id": "f1"},
-            {"id": "f1", "claim": "c", "salience": 0.9, "confidence": 0.8},
-        ]
-        memory, mock_neo4j = self._memory(mock_session)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
-            result = memory.boost_salience("f1", to=0.9)
-
-        self.assertEqual(result["salience"], 0.9)
-        set_query = mock_session.run.call_args_list[0][0][0]
-        self.assertIn("f.salience", set_query)
-        self.assertEqual(mock_session.run.call_args_list[0][1]["salience"], 0.9)
-
-    def test_boost_salience_clamps_to_unit_interval(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        mock_session.run.return_value.single.side_effect = [
-            {"id": "f1"},
-            {"id": "f1", "claim": "c", "salience": 1.0},
-        ]
-        memory, mock_neo4j = self._memory(mock_session)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
-            memory.boost_salience("f1", to=5.0)
-        self.assertEqual(mock_session.run.call_args_list[0][1]["salience"], 1.0)
-
-    def test_forget_fact_soft_retires_with_past_and_low_salience(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        # get_fact_by_id (current) -> the store's own mark -> get_fact_by_id (as it now is)
-        mock_session.run.return_value.single.side_effect = [
-            {"id": "f1", "claim": "c", "confidence": 0.8},
-            {"id": "f1", "claim": "c", "confidence": 0.24, "temporal_context": "past", "salience": 0.05,
-             "forgotten_at": "2026-11-29T00:00:00+00:00"},
-        ]
-        memory, mock_neo4j = self._memory(mock_session)
-        memory.events = MagicMock()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
-            result = memory.forget_fact("f1", hard=False)
-
-        self.assertTrue(result["success"])
-        self.assertEqual(result["mode"], "soft")
-        self.assertEqual(result["fact"]["forgotten_at"], "2026-11-29T00:00:00+00:00")
-        marked = mock_session.run.call_args_list[1]
-        self.assertIn("f.forgotten_at = datetime()", marked[0][0])  # the graph stamps the time too
-        self.assertEqual(marked[1]["temporal_context"], "past")
-        self.assertEqual(marked[1]["salience"], 0.05)
-        self.assertEqual(marked[1]["confidence"], round(0.8 * 0.3, 3))
-        # Whoever listens hears that the fact changed, and the next recall is not served from cache.
-        self.assertEqual(memory.events.emit.call_args.args[1].fields_updated, ["forgotten_at"])
-
-    def test_forgetting_a_forgotten_fact_changes_nothing(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        mock_session.run.return_value.single.side_effect = [
-            {"id": "f1", "claim": "c", "confidence": 0.24, "forgotten_at": "2026-11-29T00:00:00+00:00"},
-        ]
-        memory, mock_neo4j = self._memory(mock_session)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
-            result = memory.forget_fact("f1", hard=False)
-        self.assertTrue(result["success"])
-        self.assertEqual(mock_session.run.call_count, 1)  # read once, marked not again
-
-    def test_forget_fact_missing_returns_failure(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        mock_session.run.return_value.single.side_effect = [None]
-        memory, mock_neo4j = self._memory(mock_session)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
-            result = memory.forget_fact("missing", hard=False)
-        self.assertFalse(result["success"])
-
-    def test_provenance_resolves_origin_turn(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        # get_fact_by_id -> fact with source_turn_id; get_turn_by_id -> turn + conv
-        turn_node = {"id": "t9", "role": "user", "content": "the key is X", "timestamp": "2026-01-01T00:00:00Z"}
-        mock_session.run.return_value.single.side_effect = [
-            {"id": "f1", "claim": "key is X", "source": "user", "source_turn_id": "t9"},
-            {"t": turn_node, "conversation_id": "conv-7"},
-        ]
-        memory, mock_neo4j = self._memory(mock_session)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', mock_neo4j):
-            result = memory.get_fact_provenance("f1")
-
-        self.assertTrue(result["success"])
-        self.assertEqual(result["source_turn_id"], "t9")
-        self.assertIsNotNone(result["origin"])
-        self.assertEqual(result["origin"]["conversation_id"], "conv-7")
-
-
-class GoalMemoryTest(TestCase):
-    """GoalMemory sub-module storage (Pass 4 — extracted from interface.py)."""
-
-    def test_add_goal_creates_node_and_has_goal_relationship(self) -> None:
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-        from agentx_ai.kit.agent_memory.models import Goal
-
-        mock_session = create_mock_neo4j_session()
-        mock_session.run.return_value = MagicMock()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            GoalMemory(audit_logger=None).add_goal(
-                Goal(description="ship it", embedding=[0.1, 0.2]),
-                user_id="user-A", channel="_global",
-            )
-            create_query = mock_session.run.call_args_list[0][0][0]
-            self.assertIn("CREATE (g:Goal", create_query)
-            self.assertIn(":HAS_GOAL", create_query)
-
-    def test_add_goal_links_subgoal(self) -> None:
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-        from agentx_ai.kit.agent_memory.models import Goal
-
-        mock_session = create_mock_neo4j_session()
-        mock_session.run.return_value = MagicMock()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            GoalMemory(audit_logger=None).add_goal(
-                Goal(description="subtask", parent_goal_id="parent-1", embedding=[0.0]),
-                user_id="user-A", channel="_global",
-            )
-            queries = [c[0][0] for c in mock_session.run.call_args_list]
-            self.assertTrue(any("SUBGOAL_OF" in q for q in queries))
-
-    def test_get_active_goals_orders_by_priority_and_filters_channel(self) -> None:
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-
-        mock_session = create_mock_neo4j_session()
-        record = {
-            "g": {"id": "g1", "description": "d", "status": "active",
-                  "priority": 3, "channel": "proj"},
-            "parent": None,
-        }
-        mock_session.run.return_value = [record]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            goals = GoalMemory().get_active_goals(user_id="user-A", channel="proj")
-            query = mock_session.run.call_args[0][0]
-            self.assertIn("ORDER BY g.priority DESC", query)
-            self.assertEqual(mock_session.run.call_args[1]["channel"], "proj")
-            self.assertEqual(len(goals), 1)
-
-    def test_get_goal_returns_none_when_missing(self) -> None:
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.single.return_value = None
-        mock_session.run.return_value = mock_result
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            self.assertIsNone(
-                GoalMemory().get_goal("missing", user_id="user-A", channel="_global")
-            )
-
-    def test_add_goal_stamps_conversation_id(self) -> None:
-        # 16.7 Slice 4 follow-on: goals carry the conversation that opened them so the
-        # ambassador survey can attribute them.
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-        from agentx_ai.kit.agent_memory.models import Goal
-
-        mock_session = create_mock_neo4j_session()
-        mock_session.run.return_value = MagicMock()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            GoalMemory(audit_logger=None).add_goal(
-                Goal(description="ship it", embedding=[0.1]),
-                user_id="user-A", channel="_global", conversation_id="conv-9",
-            )
-            create_query = mock_session.run.call_args_list[0][0][0]
-            self.assertIn("conversation_id: $conversation_id", create_query)
-            self.assertEqual(mock_session.run.call_args_list[0][1]["conversation_id"], "conv-9")
-
-    def test_get_goals_for_conversation_filters_by_conversation(self) -> None:
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-
-        mock_session = create_mock_neo4j_session()
-        record = {
-            "g": {"id": "g1", "description": "d", "status": "active",
-                  "priority": 3, "channel": "_self_x", "conversation_id": "conv-9"},
-            "parent": None,
-        }
-        mock_session.run.return_value = [record]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            goals = GoalMemory().get_goals_for_conversation("conv-9", user_id="user-A")
-            query = mock_session.run.call_args[0][0]
-            self.assertIn("g.conversation_id = $conversation_id", query)
-            self.assertNotIn("g.channel", query)  # no channel filter — any channel
-            self.assertEqual(mock_session.run.call_args[1]["conversation_id"], "conv-9")
-            self.assertEqual(len(goals), 1)
-            self.assertEqual(goals[0].conversation_id, "conv-9")
 
 
 class EntityTypeValidationTest(TestCase):
@@ -465,43 +170,6 @@ class EntityTypeValidationTest(TestCase):
 # =============================================================================
 # Phase 11.8+: Data Integrity Tests
 # =============================================================================
-
-class EmbeddingStorageFormatTest(TestCase):
-    """Test embedding storage format is JSON, not Python str representation."""
-
-    def test_embedding_stored_as_json_dumps(self) -> None:
-        """The transcript's writer binds a turn's embedding as JSON text."""
-        turn = Turn(
-            id="turn-1",
-            conversation_id="conv-1",
-            index=0,
-            role="user",
-            content="Hello",
-            timestamp=datetime.now(UTC),
-            embedding=[0.1, 0.2, 0.3]
-        )
-        (row,) = _appended_rows([turn])
-        self.assertIsInstance(row["embedding"], str)
-        self.assertEqual(json.loads(row["embedding"]), [0.1, 0.2, 0.3])
-
-    def test_embedding_not_stored_as_str(self) -> None:
-        """Embedding is not str(list) which produces 'Python repr' format."""
-        embedding = [0.1, 0.2, 0.3]
-        json_format = json.dumps(embedding)
-        self.assertTrue(json_format.startswith('['))
-        str_format = str(embedding)
-        self.assertEqual(json_format, str_format)
-
-    def test_embedding_can_be_parsed_back(self) -> None:
-        """Stored JSON can be json.loads() back to list."""
-        original = [0.123456, 0.654321, -0.5, 0.0, 1.0]
-        stored = json.dumps(original)
-        recovered = json.loads(stored)
-
-        self.assertEqual(original, recovered)
-        self.assertIsInstance(recovered, list)
-        self.assertIsInstance(recovered[0], float)
-
 
 class StorableValueTest(TestCase):
     """PostgreSQL holds no NUL character, in a text or in JSON, no text can carry half of a
@@ -614,23 +282,23 @@ class ImportedTranscriptRowTest(TestCase):
         self.assertEqual(json.loads(params["metadata"]), {"tool": "read", "score": None})
 
     def test_a_tool_call_row_is_bound_storable(self):
-        params = self._importer()._pg_tool_params({
-            "conversation_id": "c", "turn_index": 0, "tool_name": "read",
-            "tool_input": {"path": "a\x00b"},
+        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import _tool_calls
+
+        call = {"conversation_id": "c", "turn_index": 0, "tool_name": "read", "timestamp": "2026-03-01T09:30:00+00:00"}
+        export = MemoryExport(user_id="u", embedder=current_embedder_info(), tool_invocations=[{
+            **call, "tool_input": {"path": "a\x00b"},
             "tool_output": {"read": ["first\x00second"], "score": float("inf")},
             "error_message": "no such file\x00",
-        })
-        self.assertEqual(json.loads(params["tool_input"]), {"path": "ab"})
-        self.assertEqual(json.loads(params["tool_output"]), {"read": ["firstsecond"], "score": None})
+        }])
+        ((params,), left_out) = _tool_calls(export)
+        self.assertEqual(left_out, 0)
+        self.assertEqual(params["tool_input"], {"path": "ab"})
+        self.assertEqual(params["tool_output"], {"read": ["firstsecond"], "score": None})
         self.assertEqual(params["error_message"], "no such file")
 
     def test_a_row_that_carries_none_of_it_is_bound_as_it_was(self):
         log = self._importer()._pg_log_params({"conversation_id": "c", "turn_index": 0})
         self.assertEqual((log["content"], log["metadata"]), (None, "{}"))
-        tool = self._importer()._pg_tool_params({"conversation_id": "c", "tool_input": {"path": "a"}})
-        self.assertEqual(
-            (tool["tool_input"], tool["tool_output"], tool["error_message"]), ('{"path": "a"}', None, None),
-        )
         self.assertEqual(self._importer()._json_param('{"k": 1}'), '{"k": 1}')  # JSON text stays text
 
     def test_a_transcript_row_is_bound_as_the_importers_naming_its_turn(self):
@@ -916,38 +584,18 @@ class TurnLogAppendTest(TestCase):
         self.assertEqual(row, {
             "conversation_id": "c-1", "turn_index": 0, "timestamp": when, "role": "assistant",
             "content": "On Tuesdays.", "token_count": 12, "model": "a-model",
-            "metadata": '{"agent_name": "Ash"}', "embedding": None, "channel": "minutes", "agent_id": "ash",
+            "metadata": '{"agent_name": "Ash"}', "channel": "minutes", "agent_id": "ash",
             "user_id": "ada", "turn_id": "turn-7",
         })
         # A turn without metadata binds an empty object, which the column's cast takes.
         (bare,) = _appended_rows([self._turn("Bare.")])
-        self.assertEqual((bare["metadata"], bare["embedding"]), ("{}", None))
+        self.assertEqual(bare["metadata"], "{}")
 
-    def test_a_vector_is_kept_only_when_the_column_takes_it(self):
-        from agentx_ai.kit.agent_memory.memory import turn_log
-
-        session = _transcript_session()
-        turn_log.append(
-            session, [self._turn("Which room?", embedding=[0.5, 0.25])], user_id="ada", channel="minutes",
-        )
-        insert = " ".join(_sent(session)[-1].split())
-        # The column says what size it takes, and a vector of another size is left out.
-        self.assertIn("FROM pg_attribute WHERE attrelid = 'conversation_logs'::regclass", insert)
-        self.assertIn("IN (-1, vector_dims(CAST(:embedding AS vector))) THEN CAST(:embedding AS vector) END", insert)
-        self.assertEqual(session.execute.call_args_list[-1].args[1]["embedding"], "[0.5, 0.25]")
-        # What the database would refuse outright is not bound at all.
-        refusals = (
-            [0.5, float("nan")], [float("inf"), 0.5], [], ["a half"], [True, 0.5], [1e39, 0.5], [0.5] * 16001,
-        )
-        for refused in refusals:
-            turn = self._turn("Which room?")
-            turn.embedding = refused  # type: ignore[assignment]  # as handed over, past the model's own check
-            (row,) = _appended_rows([turn])
-            self.assertIsNone(row["embedding"], refused[:3])
-        # The largest value a 4-byte float holds, and the most values the type holds, are bound.
-        for kept in ([3.4e38, -3.4e38, 0], [0.5] * 16000):
-            (row,) = _appended_rows([self._turn("Which room?", embedding=kept)])
-            self.assertIsNotNone(row["embedding"])
+    def test_a_turns_vector_is_no_part_of_its_row(self):
+        turn = self._turn("Which room?", embedding=[0.5, 0.25])
+        (row,) = _appended_rows([turn])
+        self.assertNotIn("embedding", row)
+        self.assertEqual(turn.embedding, [0.5, 0.25])  # left on the turn, for its projection
 
     def test_turns_of_two_conversations_are_refused_before_any_statement(self):
         from agentx_ai.kit.agent_memory.memory import turn_log
@@ -1023,85 +671,6 @@ class TurnLogAppendTest(TestCase):
         with self.assertRaisesRegex(ValueError, f"turn {first.id} is given more than once"):
             turn_log.append(session, [first, self._turn("The clerk."), again], user_id="ada", channel="minutes")
         session.execute.assert_not_called()
-
-
-class GraphStoreTurnsTest(TestCase):
-    """EpisodicMemory.store_turns on stand-ins for both databases: the transcript
-    commits before the graph is written, and a graph that cannot be read or
-    written costs a turn nothing. The graph class is built here itself, so this
-    runs the same on either store."""
-
-    LOGGER = "agentx_ai.kit.agent_memory.memory.episodic"
-
-    def setUp(self):
-        self.episodic = EpisodicMemory()
-        self.events: list[str] = []
-        self.transcript = _transcript_session()
-        self.transcript.__exit__.side_effect = lambda *_: self.events.append("transcript committed") or False
-        patcher = patch(
-            "agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session", return_value=self.transcript,
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    @staticmethod
-    def _turns(count: int) -> list[Turn]:
-        return [
-            Turn(conversation_id="c-1", index=0, role="user", content=f"Remark {n}.") for n in range(count)
-        ]
-
-    def _stored(self, turns: list[Turn], **graph: Any) -> list[Turn]:
-        """Store `turns` with the graph's read and write replaced as `graph` says."""
-        with patch.object(self.episodic, "_highest_position", **graph.get("read", {"return_value": None})), \
-             patch.object(self.episodic, "store_turn", **graph.get("write", {})) as write:
-            self.write = write
-            return self.episodic.store_turns(turns, user_id="ada", channel="minutes", agent_id="ash")
-
-    def test_the_transcript_commits_before_any_turn_is_written_to_the_graph(self):
-        turns = self._turns(2)
-        stored = self._stored(
-            turns,
-            read={"side_effect": lambda conversation: self.events.append(f"graph read {conversation}") or 6},
-            write={"side_effect": lambda turn, **_: self.events.append(f"graph write {turn.index}")},
-        )
-        self.assertEqual(
-            self.events, ["graph read c-1", "transcript committed", "graph write 7", "graph write 8"],
-        )
-        self.assertEqual([turn.index for turn in stored], [7, 8])  # one past the graph's highest
-        for turn, call in zip(turns, self.write.call_args_list, strict=True):
-            self.assertIs(call.args[0], turn)
-            self.assertEqual(call.kwargs, {"user_id": "ada", "channel": "minutes", "agent_id": "ash"})
-
-    def test_a_turn_the_graph_does_not_take_is_reported_and_the_others_are_written(self):
-        turns = self._turns(3)
-        with self.assertLogs(self.LOGGER, level="ERROR") as logged:
-            stored = self._stored(turns, write={"side_effect": [None, RuntimeError("the graph refused"), None]})
-        self.assertEqual([turn.index for turn in stored], [0, 1, 2])
-        self.assertEqual(self.write.call_count, 3)
-        (report,) = logged.output
-        self.assertIn(f"Turn {turns[1].id} (position 1 of conversation c-1)", report)
-
-    def test_a_graph_that_cannot_be_read_leaves_the_transcript_to_order_the_turns(self):
-        self.transcript.execute.return_value.scalar.return_value = 3  # the transcript's highest position
-        turns = self._turns(1)
-        with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session",
-                   side_effect=RuntimeError("the graph is away")), \
-             self.assertLogs(self.LOGGER, level="WARNING") as logged:
-            stored = self.episodic.store_turns(turns, user_id="ada", channel="minutes")
-        self.assertEqual([turn.index for turn in stored], [4])
-        self.assertEqual([record.levelname for record in logged.records], ["WARNING", "ERROR"])  # the read, the write
-        self.assertIn("transcript committed", self.events)
-
-    def test_a_transcript_that_cannot_be_written_raises_and_the_graph_is_not_written(self):
-        def execute(statement, *_):
-            if str(statement).lstrip().startswith("INSERT"):
-                raise RuntimeError("the transcript is away")
-            return MagicMock(**{"scalar.return_value": None})
-
-        self.transcript.execute.side_effect = execute
-        with self.assertRaisesRegex(RuntimeError, "the transcript is away"):
-            self._stored(self._turns(2))
-        self.write.assert_not_called()
 
 
 class AgentMemoryStoreTurnsTest(TestCase):
@@ -1232,7 +801,7 @@ class ConversationAgentIdsTest(TestCase):
     def test_returns_non_null_agent_ids(self) -> None:
         mock_session = create_mock_postgres_session()
         mock_session.execute.return_value = [("alpha-agent",), ("beta-agent",), (None,)]
-        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
+        with patch('agentx_ai.kit.agent_memory.memory.postgres.episodic.get_postgres_session') as mock_pg:
             mock_pg.return_value = mock_session
             ids = EpisodicMemory().get_conversation_agent_ids("conv-1")
         self.assertEqual(ids, ["alpha-agent", "beta-agent"])  # NULL row dropped
@@ -1240,7 +809,7 @@ class ConversationAgentIdsTest(TestCase):
     def test_query_filters_and_binds_conversation(self) -> None:
         mock_session = create_mock_postgres_session()
         mock_session.execute.return_value = []
-        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
+        with patch('agentx_ai.kit.agent_memory.memory.postgres.episodic.get_postgres_session') as mock_pg:
             mock_pg.return_value = mock_session
             EpisodicMemory().get_conversation_agent_ids("conv-xyz")
         sql = str(mock_session.execute.call_args[0][0]).lower()
@@ -1249,130 +818,32 @@ class ConversationAgentIdsTest(TestCase):
         self.assertEqual(mock_session.execute.call_args[0][1], {"conv_id": "conv-xyz"})
 
 
-class AgentParticipantGraphTest(TestCase):
-    """Phase 16.5 — store_turn records AgentParticipant + PARTICIPATED_IN in Neo4j."""
-
-    def test_store_turn_cypher_writes_agent_participant(self) -> None:
-        mock_session = create_mock_neo4j_session()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-            EpisodicMemory().store_turn(
-                Turn(id="t", conversation_id="c1", index=0, role="assistant",
-                     content="hi", timestamp=datetime.now(UTC), agent_id="beta-agent"),
-                user_id="u", channel="_global", agent_id="beta-agent",
-            )
-        cypher = mock_session.run.call_args[0][0]
-        self.assertIn("AgentParticipant", cypher)
-        self.assertIn("PARTICIPATED_IN", cypher)
-        # Guarded on the producing agent so user/tool (NULL) turns don't create nodes.
-        self.assertIn("$turn_agent_id IS NOT NULL", cypher)
-
-
 class TurnIndexPassthroughTest(TestCase):
-    """Test turn_index passed correctly to tool invocation recording."""
+    """A tool call is recorded with the place of the turn that made it."""
 
-    def test_turn_index_passed_to_postgres(self) -> None:
-        """record_invocation() includes turn_index in SQL INSERT."""
+    def _recorded(self, **call: Any) -> dict[str, Any]:
+        """What ``record_invocation`` binds to the statement that stores the call."""
+        from agentx_ai.kit.agent_memory.memory.postgres import procedural
 
-        mock_pg_session = create_mock_postgres_session()
-        mock_neo4j_session = create_mock_neo4j_session()
-
-        with patch('agentx_ai.kit.agent_memory.memory.procedural.get_postgres_session') as mock_pg, \
-             patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_pg.return_value = mock_pg_session
-            mock_neo4j.return_value = mock_neo4j_session
-
-            pm = ProceduralMemory()
-            pm.record_invocation(
-                conversation_id="conv-1",
-                turn_id="turn-1",
-                tool_name="test_tool",
-                tool_input={"arg": "value"},
-                tool_output={"result": "ok"},
-                success=True,
-                latency_ms=100,
-                channel="_global",
-                turn_index=5
+        session = create_mock_postgres_session()
+        with patch.object(procedural, "user_scope", return_value=session) as scope:
+            ProceduralMemory().record_invocation(
+                conversation_id="conv-1", turn_id="turn-1", tool_name="look_up", tool_input={"arg": "value"},
+                tool_output={"result": "ok"}, success=True, latency_ms=100, user_id="ada", **call,
             )
+        scope.assert_called_once_with("ada")
+        return next(
+            sent.args[1] for sent in session.execute.call_args_list
+            if "INSERT INTO memory_tool_invocations" in str(sent.args[0])
+        )
 
-            # Check PostgreSQL call - params may be positional or keyword
-            pg_call_args = mock_pg_session.execute.call_args
-            # Try both keyword and positional args
-            if pg_call_args[1]:
-                pg_params = pg_call_args[1]
-            else:
-                # Positional args - second arg should be the params dict
-                pg_params = pg_call_args[0][1] if len(pg_call_args[0]) > 1 else {}
+    def test_the_place_is_stored_with_the_call(self) -> None:
+        bound = self._recorded(turn_index=5)
+        self.assertEqual((bound["turn_index"], bound["conversation_id"]), (5, "conv-1"))
+        self.assertEqual(json.loads(bound["tool_input"]), {"arg": "value"})
 
-            # Verify turn_idx is in params with value 5
-            self.assertIn("turn_idx", pg_params)
-            self.assertEqual(pg_params["turn_idx"], 5)
-
-    def test_turn_index_passed_to_neo4j(self) -> None:
-        """record_invocation() includes turn_index in Cypher CREATE."""
-
-        mock_pg_session = create_mock_postgres_session()
-        mock_neo4j_session = create_mock_neo4j_session()
-
-        with patch('agentx_ai.kit.agent_memory.memory.procedural.get_postgres_session') as mock_pg, \
-             patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_pg.return_value = mock_pg_session
-            mock_neo4j.return_value = mock_neo4j_session
-
-            pm = ProceduralMemory()
-            pm.record_invocation(
-                conversation_id="conv-1",
-                turn_id="turn-1",
-                tool_name="test_tool",
-                tool_input={},
-                tool_output={},
-                success=True,
-                latency_ms=100,
-                turn_index=7
-            )
-
-            neo4j_call_args = mock_neo4j_session.run.call_args
-            query = neo4j_call_args[0][0]
-            self.assertIn("turn_index", query)
-
-            kwargs = neo4j_call_args[1]
-            self.assertEqual(kwargs.get("turn_index"), 7)
-
-    def test_turn_index_none_defaults_to_zero(self) -> None:
-        """None turn_index defaults to 0 in SQL."""
-
-        mock_pg_session = create_mock_postgres_session()
-        mock_neo4j_session = create_mock_neo4j_session()
-
-        with patch('agentx_ai.kit.agent_memory.memory.procedural.get_postgres_session') as mock_pg, \
-             patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_pg.return_value = mock_pg_session
-            mock_neo4j.return_value = mock_neo4j_session
-
-            pm = ProceduralMemory()
-            pm.record_invocation(
-                conversation_id="conv-1",
-                turn_id="turn-1",
-                tool_name="test_tool",
-                tool_input={},
-                tool_output={},
-                success=True,
-                latency_ms=100,
-                turn_index=None
-            )
-
-            # Check PostgreSQL call - params may be positional or keyword
-            pg_call_args = mock_pg_session.execute.call_args
-            # Try both keyword and positional args
-            if pg_call_args[1]:
-                pg_params = pg_call_args[1]
-            else:
-                # Positional args - second arg should be the params dict
-                pg_params = pg_call_args[0][1] if len(pg_call_args[0]) > 1 else {}
-
-            # Verify turn_idx is in params with value 0 (None defaults to 0)
-            self.assertIn("turn_idx", pg_params)
-            self.assertEqual(pg_params["turn_idx"], 0)
+    def test_a_call_with_no_place_is_stored_without_one(self) -> None:
+        self.assertIsNone(self._recorded(turn_index=None)["turn_index"])
 
 
 # =============================================================================
@@ -1422,18 +893,6 @@ class SuccessRateDivisionTest(TestCase):
             rate = success_count / total
 
         self.assertEqual(rate, 0.0)
-
-    def test_success_rate_cypher_uses_case_expression(self) -> None:
-        """Verify Cypher query patterns use CASE WHEN for division protection."""
-        # This tests that the Cypher template pattern includes protection
-        cypher_pattern = """
-        CASE WHEN usage_count = 0 THEN 0.5
-             ELSE toFloat(success_count) / usage_count
-        END AS success_rate
-        """
-        self.assertIn("CASE", cypher_pattern)
-        self.assertIn("WHEN", cypher_pattern)
-        self.assertIn("usage_count = 0", cypher_pattern)
 
 
 class ConsolidationTimestampTest(TestCase):
@@ -1563,13 +1022,8 @@ class AverageLatencyCalculationTest(TestCase):
 
     def test_latency_calculation_uses_correct_count_order(self) -> None:
         """Count is incremented AFTER average update, not before."""
-        # The Cypher query should:
-        # 1. Calculate new avg using current count
-        # 2. Then increment count
-        # This ensures the formula (count + 1) in denominator is correct
-
-        # Verify the pattern in the Cypher template
-
+        # The statement computes the new average from the current count and raises
+        # the count with it, so the denominator is (count + 1).
         pm = ProceduralMemory()
         # The record_invocation method should use the correct formula
         self.assertTrue(hasattr(pm, 'record_invocation'))
@@ -1577,104 +1031,6 @@ class AverageLatencyCalculationTest(TestCase):
 
 class ConsolidationJobMetricsTest(TestCase):
     """Test consolidation jobs return proper metrics dictionaries."""
-
-    @graph_store_only
-    def test_consolidate_episodic_returns_metrics_dict(self) -> None:
-        """consolidate_episodic_to_semantic() returns dict with metrics."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.__iter__ = MagicMock(return_value=iter([]))  # No conversations
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-
-            result = asyncio.run(consolidate_episodic_to_semantic())
-
-            self.assertIsInstance(result, dict)
-            # Should have metric keys (actual key is items_processed)
-            self.assertIn("items_processed", result)
-
-    @graph_store_only
-    def test_detect_patterns_returns_metrics_dict(self) -> None:
-        """detect_patterns() returns dict with metrics."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.__iter__ = MagicMock(return_value=iter([]))
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-
-            result = detect_patterns()
-
-            self.assertIsInstance(result, dict)
-
-    @graph_store_only
-    def test_detect_patterns_batches_strategy_embeddings(self) -> None:
-        """All strategy descriptions embed in ONE batched call; one MERGE per record."""
-        records = [
-            {"conversation_id": "c1", "tools": ["search"], "task_type": "research"},
-            {"conversation_id": "c2", "tools": ["calc", "notes"], "task_type": "analysis"},
-        ]
-        mock_session = create_mock_neo4j_session()
-        discovery = MagicMock()
-        discovery.__iter__ = MagicMock(return_value=iter(records))
-        mock_session.run.side_effect = [discovery, MagicMock(), MagicMock()]
-
-        embedder = MagicMock()
-        embedder.embed.side_effect = lambda texts, **kw: [[0.5]] * len(texts)
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-                   return_value=mock_session), \
-             patch.object(consolidation_jobs_module, 'get_embedder', return_value=embedder):
-            result = detect_patterns()
-
-        embedder.embed.assert_called_once()
-        (texts,), _kwargs = embedder.embed.call_args
-        self.assertEqual(texts, [
-            "Use search for research tasks",
-            "Use calc, notes for analysis tasks",
-        ])
-        embedder.embed_single.assert_not_called()
-        self.assertEqual(result["items_processed"], 2)
-        # discovery + one MERGE per record
-        self.assertEqual(mock_session.run.call_count, 3)
-
-    @graph_store_only
-    def test_apply_memory_decay_returns_metrics_dict(self) -> None:
-        """apply_memory_decay() returns dict with decay counts."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        # Return the expected key from the Cypher query
-        mock_result.single.return_value = {"decayed_count": 0}
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-
-            result = apply_memory_decay()
-
-            self.assertIsInstance(result, dict)
-
-    @graph_store_only
-    def test_promote_to_global_returns_metrics_dict(self) -> None:
-        """promote_to_global() returns dict with promotion counts."""
-
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.__iter__ = MagicMock(return_value=iter([]))
-        mock_session.run.return_value = mock_result
-
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as mock_neo4j:
-            mock_neo4j.return_value = mock_session
-
-            result = promote_to_global()
-
-            self.assertIsInstance(result, dict)
 
     def test_manage_audit_partitions_returns_metrics_dict(self) -> None:
         """Each step runs in a session of its own, calls the schema's function with
@@ -1759,43 +1115,19 @@ class ConsolidationJobMetricsTest(TestCase):
         self.assertEqual((result["partitions_dropped"], result["errors"]), (4, []))
 
 
-@graph_store_only
 class ConsolidationPipelineTest(TestCase):
     """Behavior-pinning tests for consolidate_episodic_to_semantic().
 
-    These drive the whole job against a mocked Neo4j session + extraction
-    service + memory and assert the externally-observable contract — which
-    storage calls fire, when the ``consolidated``/``self_consolidated`` flags
-    get set, and the shape of the returned metrics. They exist so the
-    god-function decomposition (roadmap item 1) is provably behavior-preserving:
-    a pure relocation must keep every assertion here green.
+    These drive the whole job against stand-ins for the stores, the extraction
+    service and memory, and assert what can be seen from outside: which storage
+    calls fire, when turns and conversations are marked as read, and the shape of
+    the returned metrics.
     """
 
-    def _make_session(self, user_records, assistant_records):
-        """Mock Neo4j session that routes the discovery queries by content."""
-        session = create_mock_neo4j_session()
-
-        def _run(query, **params):
-            res = MagicMock()
-            # Discovery now gates on turn-level markers (idempotency fix).
-            if "t.self_consolidated IS NULL" in query:
-                res.__iter__ = MagicMock(return_value=iter(list(assistant_records)))
-            elif "t.consolidated IS NULL" in query:
-                res.__iter__ = MagicMock(return_value=iter(list(user_records)))
-            else:
-                res.__iter__ = MagicMock(return_value=iter([]))
-            return res
-
-        session.run.side_effect = _run
-        return session
-
     @staticmethod
-    def _ran(session, needle):
-        """True if any session.run() call's Cypher contained `needle`."""
-        return any(
-            needle in (call.args[0] if call.args else "")
-            for call in session.run.call_args_list
-        )
+    def _marked(store, marker):
+        """The turn ids the sweep marked with `marker`, call by call."""
+        return [call.args[0] for call in store.mark_turns.call_args_list if call.args[1] == marker]
 
     @staticmethod
     def _combined(*, success=True, is_relevant=True, entities=None, facts=None,
@@ -1813,12 +1145,19 @@ class ConsolidationPipelineTest(TestCase):
     def _run_job(self, *, user_records=(), assistant_records=(),
                  combined=None, assistant_combined=None, is_duplicate=False,
                  embed_batch_fails=False):
-        """Run consolidation with all sub-helpers patched; return (result, session, memory).
+        """Run consolidation with all sub-helpers patched; return (result, store, memory).
 
         The module embedder is stashed on ``self._last_embedder`` for call-shape
         assertions; ``embed_batch_fails=True`` makes batched ``embed()`` raise so
         the per-fact ``embed_single`` fallback path is exercised."""
-        session = self._make_session(user_records, assistant_records)
+        store = MagicMock(spec=ConsolidationStore)
+        cross_user = MagicMock()
+        cross_user.conversation_census.return_value = []
+        cross_user.pending_user_conversations.return_value = list(user_records)
+        cross_user.pending_assistant_conversations.return_value = list(assistant_records)
+        opened = MagicMock()
+        opened.__enter__.return_value = store
+        opened.__exit__.return_value = False
 
         memory = MagicMock()
         fact_obj = MagicMock()
@@ -1864,8 +1203,9 @@ class ConsolidationPipelineTest(TestCase):
         self._last_embedder = embedder
 
         mod = consolidation_jobs_module
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-                   return_value=session), \
+        backend = 'agentx_ai.kit.agent_memory.memory.backend'
+        with patch(f'{backend}.consolidation_store', return_value=opened), \
+             patch(f'{backend}.cross_user_store', return_value=cross_user), \
              patch.object(mod, 'get_extraction_service', return_value=ext), \
              patch.object(mod, 'get_embedder', return_value=embedder), \
              patch.object(mod, '_get_memory_for_user', return_value=memory), \
@@ -1880,7 +1220,7 @@ class ConsolidationPipelineTest(TestCase):
              patch.object(mod, '_get_contradiction_candidates', return_value=[]):
             result = asyncio.run(consolidate_episodic_to_semantic())
 
-        return result, session, memory
+        return result, store, memory
 
     @staticmethod
     def _user_record():
@@ -1910,14 +1250,14 @@ class ConsolidationPipelineTest(TestCase):
             entities=[{"name": "Acme", "type": "organization"}],
             facts=[{"claim": "Acme raised a Series A", "confidence": 0.9, "entity_names": []}],
         )
-        result, session, memory = self._run_job(
+        result, store, memory = self._run_job(
             user_records=[self._user_record()], combined=combined,
         )
 
         memory.learn_fact.assert_called_once()
         # The poured-over turn is marked (never re-consolidated) + the coarse marker.
-        self.assertTrue(self._ran(session, "SET t.consolidated"))
-        self.assertTrue(self._ran(session, "SET c.consolidated"))
+        self.assertEqual(self._marked(store, "consolidated"), [["turn-u1"]])
+        store.mark_conversation_consolidated.assert_called_once_with("conv-1", user_id="default")
         self.assertEqual(result["facts"], 1)
         self.assertEqual(result["entities"], 1)
         self.assertGreaterEqual(result["items_processed"], 1)
@@ -1925,30 +1265,23 @@ class ConsolidationPipelineTest(TestCase):
     def test_extraction_failure_leaves_turns_unmarked(self) -> None:
         """A failed window must NOT mark its turns (so they retry next sweep)."""
         combined = self._combined(success=False, is_relevant=False)
-        result, session, memory = self._run_job(
+        result, store, memory = self._run_job(
             user_records=[self._user_record()], combined=combined,
         )
 
         memory.learn_fact.assert_not_called()
-        self.assertFalse(self._ran(session, "SET t.consolidated"))
-        self.assertFalse(self._ran(session, "SET c.consolidated"))
+        self.assertEqual(self._marked(store, "consolidated"), [])
+        store.mark_conversation_consolidated.assert_not_called()
 
     def test_no_relevant_turns_still_marks_turns(self) -> None:
         """Processed-but-irrelevant turns are marked (poured over once), nothing stored."""
         combined = self._combined(success=True, is_relevant=False, reason="heuristic_skip")
-        result, session, memory = self._run_job(
+        result, store, memory = self._run_job(
             user_records=[self._user_record()], combined=combined,
         )
 
         memory.learn_fact.assert_not_called()
-        self.assertTrue(self._ran(session, "SET t.consolidated"))
-
-    def test_discovery_gates_on_unconsolidated_turns(self) -> None:
-        """Discovery selects only turns not yet marked — the idempotency gate."""
-        _result, session, _memory = self._run_job(user_records=[self._user_record()])
-        self.assertTrue(self._ran(session, "t.consolidated IS NULL"))
-        # The old time-based conversation re-qualification is gone.
-        self.assertFalse(self._ran(session, "PT15M"))
+        self.assertEqual(self._marked(store, "consolidated"), [["turn-u1"]])
 
     def test_hash_duplicate_fact_skipped(self) -> None:
         """A hash-duplicate fact is skipped and counted, but the conversation still consolidates.
@@ -1958,13 +1291,13 @@ class ConsolidationPipelineTest(TestCase):
         combined = self._combined(
             facts=[{"claim": "Acme raised a Series A", "confidence": 0.9, "entity_names": []}],
         )
-        result, session, memory = self._run_job(
+        result, store, memory = self._run_job(
             user_records=[self._user_record()], combined=combined, is_duplicate=True,
         )
 
         memory.learn_fact.assert_not_called()
         self.assertEqual(result["metrics"]["duplicates_skipped"], 1)
-        self.assertTrue(self._ran(session, "SET c.consolidated"))
+        store.mark_conversation_consolidated.assert_called_once_with("conv-1", user_id="default")
 
     def test_fact_claims_batch_embedded_once(self) -> None:
         """All valid claims are embedded in ONE batched call (deduped, missing-claim
@@ -1977,7 +1310,7 @@ class ConsolidationPipelineTest(TestCase):
                 {"confidence": 0.9, "entity_names": []},  # missing claim → skipped
             ],
         )
-        result, _session, memory = self._run_job(
+        result, _store, memory = self._run_job(
             user_records=[self._user_record()], combined=combined,
         )
 
@@ -2000,7 +1333,7 @@ class ConsolidationPipelineTest(TestCase):
                 {"claim": "Acme is based in Berlin", "confidence": 0.8, "entity_names": []},
             ],
         )
-        result, _session, memory = self._run_job(
+        result, _store, memory = self._run_job(
             user_records=[self._user_record()], combined=combined,
             embed_batch_fails=True,
         )
@@ -2017,7 +1350,7 @@ class ConsolidationPipelineTest(TestCase):
             facts=[{"claim": "Assistant works best with explicit constraints",
                     "confidence": 0.8, "entity_names": []}],
         )
-        result, session, memory = self._run_job(
+        result, store, memory = self._run_job(
             assistant_records=[self._assistant_record()],
             assistant_combined=assistant_combined,
         )
@@ -2025,8 +1358,8 @@ class ConsolidationPipelineTest(TestCase):
         memory.learn_fact.assert_called_once()
         _, kwargs = memory.learn_fact.call_args
         self.assertEqual(kwargs.get("source"), "self_extraction")
-        self.assertTrue(self._ran(session, "SET t.self_consolidated"))
-        self.assertTrue(self._ran(session, "SET c.self_consolidated"))
+        self.assertEqual(self._marked(store, "self_consolidated"), [["turn-a1"]])
+        store.mark_conversation_self_consolidated.assert_called_once_with("conv-2", user_id="default")
         self.assertEqual(result["metrics"]["assistant_facts_stored"], 1)
 
 
@@ -2373,16 +1706,6 @@ class GraphTraversalLimitsTest(TestCase):
 
         self.assertEqual(validated, 100)
 
-    def test_results_limited_in_cypher_query(self) -> None:
-        """Cypher query includes LIMIT clause."""
-        # Verify the pattern includes LIMIT
-        cypher_pattern = """
-        MATCH (e:Entity {id: $entity_id})-[r*1..3]-(related)
-        RETURN related
-        LIMIT $limit
-        """
-        self.assertIn("LIMIT", cypher_pattern)
-
 
 # =============================================================================
 # Phase 11.8+: Integration Tests (Require Docker)
@@ -2395,14 +1718,13 @@ class ForgetTestUserGuardTest(TestCase):
         minted = str(uuid4())
         not_minted = ("default", "", "debug-1a2b3c4d", "*", minted.upper(), "{" + minted + "}",
                       minted.replace("-", ""), minted + " ", minted[:-1] + "*", None, 7)
-        with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session") as graph, \
-             patch("agentx_ai.kit.agent_memory.connections.get_postgres_session") as postgres, \
+        with patch("agentx_ai.kit.agent_memory.connections.get_postgres_session") as postgres, \
              patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client") as redis:
             for value in not_minted:
                 for arguments in ((value, minted), (minted, value)):
                     with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                         forget_test_user(*arguments)  # type: ignore[arg-type]
-        for store in (graph, postgres, redis):
+        for store in (postgres, redis):
             store.assert_not_called()
 
     def test_the_live_base_class_forgets_its_user_when_a_test_ends(self) -> None:
@@ -2444,14 +1766,6 @@ class ForgetTestUserTest(MemoryTestBase):
         from agentx_ai.kit.agent_memory.connections import RedisConnection
         from agentx_ai.kit.agent_memory.memory.scope import MEMORY_TABLES, user_scope
 
-        with Neo4jConnection.session() as session:
-            record = session.run(
-                "MATCH (n) WHERE n.user_id = $u OR (n:User AND n.id = $u) RETURN count(n) AS n",
-                u=user_id,
-            ).single()
-            assert record is not None
-        # The memory store is the graph or the PostgreSQL memory tables, whichever
-        # this process runs on; the other holds nothing of the user's.
         with user_scope(user_id) as session:
             rows = sum(
                 int(session.execute(text(f"SELECT count(*) FROM {table}")).scalar_one())  # noqa: S608 — names from MEMORY_TABLES
@@ -2466,7 +1780,7 @@ class ForgetTestUserTest(MemoryTestBase):
                 text("SELECT count(*) FROM memory_audit_log WHERE user_id = :u"), {"u": user_id}
             ).scalar()
         keys = list(RedisConnection.get_client().scan_iter(match=f"*:{user_id}:*"))
-        return {"store": record["n"] + rows, "transcript": transcript or 0, "audit": audit or 0, "redis": len(keys)}
+        return {"store": rows, "transcript": transcript or 0, "audit": audit or 0, "redis": len(keys)}
 
     def test_nothing_of_the_user_is_left_and_another_users_rows_stay(self) -> None:
         if not embeddings_compatible():
@@ -2494,40 +1808,6 @@ class ForgetTestUserTest(MemoryTestBase):
 @skipUnless(docker_services_running(), "Docker services not running")
 class MemoryLifecycleIntegrationTest(LiveMemoryTestBase):
     """Test full cycle: store turn -> extract -> consolidate -> retrieve."""
-
-    @graph_store_only
-    def test_store_turn_persists_to_neo4j(self) -> None:
-        """store_turn() creates Turn node in Neo4j."""
-
-        # Skip if embedding dimensions don't match schema
-        if not embeddings_compatible():
-            self.skipTest("Embedding dimensions mismatch (local=768 vs schema=1536)")
-
-        memory = AgentMemory(
-            user_id=self.test_user_id,
-            conversation_id=self.test_conversation_id,
-            channel="_global"
-        )
-
-        turn = Turn(
-            id=str(uuid4()),
-            conversation_id=self.test_conversation_id,
-            index=0,
-            role="user",
-            content="Hello, this is a test message",
-            timestamp=datetime.now(UTC)
-        )
-
-        memory.store_turn(turn)
-
-        # Verify in Neo4j
-        with Neo4jConnection.session() as session:
-            result = session.run(
-                "MATCH (t:Turn {id: $id}) RETURN t",
-                id=turn.id
-            )
-            record = result.single()
-            self.assertIsNotNone(record)
 
     def test_store_turn_persists_to_postgres(self) -> None:
         """store_turn() creates row in conversation_logs."""
@@ -2682,43 +1962,6 @@ class MemoryLifecycleIntegrationTest(LiveMemoryTestBase):
         # Remember
         bundle = memory.recall("Where do I work?")
         self.assertIsNotNone(bundle)
-
-
-@graph_store_only
-@skipUnless(docker_services_running(), "Docker services not running")
-class Neo4jVectorSearchTest(MemoryTestBase):
-    """Test Neo4j vector search returns relevant results."""
-
-    def test_vector_search_respects_user_filter(self) -> None:
-        """Vector search only returns user's own turns."""
-
-        em = EpisodicMemory()
-
-        # Search for a different user
-        other_user = "nonexistent-user-xyz"
-        results = em.get_recent_turns(
-            user_id=other_user,
-            channel="_global",
-            limit=10
-        )
-
-        # Should be empty (other user has no turns)
-        self.assertEqual(len(results), 0)
-
-    def test_vector_search_respects_channel_filter(self) -> None:
-        """Vector search filters by channel."""
-
-        em = EpisodicMemory()
-
-        # Search in nonexistent channel
-        results = em.get_recent_turns(
-            user_id=self.test_user_id,
-            channel="nonexistent-channel-xyz",
-            limit=10
-        )
-
-        # Should be empty
-        self.assertEqual(len(results), 0)
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
@@ -2880,9 +2123,6 @@ class AgentChatMemoryStorageTest(APITestBase):
 )
 class AgentGracefulDegradationTest(TestCase):
     """Test graceful degradation when databases are down."""
-
-    def test_agent_works_without_neo4j(self) -> None:
-        """Agent chat functions when Neo4j is down."""
         # Would require mocking connection failures
 
     def test_agent_works_without_postgres(self) -> None:
@@ -3078,21 +2318,19 @@ class ConsolidationCorrectionHandlerTest(TestCase):
     """Test correction handling in consolidation pipeline."""
 
     def test_get_recent_facts_query(self) -> None:
-        """_get_recent_facts returns facts in expected format."""
+        """_get_recent_facts hands on the facts the store names, for the user and channel asked."""
+        rows = [
+            {"id": "fact-1", "claim": "User likes chess", "confidence": 0.9, "created_at": datetime.now(UTC)},
+            {"id": "fact-2", "claim": "User keeps the ledger", "confidence": 0.8, "created_at": datetime.now(UTC)},
+        ]
+        store = MagicMock(spec=ConsolidationStore)
+        store.recent_facts.return_value = rows
 
-        mock_session = create_mock_neo4j_session()
-        mock_result = MagicMock()
-        mock_result.__iter__ = MagicMock(return_value=iter([
-            {"id": "fact-1", "claim": "User likes Python", "confidence": 0.9, "created_at": datetime.now(UTC)},
-            {"id": "fact-2", "claim": "User works at Google", "confidence": 0.8, "created_at": datetime.now(UTC)},
-        ]))
-        mock_session.run.return_value = mock_result
+        facts = _get_recent_facts(store, "user-123", "_default")
 
-        facts = _get_recent_facts(ConsolidationStore(mock_session), "user-123", "_default")
-
-        self.assertEqual(len(facts), 2)
-        self.assertEqual(facts[0]["id"], "fact-1")
-        mock_session.run.assert_called_once()
+        self.assertEqual([fact["id"] for fact in facts], ["fact-1", "fact-2"])
+        store.recent_facts.assert_called_once()
+        self.assertEqual(store.recent_facts.call_args.args[:2], ("user-123", "_default"))
 
 
     def test_a_correction_with_a_blank_original_claim_names_no_fact(self) -> None:
@@ -3115,7 +2353,7 @@ class ConsolidationContradictionHandlerTest(TestCase):
         """_handle_contradiction with prefer_old returns 'skipped'."""
 
         mock_memory = MagicMock()
-        mock_session = create_mock_neo4j_session()
+        store = MagicMock(spec=ConsolidationStore)
 
         contradiction = ContradictionResult(
             has_contradiction=True,
@@ -3126,7 +2364,7 @@ class ConsolidationContradictionHandlerTest(TestCase):
         fact_dict = {"claim": "New contradicting fact", "confidence": 0.7}
 
         result = _handle_contradiction(
-            mock_memory, mock_session, fact_dict, contradiction, "user-1", "_default"
+            mock_memory, store, fact_dict, contradiction, "user-1", "_default"
         )
 
         self.assertEqual(result, "skipped")
@@ -3135,7 +2373,7 @@ class ConsolidationContradictionHandlerTest(TestCase):
         """_handle_contradiction with flag_review sets flagged_for_review."""
 
         mock_memory = MagicMock()
-        mock_session = create_mock_neo4j_session()
+        store = MagicMock(spec=ConsolidationStore)
 
         contradiction = ContradictionResult(
             has_contradiction=True,
@@ -3146,7 +2384,7 @@ class ConsolidationContradictionHandlerTest(TestCase):
         fact_dict = {"claim": "Ambiguous fact", "confidence": 0.7}
 
         result = _handle_contradiction(
-            mock_memory, mock_session, fact_dict, contradiction, "user-1", "_default"
+            mock_memory, store, fact_dict, contradiction, "user-1", "_default"
         )
 
         self.assertEqual(result, "flagged")
@@ -3154,17 +2392,14 @@ class ConsolidationContradictionHandlerTest(TestCase):
 
 
 class MemoryExportDatetimeTest(TestCase):
-    """Memory export must not crash on raw Neo4j temporals (e.g. self_consolidated)."""
+    """Memory export must not crash on raw datetimes (e.g. self_consolidated)."""
 
-    @staticmethod
-    def _neo4j_dt():
-        from neo4j.time import DateTime as Neo4jDateTime
-        return Neo4jDateTime(2026, 6, 1, 12, 0, 0)
+    AT = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
 
     def test_convert_all_datetimes_generic(self) -> None:
         rec = {
             "id": "c1",
-            "self_consolidated": self._neo4j_dt(),  # not in any allowlist
+            "self_consolidated": self.AT,  # not in any allowlist
             "channel": "_default",
             "count": 3,
             "tags": ["a", "b"],
@@ -3181,13 +2416,12 @@ class MemoryExportDatetimeTest(TestCase):
     def test_exporter_node_serializes_self_consolidated(self) -> None:
         node = MemoryExporter(user_id="u1")._node({
             "id": "c1",
-            "self_consolidated": self._neo4j_dt(),
+            "self_consolidated": self.AT,
             "embedding": [0.1, 0.2],
         })
         self.assertNotIn("embedding", node)  # text-only export
         self.assertIsInstance(node["self_consolidated"], str)
-        # End-to-end: the node round-trips through pydantic JSON dump — the original
-        # crash site (model_dump raised on the raw neo4j.time.DateTime).
+        # And the record goes through the envelope's JSON dump as it is.
         export = MemoryExport(
             user_id="u1", channel=None,
             embedder=current_embedder_info(), conversations=[node],
@@ -3213,7 +2447,6 @@ class EntityLinkBackfillTest(TestCase):
         self.assertNotIn("at", lc)            # stopword dropped (unigram)
         self.assertLess(lc.index("acme corp"), lc.index("acme"))  # longest-first
 
-    @graph_store_only
     def test_build_entity_index(self) -> None:
         rows = [
             {"id": "e1", "name": "Acme Corp", "aliases": ["Acme"], "salience": 0.9},
@@ -3230,7 +2463,6 @@ class EntityLinkBackfillTest(TestCase):
         self.assertEqual(idx["acmecorp"], "e1")     # slug
         self.assertEqual(idx["python"], "e2")
 
-    @graph_store_only
     def test_backfill_links_matches_and_counts_orphans(self) -> None:
         orphans = [
             {"fact_id": "f1", "claim": "User works at Acme Corp",
@@ -3239,31 +2471,23 @@ class EntityLinkBackfillTest(TestCase):
              "user_id": "u1", "channel": "_default"},
         ]
         entities = [{"id": "e1", "name": "Acme Corp", "aliases": ["Acme"], "salience": 0.9}]
-        merge_calls = []
-
-        def _run(query, **params):
-            if "WHERE NOT (f)-[:ABOUT]" in query:
-                return list(orphans)
-            if "MERGE (f)-[r:ABOUT]" in query:
-                merge_calls.append(params)
-                return MagicMock()
-            if "MATCH (e:Entity)" in query:  # the per-channel index builder
-                return list(entities)
-            return MagicMock()
-
-        session = create_mock_neo4j_session()
-        session.run.side_effect = _run
-        with patch(
-            'agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-            return_value=session,
-        ):
+        backend = "agentx_ai.kit.agent_memory.memory.backend"
+        cross_user, semantic = MagicMock(), MagicMock()
+        cross_user.orphan_facts.return_value = orphans
+        cross_user.link_fact_to_entities.return_value = 1
+        semantic.entity_name_rows.return_value = entities
+        jobs = consolidation_jobs_module
+        with patch(f"{backend}.cross_user_store", return_value=cross_user), \
+             patch(f"{backend}.semantic_memory", return_value=semantic), \
+             patch.object(jobs, "_backfill_entity_embeddings", return_value=0), \
+             patch.object(jobs, "_backfill_turn_embeddings", return_value=0):
             result = link_facts_to_entities()
 
         self.assertEqual(result["items_processed"], 2)
         self.assertEqual(result["links_created"], 1)        # f1 → e1
         self.assertEqual(result["facts_still_orphan"], 1)   # f2 unmatched
-        self.assertEqual(len(merge_calls), 1)
-        self.assertEqual(merge_calls[0]["entity_ids"], ["e1"])
+        cross_user.link_fact_to_entities.assert_called_once()
+        self.assertEqual(cross_user.link_fact_to_entities.call_args.args[:2], ("f1", ["e1"]))
 
 
 class SubjectRoutingTest(TestCase):
@@ -4874,27 +4098,6 @@ class RecallNamingTest(TestCase):
         self.assertEqual(stale, [])
 
 
-class RecallLayerEscapeLuceneTest(TestCase):
-    """Lucene query escaping for the graph's keyword search. It lives with the
-    graph class (`memory/semantic.py`): the escaping belongs to that store's query
-    language, not to recall."""
-
-    def test_escape_special_chars(self) -> None:
-        """Special Lucene characters should be escaped."""
-        from agentx_ai.kit.agent_memory.memory.semantic import _escape_lucene
-
-        # Test various special characters
-        result = _escape_lucene("test+query")
-        self.assertIn("\\+", result)
-
-        result = _escape_lucene("user@email.com")
-        # @ is not a special Lucene char, should remain
-        self.assertIn("@", result)
-
-        result = _escape_lucene("path/to/file")
-        self.assertIn("\\/", result)
-
-
 # =============================================================================
 # Memory Mutation Routes (PATCH/DELETE) — Phase 18 editable memory
 # =============================================================================
@@ -4919,29 +4122,13 @@ class MemoryMutationViewTest(APITestBase):
         )
 
     def tearDown(self) -> None:
-        # Best-effort cleanup, on the store this process runs on.
-        try:
-            if self._on_postgres():
-                with self._scope() as session:  # a row's edges go with it (a trigger)
-                    session.execute(text("DELETE FROM memory_facts WHERE id = :id"), {"id": self.fact.id})
-                    session.execute(text("DELETE FROM memory_entities WHERE id = :id"), {"id": self.entity.id})
-            else:
-                with Neo4jConnection.session() as session:
-                    session.run(
-                        "MATCH (f:Fact {id: $id}) DETACH DELETE f", id=self.fact.id
-                    )
-                    session.run(
-                        "MATCH (e:Entity {id: $id}) DETACH DELETE e", id=self.entity.id
-                    )
+        try:  # best-effort cleanup
+            with self._scope() as session:  # a row's edges go with it (a trigger)
+                session.execute(text("DELETE FROM memory_facts WHERE id = :id"), {"id": self.fact.id})
+                session.execute(text("DELETE FROM memory_entities WHERE id = :id"), {"id": self.entity.id})
         except Exception:
             pass
         super().tearDown()
-
-    @staticmethod
-    def _on_postgres() -> bool:
-        from agentx_ai.kit.agent_memory.memory.backend import POSTGRES, memory_store
-
-        return memory_store() == POSTGRES
 
     @staticmethod
     def _scope():
@@ -4949,27 +4136,21 @@ class MemoryMutationViewTest(APITestBase):
 
         return user_scope("default")
 
-    def _read(self, kind: str, item_id: str, cypher: str, sql: str) -> dict:
-        if self._on_postgres():
-            with self._scope() as session:
-                row = session.execute(text(sql), {"id": item_id}).mappings().first()
-        else:
-            with Neo4jConnection.session() as session:
-                row = session.run(cypher, id=item_id).single()
-        assert row is not None, f"{kind} {item_id} not found"
+    def _read(self, item_id: str, sql: str) -> dict:
+        with self._scope() as session:
+            row = session.execute(text(sql), {"id": item_id}).mappings().first()
+        assert row is not None, f"{item_id} not found"
         return dict(row)
 
     def _get_fact_embedding(self, fact_id: str):
         return self._read(
-            "Fact", fact_id,
-            "MATCH (f:Fact {id: $id}) RETURN f.embedding AS e, f.claim AS claim, f.claim_hash AS h",
+            fact_id,
             "SELECT embedding AS e, claim, claim_hash AS h FROM memory_facts WHERE id = :id",
         )
 
     def _get_entity_embedding(self, entity_id: str):
         return self._read(
-            "Entity", entity_id,
-            "MATCH (e:Entity {id: $id}) RETURN e.embedding AS e, e.name AS name",
+            entity_id,
             "SELECT embedding AS e, name FROM memory_entities WHERE id = :id",
         )
 
@@ -5438,57 +4619,20 @@ class RecallProviderImportTest(TestCase):
         provider.complete.assert_called_once()
 
 
-@graph_store_only
-class Neo4jRetryTest(TestCase):
-    """with_neo4j_retry backs off transient Neo4j errors (roadmap item 6)."""
-
-    def test_retries_transient_then_succeeds(self) -> None:
-        from neo4j.exceptions import TransientError
-        from agentx_ai.kit.agent_memory.connections import with_neo4j_retry
-
-        fn = MagicMock(side_effect=[TransientError("failover"), "ok"])
-        result = with_neo4j_retry(fn, retries=3, base_delay=0.0)
-
-        self.assertEqual(result, "ok")
-        self.assertEqual(fn.call_count, 2)
-
-    def test_persistent_transient_error_surfaces(self) -> None:
-        from neo4j.exceptions import ServiceUnavailable
-        from agentx_ai.kit.agent_memory.connections import with_neo4j_retry
-
-        fn = MagicMock(side_effect=ServiceUnavailable("down"))
-        with self.assertRaises(ServiceUnavailable):
-            with_neo4j_retry(fn, retries=3, base_delay=0.0)
-        self.assertEqual(fn.call_count, 3)
-
-    def test_non_transient_error_not_retried(self) -> None:
-        from agentx_ai.kit.agent_memory.connections import with_neo4j_retry
-
-        fn = MagicMock(side_effect=ValueError("bad query"))
-        with self.assertRaises(ValueError):
-            with_neo4j_retry(fn, retries=3, base_delay=0.0)
-        self.assertEqual(fn.call_count, 1)
-
-
 class ConnectionHealthCheckTest(TestCase):
     """Per-manager health_check() + check_memory_health delegation (item 6)."""
 
-    def test_neo4j_health_check_healthy(self) -> None:
-        from agentx_ai.kit.agent_memory.connections import Neo4jConnection
+    def test_postgres_health_check(self) -> None:
+        from agentx_ai.kit.agent_memory import connections
 
-        with patch.object(Neo4jConnection, "session") as sess:
-            sess.return_value = create_mock_neo4j_session()
-            result = Neo4jConnection.health_check()
-        self.assertEqual(result["status"], "healthy")
-        self.assertIsNone(result["error"])
-
-    def test_neo4j_health_check_unhealthy(self) -> None:
-        from agentx_ai.kit.agent_memory.connections import Neo4jConnection
-
-        with patch.object(Neo4jConnection, "session", side_effect=RuntimeError("no driver")):
-            result = Neo4jConnection.health_check()
+        session = create_mock_postgres_session()
+        with patch.object(connections, "get_postgres_session", return_value=session):
+            self.assertEqual(connections.PostgresConnection.health_check(), {"status": "healthy", "error": None})
+        session.execute.assert_called_once()
+        with patch.object(connections, "get_postgres_session", side_effect=RuntimeError("no engine")):
+            result = connections.PostgresConnection.health_check()
         self.assertEqual(result["status"], "unhealthy")
-        self.assertIn("no driver", result["error"])
+        self.assertIn("no engine", result["error"])
 
     def test_redis_health_check_healthy(self) -> None:
         from agentx_ai.kit.agent_memory.connections import RedisConnection
@@ -5501,19 +4645,15 @@ class ConnectionHealthCheckTest(TestCase):
 
     def test_check_memory_health_delegates(self) -> None:
         from agentx_ai.kit import memory_utils
-        from agentx_ai.kit.agent_memory.connections import (
-            Neo4jConnection, PostgresConnection, RedisConnection,
-        )
+        from agentx_ai.kit.agent_memory.connections import PostgresConnection, RedisConnection
 
-        with patch.object(Neo4jConnection, "health_check",
-                          return_value={"status": "healthy", "error": None}), \
-             patch.object(PostgresConnection, "health_check",
+        with patch.object(PostgresConnection, "health_check",
                           return_value={"status": "unhealthy", "error": "boom"}), \
              patch.object(RedisConnection, "health_check",
                           return_value={"status": "healthy", "error": None}):
             health = memory_utils.check_memory_health()
 
-        self.assertEqual(health["neo4j"]["status"], "healthy")
+        self.assertEqual(set(health), {"postgres", "redis"})
         self.assertEqual(health["postgres"]["status"], "unhealthy")
         self.assertEqual(health["postgres"]["error"], "boom")
         self.assertEqual(health["redis"]["status"], "healthy")
@@ -5858,7 +4998,7 @@ class ResolveDeviceTest(TestCase):
 class DedupeEntitiesAliasMergeTest(TestCase):
     """
     Pure-Python helpers now in ``maintenance.entity_merge`` (relocated from
-    ``dedupe_entities``) — the Cypher rewrite needs a live Neo4j to exercise,
+    ``dedupe_entities``) — the merge itself needs a live database to exercise,
     but the alias-merge logic that decides what the survivor ends up with is
     deterministic and worth its own regression net.
     """
@@ -5907,9 +5047,8 @@ class DedupeEntitiesAliasMergeTest(TestCase):
 
 
 class OwnChannelGuardTest(TestCase):
-    """A replace import, Extract and a channel delete clear their channel in the tables
-    beside the store as well (the transcript; for a channel delete, and beside the graph
-    for all three, the tool-call audit table too), and those rows carry no user. So a test
+    """A replace import, Extract and a channel delete clear their channel in the
+    transcript as well, whatever user a row there names. So a test
     that does one of them names a channel of the tests' own, never a shared one. These
     read this module and hold every such call to that, as far as the call itself says: a
     channel held in a variable is not followed."""
@@ -6000,11 +5139,9 @@ class MemoryPortabilityTest(MemoryTestBase):
     """Round-trippable memory export/import (kit.agent_memory.portability).
 
     Runs against the live cluster — tearDown removes everything the test
-    seeded (the user's memory on the store the process runs on, the PG mirror
-    by seeded conversation ids) so repeated runs leave no residue. `_count` and
-    `_column` read the store the process runs on; the tests that read the graph's
-    edges or embeddings back carry graph_store_only, and the PostgreSQL run's
-    round trip of those is PortabilityPostgresContractTest.
+    seeded (the user's memory, and the transcript by seeded conversation ids) so
+    repeated runs leave no residue. The round trip of every column, edge and vector
+    is PortabilityPostgresContractTest's.
     """
 
     def setUp(self):
@@ -6014,25 +5151,7 @@ class MemoryPortabilityTest(MemoryTestBase):
     def tearDown(self):
         if docker_services_running():
             try:
-                self._delete_user(self.test_user_id)
-                if runs_on_postgres():
-                    forget_memory_rows(self.test_user_id)
-                if self._seeded_conversations:
-                    from sqlalchemy import bindparam
-                    from sqlalchemy import text as sql_text
-
-                    from agentx_ai.kit.agent_memory.connections import (
-                        get_postgres_session,
-                    )
-                    with get_postgres_session() as session:
-                        for table in ("conversation_logs", "tool_invocations"):
-                            session.execute(
-                                sql_text(
-                                    f"DELETE FROM {table} "  # noqa: S608 — fixed table names, bound params
-                                    "WHERE conversation_id::text IN :ids"
-                                ).bindparams(bindparam("ids", expanding=True)),
-                                {"ids": self._seeded_conversations},
-                            )
+                forget_test_user(self.test_user_id, *self._seeded_conversations)
             except Exception:  # cleanup must never fail a test on its own
                 pass
         super().tearDown()
@@ -6058,72 +5177,55 @@ class MemoryPortabilityTest(MemoryTestBase):
         )
         return memory, {"turn": turn.id, "entity": entity.id, "fact": fact.id}
 
-    # Where each kind is kept when the process runs on PostgreSQL.
+    # Where each kind is kept.
     _TABLES = {
         "Fact": "memory_facts", "Entity": "memory_entities", "Turn": "memory_turns",
         "Procedure": "memory_procedures",
     }
 
     def _count(self, user_id, label):
-        # label is from a fixed internal set — safe to interpolate.
-        if runs_on_postgres():
-            return len(self._column(user_id, label, "id"))
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                f"MATCH (n:{label}) WHERE n.user_id = $uid RETURN count(n) AS c",
-                uid=user_id,
-            ).single()
-            return rec["c"] if rec else 0
+        return len(self._column(user_id, label, "id"))
 
-    def _column(self, user_id, label, column):
-        """One property of every `label` the user holds, on the store this process
-        runs on (the user's scope sees that user's rows only)."""
-        from agentx_ai.kit.agent_memory.memory.scope import user_scope
-
-        if runs_on_postgres():
-            with user_scope(user_id) as session:
-                return list(session.execute(text(f"SELECT {column} FROM {self._TABLES[label]}")).scalars())  # noqa: S608 — names from _TABLES and the tests
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                f"MATCH (n:{label}) WHERE n.user_id = $uid RETURN collect(n.{column}) AS v",
-                uid=user_id,
-            ).single()
-            return list(rec["v"]) if rec else []
-
-    def _delete_user(self, user_id):
-        with Neo4jConnection.session() as session:
-            session.run(
-                "MATCH (n) WHERE n.user_id = $uid DETACH DELETE n", uid=user_id
-            ).consume()
-
-    @graph_store_only
-    def test_round_trip_restores_after_wipe(self):
-        """export → wipe → import (merge) restores nodes with their original ids."""
+    def test_an_export_is_text_only_and_an_import_computes_every_vector_again(self):
+        """No record of a file carries a vector; an import makes each from the record's
+        text, keeps the ids, and puts back what ties the records together."""
         if not embeddings_compatible():
             self.skipTest("Embedding dimensions mismatch")
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
         memory, ids = self._seed(self.test_user_id, self.test_conversation_id)
+        procedure = self._seed_procedure("_self_test_agent", conversation_ids=[self.test_conversation_id])
+        kinds = ("Fact", "Entity", "Turn", "Procedure")
 
         export = memory.export_memory(channel="_all")
-        self.assertGreaterEqual(len(export.facts), 1)
-        self.assertGreaterEqual(len(export.entities), 1)
-        self.assertGreaterEqual(len(export.turns), 1)
-        self.assertIn(ids["fact"], [f["id"] for f in export.facts])
+        for family in (export.facts, export.entities, export.turns, export.procedures):
+            self.assertEqual(len(family), 1)
+            self.assertFalse(family[0].get("embedding"))
 
-        self._delete_user(self.test_user_id)
-        self.assertEqual(self._count(self.test_user_id, "Fact"), 0)
+        forget_test_user(self.test_user_id)
+        self.assertEqual([self._count(self.test_user_id, kind) for kind in kinds], [0, 0, 0, 0])
+        summary = memory.import_memory(export, mode="merge")
+        self.assertEqual(summary["recomputed_embeddings"], 4)
+        self.assertEqual(
+            [self._column(self.test_user_id, kind, "id") for kind in kinds],
+            [[ids["fact"]], [ids["entity"]], [ids["turn"]], [procedure.id]],
+        )
+        for kind in kinds:
+            self.assertEqual(self._column(self.test_user_id, kind, "embedding IS NOT NULL"), [True], kind)
+        self.assertEqual(self._column(self.test_user_id, "Procedure", "channel"), ["_self_test_agent"])
+        with user_scope(self.test_user_id) as session:
+            ties = {tuple(row) for row in session.execute(text("SELECT src_id, rel, dst_id FROM memory_edges"))}
+        self.assertLessEqual({
+            (ids["fact"], "ABOUT", ids["entity"]),
+            (procedure.id, "DISTILLED_FROM", self.test_conversation_id),
+        }, ties)
 
-        memory.import_memory(export, mode="merge")
+    def _column(self, user_id, label, column):
+        """One column of every `label` the user holds."""
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
 
-        self.assertEqual(self._count(self.test_user_id, "Fact"), 1)
-        self.assertEqual(self._count(self.test_user_id, "Entity"), 1)
-        self.assertEqual(self._count(self.test_user_id, "Turn"), 1)
-        # The fact↔entity ABOUT edge is rebuilt and the id preserved.
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                "MATCH (f:Fact {id: $fid})-[:ABOUT]->(e:Entity {id: $eid}) RETURN f.id AS id",
-                fid=ids["fact"], eid=ids["entity"],
-            ).single()
-            self.assertIsNotNone(rec)
+        with user_scope(user_id) as session:
+            return list(session.execute(text(f"SELECT {column} FROM {self._TABLES[label]}")).scalars())  # noqa: S608 — names from _TABLES and the tests
 
     def test_merge_is_idempotent(self):
         """Re-importing an export the user already has creates nothing new."""
@@ -6156,7 +5258,7 @@ class MemoryPortabilityTest(MemoryTestBase):
         if not embeddings_compatible():
             self.skipTest("Embedding dimensions mismatch")
         # A channel of the test's own: a replace import clears the channel in the
-        # transcript and the audit table too, and those rows carry no user.
+        # transcript too, whatever user a row there names.
         channel = f"chan_replace_{uuid4().hex[:8]}"
         memory, _ = self._seed(self.test_user_id, self.test_conversation_id, channel=channel)
         export = memory.export_memory(channel="_all")
@@ -6168,30 +5270,6 @@ class MemoryPortabilityTest(MemoryTestBase):
 
         memory.import_memory(export, mode="replace", channel=channel)
         self.assertEqual(self._count(self.test_user_id, "Fact"), len(export.facts))
-
-    @graph_store_only
-    def test_export_is_text_only_and_import_recomputes_embeddings(self):
-        """Exports never carry vectors; import regenerates them from text."""
-        if not embeddings_compatible():
-            self.skipTest("Embedding dimensions mismatch")
-        memory, ids = self._seed(self.test_user_id, self.test_conversation_id)
-
-        export = memory.export_memory(channel="_all")
-        # Text-only: no node carries an embedding.
-        self.assertTrue(all(not f.get("embedding") for f in export.facts))
-        self.assertTrue(all(not t.get("embedding") for t in export.turns))
-        self.assertTrue(all(not e.get("embedding") for e in export.entities))
-
-        self._delete_user(self.test_user_id)
-        summary = memory.import_memory(export, mode="merge")
-        self.assertGreater(summary["recomputed_embeddings"], 0)
-
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                "MATCH (f:Fact {id: $fid}) RETURN f.embedding IS NOT NULL AS has_emb",
-                fid=ids["fact"],
-            ).single()
-            self.assertTrue(rec["has_emb"])
 
     def test_newer_schema_version_rejected(self):
         """Imports refuse an envelope from a newer schema than the build supports."""
@@ -6211,8 +5289,8 @@ class MemoryPortabilityTest(MemoryTestBase):
 
     def test_older_build_rejects_a_newer_envelope(self):
         """A schema-2 build must refuse a v3 envelope (it would silently drop what
-        relates entities and what mentions them) — the twin of the newer-schema
-        test, from the old side."""
+        relates entities and what mentions them): the newer-schema test, from the
+        old side."""
         from unittest.mock import patch as _patch
 
         from agentx_ai.kit.agent_memory.portability import MemoryImporter
@@ -6229,56 +5307,6 @@ class MemoryPortabilityTest(MemoryTestBase):
             with self.assertRaises(ValueError):
                 MemoryImporter(user_id=self.test_user_id).import_export(export)
 
-    @graph_store_only
-    def test_round_trip_restores_relationships_and_mentions(self):
-        """Envelope v3: what relates two entities, and the conversation that mentions
-        one, cross an export, a wipe and an import, as JSON."""
-        if not embeddings_compatible():
-            self.skipTest("Embedding dimensions mismatch")
-        from agentx_ai.kit.agent_memory.memory.consolidation_store import ConsolidationStore
-        from agentx_ai.kit.agent_memory.portability import MemoryExport
-
-        memory, ids = self._seed(self.test_user_id, self.test_conversation_id)
-        tooling = Entity(name="Tooling", type="Concept", description="What the language is used for")
-        memory.upsert_entity(tooling)
-        SemanticMemory().create_relationship(
-            ids["entity"], tooling.id, "RELATES_TO", {"type": "is used for", "confidence": 0.7},
-            user_id=self.test_user_id, channel="_global",
-        )
-        with ConsolidationStore.open() as store:
-            store.store_entities([tooling], self.test_conversation_id, self.test_user_id, "_global")
-
-        export = memory.export_memory(channel="_all")
-        self.assertEqual(
-            [(r["source_id"], r["target_id"], r["rel"], r["type"], r["confidence"])
-             for r in export.entity_relationships],
-            [(ids["entity"], tooling.id, "RELATES_TO", "is used for", 0.7)],
-        )
-        self.assertEqual(
-            [(m["conversation_id"], m["entity_id"]) for m in export.entity_mentions],
-            [(self.test_conversation_id, tooling.id)],
-        )
-        self.assertEqual(export.counts()["entity_relationships"], 1)
-        payload = json.loads(export.model_dump_json())  # what a file holds
-
-        self._delete_user(self.test_user_id)
-        summary = memory.import_memory(MemoryExport.model_validate(payload), mode="merge")
-        self.assertEqual(summary["imported"]["entity_relationships"], {"created": 1, "total": 1})
-        self.assertEqual(summary["imported"]["entity_mentions"], {"created": 1, "total": 1})
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                """
-                MATCH (:Entity {id: $a})-[r:RELATES_TO]->(:Entity {id: $b})
-                MATCH (:Conversation {id: $c})-[:MENTIONS]->(:Entity {id: $b})
-                RETURN r.type AS type, r.confidence AS confidence, r.created_at IS NOT NULL AS dated
-                """,
-                a=ids["entity"], b=tooling.id, c=self.test_conversation_id,
-            ).single()
-        self.assertEqual((rec["type"], rec["confidence"], rec["dated"]), ("is used for", 0.7, True))
-        # Said again, nothing new.
-        again = memory.import_memory(MemoryExport.model_validate(payload), mode="merge")
-        self.assertEqual(again["imported"]["entity_relationships"], {"created": 0, "total": 1})
-
     def _seed_procedure(self, scope, trigger="when presenting a recommendation",
                         conversation_ids=None):
         # The class the backend builds, so the procedure lands on the store the import wipes.
@@ -6294,46 +5322,6 @@ class MemoryPortabilityTest(MemoryTestBase):
             conversation_ids=conversation_ids or [],
             user_id=self.test_user_id,
         )
-
-    @graph_store_only
-    def test_procedure_round_trip(self):
-        """Procedures travel: export carries them (text-only, with DISTILLED_FROM
-        ids), import restores node + edges and recomputes the embedding."""
-        if not embeddings_compatible():
-            self.skipTest("Embedding dimensions mismatch")
-        memory, _ = self._seed(self.test_user_id, self.test_conversation_id)
-        proc = self._seed_procedure(
-            "_self_test_agent", conversation_ids=[self.test_conversation_id]
-        )
-
-        export = memory.export_memory(channel="_all")
-        self.assertEqual(len(export.procedures), 1)
-        row = export.procedures[0]
-        self.assertEqual(row["id"], proc.id)
-        self.assertFalse(row.get("embedding"))
-        self.assertIn(self.test_conversation_id, row["conversation_ids"])
-
-        self._delete_user(self.test_user_id)
-        self.assertEqual(self._count(self.test_user_id, "Procedure"), 0)
-
-        summary = memory.import_memory(export, mode="merge")
-        self.assertEqual(summary["imported"]["procedures"]["total"], 1)
-        self.assertEqual(self._count(self.test_user_id, "Procedure"), 1)
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                """
-                MATCH (u:User {id: $uid})-[:HAS_PROCEDURE]->(p:Procedure {id: $pid})
-                OPTIONAL MATCH (p)-[:DISTILLED_FROM]->(c:Conversation)
-                RETURN p.embedding IS NOT NULL AS has_emb, p.channel AS channel,
-                       p.scope AS scope, collect(c.id) AS conv_ids
-                """,
-                uid=self.test_user_id, pid=proc.id,
-            ).single()
-            self.assertIsNotNone(rec)
-            self.assertTrue(rec["has_emb"])
-            self.assertEqual(rec["channel"], "_self_test_agent")
-            self.assertEqual(rec["scope"], "_self_test_agent")
-            self.assertIn(self.test_conversation_id, rec["conv_ids"])
 
     def test_replace_wipes_procedures_by_scope(self):
         """Replace-mode wipe removes procedures in the target channel only."""
@@ -6415,12 +5403,10 @@ class MemoryExtractTest(MemoryTestBase):
 
     Channel names are static, and the PG mirror has no user column — so these
     tests scrub their channels in BOTH setUp and tearDown (live-cluster
-    integration tests must not accumulate residue across runs). The helpers
-    read and clean the memory store this process runs on, so every test here
-    holds on both.
+    integration tests must not accumulate residue across runs).
     """
 
-    # Where each kind is kept when the process runs on PostgreSQL.
+    # Where each kind is kept.
     _TABLES = {"Fact": "memory_facts", "Entity": "memory_entities", "Turn": "memory_turns"}
 
     _CHANNELS = (
@@ -6444,27 +5430,15 @@ class MemoryExtractTest(MemoryTestBase):
 
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
         try:
-            if runs_on_postgres():
-                # A user's rows are reachable only through that user's scope, and
-                # every test here mints its own user, so the user is the whole residue.
-                forget_memory_rows(self.test_user_id)
-            else:
-                with Neo4jConnection.session() as session:
-                    session.run(
-                        "MATCH (n) WHERE n.channel IN $chans DETACH DELETE n",
-                        chans=list(self._CHANNELS),
-                    ).consume()
-                    session.run(
-                        "MATCH (n) WHERE n.user_id = $uid DETACH DELETE n",
-                        uid=self.test_user_id,
-                    ).consume()
+            # A user's rows are reachable only through that user's scope, and
+            # every test here mints its own user, so the user is the whole residue.
+            forget_test_user(self.test_user_id)
             with get_postgres_session() as session:
-                for table in ("conversation_logs", "tool_invocations"):
-                    session.execute(
-                        sql_text(f"DELETE FROM {table} WHERE channel IN :chans")  # noqa: S608 — fixed table names, bound params
-                        .bindparams(bindparam("chans", expanding=True)),
-                        {"chans": list(self._CHANNELS)},
-                    )
+                session.execute(
+                    sql_text("DELETE FROM conversation_logs WHERE channel IN :chans")
+                    .bindparams(bindparam("chans", expanding=True)),
+                    {"chans": list(self._CHANNELS)},
+                )
         except Exception:  # cleanup must never fail a test on its own
             pass
 
@@ -6495,19 +5469,11 @@ class MemoryExtractTest(MemoryTestBase):
     def _count_channel(self, label, channel):
         from agentx_ai.kit.agent_memory.memory.scope import user_scope
 
-        if runs_on_postgres():
-            with user_scope(self.test_user_id) as session:
-                return int(session.execute(
-                    text(f"SELECT count(*) FROM {self._TABLES[label]} WHERE channel = :chan"),  # noqa: S608 — names from _TABLES
-                    {"chan": channel},
-                ).scalar_one())
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                f"MATCH (n:{label}) WHERE n.user_id = $uid AND n.channel = $chan "
-                "RETURN count(n) AS c",
-                uid=self.test_user_id, chan=channel,
-            ).single()
-            return rec["c"] if rec else 0
+        with user_scope(self.test_user_id) as session:
+            return int(session.execute(
+                text(f"SELECT count(*) FROM {self._TABLES[label]} WHERE channel = :chan"),  # noqa: S608 — names from _TABLES
+                {"chan": channel},
+            ).scalar_one())
 
     def _pg_log_count(self, channel):
         from sqlalchemy import text as sql_text
@@ -6555,7 +5521,7 @@ class MemoryExtractTest(MemoryTestBase):
             self.assertEqual(receipt.wiped_counts["conversations"], 1)
             self.assertGreaterEqual(receipt.wiped_counts["pg_conversation_logs"], 1)
 
-        # Live stores: chan_ext_a gone, chan_ext_b intact — Neo4j AND PG mirror.
+        # Live stores: chan_ext_a gone, chan_ext_b intact — memory AND transcript.
         self.assertEqual(self._count_channel("Fact", "chan_ext_a"), 0)
         self.assertEqual(self._count_channel("Turn", "chan_ext_a"), 0)
         self.assertEqual(self._count_channel("Fact", "chan_ext_b"), 1)
@@ -6581,45 +5547,25 @@ class MemoryExtractTest(MemoryTestBase):
             here["entity"], there["entity"], "RELATES_TO", {"type": "feeds", "confidence": 0.6},
             user_id=self.test_user_id, channel="chan_ext_a",
         )
-        # A conversation in the other channel that mentions this channel's entity, written
-        # into the store this process runs on directly. On PostgreSQL the edge carries the
-        # entity's channel, as the consolidation store writes it.
+        # A conversation in the other channel that mentions this channel's entity. The edge
+        # carries the entity's channel, as the consolidation store writes it.
         ends = {"a": here["entity"], "b": there["entity"], "c": there["conversation"]}
-        if runs_on_postgres():
-            with user_scope(self.test_user_id) as session:
-                session.execute(text(
-                    "INSERT INTO memory_edges (user_id, src_type, src_id, rel, dst_type, dst_id, channel) "
-                    "VALUES (:u, 'conversation', :c, 'MENTIONS', 'entity', :a, 'chan_ext_a')"
-                ), {"u": self.test_user_id, **ends})
-        else:
-            with Neo4jConnection.session() as session:
-                session.run(
-                    "MATCH (c:Conversation {id: $c}), (e:Entity {id: $e}) MERGE (c)-[:MENTIONS]->(e)",
-                    c=there["conversation"], e=here["entity"],
-                ).consume()
+        with user_scope(self.test_user_id) as session:
+            session.execute(text(
+                "INSERT INTO memory_edges (user_id, src_type, src_id, rel, dst_type, dst_id, channel) "
+                "VALUES (:u, 'conversation', :c, 'MENTIONS', 'entity', :a, 'chan_ext_a')"
+            ), {"u": self.test_user_id, **ends})
 
         def crossing() -> tuple[int, int]:
-            if runs_on_postgres():
-                with user_scope(self.test_user_id) as session:
-                    row = session.execute(text(
-                        "SELECT count(*) FILTER (WHERE src_type = 'entity' AND src_id = :a AND rel = 'RELATES_TO'"
-                        "                        AND predicate = 'feeds' AND dst_type = 'entity' AND dst_id = :b) AS related,"
-                        "       count(*) FILTER (WHERE src_type = 'conversation' AND src_id = :c AND rel = 'MENTIONS'"
-                        "                        AND dst_type = 'entity' AND dst_id = :a) AS mentioned "
-                        "FROM memory_edges"
-                    ), ends).one()
-                return row.related, row.mentioned
-            with Neo4jConnection.session() as session:
-                rec = session.run(
-                    """
-                    OPTIONAL MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'feeds'}]->(:Entity {id: $b})
-                    WITH count(r) AS related
-                    OPTIONAL MATCH (:Conversation {id: $c})-[m:MENTIONS]->(:Entity {id: $a})
-                    RETURN related, count(m) AS mentioned
-                    """,
-                    a=here["entity"], b=there["entity"], c=there["conversation"],
-                ).single()
-            return rec["related"], rec["mentioned"]
+            with user_scope(self.test_user_id) as session:
+                row = session.execute(text(
+                    "SELECT count(*) FILTER (WHERE src_type = 'entity' AND src_id = :a AND rel = 'RELATES_TO'"
+                    "                        AND predicate = 'feeds' AND dst_type = 'entity' AND dst_id = :b) AS related,"
+                    "       count(*) FILTER (WHERE src_type = 'conversation' AND src_id = :c AND rel = 'MENTIONS'"
+                    "                        AND dst_type = 'entity' AND dst_id = :a) AS mentioned "
+                    "FROM memory_edges"
+                ), ends).one()
+            return row.related, row.mentioned
 
         self.assertEqual(crossing(), (1, 1))
         with tempfile.TemporaryDirectory() as tmp:
@@ -6777,8 +5723,7 @@ class MemoryExtractTest(MemoryTestBase):
             extract_memory(self.test_user_id, ["_all"])
 
     def test_replace_import_wipes_pg_mirror(self):
-        """Replace-mode import now resets the PG mirror for the wiped channel
-        (previously only Neo4j was wiped — the observed asymmetry)."""
+        """Replace-mode import clears the transcript of the wiped channel too."""
         from agentx_ai.kit.agent_memory.portability.schema import (
             MemoryExport, current_embedder_info,
         )
@@ -6802,42 +5747,27 @@ class MemoryExtractTest(MemoryTestBase):
 
 
 class ExtractVerifyTest(TestCase):
-    """Extract's verify and the tables beside the store, without a database: the rows a
-    wipe of the channels takes are read by name, and the artifact is held to them row
-    for row."""
+    """Extract's verify and the transcript, without a database: the rows a wipe of the
+    channels takes are read by name, and the artifact is held to them row for row."""
 
-    def test_extract_reads_the_rows_a_wipe_takes_from_each_table_beside_the_store(self):
+    def test_extract_reads_the_transcript_rows_a_wipe_takes(self):
         from collections import Counter
 
         from agentx_ai.kit.agent_memory.portability import extract as extract_mod
 
         conversation = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
-        for whole, tables in ((True, ["conversation_logs"]), (False, ["conversation_logs", "tool_invocations"])):
-            with self.subTest(keeps_tool_calls_whole=whole), \
-                 patch.object(extract_mod, "portability_store",
-                              return_value=MagicMock(keeps_tool_calls_whole=whole)), \
-                 patch.object(extract_mod, "get_postgres_session") as pg:
-                execute = pg.return_value.__enter__.return_value.execute
-                execute.return_value.all.side_effect = [
-                    [(conversation, 0), (conversation, 1)], [(conversation, 1, "lookup"), (conversation, 1, "lookup")],
-                ][:len(tables)]
-                rows = extract_mod._live_rows(["proj", "notes"])
-                sent = [(" ".join(str(call.args[0]).split()), call.args[1]) for call in execute.call_args_list]
-            self.assertEqual(list(rows), [f"pg_{table}" for table in tables])
-            self.assertEqual(rows["pg_conversation_logs"], Counter({(conversation, 0): 1, (conversation, 1): 1}))
-            self.assertEqual(sent[0], (
-                "SELECT conversation_id::text, turn_index FROM conversation_logs "
-                "WHERE channel IN (:channel_0, :channel_1)", {"channel_0": "proj", "channel_1": "notes"},
-            ))
-            if not whole:
-                # An audit row has no key of its own: two calls of one name are two.
-                self.assertEqual(rows["pg_tool_invocations"], Counter({(conversation, 1, "lookup"): 2}))
-                self.assertEqual(sent[1][0], (
-                    "SELECT conversation_id::text, turn_index, tool_name FROM tool_invocations "
-                    "WHERE channel IN (:channel_0, :channel_1)"
-                ))
+        with patch.object(extract_mod, "get_postgres_session") as pg:
+            execute = pg.return_value.__enter__.return_value.execute
+            execute.return_value.all.return_value = [(conversation, 0), (conversation, 1)]
+            rows = extract_mod._live_rows(["proj", "notes"])
+            sent = [(" ".join(str(call.args[0]).split()), call.args[1]) for call in execute.call_args_list]
+        self.assertEqual(rows, {"pg_conversation_logs": Counter({(conversation, 0): 1, (conversation, 1): 1})})
+        self.assertEqual(sent, [(
+            "SELECT conversation_id::text, turn_index FROM conversation_logs "
+            "WHERE channel IN (:channel_0, :channel_1)", {"channel_0": "proj", "channel_1": "notes"},
+        )])
 
-    def test_extract_verify_holds_the_tables_beside_the_store_row_for_row(self):
+    def test_extract_verify_holds_the_transcript_row_for_row(self):
         import tempfile
         from collections import Counter
         from pathlib import Path
@@ -6854,21 +5784,16 @@ class ExtractVerifyTest(TestCase):
                 {"conversation_id": minutes, "turn_index": 0, "content": "Who chairs the committee?"},
                 {"conversation_id": minutes, "turn_index": 1, "content": "The eldest member."},
             ],
-            "pg_tool_invocations": [
-                {"conversation_id": minutes, "turn_index": 1, "tool_name": "lookup"},
-                {"conversation_id": minutes, "turn_index": 1, "tool_name": "lookup"},
-            ],
         })
         logs = Counter({(minutes, 0): 1, (minutes, 1): 1})
-        calls = Counter({(minutes, 1, "lookup"): 2})
-        counts = {"facts": 1, "pg_conversation_logs": 2, "pg_tool_invocations": 2}
+        counts = {"facts": 1, "pg_conversation_logs": 2}
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "memcore.json"
             path.write_text(export.model_dump_json(), encoding="utf-8")
 
             def verify(live_counts=counts, **rows):
-                live = {"pg_conversation_logs": logs, "pg_tool_invocations": calls, **rows}
+                live = {"pg_conversation_logs": logs, **rows}
                 return verify_artifact(path, live_counts, live)
 
             ok, artifact_counts, mismatches = verify()
@@ -6893,14 +5818,7 @@ class ExtractVerifyTest(TestCase):
                 "pg_conversation_logs: artifact=2 live=1 (0 live not in the artifact, "
                 "1 of the artifact not live in the channels)",
             ])
-            # An audit row is counted under its name.
-            _, _, mismatches = verify(pg_tool_invocations=Counter({(minutes, 1, "lookup"): 1}))
-            self.assertEqual(mismatches, [
-                "pg_tool_invocations: artifact=2 live=1 (0 live not in the artifact, "
-                "1 of the artifact not live in the channels)",
-            ])
-            # A family the store counts is still held by its count, and a table that is
-            # not beside this store is not held at all.
+            # A family the store counts is held by its count.
             ok, _, mismatches = verify_artifact(path, {**counts, "facts": 2}, {"pg_conversation_logs": logs})
             self.assertEqual((ok, mismatches), (False, ["facts: artifact=1 live=2"]))
 
@@ -6933,33 +5851,17 @@ class EvalSnapshotRestoreTest(MemoryTestBase):
         )
         return {"turn": turn.id, "entity": entity.id, "fact": fact.id}
 
-    # Where each kind is kept when the process runs on PostgreSQL.
+    # Where each kind is kept.
     _TABLES = {"Fact": "memory_facts", "Entity": "memory_entities", "Turn": "memory_turns"}
 
-    @staticmethod
-    def _on_postgres() -> bool:
-        from agentx_ai.kit.agent_memory.memory.backend import POSTGRES, memory_store
-
-        return memory_store() == POSTGRES
-
     def _delete_user(self, user_id):
-        if self._on_postgres():
-            forget_memory_rows(user_id)
-            return
-        with Neo4jConnection.session() as session:
-            session.run("MATCH (n) WHERE n.user_id = $uid DETACH DELETE n", uid=user_id).consume()
+        forget_test_user(user_id)
 
     def _count(self, user_id, label):
         from agentx_ai.kit.agent_memory.memory.scope import user_scope
 
-        if self._on_postgres():
-            with user_scope(user_id) as session:
-                return int(session.execute(text(f"SELECT count(*) FROM {self._TABLES[label]}")).scalar_one())  # noqa: S608 — names from _TABLES
-        with Neo4jConnection.session() as session:
-            rec = session.run(
-                f"MATCH (n:{label}) WHERE n.user_id = $uid RETURN count(n) AS c", uid=user_id,
-            ).single()
-            return rec["c"] if rec else 0
+        with user_scope(user_id) as session:
+            return int(session.execute(text(f"SELECT count(*) FROM {self._TABLES[label]}")).scalar_one())  # noqa: S608 — names from _TABLES
 
     def test_snapshot_bundles_users_and_restores_per_user(self):
         import json
@@ -7095,61 +5997,12 @@ class ProcedureReflexRenderTest(TestCase):
 
 
 class ProcedureWritePathTest(TestCase):
-    """ProceduralMemory.learn_procedure / reinforce_procedure / get_reflex_procedures."""
-
-    def _procedural(self):
-        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
-        pm = ProceduralMemory()
-        pm.embedder = MagicMock()
-        pm.embedder.embed_single.return_value = [0.1] * 1024
-        return pm
-
-    def test_learn_procedure_creates_node(self) -> None:
-        mock_neo4j = create_mock_neo4j_session()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as sess:
-            sess.return_value = mock_neo4j
-            pm = self._procedural()
-            proc = pm.learn_procedure(
-                trigger="when presenting a recommendation",
-                body="give options with rationales",
-                rationale="user prefers to weigh alternatives",
-                channel="_global",
-                signal_kinds=["explicit_rule"],
-                evidence_refs=["cand:1"],
-                conversation_ids=["conv-1"],
-                user_id="default",
-            )
-        cypher = mock_neo4j.run.call_args[0][0]
-        self.assertIn("CREATE (p:Procedure", cypher)
-        self.assertIn("HAS_PROCEDURE", cypher)
-        self.assertEqual(proc.trigger, "when presenting a recommendation")
-        self.assertEqual(proc.strength, 1)
-
-    def test_reinforce_procedure_increments_strength(self) -> None:
-        mock_neo4j = create_mock_neo4j_session()
-        mock_neo4j.run.return_value.single.return_value = {"updated_id": "proc-1"}
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as sess:
-            sess.return_value = mock_neo4j
-            pm = self._procedural()
-            ok = pm.reinforce_procedure("proc-1", evidence_refs=["cand:2"], signal_kinds=["correction"])
-        cypher = mock_neo4j.run.call_args[0][0]
-        self.assertTrue(ok)
-        self.assertIn("p.strength = coalesce(p.strength, 1) + 1", cypher)
-
-    def test_get_reflex_procedures_returns_dicts(self) -> None:
-        mock_neo4j = create_mock_neo4j_session()
-        mock_neo4j.run.return_value = [
-            {"trigger": "t1", "body": "b1", "scope": "_global", "strength": 5},
-        ]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as sess:
-            sess.return_value = mock_neo4j
-            pm = self._procedural()
-            out = pm.get_reflex_procedures(["_global"], limit=5)
-        self.assertEqual(out[0]["body"], "b1")
+    """ProceduralMemory.get_reflex_procedures with nothing to ask for."""
 
     def test_get_reflex_procedures_empty_channels(self) -> None:
-        pm = self._procedural()
-        self.assertEqual(pm.get_reflex_procedures([], limit=5), [])
+        with patch("agentx_ai.kit.agent_memory.memory.postgres.procedural.user_scope") as scope:
+            self.assertEqual(ProceduralMemory().get_reflex_procedures([], limit=5, user_id="ada"), [])
+        scope.assert_not_called()
 
 
 class ProcedureDistillStageTest(TestCase):
@@ -7689,9 +6542,6 @@ class EvalRecallCompareCommandTest(SimpleTestCase):
             patcher = patch.object(er.Command, name, side_effect=fail)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(Neo4jConnection, "session", side_effect=fail)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.CommandError = CommandError
 
     @staticmethod
@@ -7876,10 +6726,13 @@ class EvalRecallSeedAndArmTest(MemoryTestBase):
                         self.assertNotIn("cross_encoder_loaded", result)
             finally:
                 cmd._cleanup()
-        with Neo4jConnection.session() as s:
-            rec = s.run("MATCH (n) WHERE n.user_id = $uid RETURN count(n) AS c",
-                        uid=uid).single()
-        self.assertEqual(rec["c"], 0, "cleanup left eval nodes behind")
+        from agentx_ai.kit.agent_memory.memory.scope import MEMORY_TABLES, user_scope
+        with user_scope(uid) as session:
+            left = {
+                table: count for table in MEMORY_TABLES
+                if (count := session.execute(text(f"SELECT count(*) FROM {table}")).scalar_one())  # noqa: S608 — names from MEMORY_TABLES
+            }
+        self.assertEqual(left, {}, "cleanup left eval rows behind")
 
     def test_cleanup_clears_the_runs_rows_from_the_transcript_and_the_audit_log(self) -> None:
         er, patcher, uid = self._patched()
@@ -7918,26 +6771,22 @@ class EvalRecallSeedAndArmTest(MemoryTestBase):
             er.Command()._cleanup()
         self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((0, 0), (1, 1)))
 
-    def test_cleanup_clears_the_consolidation_runs_rows_from_the_transcript_and_the_tool_log(self) -> None:
+    def test_cleanup_clears_the_consolidation_runs_rows_from_the_transcript(self) -> None:
         from unittest.mock import patch as _patch
         from uuid import uuid4 as _uuid4
         from agentx_ai.management.commands import eval_consolidation as ec
         uid = f"_eval_test_{_uuid4().hex[:6]}"
         lookalike = uid.replace("_", "X") + "_main"  # as above: what a LIKE pattern would take too
-        counts = text(
-            "SELECT (SELECT count(*) FROM conversation_logs WHERE channel = :channel), "
-            "(SELECT count(*) FROM tool_invocations WHERE channel = :channel)"
-        )
+        count = text("SELECT count(*) FROM conversation_logs WHERE channel = :channel")
 
-        def left(channel: str) -> tuple[int, int]:
+        def left(channel: str) -> int:
             with get_postgres_session() as ses:
-                return tuple(ses.execute(counts, {"channel": channel}).one())
+                return int(ses.execute(count, {"channel": channel}).scalar_one())
 
         def forget() -> None:
             with get_postgres_session() as ses:
                 for channel in (f"{uid}_main", lookalike):
                     ses.execute(text("DELETE FROM conversation_logs WHERE channel = :c"), {"c": channel})
-                    ses.execute(text("DELETE FROM tool_invocations WHERE channel = :c"), {"c": channel})
 
         self.addCleanup(forget)
         with get_postgres_session() as ses:
@@ -7947,15 +6796,11 @@ class EvalRecallSeedAndArmTest(MemoryTestBase):
                     "INSERT INTO conversation_logs (conversation_id, turn_index, role, content, channel) "
                     "VALUES (CAST(:conversation AS uuid), 0, 'user', 'Turn 0', :channel)"
                 ), {"conversation": conversation, "channel": channel})
-                ses.execute(text(
-                    "INSERT INTO tool_invocations (conversation_id, turn_index, tool_name, tool_input, channel) "
-                    "VALUES (CAST(:conversation AS uuid), 0, 'lookup', CAST('{}' AS jsonb), :channel)"
-                ), {"conversation": conversation, "channel": channel})
-        self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((1, 1), (1, 1)))
+        self.assertEqual((left(f"{uid}_main"), left(lookalike)), (1, 1))
 
         with _patch.multiple(ec, EVAL_USER=uid, CHANNEL_PREFIX=uid):
             ec.Command()._cleanup([])
-        self.assertEqual((left(f"{uid}_main"), left(lookalike)), ((0, 0), (1, 1)))
+        self.assertEqual((left(f"{uid}_main"), left(lookalike)), (0, 1))
 
     def test_settings_unpinned_after_arm_exception(self) -> None:
         if not embeddings_compatible():
@@ -8061,19 +6906,6 @@ class EntityMergeUtilTest(TestCase):
                          [call("surv", "dup1", user_id="ada"), call("surv", "dup2", user_id="ada")])
         store.collapse_parallel_relationships.assert_called_once_with("surv", user_id="ada")
 
-    def test_a_group_with_no_owner_is_merged_without_one(self) -> None:
-        # The graph holds promoted entities that belong to nobody.
-        from agentx_ai.kit.agent_memory.maintenance import entity_merge as em
-        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
-        store = MagicMock(spec=EntityMaintenance)
-        store.rewrite_and_delete_duplicate.return_value = 0
-        store.collapse_parallel_relationships.return_value = 0
-        em.merge_entity_group(
-            store, ids=["surv", "dup"], names=["A", "a"], alias_lists=[[], []],
-            descriptions=[None, None], access_counts=[0, 0],
-        )
-        store.rewrite_and_delete_duplicate.assert_called_once_with("surv", "dup", user_id=None)
-
     def test_command_delegates(self) -> None:
         from agentx_ai.management.commands.dedupe_entities import Command
         from agentx_ai.kit.agent_memory.maintenance import entity_merge as em
@@ -8147,7 +6979,7 @@ class WithinBatchEntityDedupTest(TestCase):
 
 
 class StoreTimeEntityEmbeddingTest(TestCase):
-    """_store_conversation_entities: new entities reach the UNWIND with vectors.
+    """_store_conversation_entities: new entities reach the store with vectors.
 
     With the semantic band ON, each candidate is embedded once during band
     lookup and that vector rides onto the minted entity; the batch pass only
@@ -8163,42 +6995,43 @@ class StoreTimeEntityEmbeddingTest(TestCase):
         memory.semantic.vector_search_entities.return_value = []
         memory.embedder.embed.side_effect = embed_side_effect
         memory.embedder.embed_single.return_value = [0.3] * 4
-        session = MagicMock()
-        session.run.return_value.single.return_value = {"stored": 2}
+        store = MagicMock(spec=ConsolidationStore)
         metrics = ConsolidationMetrics(job_id="t", started_at=datetime.now(UTC))
         from agentx_ai.kit.agent_memory.config import get_settings, pin_memory_settings
         override = get_settings().model_copy(
             update={"semantic_entity_linking_enabled": band})
         with pin_memory_settings(override):
             count = jobs_mod._store_conversation_entities(
-                ConsolidationStore(session), memory,
+                store, memory,
                 [{"name": "Kyoto", "type": "Location"}, {"name": "Lisbon", "type": "Location"}],
                 {}, "u", "_global", "c", metrics, [],
             )
-        return memory, session, count
+        return memory, store, count
 
-    def _stored_entities(self, session):
-        call = session.run.call_args_list[0]
-        return call.kwargs.get("entities") or call[1].get("entities")
+    def _stored_entities(self, store):
+        store.store_entities.assert_called_once()
+        entities = store.store_entities.call_args.args[0]
+        self.assertEqual(len(entities), 2)
+        return entities
 
     def test_band_off_batch_embed_assigns_vectors(self) -> None:
-        memory, session, _ = self._run(embed_side_effect=[[[0.1] * 4, [0.2] * 4]])
+        memory, store, _ = self._run(embed_side_effect=[[[0.1] * 4, [0.2] * 4]])
         memory.embedder.embed.assert_called_once()
         self.assertEqual(len(memory.embedder.embed.call_args.args[0]), 2)
-        self.assertTrue(all(e["embedding"] is not None
-                            for e in self._stored_entities(session)))
+        self.assertTrue(all(e.embedding is not None
+                            for e in self._stored_entities(store)))
 
     def test_band_on_reuses_lookup_vector_no_batch_call(self) -> None:
-        memory, session, _ = self._run(embed_side_effect=RuntimeError("unused"), band=True)
+        memory, store, _ = self._run(embed_side_effect=RuntimeError("unused"), band=True)
         # Band lookup embedded each candidate once; nothing left for the batch.
         memory.embedder.embed.assert_not_called()
-        self.assertTrue(all(e["embedding"] == [0.3] * 4
-                            for e in self._stored_entities(session)))
+        self.assertTrue(all(e.embedding == [0.3] * 4
+                            for e in self._stored_entities(store)))
 
     def test_embed_failure_degrades_to_none(self) -> None:
-        memory, session, count = self._run(embed_side_effect=RuntimeError("model down"))
-        self.assertTrue(all(e["embedding"] is None
-                            for e in self._stored_entities(session)))
+        _, store, _ = self._run(embed_side_effect=RuntimeError("model down"))
+        self.assertTrue(all(e.embedding is None
+                            for e in self._stored_entities(store)))
 
 
 class SemanticBandLinkingTest(TestCase):
@@ -8288,13 +7121,13 @@ class RelationshipEndpointRecoveryTest(TestCase):
         memory.semantic.find_entity_by_name_or_alias.side_effect = find_side_effect
         memory.semantic.vector_search_entities.return_value = list(candidates)
         memory.embedder.embed_single.return_value = [0.1] * 4
-        session = MagicMock()
+        store = MagicMock(spec=ConsolidationStore)
         metrics = ConsolidationMetrics(job_id="t", started_at=datetime.now(UTC))
         count = _batch_store_relationships(
-            ConsolidationStore(session), rels, entity_map,
+            store, rels, entity_map,
             memory=memory, user_id="u", channel="_global", metrics=metrics,
         )
-        return count, metrics, session
+        return count, metrics, store
 
     def test_exact_lookup_recovers_endpoint(self) -> None:
         count, metrics, _ = self._store(
@@ -8316,7 +7149,7 @@ class RelationshipEndpointRecoveryTest(TestCase):
         self.assertEqual(metrics.relationships_dropped, 0)
 
     def test_unresolvable_drops_with_counter(self) -> None:
-        count, metrics, session = self._store(
+        count, metrics, store = self._store(
             [{"source": "Ghost", "target": "Phantom", "type": "haunts"}],
             {},
             find_side_effect=[None, None],
@@ -8324,7 +7157,7 @@ class RelationshipEndpointRecoveryTest(TestCase):
         )
         self.assertEqual(count, 0)
         self.assertEqual(metrics.relationships_dropped, 1)
-        session.run.assert_not_called()  # nothing valid to store
+        store.store_relationships.assert_not_called()  # nothing valid to store
 
 
 class RelationshipMetricsSurfaceTest(TestCase):
@@ -8387,32 +7220,26 @@ class RelationshipMetricsSurfaceTest(TestCase):
         self.assertIn("gray_zone=", line)
 
 
-@graph_store_only
 class EntityEmbeddingBackfillTest(TestCase):
-    """_backfill_entity_embeddings: bounded batch embed + UNWIND write."""
+    """_backfill_entity_embeddings: one bounded batch is embedded and handed to the store."""
 
     def test_backfill_embeds_and_writes(self) -> None:
         from agentx_ai.kit.agent_memory.consolidation import jobs as jobs_mod
-        session = MagicMock()
         rows = [
-            {"id": "e-1", "name": "RAG", "description": None, "type": "Concept"},
-            {"id": "e-2", "name": "Kyoto", "description": "city", "type": "Location"},
+            {"id": "e-1", "user_id": "ada", "name": "RAG", "description": None, "type": "Concept"},
+            {"id": "e-2", "user_id": "grace", "name": "Kyoto", "description": "city", "type": "Location"},
         ]
-        run_results = [MagicMock(**{"__iter__.return_value": iter(rows)}), MagicMock()]
-        session.run.side_effect = run_results
+        store = MagicMock()
+        store.entities_missing_embeddings.return_value = rows
         embedder = MagicMock()
         embedder.embed.return_value = [[0.1] * 4, [0.2] * 4]
-        ctx = MagicMock()
-        ctx.__enter__ = MagicMock(return_value=session)
-        ctx.__exit__ = MagicMock(return_value=False)
-        with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session",
-                   return_value=ctx), \
+        with patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store", return_value=store), \
              patch.object(jobs_mod, "get_embedder", return_value=embedder):
             n = jobs_mod._backfill_entity_embeddings(limit=200)
         self.assertEqual(n, 2)
-        items = session.run.call_args_list[1].kwargs["items"]
-        self.assertEqual(items[0]["id"], "e-1")
-        self.assertEqual(len(items), 2)
+        (items,) = store.set_entity_embeddings.call_args.args
+        self.assertEqual([(item["id"], item["user_id"], item["embedding"]) for item in items],
+                         [("e-1", "ada", [0.1] * 4), ("e-2", "grace", [0.2] * 4)])
 
 
 class TurnEmbeddingBackfillTest(TestCase):
@@ -8420,7 +7247,7 @@ class TurnEmbeddingBackfillTest(TestCase):
     per request, and each request's vectors are written as soon as they are back;
     a text the embedder refuses twice, with a probe answered before and after, is
     marked, and a failure that says nothing of the text ends the pass. The store
-    and the embedder are stand-ins, so this runs the same on either store; the
+    and the embedder are stand-ins, so no database is needed; the
     cross-user contract runs the pass on real ones."""
 
     BACKEND = "agentx_ai.kit.agent_memory.memory.backend.cross_user_store"
@@ -9403,109 +8230,81 @@ class PromptTemplateRenderTest(TestCase):
 
 
 class MemoryStoreBoundaryTest(TestCase):
-    """The memory classes are the only door to the memory store (ADR-21, Slice 1 of
-    todo/backlog/memory-store-consolidation.md). Outside them, a module may hold no
-    more Cypher strings and open no more Neo4j sessions than it did when this guard
-    landed; each sub-slice moves some behind a memory-class method and lowers its
-    row here. The baseline only shrinks: the second test fails when a count drops
-    and the row wasn't lowered with it.
+    """The memory classes are the only door to the memory store (ADR-21): outside
+    ``kit/agent_memory/memory/`` no module names one of the ``memory_*`` tables in a
+    string, and no module anywhere holds a graph query or imports a graph driver.
 
-    Counting is token-based, so comments and docstrings that merely mention Cypher
-    don't count. Schema-init and migration commands stay backend-specific (the plan
-    keeps them per store), and tests are out of scope.
+    Token-based, so a comment does not count; a string literal does, docstrings
+    included. Tests are out of scope.
     """
 
     BASE = Path(__file__).resolve().parent
-    STORE = ("kit/agent_memory/memory/", "kit/agent_memory/query_utils.py", "kit/agent_memory/connections.py")
-    BACKEND_SPECIFIC = ("management/commands/init_memory_schema.py", "management/commands/migrate_schema.py")
-
-    # module → (Cypher strings, Neo4j session/driver openings). Measured 2026-11-17 at
-    # 127 strings and 37 openings in 14 modules; empty since 2026-11-20 (Slice 1 done):
-    # no module outside the memory classes may hold Cypher or open a Neo4j session.
-    BASELINE: dict[str, tuple[int, int]] = {}
+    STORE = "kit/agent_memory/memory/"
 
     _CYPHER = re.compile(
         r"\b(?:OPTIONAL\s+MATCH|MATCH|MERGE|CREATE)\s*\(|\bCALL\s+(?:db|apoc|gds)\."
         r"|\bUNWIND\s+\$|\bDETACH\s+DELETE\b"
     )
-    _OPENERS = {"session", "get_driver"}
 
     @classmethod
     def _measure(cls, source: str) -> tuple[int, int]:
-        """(Cypher string literals, `Neo4jConnection.session(`/`.get_driver(` calls)."""
-        import io
+        """(string literals holding a graph query, string literals holding a statement
+        on a memory table)."""
         import tokenize
 
-        cypher = openers = 0
+        from agentx_ai.kit.agent_memory.memory.scope import MEMORY_TABLES
+
+        on_a_table = re.compile(rf"\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:{'|'.join(MEMORY_TABLES)})\b", re.IGNORECASE)
+        cypher = tables = 0
         fstring: list[str] | None = None
-        tail: list[str] = []  # the last three significant tokens, for NAME . NAME (
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            literal = None
             if tok.type == tokenize.STRING:
-                cypher += bool(cls._CYPHER.search(tok.string))
+                literal = tok.string
             elif tok.type == tokenize.FSTRING_START:
                 fstring = [tok.string]
             elif tok.type == tokenize.FSTRING_MIDDLE and fstring is not None:
                 fstring.append(tok.string)
             elif tok.type == tokenize.FSTRING_END and fstring is not None:
-                cypher += bool(cls._CYPHER.search("".join(fstring)))
-                fstring = None
-            if tok.type in (tokenize.NAME, tokenize.OP):
-                tail = [*tail[-2:], tok.string]
-                if len(tail) == 3 and tail[0] == "Neo4jConnection" and tail[1] == "." and tail[2] in cls._OPENERS:
-                    openers += 1
-        return cypher, openers
+                literal, fstring = "".join(fstring), None
+            if literal is not None:
+                cypher += bool(cls._CYPHER.search(literal))
+                tables += bool(on_a_table.search(literal))
+        return cypher, tables
 
-    def _counts(self) -> dict[str, tuple[int, int]]:
-        counts = {}
-        for path in sorted(self.BASE.rglob("*.py")):
-            rel = path.relative_to(self.BASE).as_posix()
-            if (path.name.startswith("tests") or path.name == "test_utils.py"
-                    or rel.startswith(self.STORE) or rel in self.BACKEND_SPECIFIC):
-                continue
-            found = self._measure(path.read_text(encoding="utf-8"))
-            if any(found):
-                counts[rel] = found
-        return counts
+    def _sources(self) -> dict[str, str]:
+        return {
+            path.relative_to(self.BASE).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted(self.BASE.rglob("*.py"))
+            if not path.name.startswith("tests") and path.name != "test_utils.py"
+        }
 
-    def test_measure_counts_queries_and_openers_not_prose(self):
+    def test_measure_counts_statements_not_comments(self):
         source = (
-            '# MATCH (n) in a comment is not a query\n'
-            'def f(uid):\n'
-            '    """Runs MATCH (u:User) — a docstring is still a string literal."""\n'
-            '    with Neo4jConnection.session() as s:\n'
-            '        s.run("MATCH (u:User {id: $uid}) RETURN u", uid=uid)\n'
-            '        s.run(f"MERGE (c:Conversation {{id: \'{uid}\'}})")\n'
-            '    driver = Neo4jConnection.get_driver()\n'
-            '    return "matches (if any)"\n'
+            '# MATCH (n) or SELECT id FROM memory_facts in a comment is not a statement\n'
+            'def f(session, uid):\n'
+            '    session.run("MATCH (u:User {id: $uid}) RETURN u", uid=uid)\n'
+            '    session.run(f"MERGE (c:Conversation {{id: \'{uid}\'}})")\n'
+            '    session.execute("SELECT id FROM memory_facts")\n'
+            '    session.execute(f"DELETE FROM memory_turns WHERE id = {uid}")\n'
+            '    session.execute("SELECT id FROM conversation_logs")\n'
+            '    return "matches (if any) in memory_facts"\n'
         )
-        # The docstring counts: a string literal is a string literal. Keep Cypher
-        # out of docstrings in non-store modules, or describe it in prose.
-        self.assertEqual(self._measure(source), (3, 2))
+        self.assertEqual(self._measure(source), (2, 2))
 
-    def test_no_new_cypher_or_sessions_outside_the_memory_classes(self):
-        over = {
-            module: {"now": found, "allowed": self.BASELINE.get(module, (0, 0))}
-            for module, found in self._counts().items()
-            if any(n > a for n, a in zip(found, self.BASELINE.get(module, (0, 0)), strict=True))
-        }
-        self.assertEqual(
-            over, {},
-            "Cypher or a Neo4j session outside the memory classes. Add a method to the "
-            "memory class that owns the data and call it instead (ADR-21, Slice 1). "
-            "Counts are (Cypher strings, session/driver openings).",
-        )
+    def test_no_module_holds_a_graph_query_or_a_graph_driver(self):
+        sources = self._sources()
+        self.assertEqual([name for name, source in sources.items() if self._measure(source)[0]], [])
+        imports = re.compile(r"^\s*(?:from|import)\s+neo4j\b", re.MULTILINE)
+        self.assertEqual([name for name, source in sources.items() if imports.search(source)], [])
 
-    def test_baseline_only_shrinks(self):
-        counts = self._counts()
-        stale = {
-            module: {"baseline": allowed, "now": counts.get(module, (0, 0))}
-            for module, allowed in self.BASELINE.items()
-            if counts.get(module, (0, 0)) != allowed
-        }
+    def test_only_the_memory_classes_name_the_memory_tables(self):
+        found = {name: self._measure(source)[1] for name, source in self._sources().items()}
+        self.assertGreater(sum(n for name, n in found.items() if name.startswith(self.STORE)), 50)  # the scan sees them
         self.assertEqual(
-            stale, {},
-            "A module now holds less Cypher than its baseline row allows. Lower the row "
-            "(delete it at (0, 0)) so the gain can't be spent again.",
+            {name: n for name, n in found.items() if n and not name.startswith(self.STORE)}, {},
+            "A statement on a memory table outside the memory classes. Add a method to the "
+            "memory class that owns the data and call it instead (ADR-21).",
         )
 
 
@@ -9523,12 +8322,8 @@ class MemoryScopeBoundaryTest(TestCase):
     BASE = Path(__file__).resolve().parent
     SCOPE_MODULE = "kit/agent_memory/memory/scope.py"
     # Who may enter the system scope. Cross-user work goes through CrossUserStore
-    # (its entity_maintenance() and eval_harness() included). The module of its
-    # PostgreSQL twin joins this list when Slice 3 adds it, and nothing else does.
-    SYSTEM_SCOPE_CALLERS = (
-        "kit/agent_memory/memory/cross_user.py",
-        "kit/agent_memory/memory/postgres/cross_user.py",
-    )
+    # (its entity_maintenance() and eval_harness() included).
+    SYSTEM_SCOPE_CALLERS = ("kit/agent_memory/memory/postgres/cross_user.py",)
 
     # A role switch, or a way out of one. `SET role = …` is an UPDATE of a column
     # called role, which turns have, so an equals sign rules a match out.
@@ -10047,9 +8842,9 @@ class MemoryStoreSchemaLiveTest(TestCase):
         self.assertEqual(indexed, searched)
 
     def test_a_vector_search_ranks_only_the_users_own_rows(self):
-        # The reason to move (ADR-21): the scope is part of the search, so another
-        # user's nearer vector can't take a place in this user's results. The
-        # search goes the way the twins' does (`nearest_rows`), because the index
+        # The scope is part of the search (ADR-21), so another user's nearer vector
+        # can't take a place in this user's results. The search goes the way the
+        # memory classes' does (`nearest_rows`), because the index
         # alone does not promise that: it ranks first and filters after, and what it
         # ranks includes rows deleted since the last vacuum. Asked directly, on a
         # database that has seen deletions, it can hand this user nothing.
@@ -10112,618 +8907,14 @@ class MemoryStoreSchemaLiveTest(TestCase):
         )
 
 
-@graph_store_only
-class CrossUserStoreTest(TestCase):
-    """memory/cross_user.py — the one memory class whose operations span every user."""
-
-    @staticmethod
-    def _session(run_result):
-        session = MagicMock()
-        session.run.return_value = run_result
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        return cm, session
-
-    def test_count_conversations_reads_the_count_or_zero(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        result = MagicMock()
-        result.single.return_value = {"n": 7}
-        cm, _ = self._session(result)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            self.assertEqual(CrossUserStore().count_conversations(), 7)
-        result.single.return_value = None
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            self.assertEqual(CrossUserStore().count_conversations(), 0)
-
-    def test_list_user_ids_skips_empty_ids(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        cm, _ = self._session([{"uid": "u1"}, {"uid": None}, {"uid": ""}, {"uid": "u2"}])
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            self.assertEqual(CrossUserStore().list_user_ids(), ["u1", "u2"])
-
-    def test_wipe_all_counts_the_graph_and_both_mirror_tables(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore, WipeResult
-        graph = MagicMock()
-        graph.single.return_value = {"n": 5}
-        cm, _ = self._session(graph)
-        pg = MagicMock()
-        pg.execute.return_value.rowcount = 3
-        pg_cm = MagicMock()
-        pg_cm.__enter__.return_value = pg
-        pg_cm.__exit__.return_value = False
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-             patch('agentx_ai.kit.agent_memory.memory.cross_user.get_postgres_session', return_value=pg_cm):
-            self.assertEqual(CrossUserStore().wipe_all(), WipeResult(5, 6, None))
-        tables = [str(c.args[0]) for c in pg.execute.call_args_list]
-        self.assertEqual(tables, ["DELETE FROM conversation_logs", "DELETE FROM memory_audit_log"])
-
-    def test_wipe_all_reports_a_postgres_failure_after_the_graph_wipe(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore, WipeResult
-        graph = MagicMock()
-        graph.single.return_value = {"n": 5}
-        cm, session = self._session(graph)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-             patch('agentx_ai.kit.agent_memory.memory.cross_user.get_postgres_session',
-                   side_effect=RuntimeError("pg down")):
-            self.assertEqual(CrossUserStore().wipe_all(), WipeResult(5, 0, "pg down"))
-        session.run.assert_called_once()
-
-    def test_rename_agent_entities_targets_the_agent_id_across_users(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        cm, session = self._session(MagicMock())
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            CrossUserStore().rename_agent_entities("bold-cosmic-falcon", "Atlas", "Mobius")
-        query = session.run.call_args.args[0]
-        self.assertIn("e.id ENDS WITH (':' + $agent_id)", query)
-        self.assertNotIn("user_id", query)  # every user's copy of the agent
-        self.assertEqual(
-            session.run.call_args.kwargs,
-            {"agent_id": "bold-cosmic-falcon", "old_name": "Atlas", "new_name": "Mobius"},
-        )
-
-    def test_agent_rename_on_profile_save_goes_through_the_store_and_never_raises(self):
-        from agentx_ai.agent.profiles import _propagate_agent_rename
-        target = 'agentx_ai.kit.agent_memory.memory.cross_user.CrossUserStore.rename_agent_entities'
-        with patch(target) as rename:
-            _propagate_agent_rename("bold-cosmic-falcon", "Atlas", "Mobius")
-        rename.assert_called_once_with("bold-cosmic-falcon", "Atlas", "Mobius")
-        with patch(target, side_effect=RuntimeError("neo4j down")), \
-             self.assertLogs('agentx_ai.agent.profiles', level='WARNING') as logs:
-            _propagate_agent_rename("bold-cosmic-falcon", "Atlas", "Mobius")
-        self.assertIn("Failed to propagate agent rename", logs.output[0])
-
-    def test_cluster_wipe_reports_both_halves_as_before(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import WipeResult
-        from agentx_ai.kit.agent_memory.portability import cluster
-        log, err = MagicMock(), MagicMock()
-        with patch('agentx_ai.kit.agent_memory.memory.cross_user.CrossUserStore.wipe_all',
-                   return_value=WipeResult(4, 2, "pg down")):
-            cluster.wipe_cluster(log, err)
-        err.assert_called_once_with("  postgres wipe note: pg down")
-        log.assert_called_once_with("  wiped Neo4j nodes=4, postgres rows=2")
-
-    # The consolidation background jobs' queries (Slice 1a, part 1).
-
-    def test_decay_salience_runs_each_rate_against_its_own_query(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        entities, facts = MagicMock(), MagicMock()
-        entities.single.return_value = {"decayed_count": 3}
-        facts.single.return_value = None
-        cm, session = self._session(None)
-        session.run.side_effect = [entities, facts]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            self.assertEqual(CrossUserStore().decay_salience(0.9, 0.95), (3, 0))
-        entity_call, fact_call = session.run.call_args_list
-        self.assertIn("MATCH (e:Entity)", entity_call.args[0])
-        self.assertEqual(entity_call.kwargs, {"decay_rate": 0.9})
-        self.assertIn("MATCH (f:Fact)", fact_call.args[0])
-        self.assertEqual(fact_call.kwargs, {"decay_rate": 0.95})
-
-    def test_archive_and_prune_passes_the_retention_as_text(self):
-        # The query builds the duration as 'P' + $days + 'D', which needs a string.
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        archived, pruned = MagicMock(), MagicMock()
-        archived.single.return_value = {"archived_count": 2}
-        pruned.single.return_value = {"deleted_count": 5}
-        cm, session = self._session(None)
-        session.run.side_effect = [archived, pruned]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            self.assertEqual(CrossUserStore().archive_and_prune(90), (2, 5))
-        self.assertEqual(session.run.call_args_list[0].kwargs, {"days": "90"})
-
-    def test_reset_markers_clears_the_turns_too(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        conversations = MagicMock()
-        conversations.single.return_value = {"reset_count": 4}
-        cm, session = self._session(None)
-        session.run.side_effect = [conversations, MagicMock()]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            self.assertEqual(CrossUserStore().reset_consolidation_markers(), 4)
-        turn_query = session.run.call_args_list[1].args[0]
-        self.assertIn("MATCH (t:Turn)", turn_query)
-        self.assertIn("IN TRANSACTIONS OF 10000 ROWS", turn_query)
-
-    def test_owner_of_conversation_is_none_without_an_owner(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        result = MagicMock()
-        cm, session = self._session(result)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            result.single.return_value = {"uid": "u7"}
-            self.assertEqual(CrossUserStore().owner_of_conversation("c1"), "u7")
-            result.single.return_value = {"uid": None}
-            self.assertIsNone(CrossUserStore().owner_of_conversation("c1"))
-            result.single.return_value = None
-            self.assertIsNone(CrossUserStore().owner_of_conversation("c1"))
-        self.assertEqual(session.run.call_args.kwargs, {"id": "c1"})
-
-    def test_set_entity_embeddings_consumes_the_write(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        result = MagicMock()
-        cm, session = self._session(result)
-        items = [{"id": "e1", "embedding": [0.1, 0.2]}]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            CrossUserStore().set_entity_embeddings(items)
-        self.assertEqual(session.run.call_args.kwargs, {"items": items})
-        result.consume.assert_called_once()
-
-    def test_turns_missing_embeddings_asks_for_turns_that_have_text_newest_first(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        rows = [{"id": "t2", "user_id": "u1", "content": "And who chairs it?"}]
-        cm, session = self._session(rows)
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-                patch('agentx_ai.kit.agent_memory.memory.cross_user._embedder_name', return_value="local:model-a"):
-            self.assertEqual(CrossUserStore().turns_missing_embeddings(50), rows)
-        query = " ".join(session.run.call_args.args[0].split())
-        self.assertIn("MATCH (t:Turn) WHERE t.embedding IS NULL AND trim(coalesce(t.content, '')) <> ''", query)
-        # A turn the embedder in use could not take is passed over.
-        self.assertIn("AND coalesce(t.embedding_refused_by, '') <> $embedder", query)
-        self.assertIn("ORDER BY t.timestamp DESC LIMIT $limit", query)
-        self.assertEqual(session.run.call_args.kwargs, {"limit": 50, "embedder": "local:model-a"})
-
-    def test_set_turn_embeddings_writes_where_a_turn_has_none_and_consumes_the_write(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        result = MagicMock()
-        cm, session = self._session(result)
-        items = [{"id": "t1", "user_id": "u1", "embedding": [0.1, 0.2]}]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            CrossUserStore().set_turn_embeddings(items)
-        query = " ".join(session.run.call_args.args[0].split())
-        self.assertIn("MATCH (t:Turn {id: item.id}) WHERE t.embedding IS NULL SET t.embedding = item.embedding", query)
-        self.assertEqual(session.run.call_args.kwargs, {"items": items})
-        result.consume.assert_called_once()
-
-    def test_turn_vector_size_answers_none_and_asks_the_graph_nothing(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session') as session:
-            self.assertIsNone(CrossUserStore().turn_vector_size())
-        session.assert_not_called()
-
-    def test_writes_raise_their_own_errors(self):
-        # An error that arrives after run() returns (a failed auto-commit, say) is
-        # still pending when the session closes, and the driver's Session.close()
-        # swallows it. Each write consumes, so that error reaches the caller.
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        result = MagicMock()
-        result.consume.side_effect = RuntimeError("constraint violated")
-        cm, _ = self._session(result)
-        store = CrossUserStore()
-        writes = {
-            "set_turn_embeddings": lambda: store.set_turn_embeddings(
-                [{"id": "t1", "embedding": [0.1]}]),
-            "rename_agent_entities": lambda: store.rename_agent_entities("a1", "Old", "New"),
-            "reset_consolidation_markers": store.reset_consolidation_markers,
-            "raise_promoted_entity": lambda: store.raise_promoted_entity("e1", 0.9, "proj"),
-            "create_global_entity": lambda: store.create_global_entity(
-                "e1", "Kyoto", "Location", None, 0.9, "proj"),
-            "raise_promoted_fact": lambda: store.raise_promoted_fact("f1", 0.9, "proj"),
-            "create_global_fact": lambda: store.create_global_fact(
-                "f1", "A claim", 0.9, "stated", "proj"),
-            "record_pattern_success": lambda: store.record_pattern_success(
-                "research", ["search"], "Use search", [0.1], "c1"),
-            "link_fact_to_entities": lambda: store.link_fact_to_entities("f1", ["e1"]),
-            "set_entity_embeddings": lambda: store.set_entity_embeddings(
-                [{"id": "e1", "embedding": [0.1]}]),
-            "attribute_fact_to_agent": lambda: store.attribute_fact_to_agent(
-                "f1", "Mobius forgets names", "hash", "agent:u1:a1"),
-        }
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            for name, write in writes.items():
-                with self.subTest(write=name), self.assertRaises(RuntimeError):
-                    write()
-
-
-@graph_store_only
-class PortabilityStoreTest(TestCase):
-    """memory/portability_store.py — one user's memory in bulk (export, import, Extract).
-    The live round-trip and Extract tests cover the queries against Neo4j; these pin
-    the glue around them: transactions, the replace-mode wipe, and result shaping."""
-
-    @staticmethod
-    def _session_with_tx():
-        tx = MagicMock()
-        session = MagicMock()
-        session.begin_transaction.return_value = tx
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        return cm, session, tx
-
-    @staticmethod
-    def _export(**families):
-        from types import SimpleNamespace
-        names = ("entities", "conversations", "turns", "facts", "goals",
-                 "strategies", "procedures", "tool_invocations",
-                 "entity_relationships", "entity_mentions")
-        return SimpleNamespace(**{n: families.get(n, []) for n in names})
-
-    def test_write_collections_is_one_transaction_and_wipes_only_on_replace(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-        store = PortabilityStore()
-        cm, _, tx = self._session_with_tx()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-             patch.object(PortabilityStore, '_wipe') as wipe:
-            results = store.write_collections("u1", self._export())
-        wipe.assert_not_called()
-        tx.commit.assert_called_once()
-        tx.rollback.assert_not_called()
-        self.assertEqual(set(results), {"entities", "conversations", "turns", "facts", "goals",
-                                        "strategies", "procedures", "tool_invocations",
-                                        "entity_relationships", "entity_mentions"})
-
-        cm, _, tx = self._session_with_tx()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-             patch.object(PortabilityStore, '_wipe') as wipe:
-            store.write_collections("u1", self._export(), replace=True, channel=["proj"])
-        wipe.assert_called_once_with(tx, "u1", ["proj"])
-        tx.commit.assert_called_once()
-
-    def test_write_collections_rolls_back_everything_on_any_error(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-        cm, _, tx = self._session_with_tx()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-             patch.object(PortabilityStore, '_write_facts', side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
-                PortabilityStore().write_collections("u1", self._export(facts=[{"id": "f1"}]))
-        tx.rollback.assert_called_once()
-        tx.commit.assert_not_called()
-
-    def test_wipe_channels_commits_its_own_transaction(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-        cm, _, tx = self._session_with_tx()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm), \
-             patch.object(PortabilityStore, '_wipe', return_value={"facts": 2}) as wipe:
-            self.assertEqual(PortabilityStore().wipe_channels("u1", ["proj"]), {"facts": 2})
-        wipe.assert_called_once_with(tx, "u1", ["proj"])
-        tx.commit.assert_called_once()
-
-    def test_read_collections_shapes_relationship_keys(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-        replies = {
-            "RETURN c ORDER BY c.id": [{"c": {"id": "c1"}}],
-            "RETURN t, c.id AS conversation_id": [{"t": {"id": "t1"}, "conversation_id": "c1"}],
-            "RETURN e ORDER BY e.id": [{"e": {"id": "e1"}}],
-            "RETURN f, entity_ids": [{"f": {"id": "f1"}, "entity_ids": ["e1", None]}],
-            "RETURN g, parent.id": [{"g": {"id": "g1"}, "parent_goal_id": None}],
-            "RETURN s, tool_names": [
-                {"s": {"id": "s1", "tool_sequence": ["stored"]}, "tool_names": [],
-                 "succeeded_in": ["c1", None], "failed_in": []},
-                {"s": {"id": "s2"}, "tool_names": ["web_search", None],
-                 "succeeded_in": [], "failed_in": ["c1"]},
-            ],
-            "RETURN p, conversation_ids": [{"p": {"id": "p1"}, "conversation_ids": [None, "c1"]}],
-            "RETURN inv, c.id AS conversation_id": [{"inv": {"tool_name": "x"}, "conversation_id": "c1"}],
-            "RETURN s.id AS source_id": [
-                {"source_id": "e1", "target_id": "e2", "rel": "RELATES_TO",
-                 "props": {"type": "works for", "confidence": 0.8, "source_id": "a property of that name"}},
-            ],
-            "RETURN c.id AS conversation_id, e.id AS entity_id": [
-                {"conversation_id": "c1", "entity_id": "e1", "props": {}},
-            ],
-        }
-
-        def run(query, **params):
-            self.assertEqual(params["channels"], ["proj"])
-            self.assertEqual(params["channel"], "proj")
-            return next(rows for marker, rows in replies.items() if marker in query)
-
-        session = MagicMock()
-        session.run.side_effect = run
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            out = PortabilityStore().read_collections("u1", ["proj"], include_global=False)
-
-        self.assertEqual(out["turns"], [{"id": "t1", "conversation_id": "c1"}])
-        self.assertEqual(out["facts"][0]["entity_ids"], ["e1"])
-        self.assertEqual(out["procedures"][0]["conversation_ids"], ["c1"])
-        # USES_TOOL edges win; with none, the stored property stands.
-        self.assertEqual(out["strategies"][0]["tool_sequence"], ["stored"])
-        self.assertEqual(out["strategies"][1]["tool_sequence"], ["web_search"])
-        self.assertEqual(out["strategies"][0]["succeeded_in"], ["c1"])
-        self.assertEqual(out["tool_invocations"], [{"tool_name": "x", "conversation_id": "c1"}])
-        # An edge is its own properties plus the ids of its ends, and the ids win.
-        self.assertEqual(out["entity_relationships"], [
-            {"type": "works for", "confidence": 0.8, "source_id": "e1", "target_id": "e2", "rel": "RELATES_TO"},
-        ])
-        self.assertEqual(out["entity_mentions"], [{"conversation_id": "c1", "entity_id": "e1"}])
-        # Exact scope: no `_global` spill in any clause.
-        for call in session.run.call_args_list:
-            self.assertNotIn("'_global'", call.args[0])
-
-    def test_an_import_never_puts_a_relationship_kind_into_a_statement_unchecked(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-        tx = MagicMock()
-        tx.run.return_value.single.return_value = {"c": 1}
-        rows = [
-            {"source_id": "a", "target_id": "b", "rel": "RELATES_TO", "type": "works for", "confidence": 0.8,
-             "created_at": "2026-01-01T00:00:00+00:00"},
-            # The same relationship again: one row is written, the later one.
-            {"source_id": "a", "target_id": "b", "rel": "RELATES_TO", "type": "works for", "confidence": 0.9},
-            {"source_id": "a", "target_id": "b"},  # no kind is RELATES_TO; no meaning is its own relationship
-            {"source_id": "a", "target_id": "c", "rel": "NEAR", "note": {"seen": [1, 2]}},
-            {"source_id": "a", "target_id": "d", "rel": "X]->(n) DETACH DELETE n //"},
-            {"source_id": "a", "target_id": "e", "rel": "works for"},
-            {"source_id": "a", "target_id": None, "rel": "NEAR"},
-            {"source_id": 7, "target_id": "b", "rel": "NEAR"},
-            # A name the graph can spell, but one of the relationships it is built from.
-            {"source_id": "a", "target_id": "f", "rel": "HAS_ENTITY"},
-            {"source_id": "a", "target_id": "g", "rel": "RELATES_TO", "type": 5},  # a meaning is text
-        ]
-        # Two kinds, and the double answers 1 to each statement. The five rows left out are said.
-        with self.assertLogs("agentx_ai.kit.agent_memory.memory.portability_store", level="WARNING") as logged:
-            self.assertEqual(PortabilityStore()._write_entity_relationships(tx, "u1", rows), (2, 2))
-        self.assertIn("left out 5 entity relationship(s)", logged.output[0])
-        calls = tx.run.call_args_list
-        statements = [call.args[0] for call in calls]
-        self.assertEqual(len(statements), 4)  # NEAR, then RELATES_TO: create what is missing, then write
-        for statement in statements:
-            self.assertNotIn("DETACH", statement)
-            self.assertNotIn("works for", statement)
-            self.assertNotIn("[r:HAS_ENTITY]", statement)
-        self.assertIn("[r:NEAR]", statements[0])
-        self.assertIn("[r:RELATES_TO]", statements[2])
-        self.assertEqual(calls[0].kwargs["rows"], calls[1].kwargs["rows"])
-        (near,) = calls[0].kwargs["rows"]
-        self.assertEqual((near["target_id"], near["props"]), ("c", {"note": '{"seen": [1, 2]}'}))
-        related = calls[2].kwargs["rows"]
-        self.assertEqual(
-            [(r["type"], r["meaning"]) for r in related], [("works for", "works for"), (None, ""), ("5", "5")],
-        )
-        self.assertEqual((related[0]["props"], related[0]["created_at"]), ({"confidence": 0.9}, None))
-        self.assertEqual({call.kwargs["user_id"] for call in calls}, {"u1"})
-        # Nothing to write, nothing run.
-        tx.reset_mock()
-        self.assertEqual(PortabilityStore()._write_entity_relationships(tx, "u1", [{"rel": "NEAR"}]), (0, 0))
-        self.assertEqual(PortabilityStore()._write_entity_mentions(tx, "u1", [{"conversation_id": "c1"}]), (0, 0))
-        tx.run.assert_not_called()
-
-    def test_an_import_writes_each_mention_once(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-        tx = MagicMock()
-        tx.run.return_value.single.return_value = {"created": 1, "total": 2}
-        rows = [
-            {"conversation_id": "c1", "entity_id": "e2", "channel": "proj"},
-            {"conversation_id": "c1", "entity_id": "e1"},
-            {"conversation_id": "c1", "entity_id": "e2"},
-            {"conversation_id": "c1", "entity_id": None},
-        ]
-        self.assertEqual(PortabilityStore()._write_entity_mentions(tx, "u1", rows), (1, 2))
-        self.assertEqual(tx.run.call_args.kwargs["rows"], [
-            {"conversation_id": "c1", "entity_id": "e1"}, {"conversation_id": "c1", "entity_id": "e2"},
-        ])
-
-    def test_the_edge_families_are_counted_exactly_and_before_a_wipe_deletes(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore, _count_queries
-        counted = dict(_count_queries())
-        for family in ("entity_relationships", "entity_mentions"):
-            self.assertIn("RETURN count(r) AS c", counted[family])
-            self.assertIn("$channels", counted[family])
-            self.assertNotIn("'_global'", counted[family])
-        tx = MagicMock()
-        tx.run.return_value.single.return_value = {"c": 2, "convs": 0, "turns": 0, "invs": 0}
-        wiped = PortabilityStore()._wipe(tx, "u1", ["proj"])
-        self.assertEqual((wiped["entity_relationships"], wiped["entity_mentions"]), (2, 2))
-        statements = [call.args[0] for call in tx.run.call_args_list]
-        # The nodes take their edges with them, so the edges are counted first.
-        self.assertEqual([i for i, s in enumerate(statements) if "count(r) AS c" in s], [0, 1])
-        self.assertGreater(min(i for i, s in enumerate(statements) if "DETACH DELETE" in s), 1)
-
-    def test_every_family_the_store_counts_is_one_the_envelope_counts(self):
-        # Extract's verify compares the families both sides name. One the store counted
-        # and the envelope did not would be wiped without being verified.
-        from agentx_ai.kit.agent_memory.memory.portability_store import _count_queries
-        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
-        envelope = MemoryExport(user_id="u1", embedder=EmbedderInfo(provider_model="local:test", dimensions=4))
-        counted = [family for family, _ in _count_queries()]
-        self.assertEqual(len(counted), len(set(counted)))
-        self.assertLessEqual(set(counted), set(envelope.counts()))
-        self.assertLessEqual({"entity_relationships", "entity_mentions"}, set(counted))
-
-    def test_every_relationship_the_graph_is_built_from_is_one_an_import_refuses(self):
-        # The list of refused kinds is written by hand. This reads the statements the
-        # package holds, so a relationship added to the graph is added to the list too.
-        from agentx_ai.kit.agent_memory.memory.portability_store import _STRUCTURAL_KINDS
-        spelled: set[str] = set()
-        for source in Path(__file__).resolve().parent.rglob("*.py"):
-            if source.name.startswith("tests"):
-                continue
-            for kinds in re.findall(
-                r"-\[[a-z_0-9]*:([A-Z][A-Z_]+(?:\|:?[A-Z][A-Z_]+)*)", source.read_text(encoding="utf-8"),
-            ):
-                spelled.update(kind.lstrip(":") for kind in kinds.split("|"))
-        self.assertIn("HAS_ENTITY", spelled)                 # the scan finds what it looks for
-        self.assertIn("RELATES_TO", spelled)
-        self.assertNotIn("RELATES_TO", _STRUCTURAL_KINDS)    # the kind extraction writes
-        self.assertLessEqual(spelled - {"RELATES_TO"}, _STRUCTURAL_KINDS)
-
-    def test_an_edge_is_in_a_scope_by_what_was_named_then_by_what_rides_along(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import _edge_matches
-        exact = _edge_matches(lambda alias: f" AND {alias}.channel IN $channels")
-        for family, (one, other) in (("entity_relationships", "st"), ("entity_mentions", "ce")):
-            self.assertIn(
-                f"AND ((true  AND {one}.channel IN $channels) OR (true  AND {other}.channel IN $channels))",
-                exact[family],
-            )
-        riding = _edge_matches(
-            lambda alias: f" AND {alias}.channel IN $channels", lambda alias: f" AND {alias}.rides",
-        )
-        self.assertIn(
-            "AND ((true  AND s.channel IN $channels) OR (true  AND t.channel IN $channels)"
-            " OR ((true  AND s.rides) AND (true  AND t.rides)))",
-            riding["entity_relationships"],
-        )
-        self.assertIn(" OR ((true  AND c.rides) AND (true  AND e.rides)))", riding["entity_mentions"])
-        # No channel named: every edge, in a clause that still parses.
-        self.assertIn("AND ((true ) OR (true ))", _edge_matches(lambda alias: "")["entity_relationships"])
-
-    def test_a_property_the_graph_cannot_hold_is_kept_as_text(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import _storable
-        for value in ("works for", 3, 0.5, True, None, ["a", "b"], [1, 2], []):
-            self.assertEqual(_storable(value), value)
-        self.assertEqual(_storable({"b": 1, "a": [2]}), '{"a": [2], "b": 1}')
-        self.assertEqual(_storable(["a", 1]), '["a", 1]')
-        self.assertEqual(_storable([["nested"]]), '[["nested"]]')
-
-    def test_extract_counts_and_wipe_go_through_the_store(self):
-        from agentx_ai.kit.agent_memory.portability import extract as extract_mod
-        with patch('agentx_ai.kit.agent_memory.memory.portability_store.PortabilityStore.count_channels',
-                   return_value={"facts": 3}) as count, \
-             patch.object(extract_mod, 'get_postgres_session') as pg:
-            pg.return_value.__enter__.return_value.execute.return_value.first.return_value = None
-            counts = extract_mod._live_counts("u1", ["proj"])
-        count.assert_called_once_with("u1", ["proj"])
-        self.assertEqual(counts["facts"], 3)
-        self.assertEqual(counts["pg_conversation_logs"], 0)
-
-
-class MemoryViewStoreMethodsTest(TestCase):
-    """The store methods the memory endpoints call (consolidation Slice 1b): the
-    queries moved from views.py unchanged; these pin the shaping around them."""
-
-    @staticmethod
-    def _cm(session):
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        return cm
-
-    def _store_session(self, run):
-        session = MagicMock()
-        session.run.side_effect = run
-        return patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-                     return_value=self._cm(session)), session
-
-    def test_graph_size_prefers_jmx_and_estimates_only_when_jmx_fails(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-
-        def jmx_ok(query, **_):
-            r = MagicMock()
-            r.single.return_value = {"total_bytes": 3 * 1024 * 1024}
-            return r
-        p, _ = self._store_session(jmx_ok)
-        with p:
-            self.assertEqual(CrossUserStore().graph_size_mb(), 3.0)
-
-        def jmx_empty(query, **_):
-            r = MagicMock()
-            r.single.return_value = {"total_bytes": None}
-            return r
-        p, session = self._store_session(jmx_empty)
-        with p:
-            self.assertIsNone(CrossUserStore().graph_size_mb())
-        self.assertEqual(session.run.call_count, 1)  # no estimate unless JMX raised
-
-        def jmx_raises(query, **_):
-            if "queryJmx" in query:
-                raise RuntimeError("no JMX")
-            r = MagicMock()
-            r.single.return_value = {"nodes": 2 * 1024 * 1024 // 500}
-            return r
-        p, _ = self._store_session(jmx_raises)
-        with p:
-            self.assertAlmostEqual(CrossUserStore().graph_size_mb(), 2.0, places=1)
-
-        p, _ = self._store_session(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
-        with p:
-            self.assertIsNone(CrossUserStore().graph_size_mb())
-
-    def test_channel_listing_existence_and_deletion(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        row = {"channel": "proj", "turns": 4, "entities": 3, "facts": 2, "strategies": 1, "goals": 0}
-        p, _ = self._store_session(lambda q, **k: [row])
-        with p:
-            self.assertEqual(CrossUserStore().list_channels(), [row])
-
-        def exists(query, **params):
-            r = MagicMock()
-            r.single.return_value = {"count": 1 if params["channel"] == "proj" else 0}
-            return r
-        p, _ = self._store_session(exists)
-        with p:
-            self.assertTrue(CrossUserStore().channel_exists("proj"))
-            self.assertFalse(CrossUserStore().channel_exists("nope"))
-
-        def delete(query, **params):
-            r = MagicMock()
-            r.single.return_value = {"cnt": 2}
-            return r
-        p, session = self._store_session(delete)
-        with p:
-            deleted = CrossUserStore().delete_channel("proj")
-        self.assertEqual(deleted, {"turns": 2, "entities": 2, "facts": 2, "strategies": 2,
-                                   "goals": 2, "procedures": 2, "conversations": 2})
-        labels = [re.search(r"MATCH \(\w+:(\w+)", c.args[0]).group(1) for c in session.run.call_args_list]
-        self.assertEqual(labels, [
-            "Turn", "Entity", "Fact", "Strategy", "Goal", "Procedure", "Conversation",
-            # Not counted, but gone too: left behind, they kept a deleted channel in existence.
-            "AgentParticipant", "ToolInvocation",
-        ])
-        # Each counted statement counts every node it deleted, not one a row.
-        counted = session.run.call_args_list[:7]
-        self.assertTrue(all("RETURN count(n) AS cnt" in c.args[0] for c in counted))
-
-    def test_delete_conversation_counts_turns_and_the_node(self):
-        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
-        replies = iter([{"cnt": 5}, {"cnt": 1}])
-
-        def run(query, **params):
-            self.assertEqual(params, {"conv_id": "c9"})
-            r = MagicMock()
-            r.single.return_value = next(replies)
-            return r
-        p, _ = self._store_session(run)
-        with p:
-            self.assertEqual(EpisodicMemory().delete_conversation("c9"), {"turns": 5, "conversation": 1})
-
-    def test_overview_counts_totals_and_buckets_unlabelled_nodes_as_global(self):
-        from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
-
-        def run(query, **params):
-            self.assertEqual(params, {"user_id": "u1"})
-            r = MagicMock()
-            if "AS channel" in query:
-                return [{"channel": None, "cnt": 2}, {"channel": "proj", "cnt": 1}]
-            r.single.return_value = {"cnt": 3}
-            return r
-        p, _ = self._store_session(run)
-        with p:
-            totals, by_channel = MemoryOverview().counts("u1")
-        self.assertEqual(totals, {"entities": 3, "facts": 3, "strategies": 3, "procedures": 3, "turns": 3})
-        self.assertEqual(by_channel["_global"], {"entities": 2, "facts": 2, "strategies": 2, "turns": 2})
-        self.assertEqual(by_channel["proj"], {"entities": 1, "facts": 1, "strategies": 1, "turns": 1})
-
-
 @override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint tests don't auth; stay green regardless of local .env
 class MemoryViewsUseTheStoreTest(TestCase):
     """The memory endpoints answer from the store methods, with unchanged responses.
-    The methods are patched on the class ``backend`` builds in this process, so these
-    pin the endpoints' glue on either store."""
+    The methods are patched on the class ``backend`` builds."""
 
-    OVERVIEW = memory_class_path("overview.MemoryOverview", "overview.PgMemoryOverview")
-    CU = memory_class_path("cross_user.CrossUserStore", "cross_user.PgCrossUserStore")
-    EPISODIC = memory_class_path("episodic.EpisodicMemory", "episodic.PgEpisodicMemory")
+    OVERVIEW = memory_class_path("overview.PgMemoryOverview")
+    CU = memory_class_path("cross_user.PgCrossUserStore")
+    EPISODIC = memory_class_path("episodic.PgEpisodicMemory")
 
     def test_stats_combines_the_overview_with_pending_candidates(self):
         pg = MagicMock()
@@ -10741,7 +8932,7 @@ class MemoryViewsUseTheStoreTest(TestCase):
 
     def test_stats_degrades_when_the_store_is_down(self):
         with patch(f'{self.OVERVIEW}.counts',
-                   side_effect=RuntimeError("neo4j down")):
+                   side_effect=RuntimeError("the store is down")):
             res = self.client.get("/api/memory/stats")
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res.json()["unavailable"])
@@ -10775,27 +8966,27 @@ class MemoryViewsUseTheStoreTest(TestCase):
         self.assertEqual(res.json()["deleted"]["conversation"], 1)
 
     def test_conversation_delete_names_the_owner(self):
-        # The graph deletes by id alone; the PostgreSQL twin deletes only the named
-        # user's conversation, so the handler has to say whose it is.
+        # The store deletes only the named user's conversation, so the handler has to
+        # say whose it is.
         with patch(f'{self.EPISODIC}.delete_conversation',
                    return_value={"turns": 0, "conversation": 0}) as delete_conversation, \
              patch('agentx_ai.agent.conversation_meta.delete_meta'):
             self.client.delete("/api/memory/conversations/c9")
         delete_conversation.assert_called_once_with("c9", user_id="default")
 
-    def test_storage_metrics_take_the_graph_size_from_the_store(self):
+    def test_storage_metrics_take_the_memory_size_from_the_store(self):
         from agentx_ai.views import _get_storage_metrics
         with patch(f'{self.CU}.graph_size_mb', return_value=12.5):
-            self.assertEqual(_get_storage_metrics()["neo4j_size_mb"], 12.5)
+            self.assertEqual(_get_storage_metrics()["memory_size_mb"], 12.5)
 
 
 class ConsolidationJobsUseTheStoreTest(TestCase):
     """The scheduled consolidation jobs query through the store (ADR-21, Slice 1a). The
-    store methods are patched, on the class ``backend`` builds in this process, so these
-    pin the job-side glue on either store: the arguments passed, the per-record control
+    store methods are patched, on the class ``backend`` builds, so these pin the
+    job-side glue: the arguments passed, the per-record control
     flow, and the return dicts the job registry reports."""
 
-    CU = memory_class_path("cross_user.CrossUserStore", "cross_user.PgCrossUserStore")
+    CU = memory_class_path("cross_user.PgCrossUserStore")
 
     def test_decay_gives_facts_the_square_root_of_the_entity_rate(self):
         override = get_settings().model_copy(update={"salience_decay_rate": 0.81})
@@ -10843,7 +9034,7 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
             if name == "Kyoto":
                 return {"id": "g1", "salience": 0.5}  # weaker _global copy → raised
             if name == "Nara":
-                raise RuntimeError("neo4j hiccup")
+                raise RuntimeError("store hiccup")
             return None  # Osaka has no _global copy → created
 
         override = get_settings().model_copy(update={
@@ -10940,162 +9131,21 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
 
     def test_a_conversations_owner_is_the_one_the_store_names(self):
         resolve = consolidation_jobs_module._resolve_user_for_conversation
-        backend = 'agentx_ai.kit.agent_memory.memory.backend'
         with patch(f'{self.CU}.owner_of_conversation', return_value="u7") as owner:
             self.assertEqual(resolve(42), "u7")
         owner.assert_called_once_with("42")
-        # The graph may hold a conversation with no owner: the default user's, as it always
-        # was. The store this process runs on decides which answer an ownerless one gets.
+        # Every row has an owner, so when the store names none, nobody can be named.
         with patch(f'{self.CU}.owner_of_conversation', return_value=None):
-            self.assertEqual(resolve("c1"), None if runs_on_postgres() else "default")
-        # On PostgreSQL every row has an owner, so nobody can be named.
-        nobody = MagicMock()
-        nobody.owner_of_conversation.return_value = None
-        with patch(f'{backend}.cross_user_store', return_value=nobody), \
-             patch(f'{backend}.memory_store', return_value="postgres"):
             self.assertIsNone(resolve("c1"))
-            nobody.owner_of_conversation.return_value = "u9"
-            self.assertEqual(resolve("c1"), "u9")
         # A lookup that fails is not an answer: the caller leaves the candidates pending.
-        with patch(f'{self.CU}.owner_of_conversation', side_effect=RuntimeError("neo4j down")), \
-             self.assertRaisesRegex(RuntimeError, "neo4j down"):
+        with patch(f'{self.CU}.owner_of_conversation', side_effect=RuntimeError("the store is down")), \
+             self.assertRaisesRegex(RuntimeError, "the store is down"):
             resolve("c1")
 
-    def test_entity_name_rows_cover_the_channel_and_global_for_one_user(self):
-        from agentx_ai.kit.agent_memory.memory.semantic import SemanticMemory
-        session = MagicMock()
-        session.run.return_value = [{"id": "e1", "name": "Acme", "aliases": [], "salience": 0.5}]
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            rows = SemanticMemory().entity_name_rows("u1", "proj")
-        self.assertEqual(rows, [{"id": "e1", "name": "Acme", "aliases": [], "salience": 0.5}])
-        self.assertEqual(session.run.call_args.kwargs, {"user_id": "u1", "channel": "proj"})
-        self.assertIn("e.channel = '_global'", session.run.call_args.args[0])
 
-
-@graph_store_only
-class ConsolidationStoreTest(TestCase):
-    """memory/consolidation_store.py — the sweep's queries over one store session
-    (ADR-21, Slice 1a part 2). The sweep's own tests drive these through mocked
-    sessions; these pin the store's glue: result shapes, the marker allow-list,
-    the row mapping, and that writes surface their errors."""
-
-    @staticmethod
-    def _store(run_result=None):
-        session = MagicMock()
-        session.run.return_value = run_result if run_result is not None else MagicMock()
-        return ConsolidationStore(session), session
-
-    def test_open_holds_one_session_for_the_phase(self):
-        session = MagicMock()
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-                   return_value=cm) as opener:
-            with ConsolidationStore.open() as store:
-                store.mark_conversation_consolidated("c1")
-                store.mark_conversation_self_consolidated("c1")
-            cm.__exit__.assert_called_once()
-        opener.assert_called_once()
-        self.assertEqual(session.run.call_count, 2)
-
-    def test_mark_turns_writes_only_a_known_marker(self):
-        store, session = self._store()
-        store.mark_turns(["t1", "t2"], "self_consolidated")
-        query = session.run.call_args.args[0]
-        self.assertIn("SET t.self_consolidated = datetime()", query)
-        self.assertEqual(session.run.call_args.kwargs, {"ids": ["t1", "t2"]})
-        with self.assertRaises(ValueError):
-            store.mark_turns(["t1"], "consolidated = null, t.x")
-        self.assertEqual(session.run.call_count, 1)  # nothing ran for the bad marker
-
-    def test_store_entities_maps_each_entity_to_a_row_for_the_user(self):
-        store, session = self._store()
-        kyoto = Entity(id="e1", name="Kyoto", type="Location", description="city",
-                       salience=0.8, aliases=["Kyōto"])
-        store.store_entities([kyoto], "c1", "u1", "proj")
-        kwargs = session.run.call_args.kwargs
-        self.assertEqual(kwargs["conv_id"], "c1")
-        row = kwargs["entities"][0]
-        self.assertEqual(
-            {k: row[k] for k in ("id", "name", "type", "description", "salience",
-                                 "aliases", "user_id", "channel")},
-            {"id": "e1", "name": "Kyoto", "type": "Location", "description": "city",
-             "salience": 0.8, "aliases": ["Kyōto"], "user_id": "u1", "channel": "proj"},
-        )
-
-    def test_existence_checks_read_one_record(self):
-        result = MagicMock()
-        store, _ = self._store(result)
-        checks = {
-            "fact_with_hash_exists": lambda: store.fact_with_hash_exists("u", "c", "h"),
-            "legacy_fact_with_claim_exists": lambda: store.legacy_fact_with_claim_exists("u", "c", "x"),
-            "similar_fact_exists": lambda: store.similar_fact_exists([0.1], "u", "c", 0.92),
-            "entity_exists": lambda: store.entity_exists("e1"),
-        }
-        for name, check in checks.items():
-            with self.subTest(check=name):
-                result.single.return_value = None
-                self.assertFalse(check())
-                result.single.return_value = {"id": "x"}
-                self.assertTrue(check())
-
-    def test_reads_return_plain_rows_and_pass_their_limits(self):
-        rows = [{"id": "f1", "claim": "A claim", "confidence": 0.9}]
-        store, session = self._store()
-        session.run.side_effect = lambda *a, **k: iter(rows)
-        self.assertEqual(store.recent_facts("u", "c", 30), rows)
-        self.assertEqual(session.run.call_args.kwargs["limit"], 30)
-        self.assertEqual(store.facts_containing("u", "c", "kyoto"), rows)
-        self.assertEqual(session.run.call_args.kwargs["original_lower"], "kyoto")
-        self.assertEqual(store.facts_about_entities(["kyoto"], "u", "c", 10), rows)
-        self.assertEqual(session.run.call_args.kwargs["limit"], 10)
-        self.assertEqual(store.similar_facts([0.1], "u", "c", 0.5, 7), rows)
-        # The vector index's k and the row limit are both the candidate cap.
-        self.assertEqual((session.run.call_args.kwargs["k"], session.run.call_args.kwargs["limit"]), (7, 7))
-        self.assertIsInstance(store.recent_facts("u", "c", 1)[0], dict)
-
-    def test_writes_raise_their_own_errors(self):
-        result = MagicMock()
-        result.consume.side_effect = RuntimeError("commit failed")
-        store, _ = self._store(result)
-        writes = {
-            "store_entities": lambda: store.store_entities(
-                [Entity(id="e1", name="Kyoto", type="Location")], "c1", "u1", "proj"),
-            "store_relationships": lambda: store.store_relationships(
-                [{"source_id": "a", "target_id": "b", "rel_type": "near", "confidence": 0.7}]),
-            "link_facts_to_conversation": lambda: store.link_facts_to_conversation("c1", ["f1"]),
-            "mark_turns": lambda: store.mark_turns(["t1"], "consolidated"),
-            "mark_conversation_consolidated": lambda: store.mark_conversation_consolidated("c1"),
-            "mark_conversation_self_consolidated":
-                lambda: store.mark_conversation_self_consolidated("c1"),
-        }
-        for name, write in writes.items():
-            with self.subTest(write=name), self.assertRaises(RuntimeError):
-                write()
-
-    def test_discovery_reads_through_the_cross_user_store(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        session = MagicMock()
-        session.run.return_value = iter([])
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            store = CrossUserStore()
-            self.assertEqual(store.conversation_census(), [])
-            self.assertEqual(session.run.call_args.kwargs, {})
-            session.run.return_value = iter([])
-            store.pending_user_conversations("c9")
-            self.assertEqual(session.run.call_args.kwargs, {"only": "c9"})
-            self.assertIn("t.consolidated IS NULL", session.run.call_args.args[0])
-            session.run.return_value = iter([])
-            store.pending_assistant_conversations(None)
-            self.assertEqual(session.run.call_args.kwargs, {"only": None})
-            self.assertIn("t.self_consolidated IS NULL", session.run.call_args.args[0])
+class ConsolidationSweepStoreTest(TestCase):
+    """The sweep and the store it writes through: one store for each phase, and the
+    user of the conversation named in every call."""
 
     def test_sweep_opens_one_store_per_phase(self):
         from contextlib import contextmanager
@@ -11120,7 +9170,7 @@ class ConsolidationStoreTest(TestCase):
         self.assertEqual(result["items_processed"], 0)
 
     def test_the_sweep_names_the_user_to_the_store(self):
-        # The graph finds a node by its id; the PostgreSQL twin needs to know whose it is.
+        # An id belongs to its user, so the store needs to know whose it is.
         jobs = consolidation_jobs_module
         store = MagicMock(spec=ConsolidationStore)
         store.entity_exists.return_value = True
@@ -11173,100 +9223,127 @@ class ConsolidationStoreTest(TestCase):
         store.mark_conversation_self_consolidated.assert_called_once_with("c1", user_id="ada")
 
 
-@graph_store_only
-class EntityMaintenanceTest(TestCase):
-    """memory/entity_maintenance.py + CrossUserStore.entity_maintenance(): entity dedupe
-    and merge in one transaction (ADR-21, Slice 1d). The dedupe command's own tests
-    drive the passes with a store mock; these pin the transaction and the glue."""
+class FactMemoryTest(TestCase):
+    """boost_salience, forget_fact and get_fact_provenance: what ``AgentMemory`` asks
+    the store for, what it answers, and whom it tells. The store is a stand-in."""
 
-    @staticmethod
-    def _session_with_tx():
-        tx = MagicMock()
-        tx.closed.return_value = False
-        session = MagicMock()
-        session.begin_transaction.return_value = tx
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        return cm, tx
+    def _memory(self) -> tuple[AgentMemory, MagicMock, MagicMock]:
+        with patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client",
+                   return_value=create_mock_redis_client()):
+            memory = AgentMemory(user_id="ada", channel="_global")
+        semantic, events = MagicMock(spec=SemanticMemory), MagicMock()
+        memory.semantic, memory.events, memory.retriever = semantic, events, MagicMock()
+        return memory, semantic, events
 
-    def test_nothing_persists_unless_committed(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        target = 'agentx_ai.kit.agent_memory.connections.Neo4jConnection.session'
-        cm, tx = self._session_with_tx()
-        with patch(target, return_value=cm):
-            with CrossUserStore().entity_maintenance():
-                pass
-        tx.rollback.assert_called_once()  # left without a commit
-        tx.commit.assert_not_called()
+    def test_a_boost_raises_salience_within_the_unit_interval(self) -> None:
+        for asked, stored in ((0.9, 0.9), (5.0, 1.0), (-1.0, 0.0)):
+            with self.subTest(asked=asked):
+                memory, semantic, events = self._memory()
+                semantic.update_fact.return_value = {"id": "f1", "salience": stored}
+                self.assertEqual(memory.boost_salience("f1", to=asked), {"id": "f1", "salience": stored})
+                # The store is asked for that salience and nothing else, for this user and channel.
+                semantic.update_fact.assert_called_once()
+                self.assertEqual(
+                    {name: value for name, value in semantic.update_fact.call_args.kwargs.items()
+                     if value is not None},
+                    {"fact_id": "f1", "user_id": "ada", "channel": "_global", "salience": stored},
+                )
+                self.assertEqual(events.emit.call_args.args[1].fields_updated, ["salience"])
+                memory.retriever.invalidate_cache.assert_called_once_with("ada", "_global")  # type: ignore[attr-defined]
 
-        cm, tx = self._session_with_tx()
-        with patch(target, return_value=cm):
-            with self.assertRaises(RuntimeError):
-                with CrossUserStore().entity_maintenance():
-                    raise RuntimeError("merge failed")
-        tx.rollback.assert_called_once()  # an exception rolls back too
+    def test_forgetting_a_fact_is_told_and_the_next_recall_is_not_served_from_cache(self) -> None:
+        memory, semantic, events = self._memory()
+        semantic.forget_fact.return_value = {"id": "f1", "forgotten_at": "2026-11-29T00:00:00+00:00"}
+        result = memory.forget_fact("f1")
+        self.assertEqual((result["success"], result["mode"]), (True, "soft"))
+        self.assertEqual(result["fact"]["forgotten_at"], "2026-11-29T00:00:00+00:00")
+        semantic.forget_fact.assert_called_once_with("f1", "ada", channel="_global")
+        self.assertEqual(events.emit.call_args.args[1].fields_updated, ["forgotten_at"])
+        memory.retriever.invalidate_cache.assert_called_once_with("ada", "_global")  # type: ignore[attr-defined]
 
-        cm, tx = self._session_with_tx()
-        with patch(target, return_value=cm):
-            with CrossUserStore().entity_maintenance() as store:
-                store.commit()
-                tx.closed.return_value = True
-        tx.commit.assert_called_once()
-        tx.rollback.assert_not_called()  # a committed transaction is left alone
+    def test_forgetting_a_fact_the_user_does_not_have_fails_and_tells_no_one(self) -> None:
+        memory, semantic, events = self._memory()
+        semantic.forget_fact.return_value = None
+        self.assertEqual(memory.forget_fact("f9"), {"success": False, "mode": "soft", "fact_id": "f9"})
+        events.emit.assert_not_called()
 
-    def test_merge_steps_report_counts(self):
-        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
-        tx = MagicMock()
-        store = EntityMaintenance(tx)
-        tx.run.return_value.single.return_value = {"rewritten": 4, "collapsed_groups": 2, "n": 9}
-        self.assertEqual(store.rewrite_and_delete_duplicate("s", "d"), 4)
-        self.assertEqual(tx.run.call_args.kwargs, {"survivor_id": "s", "dup_id": "d"})
-        self.assertEqual(store.collapse_parallel_relationships("s"), 2)
-        self.assertEqual(store.count_unembedded(None), 9)
-        tx.run.return_value.single.return_value = None
-        self.assertEqual(store.rewrite_and_delete_duplicate("s", "d"), 0)
-        self.assertEqual(store.collapse_parallel_relationships("s"), 0)
-        self.assertEqual(store.count_unembedded("u"), 0)
-        store.apply_survivor_fields("s", ["alias"], "desc", 5)
+    def test_provenance_names_the_turn_a_fact_was_learned_in(self) -> None:
+        memory, semantic, _ = self._memory()
+        semantic.get_fact_by_id.return_value = {
+            "id": "f1", "claim": "The committee meets on Tuesdays", "source": "user", "source_turn_id": "t9",
+        }
+        turn = {"id": "t9", "conversation_id": "conv-7", "role": "user", "content": "We meet on Tuesdays.",
+                "timestamp": "2026-01-01T00:00:00Z"}
+        with patch.object(memory.episodic, "get_turn_by_id", return_value=turn) as read:
+            result = memory.get_fact_provenance("f1")
+        read.assert_called_once_with("t9", "ada")
+        self.assertEqual((result["success"], result["source_turn_id"]), (True, "t9"))
+        self.assertEqual(result["origin"]["conversation_id"], "conv-7")
+        self.assertEqual(result["origin"]["snippet"], "We meet on Tuesdays.")
+        semantic.get_fact_by_id.return_value = None
+        self.assertFalse(memory.get_fact_provenance("f9")["success"])
+
+
+class StoreCallersTest(TestCase):
+    """What stands around the cross-user store, the portability store and the eval
+    harness: the callers pass on what the store says, and report what it could not do."""
+
+    def test_the_transcript_and_the_audit_log_are_wiped_after_the_memory_tables(self):
+        from agentx_ai.kit.agent_memory.memory import postgres
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore, WipeResult
+        from agentx_ai.kit.agent_memory.memory.scope import MEMORY_TABLES
+
+        module = f"{postgres.__name__}.cross_user"
+        memory = create_mock_postgres_session()
+        memory.execute.return_value.rowcount = 1
+        beside = create_mock_postgres_session()
+        beside.execute.return_value.rowcount = 3
+        # Every table's rows are deleted; the edges between them are not counted.
+        kept = len(MEMORY_TABLES) - 1
+        with patch(f"{module}.system_scope", return_value=memory), \
+             patch(f"{module}.get_postgres_session", return_value=beside):
+            self.assertEqual(CrossUserStore().wipe_all(), WipeResult(kept, 6, None))
+        self.assertEqual(memory.execute.call_count, len(MEMORY_TABLES))
         self.assertEqual(
-            tx.run.call_args.kwargs,
-            {"survivor_id": "s", "merged_aliases": ["alias"], "merged_description": "desc",
-             "merged_access_count": 5},
+            [str(call.args[0]) for call in beside.execute.call_args_list],
+            ["DELETE FROM conversation_logs", "DELETE FROM memory_audit_log"],
         )
-        tx.run.return_value.consume.assert_called()
+        # The second half failing is reported, with what the first removed.
+        with patch(f"{module}.system_scope", return_value=memory), \
+             patch(f"{module}.get_postgres_session", side_effect=RuntimeError("no connection")):
+            self.assertEqual(CrossUserStore().wipe_all(), WipeResult(kept, 0, "no connection"))
 
-    def test_a_collapse_groups_by_what_a_relationship_says(self):
-        """Two relationships of one kind between one pair are parallel only when they
-        say the same thing, and the most confident is kept. The live contract runs
-        the merge on both stores; this pins the grouping where no database is up."""
-        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
-        tx = MagicMock()
-        tx.run.return_value.single.return_value = {"collapsed_groups": 1}
-        self.assertEqual(EntityMaintenance(tx).collapse_parallel_relationships("s"), 1)
-        query = tx.run.call_args.args[0]
-        for end in ("src", "tgt"):  # relationships in, and relationships out
-            self.assertIn(f"WITH {end}, type(r) AS rtype, r.type AS predicate, collect(r) AS rels", query)
-            self.assertIn(f"WITH {end}, r ORDER BY coalesce(r.confidence, 0.0) DESC", query)
+    def test_agent_rename_on_profile_save_goes_through_the_store_and_never_raises(self):
+        from agentx_ai.agent.profiles import _propagate_agent_rename
+        target = 'agentx_ai.kit.agent_memory.memory.cross_user.CrossUserStore.rename_agent_entities'
+        with patch(target) as rename:
+            _propagate_agent_rename("bold-cosmic-falcon", "Atlas", "Mobius")
+        rename.assert_called_once_with("bold-cosmic-falcon", "Atlas", "Mobius")
+        with patch(target, side_effect=RuntimeError("the store is down")), \
+             self.assertLogs('agentx_ai.agent.profiles', level='WARNING') as logs:
+            _propagate_agent_rename("bold-cosmic-falcon", "Atlas", "Mobius")
+        self.assertIn("Failed to propagate agent rename", logs.output[0])
 
-    def test_scans_pass_their_filters(self):
-        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
-        tx = MagicMock()
-        tx.run.side_effect = lambda *a, **k: iter([])
-        store = EntityMaintenance(tx)
-        store.in_channel_groups(None, "proj")
-        self.assertEqual(tx.run.call_args.kwargs, {"user_id": None, "channel": "proj"})
-        store.cross_channel_groups("u1")
-        self.assertEqual(tx.run.call_args.kwargs, {"user_id": "u1"})
-        store.embedded_entities("u1", None)
-        self.assertEqual(tx.run.call_args.kwargs, {"user_id": "u1", "channel": None})
-        store.semantic_neighbors("e1", [0.1], 6)
-        self.assertEqual(tx.run.call_args.kwargs, {"k": 6, "embedding": [0.1], "id": "e1"})
-        for scan in ("in_channel_groups", "cross_channel_groups", "embedded_entities"):
-            with self.subTest(scan=scan):  # Agent entities are never merge candidates
-                tx.run.reset_mock()
-                getattr(store, scan)(*([None] * (1 if scan == "cross_channel_groups" else 2)))
-                self.assertIn("coalesce(e.type, '') <> 'Agent'", tx.run.call_args.args[0])
+    def test_a_cluster_wipe_reports_both_halves(self):
+        from agentx_ai.kit.agent_memory.memory.cross_user import WipeResult
+        from agentx_ai.kit.agent_memory.portability import cluster
+        log, err = MagicMock(), MagicMock()
+        with patch('agentx_ai.kit.agent_memory.memory.cross_user.CrossUserStore.wipe_all',
+                   return_value=WipeResult(4, 2, "pg down")):
+            cluster.wipe_cluster(log, err)
+        err.assert_called_once_with("  postgres wipe note: pg down")
+        log.assert_called_once_with("  wiped memory rows=4, transcript and audit rows=2")
+
+    def test_extract_counts_and_wipe_go_through_the_store(self):
+        from agentx_ai.kit.agent_memory.portability import extract as extract_mod
+        with patch('agentx_ai.kit.agent_memory.memory.portability_store.PortabilityStore.count_channels',
+                   return_value={"facts": 3}) as count, \
+             patch.object(extract_mod, 'get_postgres_session') as pg:
+            pg.return_value.__enter__.return_value.execute.return_value.first.return_value = None
+            counts = extract_mod._live_counts("u1", ["proj"])
+        count.assert_called_once_with("u1", ["proj"])
+        self.assertEqual(counts["facts"], 3)
+        self.assertEqual(counts["pg_conversation_logs"], 0)
 
     def test_backfill_names_the_agent_through_the_store(self):
         import io
@@ -11295,92 +9372,6 @@ class EntityMaintenanceTest(TestCase):
                 else:
                     attribute.assert_not_called()  # a dry run writes nothing
 
-
-@graph_store_only
-class EvalHarnessStoreTest(TestCase):
-    """memory/eval_harness.py via CrossUserStore.eval_harness(): the eval and debug
-    harnesses' seeding, readouts and wipes (ADR-21, Slice 1d). The live
-    EvalRecallSeedAndArmTest runs the user and prefix wipes for real; these pin the
-    glue."""
-
-    @staticmethod
-    def _session():
-        session = MagicMock()
-        cm = MagicMock()
-        cm.__enter__.return_value = session
-        cm.__exit__.return_value = False
-        return cm, session
-
-    def _harness(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        from agentx_ai.kit.agent_memory.memory.eval_harness import EvalHarness
-        harness = CrossUserStore().eval_harness()
-        self.assertIsInstance(harness, EvalHarness)
-        return harness
-
-    def test_eval_run_wipe_runs_in_order_and_skips_tools_when_none(self):
-        harness = self._harness()
-        cm, session = self._session()
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            harness.wipe_eval_run("_evalc_", "eval-user", ["search", "calc"])
-            queries = [c.args[0] for c in session.run.call_args_list]
-            self.assertEqual(len(queries), 5)
-            self.assertIn("SUCCEEDED_IN", queries[0])  # strategies before their conversations
-            self.assertIn("MATCH (n) WHERE n.channel STARTS WITH $p", queries[1])
-            self.assertIn("MATCH (c:Conversation) WHERE c.channel STARTS WITH $p DETACH DELETE c", queries[2])
-            self.assertIn("MATCH (u:User {id:$uid})", queries[3])
-            self.assertEqual(session.run.call_args_list[4].kwargs, {"names": ["search", "calc"]})
-            session.run.reset_mock()
-            harness.wipe_eval_run("_evalc_", "eval-user", [])
-            self.assertEqual(session.run.call_count, 4)  # no tool wipe without names
-
-    def test_a_prefix_that_is_not_of_eval_channels_is_refused(self):
-        """Every channel starts with nothing, and the built-in ones with an underscore: a
-        wipe by either would take every user's memory."""
-        harness = self._harness()
-        cm, session = self._session()
-        prefixes: list[Any] = ["", None, "_", "_global", "_self_", "minutes", "eval_"]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-                   return_value=cm) as opener:
-            for prefix in prefixes:
-                with self.subTest(prefix=prefix):
-                    with self.assertRaises(ValueError):
-                        harness.wipe_channel_prefix(prefix)
-                    with self.assertRaises(ValueError):
-                        harness.wipe_eval_run(prefix, "eval-user", ["search"])
-        opener.assert_not_called()
-        session.run.assert_not_called()
-
-    def test_channel_contents_reads_three_families_in_one_session(self):
-        harness = self._harness()
-        cm, session = self._session()
-        session.run.side_effect = [iter([{"c": "claim", "st": "t1"}]),
-                                   iter([{"id": "e1", "n": "Kyoto", "a": []}]),
-                                   iter([{"src": "Kyoto", "t": "near", "tgt": "Osaka"}])]
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session',
-                   return_value=cm) as opener:
-            facts, entities, rels = harness.channel_contents("_evalc_case")
-        opener.assert_called_once()
-        self.assertEqual((facts[0]["c"], entities[0]["n"], rels[0]["t"]), ("claim", "Kyoto", "near"))
-        self.assertEqual([c.kwargs for c in session.run.call_args_list], [{"ch": "_evalc_case"}] * 3)
-
-    def test_writes_raise_their_own_errors(self):
-        harness = self._harness()
-        cm, session = self._session()
-        session.run.return_value.consume.side_effect = RuntimeError("write failed")
-        writes = {
-            "wipe_user": lambda: harness.wipe_user("u"),
-            "reset_access_stats": lambda: harness.reset_access_stats("u"),
-            "wipe_channel_prefix": lambda: harness.wipe_channel_prefix("_eval"),
-            "seed_conversation": lambda: harness.seed_conversation("c1", "_eval_x"),
-            "seed_outcome": lambda: harness.seed_outcome("c1", True, "research", "_eval_x"),
-            "wipe_eval_run": lambda: harness.wipe_eval_run("_eval", "u", []),
-        }
-        with patch('agentx_ai.kit.agent_memory.connections.Neo4jConnection.session', return_value=cm):
-            for name, write in writes.items():
-                with self.subTest(write=name), self.assertRaises(RuntimeError):
-                    write()
-
     def test_debug_harness_reads_live_facts_with_their_entities(self):
         from agentx_ai.management.commands.debug_attribution import Command
         rows = [{"claim": "Mobius prefers brevity", "about": ["Mobius", None]}]
@@ -11389,6 +9380,38 @@ class EvalHarnessStoreTest(TestCase):
             facts = Command()._facts_in("debug-user", "_default")
         read.assert_called_once_with("debug-user", "_default")
         self.assertEqual(facts, [{"claim": "Mobius prefers brevity", "about": ["Mobius"]}])
+
+    def test_a_prefix_that_is_not_of_eval_channels_is_refused(self):
+        """Every channel starts with nothing, and the built-in ones with an underscore: a
+        wipe by either would take every user's memory."""
+        from agentx_ai.kit.agent_memory.memory.eval_harness import EvalHarness
+
+        across_users = MagicMock()
+        harness = EvalHarness(across_users)
+        prefixes: list[Any] = ["", None, "_", "_global", "_self_", "minutes", "eval_"]
+        for prefix in prefixes:
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(ValueError):
+                    harness.wipe_channel_prefix(prefix)
+                with self.assertRaises(ValueError):
+                    harness.wipe_eval_run(prefix, "eval-user", ["search"])
+        across_users.assert_not_called()
+
+    def test_every_kind_of_edge_memory_is_built_from_is_one_an_import_refuses(self):
+        # The list of refused kinds is written by hand. This reads the statements the
+        # memory classes hold, so a kind added to them is added to the list too.
+        from agentx_ai.kit.agent_memory.memory import postgres
+        from agentx_ai.kit.agent_memory.memory.postgres import portability_store
+
+        spelled: set[str] = set()
+        for source in Path(postgres.__file__).parent.glob("*.py"):
+            spelled.update(re.findall(r"\brel = '([A-Z][A-Z_]+)'", source.read_text(encoding="utf-8")))
+        for links in (portability_store._FACT_LINKS, portability_store._STRATEGY_LINKS,
+                      portability_store._PROCEDURE_LINKS):
+            spelled.update(rel for _key, rel, _type, _table in links)
+        self.assertLessEqual({"ABOUT", "SUCCEEDED_IN", "MENTIONS"}, spelled)  # the scan finds what it looks for
+        self.assertNotIn("RELATES_TO", portability_store._STRUCTURAL_KINDS)  # the kind extraction writes
+        self.assertLessEqual(spelled - {"RELATES_TO"}, portability_store._STRUCTURAL_KINDS)
 
 
 class DebugAttributionCleanupTest(TestCase):
@@ -11498,115 +9521,76 @@ class EmbeddingDimensionTest(TestCase):
 
 
 class MemoryBackendTest(TestCase):
-    """memory/backend.py: one place decides which store the memory classes run on."""
+    """memory/backend.py: the one place the memory classes are built."""
 
-    def setUp(self):
+    def test_each_factory_builds_its_class_and_hands_on_the_audit_logger(self):
         from agentx_ai.kit.agent_memory.memory import backend
-
-        self.backend = backend
-        backend.memory_store.cache_clear()
-        self.addCleanup(backend.memory_store.cache_clear)
-
-    def _settings(self, store: str) -> Settings:
-        return get_settings().model_copy(update={"memory_store": store})
-
-    def test_the_store_defaults_to_the_graph_and_is_read_once_per_process(self):
-        # The declared default: the environment of a run may select either store.
-        self.assertEqual(Settings.model_fields["memory_store"].default, "neo4j")
-        with pin_memory_settings(self._settings("neo4j")):
-            self.assertEqual(self.backend.memory_store(), "neo4j")
-        # Boot-frozen: a later change of settings does not move a running process.
-        with pin_memory_settings(self._settings("something-else")):
-            self.assertEqual(self.backend.memory_store(), "neo4j")
-
-    def test_an_unknown_store_is_refused(self):
-        with pin_memory_settings(self._settings("sqlite")), self.assertRaises(ValueError):
-            self.backend.memory_store()
-
-    def test_postgres_is_selected_now_that_every_class_has_its_twin(self):
-        self.assertEqual(self.backend.TWINS_MISSING, ())
-        with pin_memory_settings(self._settings(" Postgres ")):
-            self.assertEqual(self.backend.memory_store(), "postgres")
-
-    def test_postgres_is_refused_while_a_class_has_no_twin(self):
-        # A half-moved store would keep one class's rows in the other database.
-        with patch.object(self.backend, "TWINS_MISSING", ("LedgerMemory", "TallyStore")), \
-                pin_memory_settings(self._settings("postgres")), self.assertRaises(RuntimeError) as refused:
-            self.backend.memory_store()
-        for missing in ("LedgerMemory", "TallyStore"):
-            self.assertIn(missing, str(refused.exception))
-
-    def test_the_factory_builds_the_class_of_the_selected_store(self):
         from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
 
         audit = MagicMock()
-        factories = (
-            (self.backend.episodic_memory, EpisodicMemory, PgEpisodicMemory),
-            (self.backend.semantic_memory, SemanticMemory, PgSemanticMemory),
-            (self.backend.procedural_memory, ProceduralMemory, PgProceduralMemory),
-            (self.backend.goal_memory, GoalMemory, PgGoalMemory),
-        )
-        with pin_memory_settings(self._settings("neo4j")):
-            for build, graph_class, _twin in factories:
-                self.assertIs(type(build()), graph_class)
-        self.backend.memory_store.cache_clear()
-        with pin_memory_settings(self._settings(" Postgres ")):
-            for build, _graph_class, twin in factories:
-                built = build(audit_logger=audit)
-                self.assertIs(type(built), twin)
-                self.assertIs(built._audit_logger, audit)
+        for build, expected in (
+            (backend.episodic_memory, EpisodicMemory), (backend.semantic_memory, SemanticMemory),
+            (backend.procedural_memory, ProceduralMemory), (backend.goal_memory, GoalMemory),
+        ):
+            built = build(audit_logger=audit)
+            self.assertIs(type(built), expected)
+            self.assertIs(built._audit_logger, audit)
 
     def test_the_sweep_store_and_the_overview_have_factories_too(self):
+        from agentx_ai.kit.agent_memory.memory import backend
         from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
+        from agentx_ai.kit.agent_memory.memory.eval_harness import EvalHarness
         from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
-        from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
-        from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
-        from agentx_ai.kit.agent_memory.memory.postgres.entity_maintenance import PgEntityMaintenance
-        from agentx_ai.kit.agent_memory.memory.postgres.eval_harness import PgEvalHarness
-        from agentx_ai.kit.agent_memory.memory.postgres.overview import PgMemoryOverview
-        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
         from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
 
-        graph_session = MagicMock()
-        with pin_memory_settings(self._settings("neo4j")):
-            self.assertIs(type(self.backend.memory_overview()), MemoryOverview)
-            self.assertIs(type(self.backend.portability_store()), PortabilityStore)
-            with patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session", return_value=graph_session):
-                with self.backend.consolidation_store() as store:
-                    self.assertIs(type(store), ConsolidationStore)
-                    self.assertIs(store._session, graph_session.__enter__.return_value)
-            self.assertIs(type(self.backend.cross_user_store()), CrossUserStore)
-        self.backend.memory_store.cache_clear()
-        with pin_memory_settings(self._settings("postgres")):
-            self.assertIs(type(self.backend.memory_overview()), PgMemoryOverview)
-            self.assertIs(type(self.backend.portability_store()), PgPortabilityStore)
-            with self.backend.consolidation_store() as store:
-                self.assertIs(type(store), PgConsolidationStore)
-            cross_user = self.backend.cross_user_store()
-            self.assertIs(type(cross_user), PgCrossUserStore)
-            # Its two doors open onto the twins of what the graph's open onto.
-            self.assertIs(type(cross_user.eval_harness()), PgEvalHarness)
-            session = MagicMock()
-            with patch("agentx_ai.kit.agent_memory.memory.postgres.cross_user.system_scope") as scope:
-                scope.return_value.__enter__.return_value = session
-                with cross_user.entity_maintenance() as maintenance:
-                    self.assertIs(type(maintenance), PgEntityMaintenance)
-                    self.assertIs(maintenance._session, session)
-                # Left without a commit: rolled back, so the scope's own commit keeps nothing.
-                session.rollback.assert_called_once_with()
-                session.commit.assert_not_called()
+        self.assertIs(type(backend.memory_overview()), MemoryOverview)
+        self.assertIs(type(backend.portability_store()), PortabilityStore)
+        with backend.consolidation_store() as store:
+            self.assertIs(type(store), ConsolidationStore)
+        cross_user = backend.cross_user_store()
+        self.assertIs(type(cross_user), CrossUserStore)
+        self.assertIs(type(cross_user.eval_harness()), EvalHarness)
+        session = MagicMock()
+        with patch("agentx_ai.kit.agent_memory.memory.postgres.cross_user.system_scope") as scope:
+            scope.return_value.__enter__.return_value = session
+            with cross_user.entity_maintenance() as maintenance:
+                self.assertIs(type(maintenance), EntityMaintenance)
+                self.assertIs(maintenance._session, session)
+            # Left without a commit: rolled back, so the scope's own commit keeps nothing.
+            session.rollback.assert_called_once_with()
+            session.commit.assert_not_called()
+
+    def test_the_store_has_the_name_a_saved_run_records(self):
+        from agentx_ai.kit.agent_memory.memory import backend
+
+        self.assertEqual(backend.memory_store(), "postgres")
+
+    def test_the_modules_callers_name_hold_no_code_of_their_own(self):
+        """``memory/<name>.py`` hands on what ``memory/postgres/<name>.py`` defines, and no
+        module there imports one of them back."""
+        import ast
+
+        package = Path(__file__).resolve().parent / "kit" / "agent_memory" / "memory"
+        names = {path.stem for path in (package / "postgres").glob("*.py")} - {"__init__"}
+        self.assertGreaterEqual(len(names), 10)
+        for name in sorted(names):
+            tree = ast.parse((package / f"{name}.py").read_text(encoding="utf-8"))
+            self.assertLessEqual(
+                {type(node) for node in tree.body}, {ast.Expr, ast.ImportFrom, ast.Assign}, name,
+            )
+            inner = ast.parse((package / "postgres" / f"{name}.py").read_text(encoding="utf-8"))
+            back = {
+                node.module for node in ast.walk(inner)
+                if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module in names
+            }
+            self.assertEqual(back, set(), name)
 
     def test_the_interface_holds_no_query_of_its_own(self):
         source = inspect.getsource(inspect.getmodule(AgentMemory))
-        self.assertEqual(MemoryStoreBoundaryTest._measure(source), (0, 0), "(graph queries, graph sessions)")
-        self.assertNotIn("Neo4jConnection", source)
+        self.assertEqual(MemoryStoreBoundaryTest._measure(source), (0, 0))
 
     def test_no_caller_builds_a_class_that_has_a_factory(self):
-        # Naming the graph class would keep that caller on the graph after the switch.
         root = Path(__file__).resolve().parent
         built = re.compile(
             r"\b(EpisodicMemory|SemanticMemory|ProceduralMemory|GoalMemory|MemoryOverview|CrossUserStore"
@@ -11618,101 +9602,6 @@ class MemoryBackendTest(TestCase):
             and built.search(path.read_text(encoding="utf-8"))
         )
         self.assertEqual(offenders, [], "build these through memory/backend.py instead")
-
-    def test_the_missing_list_matches_the_twins_that_exist(self):
-        # The list can only be shortened by adding the twin it names.
-        import importlib
-
-        twins = {
-            "EpisodicMemory": "episodic", "SemanticMemory": "semantic",
-            "ProceduralMemory": "procedural", "GoalMemory": "goal",
-            "ConsolidationStore": "consolidation_store", "CrossUserStore": "cross_user",
-            "PortabilityStore": "portability_store", "MemoryOverview": "overview",
-            # Reached through the cross-user store; each needs its own twin all the same.
-            "EntityMaintenance": "entity_maintenance", "EvalHarness": "eval_harness",
-        }
-        package = "agentx_ai.kit.agent_memory.memory"
-        missing = []
-        for name, module in twins.items():
-            graph_class = getattr(importlib.import_module(f"{package}.{module}"), name)
-            try:
-                twin = getattr(importlib.import_module(f"{package}.postgres.{module}"), f"Pg{name}")
-            except (ImportError, AttributeError):
-                missing.append(name)
-                continue
-            self.assertTrue(issubclass(twin, graph_class), f"Pg{name} must subclass {name}")
-        self.assertEqual(tuple(missing), self.backend.TWINS_MISSING)
-
-
-class MemoryTwinBoundaryTest(TestCase):
-    """The PostgreSQL twins never reach the graph, and leave no method of the
-    class they replace running on it (ADR-21, Slice 3)."""
-
-    PACKAGE = Path(__file__).resolve().parent / "kit" / "agent_memory" / "memory" / "postgres"
-    # Methods a twin inherits on purpose, because they never touched the graph.
-    INHERITED: dict[str, set[str]] = {
-        "EpisodicMemory": {"get_conversation_agent_ids"},
-        "SemanticMemory": set(),
-        # The staging table of procedure candidates was always in PostgreSQL.
-        "ProceduralMemory": {"stage_candidate", "count_candidates", "mark_candidates"},
-        "GoalMemory": set(),
-        "ConsolidationStore": set(),
-        "MemoryOverview": set(),
-        "CrossUserStore": set(),
-        "EntityMaintenance": set(),
-        "EvalHarness": set(),
-    }
-
-    def test_no_twin_module_holds_a_graph_query_or_opens_a_graph_session(self):
-        import io
-        import tokenize
-
-        offenders = {}
-        for path in sorted(self.PACKAGE.glob("*.py")):
-            source = path.read_text(encoding="utf-8")
-            cypher, _ = MemoryStoreBoundaryTest._measure(source)
-            names = sum(
-                tok.type == tokenize.NAME and tok.string == "Neo4jConnection"
-                for tok in tokenize.generate_tokens(io.StringIO(source).readline)
-            )
-            if cypher or names:
-                offenders[path.name] = (cypher, names)
-        self.assertEqual(offenders, {}, "(graph queries, Neo4jConnection references) per module")
-
-    def test_a_twin_overrides_every_method_that_ran_on_the_graph(self):
-        from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
-        from agentx_ai.kit.agent_memory.memory.eval_harness import EvalHarness
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-        from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-        from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
-        from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
-        from agentx_ai.kit.agent_memory.memory.postgres.entity_maintenance import PgEntityMaintenance
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.eval_harness import PgEvalHarness
-        from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.overview import PgMemoryOverview
-        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
-
-        pairs = (
-            (EpisodicMemory, PgEpisodicMemory), (SemanticMemory, PgSemanticMemory),
-            (ProceduralMemory, PgProceduralMemory), (GoalMemory, PgGoalMemory),
-            (ConsolidationStore, PgConsolidationStore), (MemoryOverview, PgMemoryOverview),
-            (CrossUserStore, PgCrossUserStore),
-            (EntityMaintenance, PgEntityMaintenance), (EvalHarness, PgEvalHarness),
-        )
-        for graph_class, twin in pairs:
-            public = {
-                name for name, member in vars(graph_class).items()
-                if callable(member) and not name.startswith("_")
-            }
-            left = public - set(vars(twin)) - self.INHERITED[graph_class.__name__]
-            self.assertEqual(
-                left, set(),
-                f"{twin.__name__} inherits these from {graph_class.__name__}, so they would "
-                "still run on the graph. Override them, or list them as inherited on purpose.",
-            )
 
 
 class EpisodicContract:
@@ -11914,24 +9803,9 @@ class EpisodicContract:
         )
 
 
-@graph_store_only
-@skipUnless(neo4j_running(), "Neo4j not running")
-class EpisodicNeo4jContractTest(EpisodicContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
-
-    def setUp(self):
-        self.episodic = EpisodicMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with Neo4jConnection.session() as session:
-            session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
-            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class EpisodicPostgresContractTest(EpisodicContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -12141,11 +10015,10 @@ class TurnLogContract:
 
     @staticmethod
     def _transcript(conversation: str) -> list[tuple]:
-        """The conversation's transcript rows, in order: (position, turn id, user,
-        whether the row has a vector)."""
+        """The conversation's transcript rows, in order: (position, turn id, user)."""
         with get_postgres_session() as session:
             return [tuple(row) for row in session.execute(text(
-                "SELECT turn_index, turn_id, user_id, embedding IS NOT NULL FROM conversation_logs "
+                "SELECT turn_index, turn_id, user_id FROM conversation_logs "
                 "WHERE conversation_id = :c ORDER BY turn_index"
             ), {"c": conversation})]
 
@@ -12161,9 +10034,9 @@ class TurnLogContract:
 
     def _held(self, turns: list[Turn], first: int = 0) -> tuple[list[tuple], list[tuple]]:
         """What the transcript and the projection hold when `turns` sit at
-        consecutive places from `first`, each with its vector."""
+        consecutive places from `first`, each projected with its vector."""
         return (
-            [(first + n, turn.id, self.ada, True) for n, turn in enumerate(turns)],
+            [(first + n, turn.id, self.ada) for n, turn in enumerate(turns)],
             [(turn.id, first + n, True) for n, turn in enumerate(turns)],
         )
 
@@ -12176,11 +10049,11 @@ class TurnLogContract:
         self.assertEqual(self._transcript(self.conversation), transcript)
         self.assertEqual(self._projection(self.conversation, self.ada), projection)
 
-    def test_a_vector_of_another_size_is_left_out_of_the_transcript_row_and_the_turn_is_stored(self):
+    def test_a_turn_whose_vector_has_another_size_is_stored(self):
         turn = self._turn("Is the east room free on Tuesday?", axis=None)
         turn.embedding = [0.25, 0.5, 0.25]  # not the size the column was built with
         (stored,) = self._store([turn])
-        self.assertEqual(self._transcript(self.conversation), [(0, stored.id, self.ada, False)])
+        self.assertEqual(self._transcript(self.conversation), [(0, stored.id, self.ada)])
         # The next exchange follows it as it follows any turn.
         self.assertEqual([later.index for later in self._store(self._exchange())], [1, 2, 3])
 
@@ -12188,14 +10061,13 @@ class TurnLogContract:
         stored = self._store(self._exchange())
         with get_postgres_session() as session:
             rows = [tuple(row) for row in session.execute(text(
-                "SELECT turn_index, turn_id, user_id, role, content, channel, agent_id, metadata, "
-                "       vector_dims(embedding) FROM conversation_logs WHERE conversation_id = :c ORDER BY turn_index"
+                "SELECT turn_index, turn_id, user_id, role, content, channel, agent_id, metadata "
+                "  FROM conversation_logs WHERE conversation_id = :c ORDER BY turn_index"
             ), {"c": self.conversation})]
-        dims = get_settings().embedding_dimensions
         self.assertEqual(rows, [
-            (0, stored[0].id, self.ada, "user", "When does the committee meet?", "minutes", None, {}, dims),
-            (1, stored[1].id, self.ada, "assistant", "On Tuesdays, in the east room.", "minutes", "ash", {}, dims),
-            (2, stored[2].id, self.ada, "user", "And who chairs it?", "minutes", None, {}, dims),
+            (0, stored[0].id, self.ada, "user", "When does the committee meet?", "minutes", None, {}),
+            (1, stored[1].id, self.ada, "assistant", "On Tuesdays, in the east room.", "minutes", "ash", {}),
+            (2, stored[2].id, self.ada, "user", "And who chairs it?", "minutes", None, {}),
         ])
         # The projection holds the same turns, by the same ids, at the same places.
         self.assertEqual(self._projection(self.conversation, self.ada), self._held(stored)[1])
@@ -12252,7 +10124,7 @@ class TurnLogContract:
 
         transcript = self._transcript(self.conversation)
         self.assertEqual([position for position, *_ in transcript], list(range(3 * writers)))
-        place = {turn_id: position for position, turn_id, _, _ in transcript}
+        place = {turn_id: position for position, turn_id, _ in transcript}
         for exchange in exchanges:
             first = place[exchange[0].id]
             # Adjacent and in order, and each turn was told the place it holds.
@@ -12260,7 +10132,7 @@ class TurnLogContract:
             self.assertEqual([turn.index for turn in exchange], [first, first + 1, first + 2])
         self.assertEqual(
             self._projection(self.conversation, self.ada),
-            [(turn_id, position, True) for position, turn_id, _, _ in transcript],
+            [(turn_id, position, True) for position, turn_id, _ in transcript],
         )
 
     # -- what is refused ---------------------------------------------------------
@@ -12388,8 +10260,8 @@ class TurnLogContract:
         with get_postgres_session() as session:
             turn_log.append(session, [mine], user_id=self.ada, channel="minutes")
         self.assertEqual(mine.index, 0)
-        self.assertEqual(self._transcript(self.conversation), [(0, mine.id, self.ada, True)])
-        self.assertEqual(self._transcript(theirs), [(0, their_turn.id, bo, True)])
+        self.assertEqual(self._transcript(self.conversation), [(0, mine.id, self.ada)])
+        self.assertEqual(self._transcript(theirs), [(0, their_turn.id, bo)])
 
     # -- through AgentMemory -------------------------------------------------------
 
@@ -12417,7 +10289,7 @@ class TurnLogContract:
         turn = self._turn("One more question.", index=0, axis=3)
         self.assertIs(memory.store_turn(turn), turn)
         self.assertEqual(turn.index, 3)
-        self.assertEqual(self._transcript(self.conversation)[-1], (3, turn.id, self.ada, True))
+        self.assertEqual(self._transcript(self.conversation)[-1], (3, turn.id, self.ada))
         self.assertEqual(self._projection(self.conversation, self.ada)[-1], (turn.id, 3, True))
         self.assertEqual(memory.embedder.requests, [])  # every turn came with its vector
 
@@ -12433,7 +10305,7 @@ class TurnLogContract:
         self.assertEqual(len(logged.records), 1)
         self.assertEqual([turn.index for turn in stored], [0, 1, 2])
         self.assertEqual(self._transcript(self.conversation), [
-            (0, question.id, self.ada, False), (1, answer.id, self.ada, True), (2, follow_up.id, self.ada, False),
+            (0, question.id, self.ada), (1, answer.id, self.ada), (2, follow_up.id, self.ada),
         ])
         self.assertEqual(self._projection(self.conversation, self.ada), [
             (question.id, 0, False), (answer.id, 1, True), (follow_up.id, 2, False),
@@ -12485,32 +10357,9 @@ class TurnLogContract:
         self.assertEqual(self._transcript(self.conversation), self._held([*turns, late])[0])
 
 
-@graph_store_only
-@skipUnless(docker_services_running(), "Docker services not running")
-class TurnLogNeo4jContractTest(TurnLogContract, TestCase):
-    """The contract, on the graph: the transcript rows commit, and each turn is
-    then written to the graph."""
-
-    projection_logger = "agentx_ai.kit.agent_memory.memory.episodic"
-    projected_one_by_one = True
-
-    def setUp(self):
-        self.episodic = EpisodicMemory()
-        self._contract_setup()
-
-    def _projection(self, conversation: str, user: str) -> list[tuple]:
-        rows = _graph(
-            "MATCH (:Conversation {id: $conversation})-[:HAS_TURN]->(t:Turn {user_id: $user}) "
-            "RETURN t.id AS id, t.index AS position, t.embedding IS NOT NULL AS has_vector "
-            "ORDER BY position, id",
-            conversation=conversation, user=user,
-        )
-        return [(row["id"], row["position"], row["has_vector"]) for row in rows]
-
-
 @skipUnless(docker_services_running(), "Docker services not running")
 class TurnLogPostgresContractTest(TurnLogContract, TestCase):
-    """The contract, on PostgreSQL: the transcript rows and the projection are
+    """The contract, and what holds beyond it: the transcript rows and the projection are
     written in one transaction, in the user's scope. (Working memory and the
     cleanup reach the other services, so the class asks for all of them.)"""
 
@@ -12576,14 +10425,14 @@ class TurnLogPostgresContractTest(TurnLogContract, TestCase):
         with get_postgres_session() as session:
             held = session.execute(text(
                 "SELECT turn_id, user_id, CAST(conversation_id AS text) AS conversation_id, turn_index, timestamp, "
-                "role, content, token_count, channel, agent_id, metadata, CAST(embedding AS text) AS embedding "
+                "role, content, token_count, channel, agent_id, metadata "
                 "FROM conversation_logs WHERE conversation_id = :c AND turn_index = 1"
             ), {"c": self.conversation}).mappings().one()
         rebuilt = Turn(
             id=held["turn_id"], conversation_id=held["conversation_id"], index=held["turn_index"],
             timestamp=held["timestamp"], role=held["role"], content=held["content"],
             token_count=held["token_count"], agent_id=held["agent_id"], metadata=held["metadata"],
-            embedding=json.loads(held["embedding"]),
+            embedding=answer.embedding,  # derived from the text, as an embedder gives it again
         )
         with self.scope.user_scope(held["user_id"]) as session:
             self.assertEqual(
@@ -13037,14 +10886,21 @@ class SemanticContract:
 
     def test_a_fact_is_updated_and_deleted_by_its_owner(self):
         fact = self._fact("The committee meets on Tuesdays", confidence=0.8)
-        updated = self.semantic.update_fact(fact.id, self.ada, confidence=0.4, temporal_context="past")
-        self.assertEqual(
-            (updated["confidence"], updated["temporal_context"], updated["claim"], updated["source"]),
-            (0.4, "past", "The committee meets on Tuesdays", "extraction"),
+        updated = self.semantic.update_fact(
+            fact.id, self.ada, confidence=0.4, temporal_context="past", salience=0.9,
         )
-        self.assertIsNone(self.semantic.update_fact(fact.id, self.grace, confidence=0.1))
+        self.assertEqual(
+            (updated["confidence"], updated["temporal_context"], updated["salience"]), (0.4, "past", 0.9),
+        )
+        # What an update does not name stays as it was.
+        self.assertEqual(
+            (updated["claim"], updated["source"]), ("The committee meets on Tuesdays", "extraction"),
+        )
+        self.assertIsNone(self.semantic.update_fact(fact.id, self.grace, confidence=0.1, salience=0.1))
         self.assertIsNone(self.semantic.update_fact("no-such-fact", self.ada, confidence=0.1))
-        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["confidence"], 0.4)
+        stored = self.semantic.get_fact_by_id(fact.id, self.ada)
+        self.assertEqual((stored["confidence"], stored["salience"]), (0.4, 0.9))
+        self.assertEqual(self.semantic.update_fact(fact.id, self.ada, confidence=0.6)["salience"], 0.9)
 
         self.assertFalse(self.semantic.delete_fact(fact.id, self.grace))
         self.assertTrue(self.semantic.delete_fact(fact.id, self.ada))
@@ -13471,24 +11327,9 @@ class SemanticContract:
         self.assertEqual(ids(limit=1, offset=1), ([second.id], 3))
 
 
-@graph_store_only
-@skipUnless(neo4j_running(), "Neo4j not running")
-class SemanticNeo4jContractTest(SemanticContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
-
-    def setUp(self):
-        self.semantic = SemanticMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with Neo4jConnection.session() as session:
-            session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
-            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class SemanticPostgresContractTest(SemanticContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -13887,8 +11728,8 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         self.assertEqual(self._rows(self.ada, "SELECT count(*) FROM memory_edges"), [(2,)])
 
 
-class MemoryTwinHelpersTest(TestCase):
-    """memory/postgres: what the twins share besides `nearest_rows`."""
+class MemoryHelpersTest(TestCase):
+    """memory/postgres: what the memory classes share besides `nearest_rows`."""
 
     def test_a_channel_clause_has_the_three_meanings_recall_uses(self):
         from agentx_ai.kit.agent_memory.memory.postgres import channel_clause
@@ -13979,8 +11820,7 @@ class RecallStoreSeamTest(TestCase):
 
     def test_recall_holds_no_query_of_its_own(self):
         source = inspect.getsource(inspect.getmodule(RecallLayer))
-        self.assertEqual(MemoryStoreBoundaryTest._measure(source), (0, 0), "(graph queries, graph sessions)")
-        self.assertNotIn("Neo4jConnection", source)
+        self.assertEqual(MemoryStoreBoundaryTest._measure(source), (0, 0))
 
     def test_the_salient_core_names_its_user(self):
         from types import SimpleNamespace
@@ -14240,36 +12080,9 @@ class ProceduralContract:
         self.assertAlmostEqual(stats["avg_latency"], 70.0, places=3)
 
 
-@graph_store_only
-@skipUnless(neo4j_running() and postgres_running(), "Neo4j and PostgreSQL not both running")
-class ProceduralNeo4jContractTest(ProceduralContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match.
-    (The graph class also writes each tool call to an audit table in PostgreSQL.)"""
-
-    def setUp(self):
-        self.procedural = ProceduralMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with Neo4jConnection.session() as session:
-            session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
-            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
-            session.run("MATCH (t:Tool) WHERE t.name ENDS WITH $tag DETACH DELETE t", tag=self.tag).consume()
-        with get_postgres_session() as session:
-            session.execute(text("DELETE FROM tool_invocations WHERE channel = :channel"), {"channel": self.channel})
-
-    def _recorded(self, tool: str) -> list[tuple]:
-        with get_postgres_session() as session:
-            rows = session.execute(
-                text("SELECT tool_input, tool_output FROM tool_invocations WHERE channel = :channel AND tool_name = :tool"),
-                {"channel": self.channel, "tool": tool},
-            )
-            return [tuple(row) for row in rows]
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class ProceduralPostgresContractTest(ProceduralContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -14510,26 +12323,9 @@ class GoalContract:
         self.assertEqual(self.goals.get_goals_for_conversation(str(uuid4()), self.ada), [])
 
 
-@graph_store_only
-@skipUnless(neo4j_running(), "Neo4j not running")
-class GoalNeo4jContractTest(GoalContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
-
-        self.goals = GoalMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with Neo4jConnection.session() as session:
-            session.run("MATCH (u:User {id: $u})-[:HAS_GOAL]->(g:Goal) DETACH DELETE g", u=user_id).consume()
-            session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class GoalPostgresContractTest(GoalContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -14916,76 +12712,9 @@ class ConsolidationContract:
             self.assertEqual(self._conversation_marks(self.ada, self.conversation), (True, True))
 
 
-def _delete_graph_user(user_id: str) -> None:
-    """Remove a contract user from the graph: conversations and turns first, then
-    everything else that carries the user's id, then the user."""
-    with Neo4jConnection.session() as session:
-        session.run("""
-            MATCH (u:User {id: $u})-[:HAS_CONVERSATION]->(c:Conversation)
-            OPTIONAL MATCH (c)-[:HAS_TURN]->(t:Turn)
-            DETACH DELETE t, c
-        """, u=user_id).consume()
-        session.run("MATCH (n) WHERE n.user_id = $u DETACH DELETE n", u=user_id).consume()
-        session.run("MATCH (u:User {id: $u}) DETACH DELETE u", u=user_id).consume()
-
-
-@graph_store_only
-@skipUnless(neo4j_running(), "Neo4j not running")
-class ConsolidationNeo4jContractTest(ConsolidationContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
-
-    def setUp(self):
-        self.open_store = ConsolidationStore.open
-        self.semantic = SemanticMemory()
-        self.episodic = EpisodicMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        _delete_graph_user(user_id)
-
-    def _pending(self, user_id: str, conversation: str) -> dict[str, list[int]]:
-        with Neo4jConnection.session() as session:
-            rows = list(session.run("""
-                MATCH (:User {id: $u})-[:HAS_CONVERSATION]->(:Conversation {id: $c})-[:HAS_TURN]->(t:Turn)
-                WHERE (t.role = 'user' AND t.consolidated IS NULL)
-                   OR (t.role = 'assistant' AND t.self_consolidated IS NULL)
-                RETURN t.role AS role, t.index AS position ORDER BY t.index
-            """, u=user_id, c=conversation))
-        return {
-            role: [row["position"] for row in rows if row["role"] == role] for role in ("user", "assistant")
-        }
-
-    def _conversation_marks(self, user_id: str, conversation: str) -> tuple[bool, bool]:
-        with Neo4jConnection.session() as session:
-            row = session.run("""
-                MATCH (:User {id: $u})-[:HAS_CONVERSATION]->(c:Conversation {id: $c})
-                RETURN c.consolidated IS NOT NULL AS swept, c.self_consolidated IS NOT NULL AS self_swept
-            """, u=user_id, c=conversation).single()
-        return (row["swept"], row["self_swept"])
-
-    def _edges(self, user_id: str, rel: str) -> set[tuple[str, str]]:
-        with Neo4jConnection.session() as session:
-            rows = session.run("""
-                MATCH (a)-[r]->(b)
-                WHERE type(r) = $rel AND (a:Conversation OR b:Conversation)
-                  AND (a.user_id = $u OR b.user_id = $u)
-                RETURN a.id AS src, b.id AS dst
-            """, u=user_id, rel=rel)
-            return {(row["src"], row["dst"]) for row in rows}
-
-    def _relationships(self, user_id: str, source_id: str) -> list[tuple[str, str, float]]:
-        with Neo4jConnection.session() as session:
-            rows = session.run("""
-                MATCH (s:Entity {id: $s, user_id: $u})-[r:RELATES_TO]->(t:Entity)
-                RETURN r.type AS meaning, t.id AS target, r.confidence AS confidence
-                ORDER BY r.type, t.id
-            """, u=user_id, s=source_id)
-            return [(row["meaning"], row["target"], row["confidence"]) for row in rows]
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class ConsolidationPostgresContractTest(ConsolidationContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -15151,7 +12880,7 @@ class ConsolidationPostgresContractTest(ConsolidationContract, TestCase):
             self.assertEqual(store.facts_containing(self.ada, self.channel, "%"), [])
             self.assertIsInstance(store.recent_facts(self.ada, self.channel, 1)[0]["created_at"], str)
 
-    def test_relationships_are_written_as_the_semantic_twin_reads_them(self):
+    def test_relationships_are_written_as_semantic_memory_reads_them(self):
         room = self._entity("East Room", "Location", axis=0)
         chair = self._entity("Ada Lovelace", "Person", axis=1, channel="_global")
         with self.open_store() as store:
@@ -15330,27 +13059,9 @@ class OverviewContract:
         self.assertEqual((profile["preferences"], profile["expertise"], profile["interests"]), ([], [], []))
 
 
-@graph_store_only
-@skipUnless(neo4j_running(), "Neo4j not running")
-class OverviewNeo4jContractTest(OverviewContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
-
-        self.overview = MemoryOverview()
-        self.semantic = SemanticMemory()
-        self.episodic = EpisodicMemory()
-        self.procedural = ProceduralMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        _delete_graph_user(user_id)
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class OverviewPostgresContractTest(OverviewContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -15396,76 +13107,6 @@ class OverviewPostgresContractTest(OverviewContract, TestCase):
         })
 
 
-class GraphMockTripwireTest(TestCase):
-    """test_utils' tripwire: on PostgreSQL, a test that mocked the graph session cannot
-    reach the PostgreSQL memory store. No database is needed: the session the scope
-    would open is replaced by a mock, which must never be called."""
-
-    def setUp(self):
-        from agentx_ai import test_utils
-        from agentx_ai.kit.agent_memory.memory import scope
-
-        self.scope = scope
-        self.test_utils = test_utils
-
-    @skipUnless(runs_on_postgres(), "the tripwire is installed only on PostgreSQL")
-    def test_a_scope_under_a_mocked_graph_session_raises_before_any_statement(self):
-        from agentx_ai.test_utils import GraphMockReachedPostgresStore
-
-        opened = MagicMock()
-        with patch.object(self.test_utils, "_unguarded_postgres_session", opened), \
-             patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session"):
-            for enter in (lambda: self.scope.user_scope("ada"), self.scope.system_scope):
-                with self.assertRaisesRegex(GraphMockReachedPostgresStore, "graph_store_only"):
-                    with enter():
-                        pass
-        opened.assert_not_called()  # no session, so no statement
-
-    @skipUnless(runs_on_postgres(), "the tripwire is installed only on PostgreSQL")
-    def test_a_broad_except_cannot_swallow_it(self):
-        # What the consolidation jobs do with an error: catch Exception, report, go on.
-        from agentx_ai.test_utils import GraphMockReachedPostgresStore
-
-        self.assertFalse(issubclass(GraphMockReachedPostgresStore, Exception))
-        with patch.object(self.test_utils, "_unguarded_postgres_session", MagicMock()), \
-             patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.session"), \
-             self.assertRaises(GraphMockReachedPostgresStore):
-            try:
-                with self.scope.system_scope():
-                    pass
-            except Exception:  # noqa: BLE001 — the point of the test
-                self.fail("the tripwire was caught as an ordinary error")
-
-    @skipUnless(runs_on_postgres(), "the tripwire is installed only on PostgreSQL")
-    def test_without_a_mocked_graph_session_the_scope_opens_as_before(self):
-        opened = MagicMock()
-        with patch.object(self.test_utils, "_unguarded_postgres_session", opened):
-            self.assertIs(self.scope.get_postgres_session(), opened.return_value)
-        opened.assert_called_once_with()
-
-    @skipIf(runs_on_postgres(), "this run is on PostgreSQL")
-    def test_on_the_graph_nothing_is_installed(self):
-        from agentx_ai.kit.agent_memory import connections
-
-        self.assertIs(self.scope.get_postgres_session, connections.get_postgres_session)
-        self.assertIsNone(self.test_utils._unguarded_postgres_session)
-
-    def test_the_run_is_on_the_store_its_environment_names(self):
-        # CI's second step sets MEMORY_STORE=postgres and counts on it: were the variable
-        # lost on the way to the settings, that step would run the graph again and pass.
-        from agentx_ai.kit.agent_memory.memory import backend
-
-        named = os.environ.get("MEMORY_STORE", "").strip().lower()
-        if not named:
-            return  # nothing named, nothing to disagree with
-        built = type(backend.cross_user_store()).__module__
-        self.assertEqual(
-            (self.test_utils._process_store(), runs_on_postgres(), ".memory.postgres." in built),
-            (named, named == backend.POSTGRES, named == backend.POSTGRES),
-            f"MEMORY_STORE={named}, but this process runs on another store",
-        )
-
-
 class SterileStoreGateTest(TestCase):
     """The tests that reach every user's memory run only where the store is a
     throwaway one: the run has to say so, and each database it would change has
@@ -15480,23 +13121,15 @@ class SterileStoreGateTest(TestCase):
             environment["AGENTX_TEST_STERILE_STORE"] = "1"
             self.assertTrue(sterile_store())
 
-    def test_the_databases_have_to_say_so_themselves(self):
+    def test_the_database_has_to_say_so_itself(self):
         from agentx_ai import test_utils
 
-        with patch.object(test_utils, "_postgres_says_sterile", return_value=True) as postgres, \
-             patch.object(test_utils, "_graph_says_sterile", return_value=True) as graph:
-            require_sterile_stores(graph=True)
-            require_sterile_stores(graph=False)
-            self.assertEqual((postgres.call_count, graph.call_count), (2, 1))  # the graph only where it is changed
-            graph.return_value = False
-            require_sterile_stores(graph=False)
-            with self.assertRaisesRegex(RuntimeError, "but the graph did not say so"):
-                require_sterile_stores(graph=True)
+        with patch.object(test_utils, "_postgres_says_sterile", return_value=True) as postgres:
+            require_sterile_stores()
+            postgres.assert_called_once_with()
             postgres.return_value = False
-            with self.assertRaisesRegex(RuntimeError, "but PostgreSQL and the graph did not say so"):
-                require_sterile_stores(graph=True)
             with self.assertRaisesRegex(RuntimeError, "but PostgreSQL did not say so"):
-                require_sterile_stores(graph=False)
+                require_sterile_stores()
 
     def test_a_database_says_so_in_one_place(self):
         from agentx_ai import test_utils
@@ -15509,16 +13142,6 @@ class SterileStoreGateTest(TestCase):
                 self.assertIs(test_utils._postgres_says_sterile(), marked)
         self.assertIn("shobj_description(oid, 'pg_database')", str(postgres.execute.call_args.args[0]))
 
-        graph = MagicMock()
-        scope = MagicMock()
-        scope.__enter__.return_value = graph
-        scope.__exit__.return_value = False
-        with patch(f"{connections}.Neo4jConnection.session", return_value=scope):
-            graph.run.return_value = [{"name": "entity_id"}, {"name": STERILE_GRAPH_MARK}]
-            self.assertTrue(test_utils._graph_says_sterile())
-            graph.run.return_value = [{"name": "entity_id"}]
-            self.assertFalse(test_utils._graph_says_sterile())
-
     def test_every_class_behind_the_gate_asks_the_databases_first(self):
         import ast
 
@@ -15530,7 +13153,7 @@ class SterileStoreGateTest(TestCase):
                 for decorator in node.decorator_list for part in ast.walk(decorator)
             )
         ]
-        self.assertGreaterEqual(len(gated), 2)
+        self.assertGreaterEqual(len(gated), 1)
         for node in gated:
             set_up = next(
                 (item for item in node.body if isinstance(item, ast.FunctionDef) and item.name == "setUpClass"),
@@ -15552,24 +13175,13 @@ class SterileStoreGateTest(TestCase):
 
         steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["backend-live"]["steps"]
         runs = [n for n, step in enumerate(steps) if step.get("run") == "task test:live"]
-        # The suite runs twice, on the default store and then on PostgreSQL, and
-        # each step that runs it gives the run's word.
-        self.assertEqual(len(runs), 2)
-        on_graph, on_postgres = (steps[n] for n in runs)
-        self.assertEqual(on_graph["env"].get("AGENTX_TEST_STERILE_STORE"), "1")
-        self.assertNotIn("MEMORY_STORE", on_graph["env"])
-        # The second is the first's environment plus the store, so nothing else can drift.
-        self.assertEqual(on_postgres["env"], {**on_graph["env"], "MEMORY_STORE": "postgres"})
-        # It runs whenever the first ran, so a failure on the graph hides nothing.
-        self.assertTrue(on_graph.get("id"), "the run on the graph needs an id for the next step's condition")
-        self.assertEqual(
-            on_postgres.get("if"),
-            f"${{{{ !cancelled() && steps.{on_graph['id']}.outcome != 'skipped' }}}}",
-        )
-        # Before them, each service container is marked where the tests read.
+        # The suite runs once, and the step that runs it gives the run's word.
+        self.assertEqual(len(runs), 1)
+        suite = steps[runs[0]]
+        self.assertEqual(suite["env"].get("AGENTX_TEST_STERILE_STORE"), "1")
+        # Before it, the database is marked where the tests read.
         marking = "\n".join(str(step.get("run", "")) for step in steps[:runs[0]])
         self.assertIn(f"COMMENT ON DATABASE agent_memory IS '{STERILE_MARK}'", marking)
-        self.assertIn(f"CREATE CONSTRAINT {STERILE_GRAPH_MARK} IF NOT EXISTS", marking)
 
 
 class CrossUserContract:
@@ -16467,12 +14079,6 @@ class CrossUserContract:
 
     # -- behind the second door: the eval harness --------------------------------------
 
-    @staticmethod
-    def _forget_tool_log(channel: str) -> None:
-        """The transcript's own log of tool calls, which no memory wipe owns."""
-        with get_postgres_session() as session:
-            session.execute(text("DELETE FROM tool_invocations WHERE channel = :channel"), {"channel": channel})
-
     def test_one_users_access_counts_are_reset_and_its_memory_wiped(self):
         harness = self.store.eval_harness()
         mine = self._entity(f"East Room {self.tag}", "Location", axis=0)
@@ -16535,7 +14141,6 @@ class CrossUserContract:
         prefix = f"_eval{self.tag}_"
         channel, conversation = prefix + "case", str(uuid4())
         task, tool = f"research-{self.tag}", f"notes-{self.tag}"
-        self.addCleanup(self._forget_tool_log, channel)
         self.addCleanup(harness.wipe_channel_prefix, prefix)
 
         failed = str(uuid4())
@@ -16591,132 +14196,9 @@ class CrossUserContract:
         self.assertIsNone(harness.learned_strategy(channel))
 
 
-def _graph(query: str, **params: Any) -> list[Any]:
-    """Run one statement on the graph and return its records (tests only)."""
-    with Neo4jConnection.session() as session:
-        runner: Any = session
-        return list(runner.run(query, **params))
-
-
-@graph_store_only
-@skipUnless(sterile_store() and neo4j_running() and postgres_running(), "needs a sterile store")
-class CrossUserNeo4jContractTest(CrossUserContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match.
-    (The graph's procedural class also writes each tool call to PostgreSQL.)"""
-
-    LABELS = {"entity": "Entity", "fact": "Fact", "conversation": "Conversation", "turn": "Turn"}
-
-    @classmethod
-    def setUpClass(cls):
-        require_sterile_stores(graph=True)  # before anything is set up, or changed
-        super().setUpClass()
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-
-        self.store = CrossUserStore()
-        self.open_sweep = ConsolidationStore.open
-        self.semantic = SemanticMemory()
-        self.episodic = EpisodicMemory()
-        self.procedural = ProceduralMemory()
-        self.minted: list[str] = []
-        self._contract_setup()
-
-    def _mint(self) -> str:
-        self.minted.append(str(uuid4()))
-        return self.minted[-1]
-
-    def _wipe(self, user_id: str) -> None:
-        _delete_graph_user(user_id)
-        # What the graph mints with no owner: promoted copies, detected strategies, outcomes, tools.
-        _graph("MATCH (n) WHERE n.id IN $ids DETACH DELETE n", ids=self.minted)
-        _graph("MATCH (s:Strategy) WHERE s.context_pattern ENDS WITH $tag DETACH DELETE s", tag=self.tag)
-        _graph("MATCH (o:Outcome) WHERE o.task_type ENDS WITH $tag DETACH DELETE o", tag=self.tag)
-        _graph("MATCH (t:Tool) WHERE t.name ENDS WITH $tag DETACH DELETE t", tag=self.tag)
-        _graph("MATCH (i:ToolInvocation {channel: $channel}) DETACH DELETE i", channel=self.channel)
-        with get_postgres_session() as session:
-            session.execute(text("DELETE FROM tool_invocations WHERE channel = :channel"), {"channel": self.channel})
-
-    def _put(self, user_id: str, kind: str, row_id: str, **values: Any) -> None:
-        _graph(f"MATCH (n:{self.LABELS[kind]} {{id: $id}}) SET n += $values", id=row_id, values=values)
-
-    def _age(self, user_id: str, kind: str, row_id: str, field: str, days: int) -> None:
-        _graph(
-            f"MATCH (n:{self.LABELS[kind]} {{id: $id}}) SET n.{field} = datetime() - duration({{days: $days}})",
-            id=row_id, days=days,
-        )
-
-    def _get(self, user_id: str | None, kind: str, row_id: str, *fields: str) -> tuple:
-        rows = _graph(f"MATCH (n:{self.LABELS[kind]} {{id: $id}}) RETURN n", id=row_id)
-        return tuple(rows[0]["n"].get(field) if rows else None for field in fields)
-
-    def _set_outcome(self, user_id: str, conversation: str, task_type: str) -> None:
-        _graph(
-            "MATCH (c:Conversation {id: $id}) CREATE (o:Outcome {success: true, task_type: $task}) "
-            "MERGE (c)-[:RESULTED_IN]->(o)",
-            id=conversation, task=task_type,
-        )
-
-    def _strategy_successes(self, user_id: str, task_type: str) -> list[int]:
-        rows = _graph("MATCH (s:Strategy {context_pattern: $task}) RETURN s.success_count AS seen", task=task_type)
-        return [row["seen"] for row in rows]
-
-    # (:User)-[:HAS_ENTITY]->(:Entity) is moved with the duplicate's other
-    # relationships, and then makes one more pair to collapse.
-    owning_is_a_relationship = 1
-    # The graph hands a conversation's tools back in the order it met them, and a strategy is
-    # its task and that list: two conversations that used the same tools are nearly always one
-    # strategy and now and then two (seen once, on a store that had been restarted).
-    tools_come_in_name_order = False
-
-    def _refusal(self, turn_id: str) -> str | None:
-        return self._get(self.ada, "turn", turn_id, "embedding_refused_by")[0]
-
-    def _portability(self) -> Any:
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-
-        return PortabilityStore()
-
-    def _related(self, user_id: str) -> list[tuple]:
-        rows = _graph(
-            "MATCH (a:Entity {user_id: $user})-[r:RELATES_TO]->(b:Entity) "
-            "RETURN a.id AS source, r.type AS predicate, b.id AS target, r.confidence AS confidence",
-            user=user_id,
-        )
-        return sorted(
-            (row["source"], row["predicate"], row["target"], round(row["confidence"], 3)) for row in rows
-        )
-
-    def test_a_conversation_two_users_wrote_to_is_one_source_of_a_pattern(self):
-        # The graph keys a conversation by its id alone, so turns stored under two
-        # users hang the one conversation on both. It is still read once.
-        task, tool = f"research-{self.tag}", f"notes-{self.tag}"
-        conversation, _turns = self._conversation("user", "assistant")
-        self.episodic.store_turn(
-            Turn(conversation_id=conversation, index=2, role="user", content="Turn 2", embedding=self._direction(2)),
-            user_id=self.grace, channel=self.channel, agent_id="ash",
-        )
-        self.procedural.record_invocation(
-            conversation, None, tool, {}, None, True, 5, channel=self.channel, user_id=self.ada,
-        )
-        self._set_outcome(self.ada, conversation, task)
-        owners = _graph(
-            "MATCH (u:User)-[:HAS_CONVERSATION]->(:Conversation {id: $id}) RETURN u.id AS user", id=conversation,
-        )
-        self.assertEqual(sorted(row["user"] for row in owners), sorted((self.ada, self.grace)))
-        found = [
-            dict(row) for row in self.store.successful_conversations_without_patterns()
-            if row["conversation_id"] == conversation
-        ]
-        self.assertEqual(found, [{
-            "conversation_id": conversation, "user_id": min(self.ada, self.grace), "tools": [tool],
-            "task_type": task,
-        }])
-
-
 @skipUnless(sterile_store() and postgres_running(), "needs a sterile store")
 class CrossUserPostgresContractTest(CrossUserContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     TABLES = {
         "entity": "memory_entities", "fact": "memory_facts", "conversation": "memory_conversations",
@@ -16725,7 +14207,7 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
 
     @classmethod
     def setUpClass(cls):
-        require_sterile_stores(graph=False)  # before anything is set up, or changed
+        require_sterile_stores()  # before anything is set up, or changed
         super().setUpClass()
 
     def setUp(self):
@@ -17440,7 +14922,6 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         harness = self.store.eval_harness()
         prefix = f"_eval{self.tag}_"
         channel, tool = prefix + "case", f"notes-{self.tag}"
-        self.addCleanup(self._forget_tool_log, channel)
         self.addCleanup(harness.wipe_channel_prefix, prefix)
         for user in (self.ada, self.grace):
             conversation, _turns = self._conversation("user", user=user, channel=channel)
@@ -17817,9 +15298,6 @@ class PortabilityContract:
 
     _IMPORTER_LOG = "agentx_ai.kit.agent_memory.portability.importer"
 
-    def _importing(self) -> None:
-        """Run the rest of the test as a process whose store is this class's."""
-
     def _forget_transcript(self, conversation: str) -> None:
         with get_postgres_session() as session:
             session.execute(text("DELETE FROM conversation_logs WHERE conversation_id = CAST(:c AS UUID)"),
@@ -17870,7 +15348,6 @@ class PortabilityContract:
         from agentx_ai.kit.agent_memory.portability import MemoryImporter
 
         if not getattr(self, "_imports_here", False):
-            self._importing()
             self._imports_here = True
         for conversation in {row["conversation_id"] for row in file.get("pg_conversation_logs", [])}:
             self.addCleanup(self._forget_transcript, conversation)
@@ -17965,95 +15442,9 @@ class PortabilityContract:
         )
 
 
-@graph_store_only
-@skipUnless(neo4j_running(), "Neo4j not running")
-class PortabilityNeo4jContractTest(PortabilityContract, TestCase):
-    """The contract, on the graph: the behaviour the PostgreSQL twin has to match."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
-
-        self.portability = PortabilityStore()
-        self.semantic = SemanticMemory()
-        self.episodic = EpisodicMemory()
-        self.open_store = ConsolidationStore.open
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        _delete_graph_user(user_id)
-
-    def _cross_user(self) -> Any:
-        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
-
-        return CrossUserStore()
-
-    def _refusal(self, turn_id: str) -> str | None:
-        rows = _graph("MATCH (t:Turn {id: $id}) RETURN t.embedding_refused_by AS mark", id=turn_id)
-        return rows[0]["mark"] if rows else None
-
-    def test_a_relationship_to_another_users_entity_is_in_nobodys_export(self):
-        # The graph finds entities by id alone, so its sweep can relate two users' entities.
-        # Neither user's export carries such an edge, and Extract does not count it. The
-        # PostgreSQL store cannot hold one.
-        self._seed()
-        with self.open_store() as store:
-            store.store_relationships([
-                {"source_id": self.room.id, "target_id": self.vault.id, "rel_type": "hides", "confidence": 0.9},
-            ], self.ada)
-        with Neo4jConnection.session() as session:
-            held = session.run(
-                "MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'hides'}]->(:Entity {id: $b}) RETURN count(r) AS c",
-                a=self.room.id, b=self.vault.id,
-            ).single()
-        self.assertEqual(held["c"], 1)  # the graph holds it
-        # The same of a mention: Ada's conversation, made to mention an entity of Grace's.
-        with self.open_store() as store:
-            store.store_entities([self.key], self.conversation, self.grace, self.channel)
-        mine, theirs = self._edges(self.ada), self._edges(self.grace)
-        for related, mentioned in (mine, theirs):
-            self.assertNotIn("hides", {meaning for _, _, _, meaning, _ in related})
-            self.assertNotIn((self.conversation, self.key.id), mentioned)
-        counts = self.portability.count_channels(self.ada, [self.channel])
-        self.assertEqual((counts["entity_relationships"], counts["entity_mentions"]), (3, 4))
-
-        # And an import leaves such an edge as it is: it writes between the user's own entities.
-        envelope = self._envelope(self.ada)
-        envelope.entity_relationships.append({
-            "source_id": self.room.id, "target_id": self.vault.id, "rel": "RELATES_TO", "type": "hides",
-            "confidence": 0.1,
-        })
-        results = self.portability.write_collections(self.ada, envelope)
-        self.assertEqual(results["entity_relationships"], (0, 4))
-        with Neo4jConnection.session() as session:
-            kept = session.run(
-                "MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'hides'}]->(:Entity {id: $b}) RETURN r.confidence AS c",
-                a=self.room.id, b=self.vault.id,
-            ).single()
-        self.assertEqual(kept["c"], 0.9)
-
-    def test_a_relationship_the_graph_holds_twice_is_one_row_written(self):
-        # Until the sweep that collapses parallel relationships has run, the graph can hold
-        # one relationship twice. An import writes both as exported and counts the row once.
-        self._seed()
-        envelope = self._envelope(self.ada)
-        with Neo4jConnection.session() as session:
-            session.run(
-                "MATCH (s:Entity {id: $a}), (t:Entity {id: $b}) CREATE (s)-[:RELATES_TO {type: 'meets in'}]->(t)",
-                a=self.committee.id, b=self.room.id,
-            ).consume()
-        self.assertEqual(self.portability.write_collections(self.ada, envelope)["entity_relationships"], (0, 4))
-        with Neo4jConnection.session() as session:
-            both = session.run(
-                "MATCH (:Entity {id: $a})-[r:RELATES_TO {type: 'meets in'}]->(:Entity {id: $b}) "
-                "RETURN collect(r.confidence) AS c",
-                a=self.committee.id, b=self.room.id,
-            ).single()
-        self.assertEqual(both["c"], [0.8, 0.8])
-
-
 @skipUnless(postgres_running(), "PostgreSQL not running")
 class PortabilityPostgresContractTest(PortabilityContract, TestCase):
-    """The contract, on PostgreSQL, and what the twin does differently on purpose."""
+    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
 
     def setUp(self):
         from agentx_ai.kit.agent_memory.memory import scope
@@ -18087,9 +15478,6 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
                 text("SELECT CASE WHEN embedding IS NULL THEN embedder END FROM memory_turns WHERE id = :id"),
                 {"id": turn_id},
             ).scalar()
-
-    def _importing(self) -> None:
-        self._on_postgres()
 
     def _file(self, **collections: list[dict[str, Any]]) -> MemoryExport:
         """A file as an import receives it: times as text, vectors on the rows."""
@@ -18617,11 +16005,9 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual((said["confidence"], said["note"], said["created_at"]),
                          (0.2, "from the minutes", datetime(2026, 3, 1, 9, 30, tzinfo=UTC)))
 
-    def test_a_file_made_on_the_graph_is_imported_without_the_audit_table(self):
+    def test_a_file_that_holds_a_tool_call_twice_is_imported_as_one(self):
         from agentx_ai.kit.agent_memory.portability import MemoryImporter
 
-        self._on_postgres()
-        self.addCleanup(self._audit_rows, delete=True)
         at = datetime(2026, 3, 1, 9, 30, tzinfo=UTC)
         call = {"conversation_id": self.conversation, "turn_index": 0, "tool_name": "search_minutes",
                 "success": True, "latency_ms": 40, "channel": self.channel}
@@ -18633,45 +16019,17 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         summary = MemoryImporter(self.ada).import_export(json.loads(file.model_dump_json()))
         self.assertEqual((summary["imported"]["tool_invocations"], summary["pg_tool_invocations"]),
                          ({"created": 1, "total": 1}, 0))
-        self.assertEqual(self._audit_rows(), 0)
         self.assertEqual(self._held()["tool_invocations"][0]["tool_input"], {"query": "room"})
-
-    def _on_postgres(self) -> None:
-        """Run the rest of the test as a process whose store is PostgreSQL: export,
-        import and Extract ask the backend which store that is."""
-        from agentx_ai.kit.agent_memory.memory import backend
-
-        backend.memory_store.cache_clear()
-        self.addCleanup(backend.memory_store.cache_clear)
-        self.enterContext(pin_memory_settings(get_settings().model_copy(update={"memory_store": "postgres"})))
-        self.assertEqual(backend.memory_store(), "postgres")
-
-    def _audit_rows(self, delete: bool = False) -> int:
-        statement = "DELETE FROM tool_invocations" if delete else "SELECT count(*) FROM tool_invocations"
-        with get_postgres_session() as session:
-            result = session.execute(
-                text(f"{statement} WHERE conversation_id = CAST(:conversation AS UUID)"),  # noqa: S608 — constants
-                {"conversation": self.conversation},
-            )
-            return 0 if delete else int(result.scalar_one())
 
     def test_export_extract_and_import_run_on_this_store_from_end_to_end(self):
         from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
         from agentx_ai.kit.agent_memory.portability import MemoryImporter, extract_memory
 
-        self._on_postgres()
         self._seed()
         PgProceduralMemory().record_invocation(
             self.conversation, None, "search_minutes", {"query": "committee"}, {"hits": 2}, True, 40,
             channel=self.channel, turn_index=0, user_id=self.ada,
         )
-        # A row left in the audit table from before the move: no part of this store's memory.
-        with get_postgres_session() as session:
-            session.execute(text(
-                "INSERT INTO tool_invocations (conversation_id, turn_index, tool_name, tool_input, success, "
-                "latency_ms, channel) VALUES (CAST(:conversation AS UUID), 0, 'stale_call', '{}', TRUE, 1, :channel)"
-            ), {"conversation": self.conversation, "channel": self.channel})
-        self.addCleanup(self._audit_rows, delete=True)
 
         def without_vectors(held: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
             return {family: [{key: value for key, value in row.items() if key != "embedding"} for row in rows]
@@ -18691,11 +16049,10 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
             (2, 1, 4),
         )
         self.assertEqual(set(self.portability.count_channels(self.ada, [self.channel]).values()), {0})
-        # The call travels whole, and the audit table is neither read, counted nor wiped.
+        # The call travels whole.
         self.assertEqual(payload["tool_invocations"][0]["tool_output"], {"hits": 2})
         self.assertEqual(payload["pg_tool_invocations"], [])
         self.assertNotIn("pg_tool_invocations", receipt.wiped_counts)
-        self.assertEqual(self._audit_rows(), 1)
 
         # The file, as JSON, puts back what was taken: every column but the vectors,
         # which an import makes again from the text.
@@ -18703,7 +16060,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
                           lambda _self, texts: [self._direction(131)] * len(texts)):
             summary = MemoryImporter(self.ada).import_export(payload)
         self.assertEqual(summary["imported"]["tool_invocations"], {"created": 1, "total": 1})
-        self.assertEqual((summary["pg_tool_invocations"], self._audit_rows()), (0, 1))
+        self.assertEqual(summary["pg_tool_invocations"], 0)
         self.assertEqual(without_vectors(self._held()), without_vectors(before))
         self.assertTrue(all("embedding" in row for row in self._held()["entities"]))
 
@@ -19052,46 +16409,11 @@ class MemoryScopeContract:
             self.assertEqual(self._conversation_row(conversation), (channel, agent_id))
 
 
-@graph_store_only
-@skipUnless(docker_services_running(), "Docker services not running")
-class MemoryScopeNeo4jContractTest(MemoryScopeContract, TestCase):
-    """The contract, on the graph (the transcript is PostgreSQL's on either store)."""
-
-    def setUp(self):
-        self._contract_setup()
-
-    def _projection(self, conversation: str) -> list[tuple]:
-        rows = _graph(
-            "MATCH (:Conversation {id: $conversation})-[:HAS_TURN]->(t:Turn {user_id: $user}) "
-            "RETURN t.channel AS channel, t.agent_id AS agent_id ORDER BY t.index",
-            conversation=conversation, user=self.ada,
-        )
-        return [(row["channel"], row["agent_id"]) for row in rows]
-
-    def _conversation_row(self, conversation: str) -> tuple:
-        rows = _graph(
-            "MATCH (c:Conversation {id: $conversation, user_id: $user}) RETURN c.channel AS channel, "
-            "c.agent_id AS agent_id", conversation=conversation, user=self.ada,
-        )
-        return (rows[0]["channel"], rows[0]["agent_id"]) if rows else ()
-
-    def _wipe_goals(self) -> None:
-        _graph("MATCH (u:User {id: $u})-[:HAS_GOAL]->(g:Goal) DETACH DELETE g", u=self.ada)
-        _graph("MATCH (u:User {id: $u}) DETACH DELETE u", u=self.ada)
-
-
 @skipUnless(docker_services_running(), "Docker services not running")
 class MemoryScopePostgresContractTest(MemoryScopeContract, TestCase):
-    """The contract, on PostgreSQL: the process's store is pinned to it for the test,
-    so the class runs on either run."""
+    """The contract, read back from the memory tables."""
 
     def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import backend
-
-        backend.memory_store.cache_clear()
-        self.addCleanup(backend.memory_store.cache_clear)
-        self.enterContext(pin_memory_settings(get_settings().model_copy(update={"memory_store": "postgres"})))
-        self.assertEqual(backend.memory_store(), "postgres")
         self._contract_setup()
 
     def _rows(self, sql: str, conversation: str) -> list[tuple]:

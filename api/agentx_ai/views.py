@@ -1133,8 +1133,8 @@ def health(request):
 
     Returns status of:
     - API server (always healthy if responding)
-    - Memory system connections (neo4j, postgres, redis)
-    - Storage metrics (postgres size, neo4j size, redis memory) when include_storage=true
+    - Memory system connections (postgres, redis)
+    - Storage metrics (postgres size, the memory tables' share of it, redis memory) when include_storage=true
     """
     # Check memory system (lazy - only if explicitly requested)
     include_memory = request.GET.get('include_memory', 'false').lower() == 'true'
@@ -1209,7 +1209,7 @@ def _get_storage_metrics() -> dict:
 
     storage: dict[str, float | None] = {
         "postgres_size_mb": None,
-        "neo4j_size_mb": None,
+        "memory_size_mb": None,
         "redis_memory_mb": None,
     }
 
@@ -1224,10 +1224,10 @@ def _get_storage_metrics() -> dict:
     except Exception:
         pass
 
-    # Neo4j store size (the JMX counter, else an estimate from the node count)
+    # What the memory tables occupy, indexes included (part of the database's size)
     try:
         from .kit.agent_memory.memory.backend import cross_user_store
-        storage["neo4j_size_mb"] = cross_user_store().graph_size_mb()
+        storage["memory_size_mb"] = cross_user_store().graph_size_mb()
     except Exception:
         pass
 
@@ -6394,7 +6394,7 @@ def memory_conversation_delete(request, conversation_id):
     """
     Delete a single conversation and its associated data.
 
-    DELETE: Remove the conversation's turns from Neo4j, PostgreSQL, and Redis.
+    DELETE: Remove the conversation's turns from memory, the transcript, and Redis.
     """
     from .kit.agent_memory.connections import PostgresConnection, RedisConnection
     from .kit.agent_memory.memory.backend import episodic_memory
@@ -6579,18 +6579,6 @@ def memory_channel_delete(request, name):
                 with pg_conn.cursor() as cursor:
                     cursor.execute(
                         "DELETE FROM conversation_logs WHERE channel = %s",
-                        (name,)
-                    )
-                    deleted_counts["postgres_rows"] += cursor.rowcount
-
-                    cursor.execute(
-                        "DELETE FROM tool_invocations WHERE channel = %s",
-                        (name,)
-                    )
-                    deleted_counts["postgres_rows"] += cursor.rowcount
-
-                    cursor.execute(
-                        "DELETE FROM memory_timeline WHERE channel = %s",
                         (name,)
                     )
                     deleted_counts["postgres_rows"] += cursor.rowcount

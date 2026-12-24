@@ -2,8 +2,7 @@
 AgentX Memory System - Cognitive memory architecture for LLM-powered agents.
 
 This package provides a comprehensive memory system using:
-- Neo4j for graph-based and vector storage
-- PostgreSQL with pgvector for relational and vector data
+- PostgreSQL with pgvector for everything memory holds: records, what relates them, vectors
 - Redis for working memory and caching
 """
 
@@ -21,13 +20,9 @@ from .events import (
     RetrievalCompletePayload,
 )
 from .query_utils import (
-    CypherFilterBuilder,
     SQLFilterBuilder,
-    convert_record_datetimes,
-    neo4j_datetime_to_iso,
     validate_pagination,
     validate_time_window,
-    COMMON_DATETIME_FIELDS,
 )
 
 __all__ = [
@@ -63,11 +58,7 @@ __all__ = [
     "EntityCreatedPayload",
     "RetrievalCompletePayload",
     # Query utilities
-    "CypherFilterBuilder",
     "SQLFilterBuilder",
-    "convert_record_datetimes",
-    "neo4j_datetime_to_iso",
     "validate_pagination",
     "validate_time_window",
-    "COMMON_DATETIME_FIELDS",
 ]

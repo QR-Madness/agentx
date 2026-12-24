@@ -49,7 +49,7 @@ task setup
 
 # 3. Configure environment
 Copy-Item .env.example .env
-# Edit .env — at minimum set NEO4J_PASSWORD and POSTGRES_PASSWORD
+# Edit .env — at minimum set POSTGRES_PASSWORD
 
 # 4. Start the database services (Docker Desktop must be running)
 task db:up

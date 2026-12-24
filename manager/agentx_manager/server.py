@@ -112,8 +112,6 @@ def _cluster_ports(env: dict[str, str]) -> dict[str, int]:
 
     return {
         "api": _port("API_PORT", "12319"),
-        "neo4j_http": _port("NEO4J_HTTP_PORT", "7474"),
-        "neo4j_bolt": _port("NEO4J_BOLT_PORT", "7687"),
         "postgres": _port("POSTGRES_PORT", "5432"),
         "redis": _port("REDIS_PORT", "6379"),
     }

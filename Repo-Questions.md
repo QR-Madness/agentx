@@ -21,6 +21,8 @@
 ## Q1 — Memory Capability Registry: the minimal schema (Memory-Roadmap T2)
 
 > **✅ RESOLVED** → folded into [Memory-Roadmap §2.6](Memory-Roadmap.md). Answer below is the design record.
+> Since then PostgreSQL became the only memory store (ADR-21, 2026-12-24): build `Store` with
+> `POSTGRES` and `REDIS` alone, and take the ladder from [Memory-Roadmap §3.11](Memory-Roadmap.md).
 
 **Context.** Memory capabilities are documented by hand in `architecture/memory-capabilities.md`;
 the roadmap (§1.2, §2.6) and `todo/phases/phase-16-multi-agent.md` ("Memory capability registry")
@@ -181,6 +183,9 @@ acceptable floor for a single-deployment API whose only client is in the same re
 ## Q3 — Event-sourced write path (§1.1): the no-flag-day cutover
 
 > **✅ RESOLVED** → folded into [Memory-Roadmap §1.1](Memory-Roadmap.md). Answer below is the design record.
+> Since then the write path was built log-first and Neo4j was removed (ADR-6, ADR-21): the transcript
+> row and memory's row of a turn are written in one PostgreSQL transaction, so the steps that
+> coordinate two stores or fill one from the other no longer apply. The rebuild command is still open.
 
 **Context.** Memory-Roadmap §1.1 wants to invert the write path so a turn "succeeds when the
 `conversation_logs` row commits" and Neo4j/vector become rebuildable projections, with
@@ -260,6 +265,8 @@ state (`projected_at`) instead of a flag.
 ## Q4 — Bitemporal facts (§1.7): non-destructive migration from `temporal_context`
 
 > **✅ RESOLVED** → folded into [Memory-Roadmap §1.7](Memory-Roadmap.md). Answer below is the design record.
+> Since then facts moved to PostgreSQL (ADR-21): the mapping and the scoring stand, and the
+> "Mechanics" become one Alembic revision on `memory_facts` in place of a Cypher migration.
 
 **Context.** §1.7 replaces the `temporal_context ∈ {current,past,future}` label (which conflates
 *when true* with *when learned*) with `valid_from`/`valid_to` (world time) + `asserted_at`/

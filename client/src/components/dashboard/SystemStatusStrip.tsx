@@ -2,7 +2,7 @@
  * SystemStatusStrip — Compact health summary for the Dashboard.
  *
  * Collapses the eight legacy status cards into one slim glass strip of
- * color-coded pills (API · Neo4j · PG · Redis · Providers · MCP · Agent),
+ * color-coded pills (API · PG · Redis · Providers · MCP · Agent),
  * with a "Details" toggle that expands the full subsystem breakdown
  * inline. Reuses every hook the old cards consumed — no data layer
  * changes.
@@ -130,7 +130,6 @@ export function SystemStatusStrip() {
 
   const pills: Array<{ label: string; tone: Tone; sub?: string }> = [
     { label: 'API', tone: pillTone(health?.api?.status, healthLoading) },
-    { label: 'Neo4j', tone: pillTone(health?.memory?.neo4j?.status, healthLoading) },
     { label: 'PG', tone: pillTone(health?.memory?.postgres?.status, healthLoading) },
     { label: 'Redis', tone: pillTone(health?.memory?.redis?.status, healthLoading) },
     {
@@ -190,7 +189,6 @@ export function SystemStatusStrip() {
             </DetailGroup>
 
             <DetailGroup icon={<Database size={14} />} title="Databases">
-              <Row k="Neo4j" v={health?.memory?.neo4j?.status ?? 'offline'} />
               <Row k="PostgreSQL" v={health?.memory?.postgres?.status ?? 'offline'} />
               <Row k="Redis" v={health?.memory?.redis?.status ?? 'offline'} />
             </DetailGroup>
@@ -241,7 +239,7 @@ export function SystemStatusStrip() {
 
             <DetailGroup icon={<HardDrive size={14} />} title="Storage">
               <Row k="PostgreSQL" v={formatBytes(health?.storage?.postgres_size_mb)} />
-              <Row k="Neo4j" v={formatBytes(health?.storage?.neo4j_size_mb)} />
+              <Row k="Memory tables" v={formatBytes(health?.storage?.memory_size_mb)} />
               <Row k="Redis" v={formatBytes(health?.storage?.redis_memory_mb)} />
             </DetailGroup>
 

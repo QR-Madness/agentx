@@ -1,15 +1,13 @@
 """Serialize a user's memory and its transcript into a MemoryExport.
 
-Nodes are dumped as opaque property dicts (datetimes → ISO) sorted by ``id`` for
+Records are dumped as opaque property dicts (datetimes → ISO) sorted by ``id`` for
 deterministic, diffable output. Relationships that aren't already encoded as
-foreign-key-like props are captured as helper keys on the owning node (e.g. a
+foreign-key-like props are captured as helper keys on the owning record (e.g. a
 fact's ``entity_ids`` from its ABOUT edges, a goal's ``parent_goal_id`` from
 SUBGOAL_OF). Two relationships join records that each stand alone, and are carried
 as collections of their own: what relates two entities, and which conversations
-mention an entity. The reads are the portability store's (``memory.backend``), on
-whichever store the process runs; this module shapes the envelope and reads the
-transcript and, where the store keeps a tool call apart from its input and output
-(the graph), the audit table that holds those.
+mention an entity. The reads are the portability store's (``memory.backend``);
+this module shapes the envelope and reads the transcript.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 class MemoryExporter:
-    """Reads the memory graph for one user (optionally a channel set) into a MemoryExport.
+    """Reads the memory of one user (optionally a channel set) into a MemoryExport.
 
     ``channels`` (a list) wins over the legacy single ``channel`` when both are
     given. ``include_global=False`` makes the scope exact-match — no ``_global``
@@ -61,12 +59,12 @@ class MemoryExporter:
     # -- helpers ---------------------------------------------------------
 
     def _node(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """Normalize a Neo4j node property dict for JSON. Exports are text-only:
+        """Normalize a record's property dict for JSON. Exports are text-only:
         the embedding is always dropped (regenerated on import), and so is a turn's
         mark that the embedder could not take its text (``embedding_refused_by``),
         which says something of this install's embedder, not of the turn. Every
-        temporal property is converted to ISO so no raw Neo4j DateTime (e.g. a
-        Conversation's ``self_consolidated``) can break serialization."""
+        temporal property is converted to ISO so no raw ``datetime`` (e.g. a
+        conversation's ``self_consolidated``) can break serialization."""
         d = convert_all_datetimes(dict(raw))
         d.pop("embedding", None)
         d.pop("embedding_refused_by", None)
@@ -82,8 +80,7 @@ class MemoryExporter:
             channels=self.channels if self.channels and len(self.channels) > 1 else None,
             embedder=current_embedder_info(),
         )
-        store = portability_store()
-        collections = store.read_collections(
+        collections = portability_store().read_collections(
             self.user_id, self.channels, include_global=self.include_global
         )
         export.conversations = [self._node(n) for n in collections["conversations"]]
@@ -98,13 +95,10 @@ class MemoryExporter:
         export.entity_relationships = [self._node(n) for n in collections["entity_relationships"]]
         export.entity_mentions = [self._node(n) for n in collections["entity_mentions"]]
 
-        # -- The transcript, scoped to the exported conversations, and on a store
-        #    whose tool calls are not whole, the audit table that completes them.
+        # -- The transcript, scoped to the exported conversations.
         conv_ids = [c["id"] for c in export.conversations]
         if conv_ids:
             export.pg_conversation_logs = self._export_pg_logs(conv_ids)
-            if not store.keeps_tool_calls_whole:
-                export.pg_tool_invocations = self._export_pg_tools(conv_ids)
 
         logger.info("Memory export for user=%s channels=%s: %s",
                     self.user_id, self.channels or "_all", export.counts())
@@ -126,8 +120,7 @@ class MemoryExporter:
         return out
 
     def _export_pg_logs(self, conv_ids: list[str]) -> list[dict[str, Any]]:
-        # Text-only: the embedding column is omitted (regenerated on import). The
-        # rows are the user's own and those that carry no user; the turn and user
+        # The rows are the user's own and those that carry no user; the turn and user
         # columns stay behind, as the importer writes its own.
         return self._pg_rows("""
             SELECT conversation_id::text AS conversation_id, turn_index, timestamp,
@@ -138,13 +131,3 @@ class MemoryExporter:
               AND (user_id IS NULL OR user_id = :user_id)
             ORDER BY conversation_id, turn_index
         """, conv_ids, user_id=self.user_id)
-
-    def _export_pg_tools(self, conv_ids: list[str]) -> list[dict[str, Any]]:
-        return self._pg_rows("""
-            SELECT conversation_id::text AS conversation_id, turn_index, timestamp,
-                   tool_name, tool_input, tool_output, success, latency_ms,
-                   error_message, channel
-            FROM tool_invocations
-            WHERE conversation_id::text IN :ids
-            ORDER BY conversation_id, turn_index, tool_name
-        """, conv_ids)

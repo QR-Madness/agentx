@@ -11,11 +11,10 @@ Modes:
     - ``replace`` — deletes the user's nodes in the target channel(s) first, so
       the channel ends up matching the envelope exactly.
 
-The memory writes are the portability store's (``memory.backend``), on whichever
-store the process runs; this module regenerates embeddings, restores the
-transcript (and, beside the graph, the tool-call audit table) and reports. A
-transcript row is written as the importer's and names the turn the file has at
-its place (`turns_by_place`), in a transaction of its own.
+The memory writes are the portability store's (``memory.backend``); this module
+regenerates embeddings, restores the transcript and reports. A transcript row is
+written as the importer's and names the turn the file has at its place
+(`turns_by_place`), in a transaction of its own.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy import bindparam, text
 from typing import Literal
@@ -34,9 +33,6 @@ from ..embeddings import get_embedder
 from ..memory.backend import portability_store
 from ..models import storable_json, storable_text
 from .schema import SCHEMA_VERSION, MemoryExport
-
-if TYPE_CHECKING:
-    from ..memory.portability_store import PortabilityStore
 
 logger = logging.getLogger(__name__)
 
@@ -48,19 +44,13 @@ _IMPORT_EMBED_CHUNK = 128
 _IMPORT_EMBED_TIMEOUT_S = 600.0
 
 
-def mirror_tables(store: PortabilityStore) -> tuple[str, ...]:
-    """The tables beside the memory store that an export carries, in the order
-    they are wiped: the transcript, and the tool-call audit table where the store
-    does not keep a call whole (``PortabilityStore.keeps_tool_calls_whole``)."""
-    return ("conversation_logs",) if store.keeps_tool_calls_whole else ("conversation_logs", "tool_invocations")
+# The tables beside the memory store that an export carries and a wipe of its
+# channels empties: the transcript.
+MIRROR_TABLES = ("conversation_logs",)
 
 
-def wipe_pg_mirror(
-    channel: str | list[str] | None,
-    tables: tuple[str, ...] = ("conversation_logs", "tool_invocations"),
-) -> dict[str, int]:
-    """Delete the rows of `tables` in `channel` (exact match): the transcript and,
-    beside the graph, the tool-call audit table (see `mirror_tables`).
+def wipe_pg_mirror(channel: str | list[str] | None) -> dict[str, int]:
+    """Delete the rows of `MIRROR_TABLES` in `channel` (exact match).
 
     The wipe is by channel alone, whatever user a row names, so None / "_all"
     clears every row — mirroring the memory store's wipe-all.
@@ -71,7 +61,7 @@ def wipe_pg_mirror(
     chan: str | list[str] | None = None if channel in (None, "_all") else channel
     counts: dict[str, int] = {}
     with get_postgres_session() as session:
-        for table in tables:
+        for table in MIRROR_TABLES:
             builder = SQLFilterBuilder().add_channel_filter(chan, include_global=False)
             where = builder.build()
             result = session.execute(
@@ -120,8 +110,8 @@ _HELD_TURNS = text("""
 
 # What a place's index can be: the column is a 4-byte integer.
 _INDEX_LIMIT = 2**31
-# What a turn needs to be one the projection holds (as `_placed` of the
-# PostgreSQL store has it).
+# What a turn needs to be one the projection holds (as the store's
+# `_placed` has it).
 _TURN_NEEDS = ("conversation_id", "role", "content")
 
 
@@ -156,7 +146,7 @@ def turns_by_place(turns: list[dict[str, Any]], transcript: list[dict[str, Any]]
     stands. Where more than one turn has a place, the one kept is the turn whose
     text is what the file's `transcript` says under that turn's own conversation
     id and index, else the latest, by time and then id. That is the rule of the
-    PostgreSQL store (its `_placed`), which keeps one turn to a conversation id as
+    memory store (its `_placed`), which keeps one turn to a conversation id as
     the file spells it: the turn named here is always one that store keeps, and
     where a file spells a conversation one way it is the turn the store keeps at
     that place. A turn with no id, conversation, role or text, with a conversation
@@ -222,19 +212,15 @@ class MemoryImporter:
             channel if channel is not None else (export.channels or export.channel)
         )
         # One transaction in the memory store: the replace-mode wipe and every family.
-        store = portability_store()
-        results = store.write_collections(
+        results = portability_store().write_collections(
             self.user_id, export, replace=(mode == "replace"), channel=wipe_channel
         )
 
-        # Replace mode also clears the tables beside the store for the wiped
-        # channel(s), so they hold what the store holds.
-        pg_wiped = wipe_pg_mirror(wipe_channel, mirror_tables(store)) if mode == "replace" else None
+        # Replace mode also clears the transcript of the wiped channel(s), so it
+        # holds what the store holds.
+        pg_wiped = wipe_pg_mirror(wipe_channel) if mode == "replace" else None
 
         pg_logs = self._import_pg_logs(export.pg_conversation_logs, export.turns)
-        # A store that keeps a tool call whole has already written what the file's
-        # audit rows carry, into the call itself; the audit table is not its own.
-        pg_tools = 0 if store.keeps_tool_calls_whole else self._import_pg_tools(export.pg_tool_invocations)
 
         summary = {
             "mode": mode,
@@ -244,7 +230,9 @@ class MemoryImporter:
                 k: {"created": c, "total": t} for k, (c, t) in results.items()
             },
             "pg_conversation_logs": pg_logs,
-            "pg_tool_invocations": pg_tools,
+            # No table of its own: what the file has here was written into the calls
+            # that `imported` counts.
+            "pg_tool_invocations": 0,
         }
         if pg_wiped is not None:
             summary["pg_wiped"] = pg_wiped
@@ -315,8 +303,6 @@ class MemoryImporter:
             return 0
         owner = self._owner
         placed = turns_by_place(turns or [], rows) if owner is not None else {}
-        # The audit-mirror embedding is left NULL on import — recall uses the
-        # recomputed vectors of memory's projection, not this column.
         written = left_alone = elsewhere = 0
         with get_postgres_session() as session:
             held: dict[str, set[tuple[str, int]]] = {}
@@ -350,31 +336,8 @@ class MemoryImporter:
             )
         return written
 
-    def _import_pg_tools(self, rows: list[dict[str, Any]]) -> int:
-        # No natural key on tool_invocations → delete the exported conversations'
-        # rows, then re-insert. Idempotent across re-imports.
-        if not rows:
-            return 0
-        conv_ids = sorted({r["conversation_id"] for r in rows})
-        with get_postgres_session() as session:
-            session.execute(
-                text("DELETE FROM tool_invocations WHERE conversation_id::text IN :ids")
-                .bindparams(bindparam("ids", expanding=True)),
-                {"ids": conv_ids},
-            )
-            for row in rows:
-                session.execute(text("""
-                    INSERT INTO tool_invocations
-                    (conversation_id, turn_index, timestamp, tool_name, tool_input,
-                     tool_output, success, latency_ms, error_message, channel)
-                    VALUES (CAST(:conversation_id AS UUID), :turn_index, :timestamp, :tool_name,
-                            CAST(:tool_input AS JSONB), CAST(:tool_output AS JSONB), :success,
-                            :latency_ms, :error_message, :channel)
-                """), self._pg_tool_params(row))
-        return len(rows)
-
-    # The transcript's rows and the tool calls are written as they were read, without
-    # building a turn, so they are made storable here (`models.storable_text`).
+    # The transcript's rows are written as they were read, without building a turn, so
+    # they are made storable here (`models.storable_text`).
 
     @staticmethod
     def _text_param(value: Any) -> Any:
@@ -404,20 +367,6 @@ class MemoryImporter:
             "channel": row.get("channel") or "_global",
             "agent_id": row.get("agent_id"),
             "metadata": self._json_param(row.get("metadata")) or "{}",
-        }
-
-    def _pg_tool_params(self, row: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "conversation_id": row["conversation_id"],
-            "turn_index": row.get("turn_index"),
-            "timestamp": row.get("timestamp"),
-            "tool_name": row.get("tool_name"),
-            "tool_input": self._json_param(row.get("tool_input")) or "{}",
-            "tool_output": self._json_param(row.get("tool_output")),
-            "success": row.get("success"),
-            "latency_ms": row.get("latency_ms"),
-            "error_message": self._text_param(row.get("error_message")),
-            "channel": row.get("channel") or "_global",
         }
 
     # -- validation ------------------------------------------------------

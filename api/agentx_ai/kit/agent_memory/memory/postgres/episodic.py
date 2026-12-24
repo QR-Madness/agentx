@@ -1,52 +1,47 @@
-"""Episodic memory on PostgreSQL: ``memory_conversations`` and ``memory_turns``.
+"""Episodic memory: ``memory_conversations`` and ``memory_turns``.
 
-The twin of ``memory/episodic.py``. Same public methods and the same shapes back;
-what it does differently, it does on purpose (Decisions.md ADR-22):
-
-- **Every call names a user.** The graph took ``user_id=None`` to mean every
-  user's turns. Here each call runs in that user's row-level-security scope.
+- **Every call names a user** and runs in that user's row-level-security scope.
 - **A turn's transcript row and its projection are written in one transaction**
   (``store_turns``): the transcript rows first, then the conversation's row and
-  the projection in a savepoint. The graph class commits the transcript and
-  then writes the graph. On both, the transcript is what stores a turn, and a
+  the projection in a savepoint. The transcript is what stores a turn; a
   projection that could not be written is logged and left for later.
 - **A turn position is stored once.** Writing a turn's projection at an index
   that is taken (``store_turn``, ``project_turn``) replaces it and keeps its id,
-  so the facts drawn from it still point at it; the graph added a second turn at
-  the same position. If the text changed, or who spoke it, the turn's
-  consolidation mark is cleared, so it is read again.
-- **The roster is read from the turns.** The graph kept a node per agent and
-  conversation; who spoke, and under which name last, is already in the turns.
-- **Search is scoped, and complete.** The graph ranked every user's turns and
-  filtered afterwards, over-fetching to make up for it. Here the scope is part of
-  the query, and a search that the index answers short is answered exactly
-  (``nearest_rows``), so fewer results than asked for means there were no more.
+  so the facts drawn from it still point at it. If the text changed, or who spoke
+  it, the turn's consolidation mark is cleared, so it is read again.
+- **The roster is read from the turns:** who spoke, and under which name last.
+- **Search is scoped, and complete.** The scope is part of the query, and a search
+  that the index answers short is answered exactly (``nearest_rows``), so fewer
+  results than asked for means there were no more.
 - **Rows come back without their vector.** Nothing downstream reads it, and it
   is most of a turn's bytes.
 
-``get_conversation_agent_ids`` is inherited: it reads the transcript
-(``conversation_logs``), which was always in PostgreSQL.
+``get_conversation_agent_ids`` reads the transcript (``conversation_logs``), not
+the projection.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ...connections import get_postgres_session
 from ...models import Turn
 from ...query_utils import SQLFilterBuilder, convert_all_datetimes, validate_time_window
 from .. import turn_log
-from ..episodic import EpisodicMemory
 from ..scope import user_scope
 from . import embedder_name, nearest_rows, require_user, similarity, vector_literal
 
+if TYPE_CHECKING:
+    from ...audit import MemoryAuditLogger
+
 logger = logging.getLogger(__name__)
 
-# A turn as the graph returned it: `index`, not the column's name, and no vector.
+# A turn as callers read it: `index`, not the column's name, and no vector.
 _TURN_COLUMNS = (
     "id, conversation_id, turn_index AS index, timestamp, role, content, token_count, "
     "channel, user_id, agent_id, agent_name, consolidated_at, archived"
@@ -161,9 +156,14 @@ def project_turn(session: Session, turn: Turn, *, user_id: str, channel: str) ->
     }).scalar_one()
 
 
-class PgEpisodicMemory(EpisodicMemory):
-    """Conversation history on PostgreSQL. See the module docstring for what
-    differs from the graph on purpose."""
+class PgEpisodicMemory:
+    """Conversation history: storage and retrieval. See the module docstring."""
+
+    def __init__(self, audit_logger: MemoryAuditLogger | None = None):
+        """Args:
+            audit_logger: Optional audit logger for operation tracking.
+        """
+        self._audit_logger = audit_logger
 
     def store_turns(
         self, turns: Sequence[Turn], user_id: str | None = None, channel: str = "_global",
@@ -373,3 +373,19 @@ class PgEpisodicMemory(EpisodicMemory):
                 "limit": max(1, min(int(limit), 500)),
             }).mappings().all()
         return [_row(r) for r in rows]
+
+    def get_conversation_agent_ids(self, conversation_id: str) -> list[str]:
+        """Return the distinct producing-agent ids recorded for a conversation.
+
+        Reads the PostgreSQL ``conversation_logs.agent_id`` column (the Phase
+        16.1 attribution source of truth), so the result survives process
+        restarts and detached chat runs. Assistant turns carry an agent_id;
+        user/tool turns are NULL and excluded.
+        """
+        with get_postgres_session() as session:
+            result = session.execute(text("""
+                SELECT DISTINCT agent_id
+                FROM conversation_logs
+                WHERE conversation_id = :conv_id AND agent_id IS NOT NULL
+            """), {"conv_id": conversation_id})
+            return [row[0] for row in result if row[0]]

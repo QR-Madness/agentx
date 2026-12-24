@@ -3,19 +3,13 @@
 
 A turn is written in two places. The **transcript** (``conversation_logs``) is
 the record: what history, restore and search read. Memory's **projection** of the
-turn (a ``Turn`` node on the graph, a ``memory_turns`` row on PostgreSQL) is what
-recall searches and consolidation sweeps. It is derived from the record and can
-be rebuilt from it, so a turn is stored when its transcript row commits, and by
-nothing else.
+turn (its ``memory_turns`` row) is what recall searches and consolidation sweeps.
+It is derived from the record and can be rebuilt from it, so a turn is stored when
+its transcript row commits, and by nothing else.
 
-``append`` writes the transcript rows. Each store's episodic class calls it from
-``store_turns``, in a transaction of its own choosing, and projects the turns
-afterwards:
-
-- the graph class commits the transcript first and then writes each ``Turn``
-  node, best effort;
-- the PostgreSQL twin writes the transcript rows and the projection in one
-  transaction, inside the user's scope, the projection in a savepoint.
+``append`` writes the transcript rows. ``EpisodicMemory.store_turns`` calls it
+inside the user's scope and writes the projection in the same transaction, in a
+savepoint.
 
 **Positions are allocated here, under a lock.** A turn's place in its
 conversation (``turn_index``) is given out while the transaction holds the
@@ -42,11 +36,8 @@ transcript has as they are: a turn held in another conversation; a turn held in
 this conversation with another role or text than the turn given (the transcript
 holds that turn as something else); and the same turn given twice in one call.
 
-**A row carries its turn's vector when the column takes it.** The vector is
-derived from the turn, and the record does not wait on it: a vector of another
-size than the column's, or one the vector type would refuse (a value that is not
-a number, not finite or beyond a 4-byte float, or more values than the type
-holds), is left out and the row is written without it.
+**The transcript holds no vectors.** A turn's vector is derived from it and lives
+on its projection.
 """
 
 from __future__ import annotations
@@ -77,43 +68,15 @@ _HELD = text("""
       FROM conversation_logs
      WHERE user_id = :user_id AND turn_id = ANY(CAST(:turn_ids AS text[]))
 """)
-# The vector is kept when it has the size the column was built with (a column
-# with no size takes any), and left out otherwise: the column is asked, since a
-# setting can have changed after the schema was built.
 _APPEND = text("""
     INSERT INTO conversation_logs
         (conversation_id, turn_index, timestamp, role, content, token_count, model, metadata,
-         embedding, channel, agent_id, user_id, turn_id)
+         channel, agent_id, user_id, turn_id)
     VALUES
         (:conversation_id, :turn_index, :timestamp, :role, :content, :token_count, :model,
          CAST(:metadata AS JSONB),
-         CASE WHEN (SELECT atttypmod FROM pg_attribute
-                     WHERE attrelid = 'conversation_logs'::regclass AND attname = 'embedding')
-                   IN (-1, vector_dims(CAST(:embedding AS vector)))
-              THEN CAST(:embedding AS vector) END,
          :channel, :agent_id, :user_id, :turn_id)
 """)
-
-
-# What pgvector's `vector` type holds: 4-byte floats, at most this many.
-_LARGEST_VALUE = 3.4e38
-_MOST_VALUES = 16000
-
-
-def _vector(turn: Turn) -> str | None:
-    """The turn's vector as the statement binds it: a JSON array, which is also
-    how pgvector reads a vector. None for a turn that has none, and for a vector
-    the database would refuse: one with more values than the type holds, or
-    with a value that is not a number, not finite, or beyond a 4-byte float."""
-    vector = turn.embedding
-    if not vector or len(vector) > _MOST_VALUES:
-        return None
-    for value in vector:
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            return None
-        if not abs(value) <= _LARGEST_VALUE:  # also what a NaN fails
-            return None
-    return json.dumps(vector)
 
 
 def _said(turn: Turn) -> tuple[str, str]:
@@ -132,7 +95,6 @@ def _row(turn: Turn, position: int, user_id: str, channel: str) -> dict[str, Any
         "token_count": turn.token_count,
         "model": turn.model,
         "metadata": json.dumps(turn.metadata) if turn.metadata else "{}",
-        "embedding": _vector(turn),
         "channel": channel,
         "agent_id": turn.agent_id,
         "user_id": user_id,

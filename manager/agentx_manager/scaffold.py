@@ -19,7 +19,7 @@ from .registry import Cluster, gateway_dir
 from .spec import ClusterSpec, Kind, Tunnel
 from .state import compute_hashes, save_state, tracked_files
 
-DB_SUBDIRS = ("neo4j/data", "neo4j/logs", "neo4j/plugins", "postgres", "redis")
+DB_SUBDIRS = ("postgres", "redis")
 
 
 @dataclass

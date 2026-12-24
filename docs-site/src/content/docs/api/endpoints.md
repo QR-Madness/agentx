@@ -35,7 +35,6 @@ Returns API, compute device, embedding engine, and (optionally) memory system he
   "compute": {"device": "cuda", "cuda_available": true},
   "embeddings": {"provider": "local", "model": "BAAI/bge-m3", "dimensions": 1024},
   "memory": {
-    "neo4j": {"status": "healthy"},
     "postgres": {"status": "healthy"},
     "redis": {"status": "healthy"}
   }
@@ -1350,7 +1349,7 @@ POST /api/memory/channels
 DELETE /api/memory/channels/{name}
 ```
 
-Deletes a channel and all associated data across Neo4j, PostgreSQL, and Redis: its turns, entities, facts, strategies, goals, procedures and conversations. Cannot delete `_global`.
+Deletes a channel and all associated data across PostgreSQL and Redis: its turns, entities, facts, strategies, goals, procedures and conversations. Cannot delete `_global`.
 
 **Response:**
 ```json
@@ -1585,7 +1584,7 @@ When `delete_memories` is true, also deletes all entities, facts, and strategies
 POST /api/memory/export
 ```
 
-Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the PostgreSQL audit mirror into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
+Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the transcript into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
 
 **Request (optional):**
 ```json
@@ -1616,7 +1615,7 @@ Restores an export idempotently by `MERGE`-ing each node on its stable id. Embed
 - `mode`: `"merge"` (default) upserts and leaves other data untouched; `"replace"` wipes the target channel for the user first, so it ends up matching the file exactly.
 - `channel` / `channels`: overrides the wipe scope for `replace` mode (defaults to the file's channel(s)); a `channels` list wipes exactly that channel set.
 
-**Response:** `{"imported": {"mode", "channel", "recomputed_embeddings", "imported": {<type>: {"created", "total"}}, ...}}`. Returns `400` for a missing envelope, bad `mode`, or an unsupported (newer) `schema_version`. Replace mode also resets the PostgreSQL audit mirror for the wiped channel(s) (`pg_wiped` in the summary).
+**Response:** `{"imported": {"mode", "channel", "recomputed_embeddings", "imported": {<type>: {"created", "total"}}, ...}}`. Returns `400` for a missing envelope, bad `mode`, or an unsupported (newer) `schema_version`. Replace mode also clears the transcript of the wiped channel(s) (`pg_wiped` in the summary).
 
 Rows are written as exported: an entity keeps its type even when the `entity_types` setting does not list it, and a fact is forgotten or not as the file has it (a forgotten fact stays forgotten; a file made before a fact was forgotten restores that fact). An edge is written when both of its ends are the user's after the import, and a relationship whose `rel` is not a plain name, or is one of the graph's own structural relationships (`HAS_ENTITY`, `MENTIONS`, `ABOUT` and the like), is left out. So `total` for `entity_relationships` and `entity_mentions` counts the rows written, which can be fewer than the file holds.
 
@@ -1628,7 +1627,7 @@ Scriptable equivalent: `task memory:import -- --input snapshot.json --mode repla
 POST /api/memory/extract
 ```
 
-**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live stores, and only then wipes those channels from Neo4j **and** the PostgreSQL mirror — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`). The verify holds the artifact to what the wipe takes, as read at the verify: each kind of record by its count, and the transcript row for row (beside the graph, the tool-call audit rows too, counted under each row's conversation, index and tool). On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
+**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live store, and only then wipes those channels' memory **and** their transcript rows — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`). The verify holds the artifact to what the wipe takes, as read at the verify: each kind of record by its count, and the transcript row for row. On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
 
 **Request:**
 ```json

@@ -385,7 +385,7 @@ class Command(BaseCommand):
         ks = tuple(sorted({int(k) for k in str(opts["k"]).split(",")}))
         arms = self._resolve_arms(opts)
 
-        # Preflight the embedder BEFORE touching the graph.
+        # Preflight the embedder before anything is written.
         from agentx_ai.kit.agent_memory.embeddings import get_embedder
         try:
             get_embedder().embed_single("preflight probe")
