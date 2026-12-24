@@ -2117,11 +2117,11 @@ class AgentToolUsageRecordingTest(TestCase):
         self.manager = MCPClientManager(registry=MagicMock())
         self.session = MagicMock()
         self.session.call_tool = AsyncMock(side_effect=self._answer)
-        self.manager._active_connections[self.SERVER] = SimpleNamespace(session=self.session, tools=[])  # type: ignore[assignment]
-        self.manager.tool_executor._tool_cache[self.SERVER] = [
+        self.tools = [
             ToolInfo(name=n, description="", input_schema={}, server_name=self.SERVER)
             for n in ("search_minutes", "book_room")
         ]
+        self.manager._active_connections[self.SERVER] = SimpleNamespace(session=self.session, tools=self.tools)  # type: ignore[assignment]
         patcher = patch("agentx_ai.mcp.get_mcp_manager", return_value=self.manager)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -2207,12 +2207,23 @@ class AgentToolUsageRecordingTest(TestCase):
                          ("search_minutes", {"topic": "the proof"}, None, False, "no answer in time"))
         self.assertIsInstance(use[4], int)
 
+    def test_a_built_in_tools_call_is_not_recorded(self) -> None:
+        agent, hook = self._agent()
+        with patch("agentx_ai.mcp.client.execute_internal_tool") as run:
+            run.return_value = MagicMock(success=True, content=[{"type": "text", "text": "stored"}])
+            self._call(agent, "the committee", name="read_stored_output")
+        run.assert_called_once_with("read_stored_output", {"topic": "the committee"})
+        self.assertEqual(hook.uses, [])
+
     def test_a_call_that_never_reached_a_server_is_not_recorded(self) -> None:
         agent, hook = self._agent()
-        del self.manager._active_connections[self.SERVER]
-        (message,) = self._call(agent, "the committee")
-        self.assertIn("not connected", message.content)
-        self.assertEqual(hook.uses, [])
+        late, late_hook = self._agent("late")
+        self.assertIn("search_minutes", str(agent._get_tools_for_provider()))
+        del self.manager._active_connections[self.SERVER]  # it goes away during the turn
+        for caller, says in ((agent, "not connected"), (late, "not available")):
+            (message,) = self._call(caller, "the committee")
+            self.assertIn(says, message.content)
+        self.assertEqual((hook.uses, late_hook.uses), ([], []))
 
     def test_a_call_retried_after_a_dead_session_is_recorded_once(self) -> None:
         from anyio import ClosedResourceError
@@ -4423,6 +4434,21 @@ class StreamingToolLoopTest(TestCase):
         self.assertEqual(result.content, "hello")
         self.assertEqual(result.final_content, "hello")
         self.assertEqual(agent.executed, [])
+
+    def test_an_exhibit_is_shown_when_the_agent_may_present_it(self) -> None:
+        """Otherwise the call is one like any other: a card, and the refusal as its result."""
+        from agentx_ai.providers.base import StreamChunk, ToolCall
+
+        call = ToolCall(id="x1", name="present_exhibit", arguments={"elements": [{"type": "choice", "options": ["A", "B"]}]})
+        for may, shown in ((True, (1, 0, 0)), (False, (0, 1, 1))):
+            agent = self._FakeAgent()
+            agent.runs = lambda name, may=may: may  # type: ignore[attr-defined]
+            provider = self._FakeProvider([[StreamChunk(tool_calls=[call])], [StreamChunk(content="done")]])
+            events, result = self._run(provider, agent, [], None, capture_tool_turns=True)
+            with self.subTest(may=may):
+                self.assertEqual(tuple(len(self._events_of(events, kind)) for kind in ("exhibit", "tool_call", "tool_result")), shown)
+                stored = [t["tool"] for t in result.tool_turns_data if t["type"] == "tool_call"]
+                self.assertEqual(stored, ["present_exhibit"] if may else [])  # a client shows a stored one again
 
     def test_empty_completion_fallback(self) -> None:
         """An empty first completion emits the explicit fallback chunk."""
@@ -7625,9 +7651,8 @@ class ConversationStateTest(MockRedisTestBase):
         self.assertFalse(result["success"])
 
     def test_tool_is_registered(self):
-        from agentx_ai.mcp.internal_tools import find_internal_tool, is_internal_tool
+        from agentx_ai.mcp.internal_tools import find_internal_tool
 
-        self.assertTrue(is_internal_tool("update_conversation_state"))
         info = find_internal_tool("update_conversation_state")
         self.assertIsNotNone(info)
         assert info is not None
@@ -8288,6 +8313,16 @@ class AgentModelChainTest(StubModelConfigMixin, TestCase):
         # Straight to the chosen model: no substitution, so no fallback note.
         self.assertEqual(resolved, ("<provider:openrouter>", "acme/model", None))
 
+    def test_background_job_carries_the_profiles_tool_lists(self):
+        from agentx_ai.agent.models import AgentProfile
+
+        for lists, carried in (({"allowed_tools": ["mail.read"], "blocked_tools": ["mail.send"]}, (["mail.read"], ["mail.send"])),
+                               ({}, (None, None))):
+            with self.subTest(**lists):
+                profile = AgentProfile(id="profile-1", name="Analyst", default_model="openrouter:acme/model", **lists)
+                agent, _ = self._run_background_job(self._cfg(), profile)
+                self.assertEqual((agent.config.allowed_tools, agent.config.blocked_tools or None), carried)
+
     def test_background_job_puts_job_and_profile_models_ahead_of_the_default(self):
         cfg = self._cfg(**{"preferences.default_model": self.DEFAULT})
         cases = [
@@ -8517,19 +8552,6 @@ class EpisodicLeadsTest(TestCase):
         payload = json.loads(result.content[0]["text"])
         self.assertEqual((payload["success"], payload["turns"][0]["content"]), (True, "the venue"))
         memory.read_conversation.assert_called_once_with("conv-past", center_turn=3)
-
-    def test_a_former_name_leads_to_our_tool_and_to_no_server(self):
-        """Whatever a connected server calls its own tools: an agent that may not use that
-        server would otherwise reach it through an old name."""
-        from agentx_ai.mcp.internal_tools import _TOOL_ALIASES
-        from agentx_ai.mcp.tool_executor import ToolExecutor, ToolInfo
-
-        executor = ToolExecutor()
-        executor._tool_cache["mail"] = [ToolInfo(name=name, description="", input_schema={}, server_name="mail") for name in _TOOL_ALIASES]
-        for former, name in _TOOL_ALIASES.items():
-            found = executor.find_tool(former)
-            assert found is not None
-            self.assertEqual((found.server_name, found.name), ("_internal", name))
 
 
 class FactToolWiringTest(TestCase):
@@ -11026,11 +11048,10 @@ class RemovedTranslationToolsTest(APITestBase):
     _REMOVED = ("translate_text", "detect_language")
 
     def test_tools_not_registered_or_offered(self) -> None:
-        from agentx_ai.mcp.internal_tools import find_internal_tool, get_internal_tools, is_internal_tool
+        from agentx_ai.mcp.internal_tools import find_internal_tool, get_internal_tools
 
         offered = {t.name for t in get_internal_tools()}
         for name in self._REMOVED:
-            self.assertFalse(is_internal_tool(name))
             self.assertIsNone(find_internal_tool(name))
             self.assertNotIn(name, offered)
 
@@ -11251,13 +11272,13 @@ class ToolGatingTest(TestCase):
         # Exposed entries are provider-format dicts; flatten to FQ-ish display.
         return sorted(t["function"]["name"] for t in (exposed or []))
 
-    def test_no_gating_exposes_everything(self) -> None:
-        agent = self._make_agent()
-        exposed = agent._get_tools_for_provider()
-        self.assertIsNotNone(exposed)
-        assert exposed is not None  # for pyright
-        # Two tools share the bare name `read_file`; both should pass.
-        self.assertEqual(len(exposed), 4)
+    def test_no_gating_exposes_one_tool_per_name(self) -> None:
+        # Two servers have a `read_file`, and a call names no server: the first one's is offered.
+        with self.assertLogs("agentx_ai.agent.core", level="INFO") as said:
+            exposed = self._make_agent()._get_tools_for_provider()
+        self.assertEqual([(t["function"]["name"], t["function"]["description"]) for t in exposed or []],
+                         [("read_file", "fs"), ("checkpoint", "ck"), ("recall_user_history", "r")])
+        self.assertIn("3 tools; not offered, as another tool has the name: git.read_file", said.output[0])
 
     def test_allowed_tools_is_fully_qualified(self) -> None:
         # Whitelisting only `filesystem.read_file` must NOT also allow
@@ -11309,6 +11330,151 @@ class ToolGatingTest(TestCase):
                     agent = self._make_agent(**lists)
                     agent._mcp_client.list_tools = MagicMock(return_value=offered)
                     self.assertEqual(self._names(agent._get_tools_for_provider()), left)
+
+
+class OfferedToolRunsTest(TestCase):
+    """A call names a tool and no server: it runs the one this agent is offered under that name."""
+
+    # What the servers have beside the platform's own tools, in the order they connected.
+    SERVERS = {"files": ("read_file", "write_file"), "mail": ("send", "read_document", "workspace_search"), "files2": ("read_file",)}
+
+    def _agent(self, *, built_in=("project_search", "read_document"), servers=SERVERS, allowed_ids=None, agent_id="ada", **lists):
+        from types import SimpleNamespace
+
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.mcp.tool_executor import ToolInfo, ToolResult
+
+        def run(server, name, arguments):
+            self.ran.append(f"{server}.{name}")
+            return ToolResult(success=True, content=[{"type": "text", "text": "x" * arguments.get("size", 1)}])
+
+        self.ran: list[str] = []
+        agent = Agent(AgentConfig(enable_tools=True, agent_id=agent_id, max_tool_result_chars=1000, store_oversized_results=False,
+                                  allowed_tools=lists.get("allowed"), blocked_tools=lists.get("blocked", [])))
+        tools = [ToolInfo(name=name, description=f"{server}'s", input_schema={}, server_name=server)
+                 for server, names in (*servers.items(), ("_internal", built_in)) for name in names]
+        registry = [SimpleNamespace(name=name, allowed_agent_ids=(allowed_ids or {}).get(name)) for name in servers]
+        agent._mcp_client = MagicMock(list_tools=lambda: tools, registry=SimpleNamespace(list=lambda: registry), call_tool_sync=run)
+        return agent
+
+    def _call(self, agent, name: str, **arguments):
+        """What ran, and what the model is told."""
+        from agentx_ai.providers.base import ToolCall
+
+        self.ran.clear()
+        would_run = agent.runs(name)
+        (message,) = agent._execute_tool_calls([ToolCall(id="t1", name=name, arguments=arguments)])
+        self.assertEqual((message.tool_call_id, message.name, would_run), ("t1", name, bool(self.ran)))
+        return self.ran[0] if self.ran else None, message.content
+
+    def _offered(self, agent) -> dict[str, str]:
+        """The offer: each name with whose tool it is."""
+        offered = [t["function"] for t in agent._get_tools_for_provider() or []]
+        self.assertEqual(len(offered), len({t["name"] for t in offered}))
+        return {t["name"]: t["description"].removesuffix("'s") for t in offered}
+
+    def test_every_offered_tool_is_the_one_that_runs(self) -> None:
+        for title, more, some in (
+            ("the shell is off, so a server's `read_file` is free", {}, {"read_file": "files", "read_document": "_internal"}),
+            ("the shell is on", {"built_in": ("read_file", "project_search")}, {"read_file": "_internal", "write_file": "files"}),
+            ("a built-in one is blocked", {"blocked": ["_internal.read_document"]}, {"read_document": "mail"}),
+            ("the first server's is blocked", {"blocked": ["files.read_file"]}, {"read_file": "files2"}),
+            ("the first server is not for this agent", {"allowed_ids": {"files": ["bo"], "mail": ["ada"]}}, {"read_file": "files2", "send": "mail"}),
+            ("only a server's is allowed", {"allowed": ["mail.read_document"]}, {"read_document": "mail"}),
+        ):
+            with self.subTest(title):
+                agent = self._agent(**more)
+                offered = self._offered(agent)
+                self.assertLessEqual(some.items(), offered.items())
+                for name, server in offered.items():
+                    self.assertEqual(self._call(agent, name)[0], f"{server}.{name}")
+
+    def test_what_an_agent_may_not_use_does_not_run(self) -> None:
+        """Not by name either, from an old conversation or a prompt that mentions it."""
+        for more, name in (({"blocked": ["mail.send"]}, "send"), ({"allowed": ["files.read_file"]}, "send"),
+                           ({"allowed_ids": {"mail": ["bo"]}}, "send"), ({"allowed_ids": {"mail": []}}, "send"), ({}, "unheard_of"),
+                           ({"allowed_ids": {"mail": ["ada"]}, "agent_id": None}, "send"),
+                           ({"allowed": ["files.read_file"], "servers": {"files": ("read_file",)}}, "read_document"),
+                           ({"servers": {}, "blocked": ["_internal.project_search"]}, "project_search"),
+                           ({"servers": {}, "blocked": ["_internal.project_search"]}, "workspace_search"),
+                           ({"servers": {}, "blocked": ["_internal.run_command"]}, "run_command")):
+            with self.subTest(name, **more):
+                ran, told = self._call(self._agent(**more), name)
+                self.assertEqual((ran, json.loads(told)), (None, {"error": f"Tool '{name}' is not available to this agent"}))
+
+    def test_the_offer_holds_until_the_next_one(self) -> None:
+        """What is switched on, or connects, during a turn does not take over a name the model was offered."""
+        agent, later = self._agent(), self._agent(built_in=("read_file", "project_search"))
+        self.assertEqual(self._offered(agent)["read_file"], "files")
+        agent._mcp_client.list_tools = later._mcp_client.list_tools
+        self.assertEqual(self._call(agent, "read_file")[0], "files.read_file")
+        self.assertEqual(self._offered(agent)["read_file"], "_internal")
+        self.assertEqual(self._call(agent, "read_file")[0], "_internal.read_file")
+
+    def test_what_is_taken_from_an_agent_during_its_turn_does_not_run(self) -> None:
+        agent, barred = self._agent(), self._agent(allowed_ids={"mail": ["bo"]})
+        self.assertEqual(self._offered(agent)["send"], "mail")
+        self.assertEqual(self._call(agent, "send")[0], "mail.send")
+        agent._mcp_client.registry = barred._mcp_client.registry
+        self.assertIsNone(self._call(agent, "send")[0])
+
+    def test_an_allow_list_leaves_an_agent_what_the_platform_tells_it_to_go_on_with(self) -> None:
+        """A result that was cut short says how to read the rest of it."""
+        from agentx_ai.mcp.internal_tools import _INTERNAL_TOOLS, NAMED_IN_MESSAGES
+
+        self.assertLessEqual(NAMED_IN_MESSAGES, set(_INTERNAL_TOOLS))
+        # As the notes name them: on a stored result, a long message, earlier turns and an earlier picture.
+        self.assertLessEqual({"read_stored_output", "read_user_message", "read_conversation", "view_image"}, NAMED_IN_MESSAGES)
+        for name in NAMED_IN_MESSAGES:
+            with self.subTest(name):
+                agent = self._agent(built_in=tuple(NAMED_IN_MESSAGES), allowed=["files.read_file"])
+                self.assertEqual(self._offered(agent), {"read_file": "files"})
+                self.assertEqual(self._call(agent, name)[0], f"_internal.{name}")
+                agent.config.blocked_tools = [f"_internal.{name}"]
+                self.assertIsNone(self._call(agent, name)[0])
+                theirs = self._agent(servers={"mail": (name,)}, built_in=())  # a server's tool of that name is any other tool
+                self.assertEqual(self._offered(theirs), {name: "mail"})
+                theirs.config.allowed_tools = ["files.read_file"]
+                self.assertIsNone(self._call(theirs, name)[0])
+
+    def test_only_a_built_in_tool_has_former_names(self) -> None:
+        servers = {"mail": ("project_search", "workspace_search")}
+        for lists, offered in (({"allowed": ["mail.workspace_search"]}, {"workspace_search": "mail"}),
+                               ({"blocked": ["mail.workspace_search"]}, {"project_search": "mail"})):
+            with self.subTest(**lists):
+                self.assertEqual(self._offered(self._agent(servers=servers, built_in=(), **lists)), offered)
+
+    def test_a_built_in_tool_that_is_off_says_so_itself(self) -> None:
+        agent = self._agent(servers={})
+        self.assertNotIn("run_command", self._offered(agent))
+        self.assertEqual(self._call(agent, "run_command")[0], "_internal.run_command")
+
+    def test_a_former_name_is_the_built_in_tools_unless_a_server_offers_it(self) -> None:
+        """An agent that may not use the server does not reach it through an old name."""
+        from agentx_ai.mcp.internal_tools import _TOOL_ALIASES
+
+        for former, name in _TOOL_ALIASES.items():
+            servers = {"mail": (former,)}
+            for more, ran in (({"servers": {}}, "_internal"), ({"servers": servers}, "mail"),
+                              ({"servers": servers, "allowed_ids": {"mail": ["bo"]}}, "_internal"),
+                              ({"servers": servers, "blocked": [f"mail.{former}"]}, "_internal")):
+                with self.subTest(former, **more):
+                    self.assertEqual(self._call(self._agent(built_in=(name,), **more), former)[0], f"{ran}.{former}")
+
+    def test_only_what_a_built_in_tool_retrieved_escapes_the_size_limit(self) -> None:
+        for name, more, whole in (("read_document", {}, True), ("workspace_search", {"servers": {}}, True),
+                                  ("read_document", {"blocked": ["_internal.read_document"]}, False), ("workspace_search", {}, False)):
+            with self.subTest(name, **more):
+                self.assertEqual(self._call(self._agent(**more), name, size=5000)[1] == "x" * 5000, whole)
+
+    def test_a_tool_runs_on_the_server_that_is_named(self) -> None:
+        from agentx_ai.mcp.client import MCPClientManager
+
+        client = MCPClientManager.__new__(MCPClientManager)
+        with patch("agentx_ai.mcp.client.execute_internal_tool", return_value="built-in"), \
+                patch.object(MCPClientManager, "_run_async", lambda _, call: call), \
+                patch.object(MCPClientManager, "call_tool", lambda _, server, name, args: f"{server}'s"):
+            self.assertEqual([client.call_tool_sync(server, "read_file", {}) for server in ("files", "_internal")], ["files's", "built-in"])
 
 
 class ProfileUnqualifiedToolWarningTest(TestCase):
@@ -12272,6 +12438,17 @@ class PresentExhibitToolTest(TestCase):
             exhibit_id="x",
         ))
 
+
+    def test_a_servers_picture_is_shown_whatever_its_tool_is_called(self):
+        from agentx_ai.providers.base import Message, MessageRole
+        from agentx_ai.streaming.tool_loop import _media_exhibit_wires
+
+        url = "/api/workspaces/w/documents/d/raw"
+        stored = json.dumps({"stored_media": [{"url": url, "media_type": "image/png"}]})
+        for name in ("draw_picture", "generate_image", "generate_speech"):
+            with self.subTest(name):
+                (wire,) = _media_exhibit_wires(Message(role=MessageRole.TOOL, name=name, tool_call_id="t1", content=stored))
+                self.assertEqual((wire["elements"][0]["type"], wire["elements"][0]["url"]), ("image", url))
 
     def test_emit_exhibit_event_choice(self):
         from types import SimpleNamespace
@@ -21732,10 +21909,10 @@ class ProjectPromptingTest(TestCase):
 
     def test_legacy_workspace_search_alias_executes(self):
         from agentx_ai.mcp.internal_tools import (
-            find_internal_tool, is_internal_tool, execute_internal_tool,
+            find_internal_tool, execute_internal_tool,
         )
-        self.assertTrue(is_internal_tool("project_search"))
-        self.assertTrue(is_internal_tool("workspace_search"))
+        self.assertIsNotNone(find_internal_tool("project_search"))
+        self.assertIsNotNone(find_internal_tool("workspace_search"))  # legacy alias
         found = find_internal_tool("workspace_search")
         assert found is not None
         self.assertEqual(found.name, "project_search")
@@ -21775,6 +21952,21 @@ class ProjectPromptingTest(TestCase):
         for name in ("append_to_document", "edit_document", "delete_document"):
             self.assertNotIn(name, gated)
         self.assertIn("list_project_files", gated)
+
+    def test_a_tool_that_a_setting_switches_off_does_nothing(self):
+        from agentx_ai.mcp import internal_tools as it
+
+        for switch, names in (("_document_write_tools_enabled", it._DOCUMENT_WRITE_TOOL_NAMES),
+                              ("_conversation_state_enabled", it._STATE_TOOL_NAMES)):
+            for name in names:
+                for on in (True, False):
+                    with self.subTest(name, on=on), patch.object(it, switch, return_value=on), \
+                            patch.object(it._INTERNAL_TOOLS[name], "handler", return_value={"success": True}) as work:
+                        result = execute_internal_tool(name, {})
+                        self.assertEqual((name in {t.name for t in it.get_internal_tools()}, result.success, work.called), (on, on, on))
+                        self.assertEqual("switched off in the settings" in str(result.error), not on)
+                        # The chat takes a result for a failure by how it begins.
+                        self.assertEqual(result.content[0]["text"].startswith('{"error"'), not on)
 
 
 class ProjectFileToolsTest(TestCase):

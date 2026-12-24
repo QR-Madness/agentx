@@ -69,10 +69,18 @@ secrets stay out of the file.
 
 ## Per-agent tool access
 
-Every [agent profile](agent-profiles.md) can narrow which tools it sees: an **allow-list**
-(`allowed_tools` — only these are exposed to the model) or a **block-list** (`blocked_tools` —
-these are hidden). With neither set, the agent gets every tool from its connected servers. This
-is how a specialist stays focused and a delegate can't reach beyond its remit.
+Every [agent profile](agent-profiles.md) can narrow which tools it gets: an **allow-list**
+(`allowed_tools`, only these are offered to the model) or a **block-list** (`blocked_tools`, all but
+these). A call to a tool that the agent may not use is refused, also when a prompt or an old
+conversation names it. This is how a specialist stays focused and a delegate can't reach beyond its
+remit. An allow-list leaves the agent the few tools that AgentX itself tells it to go on with: to read
+the rest of a long result, message or conversation, to look at an earlier picture, and to open a skill.
+Block them if it should not.
+
+With neither list set, the agent gets the tools of every connected server that lets it in, one per name,
+since a call names a tool and no server: a built-in one before a server's, and that of the server that connected
+first before another's. To give it the other one, block the first. A built-in tool is listed as
+`_internal.<name>`, a server's as `<server>.<name>`.
 
 ## OAuth for remote connectors
 

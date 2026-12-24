@@ -2765,7 +2765,7 @@ async def agent_chat_stream(request):
             if agent_profile.blocked_tools:
                 config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
             if agent_profile.agent_id:
-                # Needed for server-side allowed_agent_ids gate in _get_tools_for_provider.
+                # Needed for the server-side allowed_agent_ids gate (Agent._server_gate).
                 config_kwargs.setdefault("agent_id", agent_profile.agent_id)
             config_kwargs["direct_mode"] = bool(agent_profile.direct_mode)
 

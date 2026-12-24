@@ -59,6 +59,21 @@ RETRIEVAL_TOOL_NAMES: frozenset[str] = frozenset({
 })
 
 
+# What the platform itself tells a model to go on with, for what it left out: the rest of a
+# result or a message, earlier turns, an earlier picture, and the body of a skill. An
+# allow-list that leaves these out does not keep a call from running; a block list does.
+NAMED_IN_MESSAGES: frozenset[str] = frozenset({
+    "read_stored_output",
+    "tool_output_query",
+    "tool_output_section",
+    "tool_output_path",
+    "read_user_message",
+    "read_conversation",
+    "view_image",
+    "use_skill",
+})
+
+
 def is_retrieval_tool(name: str) -> bool:
     """Check if a tool retrieves stored content (should bypass size gating)."""
     return name in RETRIEVAL_TOOL_NAMES
@@ -3813,12 +3828,11 @@ def get_internal_tools() -> list[ToolInfo]:
     Capability pre-check: inventories the active search backend and advertises
     web tools tailored to it — each one only when the active backend actually
     implements it (`SEARCH_CAPABILITIES` via `_tool_supported_by`), and none at all
-    when no backend is configured. Tools stay registered (executable) regardless;
-    this only governs what the model is told about.
+    when no backend is configured. A tool that is left out stays registered, and
+    a call to it is answered with what is missing.
     """
     backend = resolve_active_search_backend()
     shell_on = _shell_allowed()
-    doc_write_on = _document_write_tools_enabled()
     tools: list[ToolInfo] = []
     for tool in _INTERNAL_TOOLS.values():
         if tool.name == "web_research":
@@ -3829,10 +3843,8 @@ def get_internal_tools() -> list[ToolInfo]:
             continue
         if tool.name in _SHELL_TOOL_NAMES and not shell_on:
             continue  # agent shells are opt-in per-workspace (workspace.allow_shell)
-        if tool.name in _DOCUMENT_WRITE_TOOL_NAMES and not doc_write_on:
-            continue  # default-on, config opt-out (workspace_agent_write_tools)
-        if tool.name in _STATE_TOOL_NAMES and not _conversation_state_enabled():
-            continue  # default-on, config opt-out (context.conversation_state_enabled)
+        if _switched_off(tool.name):
+            continue
         tools.append(_advertise_tool(tool, backend))
     return tools
 
@@ -3863,6 +3875,16 @@ def _document_write_tools_enabled() -> bool:
         return bool(get_settings().workspace_agent_write_tools)
     except Exception:  # pragma: no cover - defensive
         return True
+
+
+def _switched_off(name: str) -> str | None:
+    """Why a tool is not to be used, when a setting switches it off (both are on by default).
+    The shell and web tools need more than a switch, and say themselves what is missing."""
+    if name in _DOCUMENT_WRITE_TOOL_NAMES and not _document_write_tools_enabled():
+        return "Agents may not change project documents: this is switched off in the settings."
+    if name in _STATE_TOOL_NAMES and not _conversation_state_enabled():
+        return "The conversation state is switched off in the settings."
+    return None
 
 
 def _shell_allowed() -> bool:
@@ -3937,6 +3959,9 @@ def execute_internal_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             error=f"Internal tool not found: {name}",
             is_error=True,
         )
+    if why := _switched_off(tool.name):
+        text = json.dumps({"error": why, "success": False})
+        return ToolResult(success=False, content=[{"type": "text", "text": text}], error=why, is_error=True)
 
     start_time = time.time()
 
@@ -3951,7 +3976,6 @@ def execute_internal_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
         success = result.get("success", True) if isinstance(result, dict) else True
 
         # Format as text content
-        import json
         content_text = json.dumps(result, indent=2, default=str)
 
         return ToolResult(
@@ -3968,8 +3992,3 @@ def execute_internal_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             error=str(e),
             is_error=True,
         )
-
-
-def is_internal_tool(name: str) -> bool:
-    """Check if a tool name is an internal tool (legacy aliases included)."""
-    return resolve_tool_name(name) in _INTERNAL_TOOLS

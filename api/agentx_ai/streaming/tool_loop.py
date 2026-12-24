@@ -366,13 +366,13 @@ def _media_exhibit_wires(tm) -> list[dict]:
             )
             if ex is not None:
                 wires.append(ex.model_dump())
-    else:
-        for i, stored in enumerate(data.get("stored_media") or []):
-            if not isinstance(stored, dict):
-                continue
-            ex = media_exhibit_from_stored(stored, exhibit_id=f"exh_mcp_{tm.tool_call_id}_{i}")
-            if ex is not None:
-                wires.append(ex.model_dump())
+    # A server's tool may have one of these two names as well.
+    for i, stored in enumerate(data.get("stored_media") or []):
+        if not isinstance(stored, dict):
+            continue
+        ex = media_exhibit_from_stored(stored, exhibit_id=f"exh_mcp_{tm.tool_call_id}_{i}")
+        if ex is not None:
+            wires.append(ex.model_dump())
     return wires
 
 
@@ -1094,7 +1094,9 @@ async def _execute_and_emit_tools(
                 for event_str in _emit_media_exhibits(tm):
                     yield event_str
 
-        if capture_tool_turns:
+        # A client rebuilds an exhibit from the stored call alone, so a refused one is not stored.
+        refused_exhibit = tm.name == EXHIBIT_TOOL_NAME and tm.tool_call_id not in suppress_result_ids
+        if capture_tool_turns and not refused_exhibit:
             result.tool_turns_data.append({
                 "type": "tool_call",
                 "tool": tm.name,
@@ -1872,12 +1874,13 @@ async def _run_tool_loop(
         )
 
         # Emit tool call events (only for non-delegation calls). `present_exhibit`
-        # calls are surfaced as typed `exhibit` events instead of a tool card.
+        # calls are surfaced as typed `exhibit` events instead of a tool card, unless
+        # the agent may not make them.
         for tc in round_tool_calls:
             result.tools_used.append(tc.name)
         exhibit_tool_call_ids: set = set()
         for tc in regular_calls:
-            if tc.name == EXHIBIT_TOOL_NAME:
+            if tc.name == EXHIBIT_TOOL_NAME and agent.runs(tc.name):
                 exhibit_tool_call_ids.add(tc.id)
                 emit_status("running_tool", label="Presenting…")
                 for event_str in _emit_exhibit_event(tc):

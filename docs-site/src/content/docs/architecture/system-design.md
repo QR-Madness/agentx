@@ -105,15 +105,15 @@ graph TD
 
 ## MCP client architecture
 
-AgentX reaches [connectors](../features/mcp.md) through a `ToolExecutor` and a persistent
-`MCPClientManager`, which loads server definitions from `mcp_servers.json` and holds connections
-open over three transports — stdio, SSE, and streamable HTTP.
+AgentX reaches [connectors](../features/mcp.md) through a persistent `MCPClientManager`, which loads
+server definitions from `mcp_servers.json` and holds connections open over three transports: stdio,
+SSE, and streamable HTTP. A `ToolExecutor` discovers and runs the tools on them.
 
 ```mermaid
 graph LR
     subgraph AgentX
-        A[Agent] --> TE[ToolExecutor]
-        TE --> MCM[MCPClientManager]
+        A[Agent] --> MCM[MCPClientManager]
+        MCM --> TE[ToolExecutor]
         MCM --> SR[ServerRegistry]
         SR --> |loads| CF[mcp_servers.json]
     end
@@ -143,7 +143,6 @@ page.
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant TE as ToolExecutor
     participant MCM as MCPClientManager
     participant S as MCP Server
 
@@ -154,8 +153,8 @@ sequenceDiagram
     Note over A: Model returns tool_calls
 
     loop For each tool_call
-        A->>TE: find_tool(name) → ToolInfo
-        A->>MCM: call_tool_sync(name, args)
+        A->>A: Take the tool offered under that name
+        A->>MCM: call_tool_sync(server, name, args)
         MCM->>S: Execute via MCP protocol
         S-->>MCM: Result
         MCM-->>A: ToolResult (with latency)
