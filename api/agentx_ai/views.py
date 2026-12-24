@@ -1220,7 +1220,8 @@ def _get_storage_metrics() -> dict:
             result = conn.execute(text("SELECT pg_database_size(current_database()) / 1024.0 / 1024.0 AS size_mb"))
             row = result.fetchone()
             if row:
-                storage["postgres_size_mb"] = round(row[0], 2)
+                # A numeric, which the answer would carry as text.
+                storage["postgres_size_mb"] = round(float(row[0]), 2)
     except Exception:
         pass
 

@@ -517,12 +517,14 @@ job ran the suite against both backends.
         tool calls unless it is exported. The graph's container and data folder are left
         where they are (open question 6).
       - **Left:** the names, done next (below); the import summary's `pg_tool_invocations`,
-        which is always 0; `eval_recall --compare`,
+        which was always 0 (gone in v0.21.342); `eval_recall --compare`,
         which has one store left to compare; Extract's refusal of a channel whose
         conversations continue elsewhere (open question 7), lifted (below); the per-tool statistics
         (`memory_tools`), which no envelope carries, so an import brings tool calls back
-        without them; `/api/health` sends `postgres_size_mb` as text and the other sizes as
-        numbers; a full test pass leaves rows in the audit log.
+        without them (not rebuilt: nothing in the product reads them, `get_tool_stats` has no
+        caller but its tests, so the question is whether to keep them); `/api/health` sent
+        `postgres_size_mb` as text and the other sizes as numbers (all numbers since v0.21.342);
+        a full test pass leaves rows in the audit log.
 - [x] **After the cut — the names** (2026-12-24). The classes lost the `Pg` prefix and their
       second package: `memory/postgres/semantic.py::PgSemanticMemory` is
       `memory/semantic.py::SemanticMemory`, what they share is `memory/sql.py`, and nothing

@@ -155,7 +155,7 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
         imported: {
           mode: 'merge', channel: null, recomputed_embeddings: 0,
           imported: { strategies: { created: 1, total: 1 } },
-          pg_conversation_logs: 0, pg_tool_invocations: 0,
+          pg_conversation_logs: 0,
         },
       };
     });
