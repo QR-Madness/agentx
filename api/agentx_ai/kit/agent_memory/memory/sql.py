@@ -1,10 +1,7 @@
-"""The memory classes, one module each, on the tables of Alembic ``0009`` and the
-row-level-security scopes of ``memory/scope.py``.
+"""What the memory classes share on their tables (Alembic ``0009``): who owns a row, how a
+vector is written, the nearest rows to one, a channel's condition and a recall's stamp.
 
-Callers name a class through ``memory/<name>.py`` or build one through
-``memory/backend.py``; a module here never imports from either.
-
-Shared here: the few things every class needs.
+The sessions these run in are ``memory/scope.py``'s.
 """
 
 from __future__ import annotations
@@ -46,7 +43,7 @@ def embedder_name() -> str:
     """The model that produces this install's vectors, as the export envelope
     names it (``local:BAAI/bge-m3``). Stored beside every vector, so a change of
     model can find the rows it has to redo (Memory-Roadmap §1.3)."""
-    from ...portability.schema import current_embedder_info
+    from ..portability.schema import current_embedder_info
 
     return current_embedder_info().provider_model
 

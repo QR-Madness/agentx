@@ -31,9 +31,9 @@ def wipe_cluster(log: Log = _noop_log, err: Log = _noop_log) -> None:
     """DESTROY all memory data: every memory row, the transcript and the audit log."""
     from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
     result = cross_user_store().wipe_all()
-    if result.pg_error:
-        err(f"  postgres wipe note: {result.pg_error}")
-    log(f"  wiped memory rows={result.graph_nodes}, transcript and audit rows={result.pg_rows}")
+    if result.log_error:
+        err(f"  transcript and audit wipe note: {result.log_error}")
+    log(f"  wiped memory rows={result.memory_rows}, transcript and audit rows={result.log_rows}")
 
 
 def list_user_ids() -> list[str]:

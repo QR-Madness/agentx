@@ -46,14 +46,14 @@ _IMPORT_EMBED_TIMEOUT_S = 600.0
 
 # The tables beside the memory store that an export carries and a wipe of its
 # channels empties: the transcript.
-MIRROR_TABLES = ("conversation_logs",)
+TRANSCRIPT_TABLES = ("conversation_logs",)
 
 
-def wipe_pg_mirror(channel: str | list[str] | None) -> dict[str, int]:
-    """Delete the rows of `MIRROR_TABLES` in `channel` (exact match).
+def wipe_transcript(channel: str | list[str] | None) -> dict[str, int]:
+    """Delete the rows of `TRANSCRIPT_TABLES` in `channel` (exact match).
 
     The wipe is by channel alone, whatever user a row names, so None / "_all"
-    clears every row — mirroring the memory store's wipe-all.
+    clears every row, as the memory store's wipe-all does.
     Returns per-table deleted counts. Shared by replace-mode import and Extract.
     """
     from ..query_utils import SQLFilterBuilder
@@ -61,7 +61,7 @@ def wipe_pg_mirror(channel: str | list[str] | None) -> dict[str, int]:
     chan: str | list[str] | None = None if channel in (None, "_all") else channel
     counts: dict[str, int] = {}
     with get_postgres_session() as session:
-        for table in MIRROR_TABLES:
+        for table in TRANSCRIPT_TABLES:
             builder = SQLFilterBuilder().add_channel_filter(chan, include_global=False)
             where = builder.build()
             result = session.execute(
@@ -218,7 +218,7 @@ class MemoryImporter:
 
         # Replace mode also clears the transcript of the wiped channel(s), so it
         # holds what the store holds.
-        pg_wiped = wipe_pg_mirror(wipe_channel) if mode == "replace" else None
+        pg_wiped = wipe_transcript(wipe_channel) if mode == "replace" else None
 
         pg_logs = self._import_pg_logs(export.pg_conversation_logs, export.turns)
 

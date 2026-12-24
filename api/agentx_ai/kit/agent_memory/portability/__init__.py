@@ -1,10 +1,10 @@
 """Scriptable memory import/export (round-trippable JSON, stable IDs).
 
-This package serializes the agent memory graph (episodic, semantic, procedural,
-goals) plus the PostgreSQL audit mirror into a single versioned envelope, and
-re-imports it idempotently by ``MERGE``-ing on the stable node ids. Exports are
-text-only — embeddings are regenerated from text on import, so files are small,
-deterministic, diffable, and portable across embedding models.
+This package serializes a user's memory (episodic, semantic, procedural, goals)
+plus the conversation transcript into a single versioned envelope, and re-imports
+it idempotently: every record is written by its stable id. Exports are text-only —
+embeddings are regenerated from text on import, so files are small, deterministic,
+diffable, and portable across embedding models.
 
 Public surface:
     - ``SCHEMA_VERSION`` / ``MemoryExport`` (envelope)

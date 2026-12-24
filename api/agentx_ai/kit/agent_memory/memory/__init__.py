@@ -1,4 +1,5 @@
-"""Memory subsystem modules for episodic, semantic, procedural, and working memory."""
+"""The memory classes, one module each. ``sql.py`` holds what they share and ``scope.py``
+their sessions; callers outside this package build one through ``backend.py``."""
 
 from .interface import AgentMemory
 from .episodic import EpisodicMemory

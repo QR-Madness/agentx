@@ -1227,7 +1227,7 @@ def _get_storage_metrics() -> dict:
     # What the memory tables occupy, indexes included (part of the database's size)
     try:
         from .kit.agent_memory.memory.backend import cross_user_store
-        storage["memory_size_mb"] = cross_user_store().graph_size_mb()
+        storage["memory_size_mb"] = cross_user_store().size_mb()
     except Exception:
         pass
 

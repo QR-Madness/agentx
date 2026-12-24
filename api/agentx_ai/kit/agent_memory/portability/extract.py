@@ -46,7 +46,7 @@ from ..connections import RedisConnection, get_postgres_session
 from ..memory.backend import portability_store
 from ..query_utils import SQLFilterBuilder
 from .exporter import MemoryExporter
-from .importer import MIRROR_TABLES, wipe_pg_mirror
+from .importer import TRANSCRIPT_TABLES, wipe_transcript
 from .schema import MemoryExport
 
 logger = logging.getLogger(__name__)
@@ -146,7 +146,7 @@ def _live_counts(user_id: str, channels: list[str]) -> dict[str, int]:
     """Count every family in the live stores under the exact extract scope."""
     counts = portability_store().count_channels(user_id, channels)
 
-    for table in MIRROR_TABLES:
+    for table in TRANSCRIPT_TABLES:
         family = f"pg_{table}"
         builder = SQLFilterBuilder().add_channel_filter(channels, include_global=False)
         with get_postgres_session() as session:
@@ -162,7 +162,7 @@ def _live_rows(channels: list[str]) -> dict[str, Counter[tuple[Any, ...]]]:
     """The rows a wipe of `channels` takes from each table beside the store, by
     name (`_ROW_NAMES`), under the family the counts use (``pg_<table>``)."""
     rows: dict[str, Counter[tuple[Any, ...]]] = {}
-    for table in MIRROR_TABLES:
+    for table in TRANSCRIPT_TABLES:
         names = ", ".join(
             "conversation_id::text" if name == "conversation_id" else name for name in _ROW_NAMES[table]
         )
@@ -267,7 +267,7 @@ def extract_memory(
 
         # 4. Wipe — only now, and only the verified scope.
         receipt.wiped_counts = portability_store().wipe_channels(user_id, chans)
-        receipt.wiped_counts.update(wipe_pg_mirror(chans))
+        receipt.wiped_counts.update(wipe_transcript(chans))
         receipt.wiped = True
         return receipt
     finally:

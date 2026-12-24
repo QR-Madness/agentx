@@ -18,7 +18,7 @@
 portability kit (`kit/agent_memory/portability/` — `[v0.21.22–24]`) exports every node family
 (conversations, turns, entities, facts, goals, strategies, tool invocations + the PG audit mirror)
 through one channel filter (`exporter.py`), and the deletion half is replace-mode import's
-channel-scoped wipe (`PortabilityStore`, `wipe_pg_mirror`).
+channel-scoped wipe (`PortabilityStore`, `wipe_transcript`).
 Because ecosystem conventions route everything through channels (`_self_{agent_id}` per agent,
 `_project_{ws_id}` per project, workflow channels for teams), **every core type's memory slice is
 well-defined for free** — one exporter serves them all. Envelopes are text-only (embeddings

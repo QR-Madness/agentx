@@ -12,9 +12,8 @@ Technical architecture documentation for AgentX's cognitive memory system.
 ## System Architecture
 
 Memory is stored in **PostgreSQL** with the pgvector extension; working memory is in **Redis**. The
-class for each kind of lasting memory is imported from `memory/<name>.py` and implemented in
-`memory/postgres/<name>.py`; `WorkingMemory` is in `memory/working.py`. The memory system is
-organized into four layers:
+class for each kind of lasting memory is in `memory/<name>.py`, and `WorkingMemory` is in
+`memory/working.py`. The memory system is organized into four layers:
 
 ### 1. Interface Layer
 - **AgentMemory** - Main unified API

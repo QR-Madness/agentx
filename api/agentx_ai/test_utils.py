@@ -128,9 +128,9 @@ def require_sterile_stores() -> None:
 
 
 def memory_class_path(name: str) -> str:
-    """The dotted path of a memory class where it is defined (``overview.PgMemoryOverview``),
+    """The dotted path of a memory class where it is defined (``overview.MemoryOverview``),
     for a test that patches the store its subject asks ``memory.backend`` for."""
-    return f"agentx_ai.kit.agent_memory.memory.postgres.{name}"
+    return f"agentx_ai.kit.agent_memory.memory.{name}"
 
 
 def has_configured_provider() -> bool:
