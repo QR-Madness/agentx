@@ -5,21 +5,15 @@
 
 ---
 
-### ⭐ PPR spike — §3.6 Personalized PageRank, run out-of-store `[SPIKE · decision gate for 19.5]`
+### ⭐ PPR spike — §3.6 Personalized PageRank, run out-of-store `[SPIKE]`
 
 > Companion roadmap entry: [Memory-Roadmap.md](../../Memory-Roadmap.md) §3.6.
-> Storage decision it gates: [phase-19-cloud-operation.md](../phases/phase-19-cloud-operation.md) §19.5
-> — **decided 2026-11-12** (ADR-21): the store moves to PostgreSQL; see
-> [memory-store-consolidation.md](memory-store-consolidation.md).
+> It was also to decide where memory is stored. That is settled: PostgreSQL is the only memory store
+> (ADR-21; [memory-store-consolidation.md](memory-store-consolidation.md)).
 
-**Why this is one task and not two.** §3.6 has to be built regardless — multi-hop is the weakest
-category in the golden set and PPR is its identified fix. Building it **out-of-store** (materialize
-the subgraph → rank in Python → return facts) costs little more than building it against Neo4j GDS,
-and it settles a far larger question: whether a second stateful service earns its place. Write the
-ranking against a materialized subgraph and the same code runs whether facts live in Neo4j or
-Postgres — which is what makes this a *decision gate* rather than a commitment.
-
-**Scope discipline: this spike buys information, not a migration.** Nothing moves stores here.
+**The shape.** §3.6 has to be built regardless — multi-hop is the weakest category in the golden set
+and PPR is its identified fix. Build it **out-of-store**: read the subgraph from `memory_edges`, rank
+in Python, return facts. The ranking then depends on no database feature.
 
 #### Step 0 — RESULT: **GATE FAILS — spike stopped** `[measured 2026-09-20]`
 
@@ -69,10 +63,8 @@ indistinguishable.
   (consolidation metrics → `/metrics`), run a consolidation pass on a populated channel, read the
   ratio. A high drop rate ⇒ loosen the gray zone / improve resolution. A low drop rate with few
   proposals ⇒ the extraction prompt is the lever (§2.10).
-- **Consequence for [19.5](../phases/phase-19-cloud-operation.md):** the storage decision is now
-  gated behind **graph density**, not behind PPR. You cannot judge whether a graph database earns its
-  place until there is a graph worth traversing — today a JVM provisioned for ~3 GB (measured
-  0.87 GB idle) holds a 33 MB store with 113 entity-entity edges.
+- **Consequence:** PPR waits behind **graph density**. The storage decision did not wait for it: it
+  was taken on tenancy, search and operations (ADR-21).
 
 <details>
 <summary>Original Step 0 plan (kept for provenance)</summary>
@@ -118,12 +110,10 @@ regression is not a win.
 
 #### Step 4 — the decision (no code)
 
-- **PPR works out-of-store at acceptable p95** ⇒ Neo4j's remaining claim is Leiden community
-  detection (§3.7), which is *also* an out-of-store algorithm on a ~10⁴-node graph. 19.5's research
-  slice becomes a cleanup with a known cost (audit below).
-- **Materialization dominates, or quality lags a graph-native implementation** ⇒ Neo4j earns its
-  place. Record *why* in [Decisions.md](../../Decisions.md) and close 19.5's research slice, so the
-  question stops being re-asked.
+- **PPR lifts multi-hop at acceptable p95** ⇒ ship it behind its setting, and take Leiden community
+  detection (§3.7), which is *also* an out-of-store algorithm on a ~10⁴-node graph, the same way.
+- **Materialization dominates, or quality does not move** ⇒ keep the bounded traversal, and record
+  *why* in [Decisions.md](../../Decisions.md) so the question stops being re-asked.
 
 ### ⭐ Active Memory Recall — close the query-formulation gap
 

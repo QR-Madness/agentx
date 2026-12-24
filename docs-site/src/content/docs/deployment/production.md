@@ -119,8 +119,8 @@ task cluster:status CLUSTER=prod         # confirm everything is healthy
 
 !!! warning "Don't skip `cluster:migrate`"
     `cluster:migrate` runs the in-image bootstrap: the Django ORM tables, the PostgreSQL
-    memory schema (Alembic) **and** the Redis check in one pass (already-current schemas are
-    verified by version stamps in seconds). The memory schema creates the memory tables and the
+    memory schema (Alembic) **and** the Redis check in one pass (a boot with nothing to apply
+    checks the vector columns and Redis in seconds). The memory schema creates the memory tables and the
     vector indexes that recall and the semantic-duplicate check rely on.
 
 Verify the API:

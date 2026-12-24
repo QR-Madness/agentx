@@ -5,7 +5,7 @@
 # Taskfile required:
 #   1. Seed the runtime config dir (/app/data) from the baked defaults if empty.
 #   2. `manage.py bootstrap` — ONE process for Django + Alembic migrations,
-#      memory-schema init (stamp fast path on warm boots), warmup signal, and
+#      the memory check (a quick one on warm boots), warmup signal, and
 #      the auth hint. Idempotent; disabled via AGENTX_AUTO_INIT=false.
 #   3. If bootstrap reports warmup=needed (first boot, local provider): run
 #      warmup_embeddings under a post-success watchdog.
@@ -43,8 +43,8 @@ seed_config() {
   [ "$seeded" = "0" ] && log "config dir already populated — no seeding needed"
 }
 
-# 2) One-process bootstrap: Django + Alembic migrations, memory-schema stamp
-#    fast path, embedding-warmup signal, auth hint — all inside a single
+# 2) One-process bootstrap: Django + Alembic migrations, the memory check,
+#    embedding-warmup signal, auth hint — all inside a single
 #    `manage.py bootstrap` (stdout contract: BOOTSTRAP <phase>=<state> lines).
 #    Warm boots take seconds; the model is never loaded here.
 BOOT_OUT="$(mktemp)"

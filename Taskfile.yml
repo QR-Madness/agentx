@@ -522,7 +522,7 @@ tasks:
       - uv run python api/manage.py plan_inspect {{.CLI_ARGS}}
 
   memory:export:
-    desc: "Export agent memory to a round-trippable JSON file. Pass --channel/--output/--no-embeddings via CLI_ARGS."
+    desc: "Export agent memory to a round-trippable JSON file. Pass --user-id/--channel/--output via CLI_ARGS."
     deps: [db:up]
     env:
       DJANGO_SETTINGS_MODULE: agentx_api.settings

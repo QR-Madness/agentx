@@ -16,14 +16,14 @@
 
 - `POST /api/memory/export` / `import` (`kit/agent_memory/portability/`) — text-only JSON
   envelope (conversations/turns, facts, entities, strategies, goals, tool invocations +
-  PG audit mirror), stable-id MERGE import, **embeddings regenerated on import** (records
+  the transcript), stable-id MERGE import, **embeddings regenerated on import** (records
   `embedder_info`), per-user + optional channel scope. The right foundation for ingest.
 - Cluster provisioning is scripted (manager, ADR-10; per-cluster compose projects), the
   gateway ships shared-secret auth + rate limiting + cloudflared tunnel overlays, boot is
   a fast single-process bootstrap (`manage.py bootstrap`), and the client already does
   multi-server (`ServerContext`, per-server settings) with version/protocol guards.
 - Auth is multi-user-capable plumbing (PG `agentx_auth` + Redis sessions) and the memory
-  kit filters `user_id` on **every** query — but the app resolves `user_id="default"`
+  tables confine **every** query to one user by row-level security — but the app resolves `user_id="default"`
   everywhere in practice. That gap is the fork between per-tenant and shared tenancy.
 
 **Not in the envelope today** (portability gaps): workspace blobs + document chunks (the
@@ -35,63 +35,26 @@ conversation meta.
 1. **One big box, many clusters** (~zero code): a large host (Hetzner CPX41-class
    ~€28/mo or EC2 t3.xlarge ~$120/mo) running the existing manager with N isolated
    clusters, each behind its own tunnel/gateway port. ~3–5 active tenants per 16 GB
-   (Neo4j is the RAM constraint). The friends-and-family alpha shape.
-2. **Per-tenant Fly apps** (moderate): one app per tenant (api/neo4j/postgres/redis
+   (the API process with its local models is the RAM constraint). The friends-and-family alpha shape.
+2. **Per-tenant Fly apps** (moderate): one app per tenant (api/postgres/redis
    machines on volumes, private networking, Fly proxy TLS). `autostop/autostart` on the
    API machine is the cost lever (the largest resident model, NLLB-200, was removed 2026-12-22).
 3. **Shared multi-tenant stack** (most code, the real cost win): one API fleet + shared
-   PG/Redis/Neo4j keyed by `user_id`. Marginal tenant ≈ storage + embeddings (pennies).
+   PG/Redis keyed by `user_id`. Marginal tenant ≈ storage + embeddings (pennies).
    Requires 19.4.
 
-### The Neo4j problem
+### The memory store and tenancy
 
-- **Measured 2026-10-11: 0.87 GB fresh-start idle** with the real dev graph — not the ~1.5–2 GB
-  this doc previously asserted, and it does *not* dominate (see the measured budget under
-  Bottlenecks). The whole store is **33 MB on disk**, provisioned with a 1 G pagecache (~30× the
-  store) and a 2 G heap ceiling (compose limit 4G). A long-running JVM rarely returns committed heap,
-  so after sustained load it can climb toward those caps — which makes the cost a *config* choice:
-  right-size heap and pagecache to the data before treating Neo4j as a RAM problem.
-- Community = **one database per instance, no clustering** (multi-database is Enterprise).
-  Per-tenant DBs on one shared instance are impossible. The schema *can* be tenant-scoped —
-  `user_id` is on the nodes and `CypherFilterBuilder.add_user_filter()`
-  (`kit/agent_memory/query_utils.py`) builds the predicate — but scoping is **opt-in, not
-  enforced** (verified 2026-09-20): the builder silently skips the filter on a falsy
-  `user_id`, callers must remember to chain it (19 builder constructions vs 12
-  `add_user_filter` calls; all three `portability/` modules scope by channel and never by
-  user), and **173 raw `MATCH` queries** across the kit never touch the builder at all.
-  Harmless today — one user per cluster means an unscoped query has nothing to leak — but a
-  shared instance turns every missed filter into a silent cross-tenant read. **Fail-closed
-  tenant scoping is a prerequisite for 19.4, not a detail of it** (see
-  [known-future-issues.md](../known-future-issues.md)). Even once closed it remains
-  trust-the-app isolation: acceptable for a managed offering we run, not for adversarial
-  tenants.
-- Managed **(re-checked 2026-09-20 — the pricing model moved, verify against Neo4j's
-  pricing page before committing)**: AuraDB Professional is reported at **$65/GB/month with a
-  1 GB minimum** (≈$65.70), i.e. *per GB*, not the flat per-instance figure this doc assumed.
-  Business Critical ≈$146/GB/mo, 2 GB min. **Pay-as-you-go is now available** via the AWS / GCP /
-  Azure marketplaces (hourly usage reporting, monthly billing) **or a credit card — no commitment**.
-  This matters more than it looks: our graphs are *tiny* (the whole dev cluster is 239 entities /
-  256 facts across 12 channels, far under 1 GB), so one shared Aura Professional instance at the
-  1 GB minimum could hold a large number of tenants for ~$65/mo. That makes "shared managed Aura"
-  a credible way to delete the self-hosted Neo4j footprint (0.9 GB fresh, config-capped near 3 GB)
-  **without** a storage migration —
-  gated, as ever, on fail-closed tenant scoping landing first.
-- **ACUs are not the PAYG option — they are the opposite.** An ACU is an *Aura Consumption Unit*:
-  a **prepaid** contract negotiated with Neo4j sales, **minimum one year**, no marketplace
-  automation and no auto-renewal. Critically, **ACUs expire — unused units are forfeited**. For a
-  pre-revenue product with unknown load that is a commitment to spend against a demand curve we
-  cannot yet draw. Take marketplace PAYG; revisit ACUs only once usage is boring and predictable.
-- **Aura Graph Analytics is separable** — a standalone PAYG service (~$0.40/GB-hour, to 512 GB)
-  that runs GDS *without* Aura being the primary store. That decouples "we want PageRank and
-  Leiden" (Memory-Roadmap §3.6/§3.7) from "we run a graph database", and is a third path beside
-  in-process scipy. At our graph size in-process is still far cheaper — $0.40/GB-hour suits bursty
-  analytics, not a 15-minute consolidation loop — but it means the *algorithms* never require the
-  *storage*.
-- Aura Free (200k nodes) genuinely fits a single user's graph — legit per-tenant hack;
-  pauses after ~3 idle days.
-- Escape hatch (research slice): graph usage is modest (typed nodes, ABOUT/SUBGOAL_OF,
-  salience ordering — no deep traversals) → Postgres + Apache AGE or plain relational
-  adjacency could absorb it and delete a stateful service. See 19.5.
+- **One database.** Memory, transcripts and accounts live in PostgreSQL (ADR-21), so a deployment has
+  one stateful database to provision, back up and price, and any provider with `vector` and `pg_trgm`
+  is a candidate. Provider notes and prices:
+  [memory-store-consolidation.md](../backlog/memory-store-consolidation.md#provider-notes).
+- **Isolation is the database's.** Every memory table forces row-level security: a query sees the
+  rows of the user it named, and nothing if it named nobody. What a shared stack still needs is the
+  same for the transcript, and a login role that is not a superuser
+  ([known-future-issues.md](../known-future-issues.md)).
+- **Open:** per-tenant instances that suspend, or one shared instance (the plan's open question 4).
+  The schema supports both.
 
 ### Ingest flow (bundle → fresh cluster)
 
@@ -120,20 +83,20 @@ re-embed plumbing remains the fallback for any future model/dimension change.
 | Component | Fly.io ~/mo | AWS Fargate ~/mo | Notes |
 |---|---|---|---|
 | API (2 vCPU shared / 4 GB) | ~$24 | ~$72 | Fly autostop cuts 50–70% |
-| Neo4j (2 GB + 10 GB vol) | ~$13 | ~$40 | or Aura Free ($0, pauses) / shared Aura Pro ~$65 total |
 | Postgres (1 GB + vol) | ~$8 | ~$30 (RDS t4g.micro ~$15) | Supabase/Neon free tiers viable |
 | Redis (256 MB) | ~$3 | Upstash paygo ≈ $0–2 | sessions/runs/sidecars |
 | TLS/ingress | $0 (Fly proxy) | ALB ~$18 + LCU | ALB idle timeout must be ≥600s for SSE |
-| **Total / tenant** | **~$45–55** (≈$25–35 w/ autostop) | **~$120–160** | |
+| **Total / tenant** | **~$32–42** (≈$18–23 w/ autostop) | **~$80–120** | the 2026-07 estimate less its Neo4j row |
 
 **Autostop does not apply to the stateful half (verified against Fly pricing, 2026-09-20).**
 Fly bills volumes at $0.15/GB/mo of *provisioned* capacity "whether they are attached to a Machine
 or not, including when an attached Machine is stopped", plus $0.15/GB/30d of rootfs for each
-stopped Machine. A per-tenant cluster's Neo4j (10 GB vol) + PG volume + four machine rootfs floors
-a **fully dormant tenant at roughly $3–4/mo** — autostop cuts the compute, never the storage. The
-per-tenant machine rates above remain accurate (shared-cpu-4x/4GB = $23.66, shared-cpu-2x/2GB =
-$11.83), so the "~$25–35 w/ autostop" figure holds for an *active* tenant and understates the cost
-of an idle roster: 100 dormant users ≈ $300–400/mo before a single request. This is the strongest
+stopped Machine. A per-tenant cluster's PG volume + three machine rootfs floors
+a **fully dormant tenant at roughly $2/mo** (the 2026-09-20 estimate of $3–4 less Neo4j's 10 GB
+volume and its rootfs) — autostop cuts the compute, never the storage. The
+per-tenant machine rate above remains accurate (shared-cpu-4x/4GB = $23.66), so the
+"~$18–23 w/ autostop" figure holds for an *active* tenant and understates the cost
+of an idle roster: 100 dormant users ≈ $200/mo before a single request. This is the strongest
 argument for 19.4 over 19.3 — and it is also the lock-in, since those economics are Fly's pricing,
 not a portable property of the workload.
 
@@ -148,25 +111,24 @@ marginal tenant <$1/mo + their LLM spend. **LLM/API usage dwarfs hosting in ever
 | ~~NLLB-200-distilled-600M + language detection~~ | ~~3.03 GB~~ | — | **removed 2026-12-22** (the Translation kit) |
 | Docker Desktop VM (Linux only) | **~2.0 GB** above the containers | whenever Desktop runs | native Docker Engine has no VM |
 | bge-m3 local embedder | **1.44 GB** (lower bound) | default — `embedding_provider=local` | cloud bge-m3 is already vector-compatible |
-| Neo4j | **0.87 GB** fresh; caps 2 G heap + 1 G pagecache | always | store is 33 MB — right-size the caps |
+| ~~Neo4j~~ | ~~0.87 GB~~ | — | **removed 2026-12-24** (ADR-21) |
 | python + torch + transformers | **0.68 GB** | always — solely because models run in-process | torch-free runtime if the models move |
 | ms-marco-MiniLM reranker | 0.04 GB | default on | — |
-| Postgres + Redis | 0.12 GB | always | — |
+| Postgres + Redis | 0.12 GB, measured before memory moved to PostgreSQL | always | — |
 
 *Method:* per-model RSS deltas with every model held at once (`HF_HUB_OFFLINE=1`, one warm-up
 inference each); containers via `docker stats` at idle; VM via host `ps` (qemu RSS contains the
 containers, so the tax is qemu minus their ~1.0 GB). Embedding-heavy models are **lower bounds**:
 weights are memory-mapped and only touched vocabulary rows become resident, so bge-m3 grows toward
-~2.3 GB with diverse text. **Neo4j is the fourth-largest consumer, not the first.**
+~2.3 GB with diverse text.
 
 ### Bottlenecks (ranked)
 
 1. ~~**Translation models**~~ — **gone (2026-12-22).** The Translation kit, the largest consumer
    measured (3.03 GB once loaded), was removed: NLLB-200's license is non-commercial and the chat model
    translates ([Decisions.md](../../Decisions.md), "Rejected").
-2. **Neo4j** — measured smaller than assumed (above); its long-running cost is set by
-   over-provisioned config. Right-size first. The storage question (19.5) is about operations and
-   tenancy more than RAM. Community licensing still decides the tenancy model.
+2. ~~**Neo4j**~~ — **gone (2026-12-24).** PostgreSQL is the only memory store (ADR-21), so one
+   database engine carries a tenant's memory, transcripts and accounts.
 3. **SSE through cloud proxies** — Fly proxy fine; AWS ALB default 60s idle timeout kills
    quiet streams (rounds can go minutes between events). Raise timeout + rely on detached
    runs/re-attach; a periodic SSE heartbeat comment would make it bulletproof.
@@ -252,12 +214,10 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
 
 ### 19.3 Shape 2 — per-tenant Fly apps
 
-- [ ] Fly app template (api/neo4j/pg/redis machines + volumes + private networking);
+- [ ] Fly app template (api/pg/redis machines + volumes + private networking);
       provisioning driver (Fly Machines API) — could live in the manager as a new
       cluster backend.
 - [ ] API machine autostop/autostart; measure cold-start.
-- [ ] Per-tenant Neo4j decision: tiny self-run machine vs Aura Free (pauses) — pick per
-      tenant tier.
 - [ ] Bundle-ingest control-plane flow (presigned upload → provision → import job →
       ready signal → client multi-server entry).
 
@@ -266,21 +226,20 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
 - [ ] Session → `user_id` threading everywhere `"default"` is assumed (chat stream,
       workspaces Home store, jobs, metrics).
 - [ ] File-state → PG migration: per-user agent profiles, prompt layers, config.
+- [ ] Row-level security on the transcript (`conversation_logs`), as the memory tables have it, and a
+      login role that is not a superuser (see [known-future-issues.md](../known-future-issues.md)).
 - [ ] Per-user rate + spend limits over `usage_ledger`.
 - [ ] Split the background worker from the web process; scale independently.
 
-### 19.5 Neo4j strategy (decide only when 19.4 is real)
+### 19.5 The memory store (settled)
 
-> **2026-11-12 — decided (ADR-21).** The memory store moves into plain PostgreSQL tables (no
-> Apache AGE) and Neo4j is retired after a deprecation window. Plan and slices:
-> [memory-store-consolidation.md](../backlog/memory-store-consolidation.md). It re-measured the
-> audit below and corrects it: memory recall's vectors and full-text index are **in Neo4j** (6
-> vector indexes, 3 full-text), there is one bounded variable-length traversal, 25 relationship
-> types and 188 Cypher strings. Read the plan for current numbers; the items below are kept as the
-> record of how the question was framed.
+> **Decided 2026-11-12 (ADR-21), carried out 2026-12-24 (v0.21.340).** Memory lives in plain
+> PostgreSQL tables (no Apache AGE), with row-level security by user, and Neo4j is gone. Plan and
+> slices: [memory-store-consolidation.md](../backlog/memory-store-consolidation.md). It re-measured
+> the audit below and corrected it: recall's vectors and full-text index were in Neo4j (6 vector
+> indexes, 3 full-text), with one bounded variable-length traversal, 25 relationship types and 188
+> Cypher strings. The item below is kept as the record of how the question was framed.
 
-- [ ] Default: one shared Community instance, app-level `user_id` isolation (works today).
-      Interim only — it holds until the plan's Slice 6 flips the default store.
 - [x] Research slice: migrate the graph to Postgres (Apache AGE or relational adjacency)
       — deletes the RAM floor, the licensing constraint, and a stateful service.
       **Closed 2026-11-12:** relational tables, not AGE. The migration itself is tracked in the
@@ -302,4 +261,3 @@ weights are memory-mapped and only touched vocabulary rows become resident, so b
       Sequencing note: if the graph does move, do it **before** 19.4, not after — fail-closed tenant
       scoping is far cheaper on Postgres (RLS enforces it at the engine) than as an audit of 173
       Cypher sites, so doing 19.4 first means paying for scoping twice.
-- [ ] Non-option to remember: Aura per tenant never pencils out (~$65/mo/instance).

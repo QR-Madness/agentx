@@ -206,7 +206,9 @@ https://agentx.thejpnet.net/docs/deployment/self-hosting/#updating
 **If your stack has a container named `<name>-neo4j`:** memory starts empty after this
 update (transcripts are kept). To carry memory over, run
 `docker compose exec api agentx export --output /app/data/memory-export.json` **before** you
-update, and `docker compose exec api agentx import --input /app/data/memory-export.json` after.
+update, and `docker compose exec api agentx import --input /app/data/memory-export.json` after
+(an export from before v0.21.322 holds no relationships between entities, and one from before
+v0.21.251 no procedures).
 Then remove the old container; its data folder is kept:
 `docker stop -t 60 agentx-neo4j && docker rm agentx-neo4j`. Details:
 https://agentx.thejpnet.net/docs/deployment/self-hosting/#from-a-version-that-runs-neo4j

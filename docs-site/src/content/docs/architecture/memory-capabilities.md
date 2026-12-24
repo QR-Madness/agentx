@@ -14,7 +14,7 @@ each one and how it feeds the others.
 
 | Capability | Layer | Status | Entrypoint (code) | Channel scope |
 |------------|-------|--------|-------------------|---------------|
-| Conversation capture | episodic | shipped | `AgentMemory.store_turns` / `store_turn` (`memory/interface.py`); transcript row via `memory/turn_log.py`, then the projection (`memory/episodic.py`, `memory/postgres/episodic.py`) | active (+ `agent_id` on assistant turns) |
+| Conversation capture | episodic | shipped | `AgentMemory.store_turns` / `store_turn` (`memory/interface.py`); transcript row via `memory/turn_log.py`, then the projection (`memory/postgres/episodic.py`) | active (+ `agent_id` on assistant turns) |
 | Semantic facts & entities | semantic | shipped | `learn_fact`, `upsert_entity` (`memory/semantic.py`) | per subject |
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
 | Procedural distillation + reflex core | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
@@ -54,7 +54,7 @@ each one and how it feeds the others.
 graph TD
     WS[Project<br/>workspace membership] -->|"_project_&lt;ws_id&gt; = active channel"| T
     T[Conversation turn<br/>store_turns] --> LOG[(Transcript<br/>conversation_logs)]
-    LOG -->|projection, best effort| EP[(Episodic<br/>Neo4j + pgvector)]
+    LOG -->|projection, best effort| EP[(Episodic<br/>memory_turns + vectors)]
     EP -->|15-min sweep| CON[Consolidation]
     CON --> EX[Extraction<br/>relevance + facts + subject_agent]
     EX --> ATTR[Attribution<br/>name → agent_id]
@@ -161,12 +161,17 @@ double-compress the same content).
 ## Capabilities by area
 
 ### Storage layers
+
+Every layer but working memory lives in PostgreSQL with pgvector; the ten memory tables force
+row-level security by user. Working memory is in Redis. The tables are listed in
+[Memory Architecture](./memory.md#database-schemas).
+
 - **Episodic** — a turn (`store_turns` / `store_turn`) is stored when its transcript row
-  commits (`conversation_logs`, PostgreSQL on both stores): the row names its turn and its
+  commits (`conversation_logs`): the row names its turn and its
   user, and its position is allocated under the conversation's lock, one past the
   conversation's last turn (the position a turn arrives with is ignored). Memory's projection
-  of the turn (a `Turn` node on Neo4j, a `memory_turns` row on PostgreSQL, each with its
-  vector) is written with it, best effort. A turn
+  of the turn (a `memory_turns` row, with its vector) is written in the same transaction, best
+  effort. A turn
   the embedder could not serve is stored without a vector, passed over by vector search, and
   given one by the turn embedding backfill; a text the embedder refuses twice, with a probe
   answered before and after, is marked and not asked for again until the embedder changes. A
@@ -177,12 +182,12 @@ double-compress the same content).
   run; one that fails every text while it answers probes, one request, six probes and sixteen
   texts (requests of the pass; the embedding queue and a provider's client may retry each). Assistant turns carry `agent_id` + `agent_name`;
   this is the write-path contract the rest of attribution relies on. → feeds **Consolidation**.
-- **Semantic** — entities, facts, and relationships. Facts link to entities via `[:ABOUT]`;
+- **Semantic** — entities, facts, and relationships. They relate through rows of `memory_edges`, and a fact links to its entities by `ABOUT`;
   agents are first-class entities here (see **Multi-agent attribution**). → read by **Recall**.
 - **Procedural** — tool-usage trajectories and learned strategies (`detect_patterns`), plus
   **distilled procedures** (the "how we work here" delta): the encode loop stages
   `procedure_candidates` from steers/corrections + explicit user rules, the `distill_procedures`
-  consolidation job mints scoped `Procedure` nodes (trigger + replayable body, strengthened not
+  consolidation job mints scoped procedures (trigger + replayable body, strengthened not
   duplicated), and the **reflex core** (`get_reflex_procedures`) injects the top-strength ones into
   every prompt. → feeds the **Agent prompt** directly.
 - **Working** — short-lived Redis context with TTL refresh.
@@ -267,20 +272,20 @@ double-compress the same content).
   its duplicates had; **link backfill** repairs
   orphaned fact→entity edges; **agent-attribution backfill** renames legacy generic "Agent …"
   facts to the agent's name. **Portability** round-trips a user's memory as JSON — the v3
-  envelope carries every node family *including distilled procedures*, plus what relates two
+  envelope carries every kind of record *including distilled procedures*, plus what relates two
   entities and which conversations mention one (an edge travels when either end is in the
   channels an export names, so entities come back related), and exports/wipes accept a channel
   **set** (the substrate for Memory Cores). A build refuses an envelope newer than its own
   rather than drop what it cannot hold. **Extract** takes a channel set
   *out* of the live system: export to the vault → verify the artifact (each kind of record
-  by its count, the transcript row for row) → only then wipe (Neo4j + PG mirror together),
+  by its count, the transcript row for row) → only then wipe (the memory tables and the transcript together),
   with the channels consolidation-frozen for the duration. The
   **debug harness** (below) drives the whole pipeline end-to-end.
 
 ### Debug harness
 - `python manage.py debug_attribution --scenario directive --agents "Mobius,Jeff"` seeds a
   scripted multi-agent conversation, runs **real** consolidation, and reports which channel
-  every fact landed in (+ `[:ABOUT]` links) with pass/fail expectations. It seeds under a
+  every fact landed in (+ `ABOUT` links) with pass/fail expectations. It seeds under a
   throwaway user (`debug-` and eight hex digits) and wipes that user's memory when the run
   ends (the scripted transcript and its audit rows stay); `--keep` leaves it to inspect. A
   `--user-id` of any other shape is never wiped, and the scenario stays under it. See

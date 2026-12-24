@@ -94,7 +94,9 @@ task db:shell:redis     # redis-cli
 ```
 
 If the stack ran Neo4j before, its container is not removed by `task db:up`. Remove it with
-`docker stop -t 60 agent-neo4j && docker rm agent-neo4j`; its data folder, `data/neo4j/`, is kept.
+`docker stop -t 60 <name>-neo4j && docker rm <name>-neo4j`, where `<name>` is `AGENTX_CLUSTER_NAME`
+in `.env` (`default` in `.env.example`; `agent` when it is not set). Its data folder, `data/neo4j/`,
+is kept.
 To carry its memory over, see
 [Updating from a version that runs Neo4j](../deployment/self-hosting.md#from-a-version-that-runs-neo4j).
 

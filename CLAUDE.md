@@ -57,7 +57,7 @@ Landmines that cost real debugging time:
 
 ## Project Overview
 
-AgentX is an AI Agent Platform: a Django REST API (`api/`, port 12319) + a Tauri v2 desktop app (`client/`, React 19/TypeScript/Vite) over Neo4j (graphs), PostgreSQL + pgvector (vectors), and Redis (cache), all via Docker.
+AgentX is an AI Agent Platform: a Django REST API (`api/`, port 12319) + a Tauri v2 desktop app (`client/`, React 19/TypeScript/Vite) over PostgreSQL + pgvector (memory, transcripts) and Redis (working memory, cache), via Docker.
 
 ## Terminology
 
@@ -79,7 +79,7 @@ Tauri Client (React 19 + Vite)          Django API (port 12319)
      ↕ HTTP                               ├── Context Gating (compression, chunking, retrieval)
                                           └── Agent Memory (episodic, semantic, procedural, working)
                                                 ↕
-                                          Neo4j │ PostgreSQL (pgvector) │ Redis
+                                          PostgreSQL (pgvector) │ Redis
 ```
 
 ### Key Backend Modules (`api/agentx_ai/`)
@@ -141,11 +141,11 @@ task dev:down           # Stop it all: reap dev processes + stop DBs (alias: dd)
 task dev:api / dev:client   # One side only (API / Tauri client)
 task dev:web            # Client in browser mode (port 1420, no Tauri)
 
-# Database (Docker) — Neo4j, PostgreSQL, Redis
+# Database (Docker) — PostgreSQL, Redis
 task db:up / db:down    # Start / stop services
-task db:init:schemas    # Init schemas: PG via Alembic (upgrade head) + Neo4j/Redis
-task db:migrate         # Apply pending migrations: PG (Alembic) + Neo4j
-task db:shell:postgres  # psql / db:shell:redis / db:shell:neo4j
+task db:init:schemas    # Init schemas: PG via Alembic (upgrade head) + Redis check
+task db:migrate         # Apply pending migrations: PG (Alembic)
+task db:shell:postgres  # psql / db:shell:redis
 
 # Django
 task api:run            # Dev server; also api:migrate / api:makemigrations / api:shell
@@ -155,9 +155,8 @@ task manager:serve      # Web GUI :12320; cluster lifecycle via task cluster:* C
 ```
 
 > **Schema migrations:** the memory **PostgreSQL** schema is managed by **Alembic**
-> (`alembic/`; baseline frozen, single-head — gated in `task docs:check`). **Neo4j** stays on the
-> home-grown runner (`manage.py migrate_schema`). Django's own SQLite ORM is separate
-> (`api:migrate`). New PG change = an Alembic revision via `task db:revision -- "msg"` (never edit
+> (`alembic/`; baseline frozen, single-head — gated in `task docs:check`).
+> Django's own SQLite ORM is separate (`api:migrate`). New PG change = an Alembic revision via `task db:revision -- "msg"` (never edit
 > `alembic/baseline.sql`); see [Decisions.md](Decisions.md) ADR-9 + `alembic/README`.
 
 ### Testing
@@ -210,7 +209,7 @@ SSE contract** live in [`Development-Notes.md`](Development-Notes.md); the autho
 
 ## Environment Configuration
 
-Copy `.env.example` to `.env`. Key vars: `NEO4J_PASSWORD`, `POSTGRES_PASSWORD`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `EMBEDDING_PROVIDER` (`local` or `openai`). MCP servers in `mcp_servers.json` (see `.example`).
+Copy `.env.example` to `.env`. Key vars: `POSTGRES_PASSWORD`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `EMBEDDING_PROVIDER` (`local` or `openai`). MCP servers in `mcp_servers.json` (see `.example`).
 
 ## Important Technical Details
 

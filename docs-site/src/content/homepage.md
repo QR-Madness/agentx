@@ -69,7 +69,7 @@ runs on.
 | Deploy | Self-hosted · your infra |
 | Backend | Django 5.2 (REST API) |
 | Client | Tauri v2 · React 19 |
-| Memory | Neo4j (entity graphs) · PostgreSQL + pgvector (vectors) · Redis (working memory) |
+| Memory | PostgreSQL + pgvector (entities, facts, vectors, transcripts) · Redis (working memory) |
 | License | MIT |
 
 ## Start here

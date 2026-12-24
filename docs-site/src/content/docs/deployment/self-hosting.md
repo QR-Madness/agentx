@@ -110,8 +110,8 @@ docker compose exec manager agentx-manager up
 that only restarts existing containers, it won't swap in a freshly pulled
 image) recreates whichever services actually changed. Dashboard **Up**/
 **Restart** does the same. Schema migrations re-apply automatically on boot
-(idempotent — a warm boot just verifies version stamps and reaches the API in
-seconds); config and data persist under `./data`.
+(idempotent — a warm boot finds nothing to apply, checks the vector columns and
+Redis, and reaches the API in seconds); config and data persist under `./data`.
 
 The compose file names the PostgreSQL image by version
 (`pgvector/pgvector:0.8.7-pg16`). A compose file from before v0.21.321 names the
@@ -141,8 +141,12 @@ PostgreSQL still warns of a collation version mismatch,
 These steps are for a stack that has a container named `<name>-neo4j`, where `<name>` is
 `AGENTX_CLUSTER_NAME` (`agentx` in this bundle). AgentX keeps memory in PostgreSQL, and
 **memory starts empty** after this update: the facts, entities, goals and procedures in Neo4j are
-not carried over by themselves. Conversation transcripts are kept. To carry memory over, export it
-**before** you update, because this version cannot read the Neo4j data:
+not carried over by themselves. Conversation transcripts are kept; the log of tool calls is not,
+except through the export. To carry memory over, export it **before** you update, because this
+version cannot read the Neo4j data. What the file holds depends on the version that writes it:
+procedures are included from v0.21.251, and the relationships between entities from v0.21.322. An
+export from an earlier version, v0.21.250 included, carries conversations with their turns and tool
+calls, facts, entities, goals and strategies. The steps:
 
 ```bash
 # 1. Before the update, on the version you have
@@ -164,14 +168,17 @@ task memory:import -- --input data/memory_exports/<timestamp>_all.json
 ```
 
 The import embeds everything again, so a large memory takes a while. The update leaves the old
-container in place. Remove it by name (`agent-neo4j` for the development stack):
+container in place. Remove it by name (`<name>-neo4j`; in a source checkout `<name>` is `default` if
+`.env` was copied from `.env.example`, and `agent` if the variable is not set):
 
 ```bash
 docker stop -t 60 agentx-neo4j && docker rm agentx-neo4j
 ```
 
-Its data folder (`./data/neo4j`, or `clusters/<name>/db/neo4j`) is kept, and nothing reads it.
-`NEO4J_*` lines left in `.env` have no effect.
+Its data folder (`./data/neo4j`, or `clusters/<name>/db/neo4j`) is kept, and nothing reads it. If
+you updated without exporting, the export still needs the previous API image and its
+`docker-compose.yml` running on this folder, so keep both until the import is done. `NEO4J_*` lines
+left in `.env` have no effect.
 
 ### Backups
 

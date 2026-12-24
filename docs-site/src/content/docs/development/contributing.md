@@ -91,7 +91,7 @@ Django is synchronous. MCP and provider streaming use asyncio. Bridge with `call
 
 1. Create module under `kit/agent_memory/memory/`
 2. Wire into `AgentMemory` interface (`memory/interface.py`)
-3. Add database schema if needed (`management/commands/init_memory_schemas.py`)
+3. Add database schema if needed, as an Alembic revision (`task db:revision -- "msg"`)
 4. Add tests in `tests_memory.py`
 
 ## PR Checklist

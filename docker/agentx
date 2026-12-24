@@ -23,7 +23,7 @@ Usage: agentx <command> [args...]
 
 Commands:
   migrate [--full]     Apply all DB migrations (Django + Alembic) + memory schema
-                         (fast-path stamps skip work already done; --full forces it)
+                         (skips the full memory check when the quick one passes; --full forces it)
   setup-auth [args]    Set/verify the root password
                          --password <pw>  non-interactive set
                          --check          report if setup is required
@@ -47,7 +47,7 @@ cmd="${1:-help}"
 case "$cmd" in
   migrate)
     # One-process bootstrap: Django migrate + Alembic upgrade + memory schema
-    # (stamp fast path; pass --full to force a complete re-init).
+    # (a quick check first; pass --full to force the full one).
     "${MANAGE[@]}" bootstrap "$@"
     ;;
   setup-auth)

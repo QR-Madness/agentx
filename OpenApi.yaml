@@ -4933,8 +4933,8 @@ paths:
       operationId: memoryFactLinkEntity
       summary: Link an entity to a fact (ABOUT edge)
       description: >-
-        Creates a manual `(:Fact)-[:ABOUT {method:'manual'}]->(:Entity)` link.
-        User-scoped on both nodes. Returns the fact's updated `{id,name,type}`
+        Creates a manual `ABOUT` link from the fact to the entity.
+        User-scoped on both records. Returns the fact's updated `{id,name,type}`
         entity list.
       parameters:
         - $ref: '#/components/parameters/FactId'
@@ -4972,7 +4972,7 @@ paths:
       operationId: memoryFactUnlinkEntity
       summary: Unlink an entity from a fact
       description: >-
-        Removes the `(:Fact)-[:ABOUT]->(:Entity)` link. User-scoped. Returns the
+        Removes the `ABOUT` link between the fact and the entity. User-scoped. Returns the
         fact's remaining `{id,name,type}` entity list.
       parameters:
         - $ref: '#/components/parameters/FactId'

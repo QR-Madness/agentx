@@ -62,7 +62,7 @@ graph LR
     R --> PR
     MC --> SR[server_registry]
 
-    MM --> Neo4j & PG & Redis
+    MM --> PG & Redis
 ```
 
 ## Singleton Management

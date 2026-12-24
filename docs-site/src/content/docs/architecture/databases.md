@@ -1,64 +1,47 @@
 # Database Stack
 
-AgentX uses a hybrid database architecture combining graph, relational, and in-memory databases.
+AgentX runs on two databases. **PostgreSQL** with the pgvector extension holds everything that lasts:
+memory, conversation transcripts, documents and the audit log. **Redis** holds what is short-lived:
+working memory, sessions and caches.
 
 ## Overview
 
 ```mermaid
 graph TB
     API[Django API]
-    Neo4j[Neo4j<br/>Graph Database]
     Postgres[PostgreSQL<br/>+ pgvector]
     Redis[Redis<br/>Cache]
 
-    API -->|Relationships| Neo4j
-    API -->|Embeddings| Postgres
-    API -->|Cache| Redis
+    API -->|Memory, transcripts, documents| Postgres
+    API -->|Working memory, sessions, cache| Redis
 
-    style Neo4j fill:#4581C3
     style Postgres fill:#336791
     style Redis fill:#DC382D
 ```
 
 ## Database Roles
 
-### Neo4j - Graph Database
-
-**Purpose**: Store and analyze relationships between entities
-
-**Use Cases**:
-
-- Entity relationship mapping
-- Knowledge graph construction
-- Semantic connections
-- Graph-based reasoning
-
-**Configuration**:
-
-- Port: 7474 (browser), 7687 (bolt)
-- Data: `./data/neo4j/data`
-- Logs: `./data/neo4j/logs`
-- Plugins: APOC
-
-**Example Query**:
-
-```cypher
-// Create entity with relationships
-CREATE (p:Person {name: 'Alice'})
-CREATE (c:Concept {name: 'Machine Learning'})
-CREATE (p)-[:INTERESTED_IN]->(c)
-```
-
 ### PostgreSQL + pgvector
 
-**Purpose**: Store vector embeddings for semantic search
+**Purpose**: The one store for memory and for every other lasting record
 
-**Use Cases**:
+**What it holds**:
 
-- Embedding storage
-- Similarity search
-- Conversation history
-- Structured data
+| Tables | Contents |
+|--------|----------|
+| `memory_conversations`, `memory_turns` | Conversations and turns as memory sees them, each turn with its vector |
+| `memory_entities`, `memory_facts`, `memory_edges` | What memory knows, and how it is related |
+| `memory_goals`, `memory_strategies`, `memory_procedures` | Goals, learned strategies and distilled procedures |
+| `memory_tools`, `memory_tool_invocations` | Tool calls, and each user's running statistics per tool |
+| `procedure_candidates` | Corrections and rules waiting to be distilled into procedures |
+| `conversation_logs` | The transcript: every turn of every conversation |
+| `conversation_state`, `conversation_meta` | A conversation's working state, title and archive flag |
+| `workspaces`, `documents`, `document_chunks` | Projects, their files, and the passages searched in them |
+| `memory_audit_log` | Memory operations, partitioned by day |
+| `usage_events`, `agentx_auth` | The usage ledger and accounts |
+
+The memory tables are described column by column in
+[Memory System Architecture](./memory.md#database-schemas).
 
 **Configuration**:
 
@@ -66,29 +49,32 @@ CREATE (p)-[:INTERESTED_IN]->(c)
 - Database: `agent_memory`
 - User: `agent`
 - Data: `./data/postgres`
-- Extensions: pgvector
+- Extensions: `vector` (pgvector), `pg_trgm`
 
-**Example Usage**:
+**Vector search**: memory rows carry their embedding in a `vector` column with an HNSW index on
+cosine distance. A search ranks the rows of one user; when few rows qualify they are ranked exactly,
+without the index.
 
 ```sql
--- Create embeddings table
-CREATE TABLE embeddings (
-    id SERIAL PRIMARY KEY,
-    content TEXT,
-    embedding vector(1024),
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
--- Create vector index
-CREATE INDEX ON embeddings
-USING ivfflat (embedding vector_cosine_ops);
-
--- Find similar vectors
-SELECT content,
-       embedding <=> '[0.1, 0.2, ...]' AS distance
-FROM embeddings
+-- The five facts of a user nearest a query vector
+SELECT claim, embedding <=> '[0.1, 0.2, ...]' AS distance
+FROM memory_facts
+WHERE user_id = 'default' AND embedding IS NOT NULL
 ORDER BY distance
-LIMIT 10;
+LIMIT 5;
+```
+
+**Relationships**: a relationship is a row in `memory_edges`: its two ends, its kind, and for a
+relationship between entities what it says.
+
+```sql
+-- What the committee is related to, and how
+SELECT e.predicate, other.name
+FROM memory_edges e
+JOIN memory_entities one   ON one.user_id = e.user_id AND one.id = e.src_id
+JOIN memory_entities other ON other.user_id = e.user_id AND other.id = e.dst_id
+WHERE e.rel = 'RELATES_TO' AND e.src_type = 'entity' AND e.dst_type = 'entity'
+  AND one.name = 'Budget Committee';
 ```
 
 ### Redis - Cache Layer
@@ -97,10 +83,11 @@ LIMIT 10;
 
 **Use Cases**:
 
-- Embedding cache
-- Session storage
-- Rate limiting
-- Real-time data
+- Working memory and the retrieval cache
+- Sign-in sessions
+- The conversation-state cache
+- Background chat jobs and worker heartbeats
+- The mark that holds a channel still while it is extracted
 
 **Configuration**:
 
@@ -131,14 +118,11 @@ cached = r.get('cache:example')
 sequenceDiagram
     participant API
     participant Postgres
-    participant Neo4j
     participant Redis
 
-    API->>Postgres: Store embedding
-    API->>Neo4j: Create relationships
-    API->>Redis: Cache metadata
-
-    Note over Postgres,Redis: Coordinated storage
+    API->>Postgres: Store the turn: transcript row and memory row
+    Note over API,Postgres: One transaction
+    API->>Redis: Add the turn to working memory
 ```
 
 ## Data Directories
@@ -147,10 +131,6 @@ All database data is stored in local bind mounts:
 
 ```
 data/
-├── neo4j/
-│   ├── data/          # Graph database files
-│   ├── logs/          # Application logs
-│   └── plugins/       # APOC and other plugins
 ├── postgres/          # PostgreSQL data files
 └── redis/             # Redis persistence files
 ```
@@ -181,13 +161,6 @@ Restore:
 task db:restore BACKUP_FILE=backup.sql
 ```
 
-### Neo4j Backup
-
-Using Neo4j dump:
-```bash
-docker exec agent-neo4j neo4j-admin database dump neo4j --to-path=/backups
-```
-
 ### Redis Backup
 
 Redis automatically persists with AOF:
@@ -212,13 +185,9 @@ Vacuum and analyze:
 docker exec agent-postgres psql -U agent -d agent_memory -c "VACUUM ANALYZE;"
 ```
 
-### Neo4j
-
 Check database size:
-```cypher
-CALL dbms.queryJmx("org.neo4j:instance=kernel#0,name=Store sizes")
-YIELD attributes
-RETURN attributes.TotalStoreSize.value AS size
+```bash
+docker exec agent-postgres psql -U agent -d agent_memory -c "SELECT pg_size_pretty(pg_database_size('agent_memory'));"
 ```
 
 ### Redis
@@ -229,22 +198,6 @@ docker exec agent-redis redis-cli INFO memory
 ```
 
 ## Connection Strings
-
-### Neo4j
-
-```
-bolt://localhost:7687
-```
-
-Python (neo4j driver):
-```python
-from neo4j import GraphDatabase
-
-driver = GraphDatabase.driver(
-    "bolt://localhost:7687",
-    auth=("neo4j", "your_secure_password")
-)
-```
 
 ### PostgreSQL
 
@@ -265,7 +218,7 @@ conn = psycopg2.connect(
 )
 ```
 
-The API needs **PostgreSQL 15 or newer with pgvector 0.5 or newer**. The bundled image is
+The API needs **PostgreSQL 15 or newer with pgvector 0.8 or newer**. The bundled image is
 PostgreSQL 16 with pgvector 0.8.
 
 The schema migrations create two roles that cannot log in, `agentx_memory` and
@@ -306,29 +259,30 @@ the library default, but pinning it means a future default can't change them.
 
 ## Performance Considerations
 
-### Neo4j
-
-- Default heap: 512MB initial, 2GB max
-- Page cache: 1GB
-- Increase for larger graphs
-
 ### PostgreSQL
 
-- Shared buffers: 25% of RAM
-- Work memory: 4MB per connection
-- Maintenance work memory: 64MB
+- The bundled service runs on PostgreSQL's default settings with a 2 GB memory limit
+- Vector indexes are fastest while they fit in memory: raise the limit and `shared_buffers` together
+  as memory grows
 
 ### Redis
 
-- Max memory: 512MB (configurable)
+- Max memory: 512MB
 - Eviction policy: allkeys-lru
 - Persistence: AOF enabled
 
 ## Security
 
+### Row-Level Security
+
+Each of the ten memory tables forces row-level security. The API names the user at the start of each
+transaction, and the database then shows and accepts that user's rows only; a transaction that names
+nobody sees nothing. Maintenance that spans users (finding the
+conversations to consolidate, decay, cleanup) runs under a second role made for it.
+
 ### Network Isolation
 
-Databases are exposed on localhost only. For production:
+The compose file publishes the database ports on every interface of the host. For production:
 
 ```yaml
 # docker-compose.yml
@@ -353,7 +307,6 @@ environment:
 For production, enable:
 
 - SSL/TLS for PostgreSQL
-- Bolt encryption for Neo4j
 - Redis AUTH password
 
 ## Monitoring
@@ -378,9 +331,6 @@ task db:shell:postgres
 
 # Redis
 task db:shell:redis
-
-# Neo4j Browser
-open http://localhost:7474
 ```
 
 ## Troubleshooting
@@ -389,7 +339,7 @@ open http://localhost:7474
 
 Check if services are running:
 ```bash
-docker-compose ps
+docker compose ps
 ```
 
 ### Data Corruption
@@ -412,6 +362,11 @@ Check resource usage:
 ```bash
 docker stats
 ```
+
+## Upgrading
+
+A stack that still has a Neo4j container starts with empty memory after the update. See
+[From a version that runs Neo4j](../deployment/self-hosting.md#from-a-version-that-runs-neo4j).
 
 ## Next Steps
 

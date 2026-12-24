@@ -62,7 +62,7 @@
 > sha256 snapshots/restore.
 
 > Confirmed absent: no upload endpoint, no file/document store, no workspace, no ingestion. Agents can
-> RAG over their *learned memory* (Neo4j + pgvector) and the *web* (Tavily), but a user can't hand them
+> RAG over their *learned memory* (PostgreSQL + pgvector) and the *web* (Tavily), but a user can't hand them
 > a PDF / codebase / folder of docs. **Retrieval is trivial on our stack** (reuse chunker + embeddings
 > + pgvector) — the real design is the **pattern**: a persistent *workspace* with a searchable
 > **manifest**, and conversation→workspace tagging that **injects the file list** so the agent is
@@ -91,11 +91,11 @@
 - [ ] **Storage backend + quota (Docker)** — **three-store separation** (don't put bytes in Postgres):
       **(1) bytes → a blob store**, content-addressed by **sha256** (free dedup + integrity) — local
       disk at `${AGENTX_DB_DIR:-./data}/workspaces/{workspace_id}/{sha256}` for dev (matches the
-      Neo4j/PG/Redis bind-mount pattern), swappable for a **MinIO (S3-compatible) container in
+      PG/Redis bind-mount pattern), swappable for a **MinIO (S3-compatible) container in
       `docker-compose`** on the production / multi-cluster path (Phase 17 `prod:*`/`cluster:*`).
       **(2) manifest/metadata → Postgres** (`workspaces` + `documents`: `filename, content_type,
       size_bytes, sha256, storage_key, tags[], summary, status`). **(3) vectors → Postgres + pgvector**
-      (`document_chunks`, `vector(N)` + HNSW, mirroring `init_memory_schema`'s `fact_embeddings`). Join
+      (`document_chunks`, `vector(N)` with an ivfflat index). Join
       key = `document.id`/`storage_key`. **Per-workspace + per-user quotas** enforced at upload
       (`SUM(size_bytes)` vs a configurable byte budget; reject + notify), plus per-file size/type
       allow-lists. Wire into `task db:init` (create the dir) + `db:status`.
