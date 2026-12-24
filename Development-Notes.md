@@ -511,7 +511,13 @@ goes to the end). The `[tool-gate]` log line names what was left out because its
 - **What is shown before a call is made asks `Agent.runs`** (`present_exhibit` in the tool loop). A refused
   one is not stored either, since a client rebuilds the exhibit from the stored call.
 
-(`OfferedToolRunsTest`, `ToolGatingTest`.)
+- **What the chat shows of a result** comes from two fields of the tool's `Message` that no provider sends
+  on: `failed`, the tool's own word, and `full_output`, the whole text when `content` is a summary of it.
+  Sources and pictures are read from the whole text (`_output`). A server that sends an error without
+  marking it is still recognized by how the text begins (`_failed`). A search's sources are stored beside
+  the turn when a client cannot rebuild them from the stored result (`STORED_RESULT_CHARS`).
+
+(`OfferedToolRunsTest`, `ToolGatingTest`, `ToolResultInTheChatTest`.)
 
 ### MCP Remote OAuth (`mcp/oauth_storage.py` + `mcp/oauth_flow.py`, v0.21.163)
 

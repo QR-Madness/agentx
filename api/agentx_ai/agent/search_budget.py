@@ -11,8 +11,7 @@ threading the counter through every signature (mirrors ``current_run_id``).
 the planner, reflection jobs) never open a window, so they're never gated — the
 cap is specifically a runaway-tool-loop guard for an interactive turn.
 
-The window also carries best-effort ledger attribution (conversation/agent id)
-so a search-spend row can be tied back to the turn that made it.
+``attribution`` names the conversation and the agent for a search's row in the usage ledger.
 """
 
 from __future__ import annotations
@@ -28,8 +27,6 @@ class _Window:
     """Mutable per-turn search-budget state. ``limit`` of 0 ⇒ unlimited."""
 
     limit: int = 0
-    conversation_id: str | None = None
-    agent_id: str | None = None
     used: int = field(default=0)
     # Running estimated USD spend for this turn's searches (best-effort; charged
     # by ``charge_cost`` from the search spend recorder). Surfaced to the model via
@@ -50,16 +47,12 @@ _window: ContextVar[_Window | None] = ContextVar("search_budget_window", default
 def search_budget_window(
     limit: int,
     *,
-    conversation_id: str | None = None,
-    agent_id: str | None = None,
     cost_limit: float = 0.0,
 ) -> Iterator[None]:
     """Open a per-turn budget window. Restores any prior window on exit."""
     token = _window.set(
         _Window(
             limit=max(0, int(limit or 0)),
-            conversation_id=conversation_id,
-            agent_id=agent_id,
             cost_limit=max(0.0, float(cost_limit or 0.0)),
         )
     )
@@ -160,8 +153,9 @@ def cost_snapshot() -> tuple[float, float, float | None]:
 
 
 def attribution() -> tuple[str | None, str | None]:
-    """Best-effort ``(conversation_id, agent_id)`` for the active window."""
-    win = _window.get()
-    if win is None:
-        return None, None
-    return win.conversation_id, win.agent_id
+    """``(conversation_id, agent_id)`` of the agent whose search this is, as its turn set them
+    for the built-in tools; ``None`` for each outside a chat."""
+    from ..mcp.internal_context import current_context
+
+    ctx = current_context()
+    return (ctx.conversation_id, ctx.agent_id) if ctx else (None, None)

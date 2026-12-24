@@ -248,6 +248,10 @@ _DOC_WRITE_TOOLS: frozenset[str] = frozenset(
 )
 
 
+# What of a tool's result is stored with the turn.
+STORED_RESULT_CHARS = 2000
+
+
 def _delegation_media_arg(args: dict) -> list[str] | None:
     """Sanitize a delegation call's `media` argument into a list of document-id
     strings (models sometimes emit a single string or junk entries). None when
@@ -269,7 +273,7 @@ def _is_doc_write_success(tm) -> bool:
     and a false positive here would suppress a needed finalize nudge).
     """
     try:
-        payload = json.loads(tm.content)
+        payload = json.loads(_output(tm))
     except (ValueError, TypeError):
         return False
     if not isinstance(payload, dict):
@@ -277,57 +281,42 @@ def _is_doc_write_success(tm) -> bool:
     return payload.get("success") is not False and not payload.get("error")
 
 
-def _emit_web_search_citation(tm) -> list[str]:
-    """Auto-capture a `web_search` tool result as a passive `citation` exhibit.
+def _failed(tm) -> bool:
+    """Whether a tool's result is a failure: by the tool's own word, or by how the text
+    begins, since some servers send an error without marking it as one."""
+    return tm.failed or tm.content.startswith(('{"error"', "Error:"))
 
-    Reads the full (un-capped) tool message content — `web_search` keeps results
-    compact (no raw page content) so they're never oversize-routed before we see
-    them. Returns empty when disabled by config, unparseable, failed, or empty.
+
+def _output(tm) -> str:
+    """A tool's whole output, also when the model was given a summary of it."""
+    return tm.full_output or tm.content
+
+
+def _source_exhibit_wires(tm) -> list[dict]:
+    """The passive `citation` exhibit of a search's sources: web results or document hits.
+
+    One definition for the live event and for the turn stored beside the result.
+    Nothing when the setting is off, or for a result that failed, is empty or does not parse.
     """
     from ..config import get_config_manager
+    from .exhibits import citation_exhibit_from_document_query, citation_exhibit_from_web_search
 
-    if not get_config_manager().get("citations.auto_capture_web_search", True):
+    if tm.name in _AUTO_CITATION_TOOLS:
+        setting, make, prefix = "citations.auto_capture_web_search", citation_exhibit_from_web_search, "exh_src_"
+    elif tm.name in _DOC_CITATION_TOOLS:
+        setting, make, prefix = "citations.auto_capture_document_query", citation_exhibit_from_document_query, "exh_doc_"
+    else:
+        return []
+    if not get_config_manager().get(setting, True):
         return []
     try:
-        data = json.loads(tm.content)
+        data = json.loads(_output(tm))
     except (ValueError, TypeError):
         return []
-    if not isinstance(data, dict) or not data.get("success"):
+    if not isinstance(data, dict) or not data.get("success") or not data.get("results"):
         return []
-    results = data.get("results") or []
-    if not results:
-        return []
-
-    from .exhibits import citation_exhibit_from_web_search
-
-    exhibit = citation_exhibit_from_web_search(results, exhibit_id=f"exh_src_{tm.tool_call_id}")
-    if exhibit is None:
-        return []
-    return [_sse("exhibit", exhibit.model_dump())]
-
-
-def _emit_document_citation(tm) -> list[str]:
-    """Auto-capture a `document_query` result as a passive `doc` citation exhibit."""
-    from ..config import get_config_manager
-
-    if not get_config_manager().get("citations.auto_capture_document_query", True):
-        return []
-    try:
-        data = json.loads(tm.content)
-    except (ValueError, TypeError):
-        return []
-    if not isinstance(data, dict) or not data.get("success"):
-        return []
-    results = data.get("results") or []
-    if not results:
-        return []
-
-    from .exhibits import citation_exhibit_from_document_query
-
-    exhibit = citation_exhibit_from_document_query(results, exhibit_id=f"exh_doc_{tm.tool_call_id}")
-    if exhibit is None:
-        return []
-    return [_sse("exhibit", exhibit.model_dump())]
+    exhibit = make(data["results"], exhibit_id=f"{prefix}{tm.tool_call_id}")
+    return [exhibit.model_dump()] if exhibit is not None else []
 
 
 def _media_exhibit_wires(tm) -> list[dict]:
@@ -339,7 +328,7 @@ def _media_exhibit_wires(tm) -> list[dict]:
     it rendered live). Best-effort: unparseable/failed results yield nothing.
     """
     try:
-        data = json.loads(tm.content)
+        data = json.loads(_output(tm))
     except (ValueError, TypeError):
         return []
     if not isinstance(data, dict):
@@ -381,7 +370,7 @@ def _media_exhibit_wires(tm) -> list[dict]:
 def _may_carry_media(tm) -> bool:
     if tm.name in ("generate_image", "generate_speech"):
         return True
-    return '"stored_media"' in (tm.content or "")
+    return '"stored_media"' in _output(tm)
 
 
 def _emit_model_media(media_blocks, result, capture_tool_turns: bool, model_id: str) -> list[str]:
@@ -1048,6 +1037,7 @@ async def _execute_and_emit_tools(
             }),
             tool_call_id=tc.id,
             name=tc.name,
+            failed=True,
         ))
     if capped_calls:
         logger.info(
@@ -1060,7 +1050,7 @@ async def _execute_and_emit_tools(
     tool_avg_time = tool_total_time / len(tool_messages) if tool_messages else 0
 
     for tm in tool_messages:
-        is_error = tm.content.startswith('{"error"') or tm.content.startswith("Error:")
+        is_error = _failed(tm)
         # Count genuine document writes (drives the research finalize nudge).
         if tm.name in _DOC_WRITE_TOOLS and _is_doc_write_success(tm):
             result.docs_written += 1
@@ -1078,19 +1068,12 @@ async def _execute_and_emit_tools(
                 "success": not is_error,
                 "duration_ms": round(tool_avg_time, 2),
             })
-            # Auto-capture web sources as a passive `citation` exhibit, right
-            # after the search's tool_result (so it reads as "searched, then
-            # these are the sources"). Fires for web_search and web_research.
-            if tm.name in _AUTO_CITATION_TOOLS and not is_error:
-                for event_str in _emit_web_search_citation(tm):
-                    yield event_str
-            # Workspace document hits become passive `doc` citations (Bibliography).
-            elif tm.name in _DOC_CITATION_TOOLS and not is_error:
-                for event_str in _emit_document_citation(tm):
-                    yield event_str
-            # Generated media (image/speech) and MCP media passthrough render
-            # inline as image/audio exhibits.
-            elif not is_error:
+            # The sources of a search follow its result (so it reads as "searched,
+            # then these are the sources"); generated media (image/speech) and MCP
+            # media passthrough render inline as image/audio exhibits.
+            if not is_error:
+                for wire in _source_exhibit_wires(tm):
+                    yield _sse("exhibit", wire)
                 for event_str in _emit_media_exhibits(tm):
                     yield event_str
 
@@ -1110,7 +1093,7 @@ async def _execute_and_emit_tools(
                 "type": "tool_result",
                 "tool": tm.name,
                 "tool_call_id": tm.tool_call_id,
-                "content": tm.content[:2000],
+                "content": tm.content[:STORED_RESULT_CHARS],
                 "success": not is_error,
                 "duration_ms": round(tool_avg_time, 2),
             }
@@ -1139,11 +1122,17 @@ async def _execute_and_emit_tools(
                     "arguments": wire,
                 })
             # Same synthetic-turn persistence for auto-rendered media exhibits
-            # (generate_image / generate_speech / MCP media passthrough) — the
-            # live `exhibit` SSE has no storage of its own, so without this the
-            # media card was lost on reload.
-            if not is_error and _may_carry_media(tm):
-                for i, wire in enumerate(_media_exhibit_wires(tm)):
+            # (generate_image / generate_speech / MCP media passthrough) and a
+            # search's sources — the live `exhibit` SSE has no storage of its own,
+            # so without this the card was lost on reload. A client rebuilds a web
+            # search's sources from the stored result, unless that was cut short.
+            wires: list[dict] = []
+            if not is_error:
+                if tm.name not in _AUTO_CITATION_TOOLS or len(_output(tm)) > STORED_RESULT_CHARS:
+                    wires += _source_exhibit_wires(tm)
+                if _may_carry_media(tm):
+                    wires += _media_exhibit_wires(tm)
+                for i, wire in enumerate(wires):
                     result.tool_turns_data.append({
                         "type": "tool_call",
                         "tool": "present_exhibit",
@@ -1401,8 +1390,6 @@ async def streaming_tool_loop(
         else "search.per_turn_cost_usd"
     )
     _cost_limit = float(get_config_manager().get(_cost_key) or 0.0)
-    _conv_id = getattr(getattr(agent, "session", None), "id", None)
-    _agent_id = getattr(agent, "agent_id", None)
     # Background work-order registry (`delegate_start`): owned HERE so exactly
     # one finally cancels leftovers on every exit path — cooperative cancel
     # returns, client disconnect (GeneratorExit via aclose — awaiting in an
@@ -1410,8 +1397,7 @@ async def streaming_tool_loop(
     # contract: nothing in this registry ever outlives this generator.
     work_orders: dict[str, _WorkOrder] = {}
     try:
-        with search_budget_window(_search_limit, conversation_id=_conv_id,
-                                  agent_id=_agent_id, cost_limit=_cost_limit):
+        with search_budget_window(_search_limit, cost_limit=_cost_limit):
             async for _event in _run_tool_loop(
                 provider, model_id, messages, tools, agent,
                 temperature=temperature, max_tokens=max_tokens,
