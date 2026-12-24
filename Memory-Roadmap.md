@@ -349,11 +349,13 @@ entity-centric recall returns its facts in a set order (confidence, salience, th
 best-matched entity, id), every arm scores the same on the graph store and on PostgreSQL: 35
 of 36 measures are identical in every run, and the 36th (`fused_no_ce` MRR) moves by 0.0001
 from run to run on both alike. Latency on an idle machine, three pairs of runs: pooled p95 is
-12 to 20 % lower on PostgreSQL in five arms and within 3 % in the other four. The fused
-cross-encoder arms are level because of where the model's threads ran on a test machine with
-fast and slow cores: on the fast cores alone a fused recall takes about 164 ms on PostgreSQL
-against about 230 ms on the graph. Whole-run timings from a machine in use say nothing about
-a store: measure latency on an idle one. The plan's Slice 4 entry has the detail.
+12 to 20 % lower on PostgreSQL in five arms and within 3 % in the other four. In the fused
+cross-encoder arms PostgreSQL's faster retrieval is offset by a cross-encoder call that ran
+longer after it. The offset disappears when the process is confined to the fast cores of a
+test machine with fast and slow ones, with eight threads in place of twelve: a fused recall
+then takes about 164 ms on PostgreSQL against about 230 ms on the graph in two of the three
+arms. Whole-run timings from a machine in use say nothing about a store: measure latency on
+an idle one. The plan's Slice 4 entry has the detail.
 
 **W1 baseline (2026-07-05, bge-m3, fused_default arm, dev cluster):** overall MRR 0.59 ·
 r@1 0.39 · r@5 0.90 · r@10 0.99 · p95 269ms. Per category: single-hop MRR 0.65, paraphrase

@@ -417,13 +417,15 @@ runs the suite against both backends.
       - **Quality is the same.** In every run made since the change below (twelve per store), 35
         of the 36 measures (MRR and recall@1, @5 and @10 of nine arms) are identical on the two
         stores. The 36th, the MRR of `fused_no_ce`, is 0.5897 or 0.5896 from run to run on both
-        alike: where its limit of ten cuts through facts that tie on every other key, their ids
-        decide, and each run seeds the corpus with new random ids. Every measure passes.
-      - **What the first measurement found.** Entity-centric recall returned the facts about its
-        matched entities in no set order among equally confident ones, on both stores, so a
-        limit kept different facts from run to run. They now come by confidence, salience, the
-        rank of the best-matched entity they are about, then id (`get_facts_about_entities`,
-        both stores, one contract test).
+        alike, which fits ids breaking the last tie where its limit of ten cuts: each run seeds
+        the corpus with new random ids, and that arm's candidates differ as much between two
+        runs of one store as between the stores. Every measure passes.
+      - **What the first measurement found.** It missed on three quality measures (the MRR and
+        recall@10 of `entity_only`, the MRR of `fused_no_ce`): entity-centric recall returned
+        the facts about its matched entities in no set order among equally confident ones, on
+        both stores, so a limit kept different facts from run to run. They now come by
+        confidence, salience, the rank of the best-matched entity they are about, then id
+        (`get_facts_about_entities`, both stores, one contract test).
       - **Latency: as fast or faster.** On an idle machine, over the three pairs of runs made
         before anything else ran on it, the comparer passes 44 of its 45 checks. Pooled p95 is
         12 to 20 % lower on PostgreSQL in five arms (`base_only` 266 ms against 312,
@@ -431,33 +433,44 @@ runs the suite against both backends.
         against 417, `fused_no_ce` 155 against 188) and within 3 % of the graph's in the other
         four (`hybrid_only` 304 against 305, `fused_default` 348 against 346, `fused_ce_pure`
         347 against 359, `fused_guard` 344 against 351). The one miss is `fused_default`, by
-        1.9 ms. Two more pairs ran while the machine was in use; runs of both stores slowed,
-        and with all five pairs counted five arms miss by 1 to 6 %. Three earlier measurements
-        on a busy machine printed `MISS` on different arms each time, the same arm's p95
-        swinging two- to fivefold between runs of one store: they say nothing about the stores.
-      - **Why the fused arms are level and not faster.** Timed stage by stage, retrieval is 23
-        to 35 ms faster on PostgreSQL in every fused arm, and the cross-encoder call that
-        follows took 20 to 30 ms longer in the PostgreSQL runs, on the same candidates. That
-        call is not the store's work: no statement runs during it, and garbage collection,
-        logging, the order of the candidates and pauses before the call were each measured and
-        ruled out. What differs is where its threads run. The test machine has fast and slow
-        cores, and after PostgreSQL's many short round trips the call began with its main
-        thread on a slow core in about 60 % of the queries, after the graph's in about 10 %.
-        With the process confined to the fast cores the call costs the same on both stores
-        (93 ms against 94), and a fused recall takes about 164 ms on PostgreSQL against about
-        230 ms on the graph.
-      - **Where the time goes.** In the store itself a recall spends 38 to 86 ms on PostgreSQL
-        against 122 to 193 ms on the graph, across the nine arms (medians over the queries; 49
-        to 119 against 137 to 224 at the 95th percentile), although PostgreSQL issues 38 to 64
-        statements where the graph issues 10 to 15.
+        1.9 ms. Two more pairs followed as the machine came into use: the graph's fourth run
+        finished as that began and did not slow; PostgreSQL's fourth run and both fifth runs
+        did. With all five pairs counted, five arms miss by 1 to 6 %; with the graph's fourth
+        run added to the three pairs, the result stays one miss. The runs cannot say whether
+        PostgreSQL slows more than the graph under load. Three earlier measurements, on a busy
+        machine, all missed on p95: `entity_only` and `expansion_only` each time, other arms in
+        turn, the same arm's p95 swinging up to fivefold between runs of one store. On the
+        idle machine those two arms are 12 % faster on PostgreSQL.
+      - **Why the fused arms are level and not faster.** Timed stage by stage on the idle
+        machine, retrieval is about 20 to 45 ms faster on PostgreSQL in the fused arms, and the
+        cross-encoder call that follows took about 17 to 32 ms longer in the PostgreSQL runs,
+        on the same candidates. That call is not the store's work: no statement runs during
+        it, and garbage collection, logging, the order of the candidates and pauses before the
+        call were each measured and ruled out. The excess disappears when the process is
+        confined to the fast cores of the test machine, which has fast and slow ones, with
+        eight threads in place of twelve: the call then costs the same on both stores (93 ms
+        against 95). So it comes from how the call's threads are laid out, or how many there
+        are, and not from the candidates. The main thread began the call on a slow core in
+        about 60 % of the queries after PostgreSQL's many short round trips and in about 10 %
+        after the graph's, but that alone does not predict the call's time, and the other
+        threads' cores were not recorded. Confined that way, a fused recall takes about 164 ms
+        on PostgreSQL against about 230 ms on the graph in two of the three arms (221 against
+        290 in the third, which ran first). `hybrid_only` also ends in the cross-encoder and
+        is level at p95, with a median 8 % lower; its stages were not timed.
+      - **Where the time goes.** On the idle machine the fused arms spend 84 to 94 ms executing
+        statements on PostgreSQL against 144 to 156 ms on the graph, PostgreSQL issuing 64
+        statements where the graph issues 15 (38 to 64 against 10 to 15 across the nine arms).
+        Outside the statements themselves (commits, setting up the session, the driver)
+        PostgreSQL spends about 34 ms of each recall where the graph spends next to nothing,
+        which is why a gap of about 60 ms in statement time is a smaller gap in retrieval.
       - **Not measured here:** the two arms that need a language model (HyDE, self-query), and
         scale. PostgreSQL ranks a set as small as the golden one exactly (46 facts; it ranks
         exactly up to 2,000 rows), so the exact-scan threshold, the index's build parameters,
         the keyword index under row-level security and the cost of the scope's round trips are
         left for a measurement at scale, with the test against exact ground truth per size of
         user. Also left: how the models' threads are laid out on a processor with fast and
-        slow cores, where the cross-encoder call takes 93 ms on the fast cores alone against
-        163 to 192 ms spread over all of them.
+        slow cores, where the cross-encoder call takes 93 to 95 ms on the fast cores with eight
+        threads against 163 to 192 ms with twelve over all of them.
 - [ ] **Slice 5 — the cut** (2–3 days; was Slices 5–7). One breaking release: PostgreSQL is the
       memory store, memory starts empty, and Neo4j goes in the same change (its classes, the
       `memory_store` switch, the image and APOC, `queries/neo4j_*`, `migrate_schema`). With it go
