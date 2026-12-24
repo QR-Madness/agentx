@@ -357,53 +357,14 @@ class ProfileManager:
         if not save_path:
             raise ValueError("No config path specified")
 
+        # Every field of the model, so that one added there is saved without being named here.
+        # `None` is left out: a field without a value gets the model's default when it loads.
         config: dict[str, Any] = {
             "profiles": [
-                {
-                    "id": p.id,
-                    "name": p.name,
-                    "kind": p.kind,
-                    "agent_id": p.agent_id,
-                    "avatar": p.avatar,
-                    "description": p.description,
-                    "default_model": p.default_model,
-                    "temperature": p.temperature,
-                    "prompt_profile_id": p.prompt_profile_id,
-                    "system_prompt": p.system_prompt,
-                    # Coerce enum → its string value; a raw enum attribute (e.g. a
-                    # code-constructed profile's default) would dump as an
-                    # unloadable !!python/object tag.
-                    "reasoning_strategy": getattr(
-                        p.reasoning_strategy, "value", p.reasoning_strategy
-                    ),
-                    "enable_memory": p.enable_memory,
-                    "memory_channel": p.memory_channel,
-                    "enable_tools": p.enable_tools,
-                    "direct_mode": p.direct_mode,
-                    # Per-profile tool gating — previously dropped here, so gating
-                    # was lost on restart (Phase 18.2+ regression). blocked_tools
-                    # defaults to [] (kept); allowed_tools is None=all (filtered out).
-                    "allowed_tools": p.allowed_tools,
-                    "blocked_tools": p.blocked_tools,
-                    "available_for_delegation": p.available_for_delegation,
-                    "delegation_hint": p.delegation_hint,
-                    "org_level": p.org_level,
-                    # Ambassador section (previously dropped here → lost on restart).
-                    "ambassador": p.ambassador.model_dump() if p.ambassador else None,
-                    "is_default": p.is_default,
-                    "is_default_ambassador": p.is_default_ambassador,
-                    "created_at": p.created_at.isoformat() if p.created_at else None,
-                    "updated_at": p.updated_at.isoformat() if p.updated_at else None,
-                }
+                {k: v for k, v in p.model_dump(mode="json").items() if v is not None}
                 for p in self._profiles.values()
             ]
         }
-
-        # Filter out None values from each profile dict
-        config["profiles"] = [
-            {k: v for k, v in p.items() if v is not None}
-            for p in config["profiles"]
-        ]
 
         # One-time-seed markers (see _ensure_seeded_defaults) — losing these
         # would resurrect deleted seeded profiles on the next boot.
