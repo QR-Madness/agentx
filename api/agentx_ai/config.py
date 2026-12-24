@@ -10,10 +10,11 @@ Provides a centralized configuration system that:
 import json
 import logging
 import os
-import tempfile
 from pathlib import Path
 from threading import Lock
 from typing import Any
+
+from .data_files import is_marked, load_object, write_whole
 
 logger = logging.getLogger(__name__)
 
@@ -594,16 +595,12 @@ class ConfigManager:
     def _load(self) -> None:
         """Load configuration from file or use defaults."""
         with self._lock:
-            if self.CONFIG_PATH.exists():
-                try:
-                    with open(self.CONFIG_PATH) as f:
-                        self._config = json.load(f)
-                    logger.info(f"Loaded config from {self.CONFIG_PATH}")
-                except (OSError, json.JSONDecodeError) as e:
-                    logger.error(f"Failed to load config: {e}, using defaults")
-                    self._config = self._deep_copy(DEFAULT_CONFIG)
+            loaded = load_object(self.CONFIG_PATH)
+            if loaded is not None:
+                self._config = loaded
+                logger.info(f"Loaded config from {self.CONFIG_PATH}")
             else:
-                logger.info("No config file found, using defaults")
+                logger.info("No configuration to load, using defaults")
                 self._config = self._deep_copy(DEFAULT_CONFIG)
 
     def _deep_copy(self, obj: Any) -> Any:
@@ -682,37 +679,21 @@ class ConfigManager:
         """
         with self._lock:
             try:
-                # Ensure directory exists
-                self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-                # Atomic write: serialize to a unique temp file in the same dir,
-                # then os.replace() (atomic rename) into place. A reader always
-                # sees a complete old-or-new file, and two concurrent writers
-                # (e.g. API startup + worker startup both seeding on first boot)
-                # can't truncate/interleave into a corrupt config.json — they
-                # just race on the final rename (last complete write wins).
-                fd, tmp_path = tempfile.mkstemp(
-                    dir=self.CONFIG_PATH.parent, prefix=".config.", suffix=".tmp"
-                )
-                try:
-                    with os.fdopen(fd, "w") as f:
-                        json.dump(self._config, f, indent=2)
-                        f.flush()
-                        os.fsync(f.fileno())
-                    os.replace(tmp_path, self.CONFIG_PATH)
-                except BaseException:
-                    # Don't leave the temp file behind on any failure.
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-                    raise
-
+                # A reader always sees a complete file, and two processes that save
+                # at once (the API and the worker both seed on first boot) only
+                # race on which complete file stays. It holds provider keys.
+                write_whole(self.CONFIG_PATH, json.dumps(self._config, indent=2), private=True)
                 logger.info(f"Saved config to {self.CONFIG_PATH}")
                 return True
             except OSError as e:
                 logger.error(f"Failed to save config: {e}")
                 return False
+
+    @property
+    def file_unreadable(self) -> bool:
+        """Whether the file is there and could not be read. What a start seeds or migrates
+        then stays in memory, and the file as the user left it, to be repaired."""
+        return is_marked(self.CONFIG_PATH)
 
     def reload(self) -> None:
         """Reload configuration from disk."""
@@ -781,7 +762,7 @@ class ConfigManager:
                 if env_value:
                     self.set(f"providers.{provider}.api_key", env_value)
                     seeded.append(provider)
-            if seeded:
+            if seeded and not self.file_unreadable:
                 self.save()
                 logger.info(f"Seeded provider keys from env into config: {', '.join(seeded)}")
         except Exception as e:  # noqa: BLE001 — seeding must never break boot

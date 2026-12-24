@@ -235,7 +235,7 @@ class PromptManager:
         from ..config import get_config_manager
 
         config = get_config_manager()
-        if config.get("prompts.layers_migrated", False):
+        if config.get("prompts.layers_migrated", False) or config.file_unreadable:
             return
         try:
             legacy = (self._global_prompt.content or "").strip()

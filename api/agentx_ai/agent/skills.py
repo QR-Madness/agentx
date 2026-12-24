@@ -27,6 +27,8 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from ..data_files import add_new, is_marked, load_entries, write_whole
+
 logger = logging.getLogger(__name__)
 
 
@@ -166,8 +168,13 @@ class SkillsManager:
         for seed in _ONE_TIME_SEEDS.values():
             self._skills[seed.id] = seed.model_copy(update={"created_at": datetime.now()})
         self._seeded_markers = list(_ONE_TIME_SEEDS.keys())
-        self.save_config()
+        self._save_at_start()
         logger.info("Initialized skill library with defaults")
+
+    def _save_at_start(self) -> None:
+        """Save what a start seeded or filled in, unless the file could not be read in full."""
+        if not is_marked(self.config_path):
+            self.save_config()
 
     def _ensure_seeded_defaults(self) -> None:
         """Apply one-time seeds this store hasn't seen (marker semantics as in
@@ -186,30 +193,25 @@ class SkillsManager:
             self._seeded_markers.append(marker)
             changed = True
         if changed:
-            self.save_config()
+            self._save_at_start()
 
     def _load_config(self, path: Path) -> None:
-        try:
-            with open(path) as f:
-                config = yaml.safe_load(f)
-            if not config or "skills" not in config:
-                self._init_defaults()
-                return
-            self._seeded_markers = list(config.get("seeded_defaults") or [])
-            for data in config["skills"]:
-                for key in ("created_at", "updated_at"):
-                    if isinstance(data.get(key), str):
-                        data[key] = datetime.fromisoformat(data[key])
-                skill = Skill(**data)
-                self._skills[skill.id] = skill
-            logger.info(f"Loaded {len(self._skills)} skills from {path}")
-        except Exception as e:
-            logger.error(f"Failed to load skills: {e}")
+        config = load_entries(path, "skills", self._read_skill, lists=("seeded_defaults",))
+        if config is None:
             self._init_defaults()
+            return
+        self._seeded_markers = list(config.get("seeded_defaults", []))
+        logger.info(f"Loaded {len(self._skills)} skills from {path}")
+
+    def _read_skill(self, data: dict[str, Any]) -> None:
+        for key in ("created_at", "updated_at"):
+            if isinstance(data.get(key), str):
+                data[key] = datetime.fromisoformat(data[key])
+        skill = Skill(**data)
+        add_new(self._skills, skill.id, skill)
 
     def save_config(self, path: Path | None = None) -> None:
         save_path = path or self.config_path
-        save_path.parent.mkdir(parents=True, exist_ok=True)
         config: dict[str, Any] = {
             "skills": [
                 {
@@ -234,8 +236,7 @@ class SkillsManager:
         }
         if self._seeded_markers:
             config["seeded_defaults"] = list(self._seeded_markers)
-        with open(save_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        write_whole(save_path, yaml.dump(config, default_flow_style=False, sort_keys=False, allow_unicode=True))
 
     # --- CRUD ---------------------------------------------------------------
 

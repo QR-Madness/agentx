@@ -1,6 +1,6 @@
 # Configuration
 
-AgentX uses four configuration layers: environment variables (`.env`), runtime config (`data/config.json`), MCP server config (`mcp_servers.json`), and prompt config (`data/system_prompts.yaml`).
+AgentX uses four configuration layers: environment variables (`.env`), runtime config (`data/config.json`), MCP server config (`data/mcp_servers.json`), and prompt config (`data/system_prompts.yaml`).
 
 ## Environment Variables
 
@@ -194,7 +194,7 @@ See [API Endpoints: Config](../api/endpoints.md#config) for full details.
 
 ## MCP Server Config
 
-`mcp_servers.json` defines external MCP tool servers. See `mcp_servers.json.example` for the full format.
+`data/mcp_servers.json` defines external MCP tool servers. See `mcp_servers.json.example` for the full format.
 
 ```json
 {
@@ -257,6 +257,28 @@ profiles:
 ```
 
 Profiles can be managed via the prompts API endpoints. See [Prompts Feature Guide](../features/prompts.md) for the composition pipeline.
+
+---
+
+## When a File Cannot Be Read
+
+A typo in a file you edited by hand does not cost you the file. AgentX starts without what it cannot
+read (one profile, or the whole file), says in the log what that is and why, and leaves the file as it
+is: repair it and restart. If you change something in the app before that, the file is first kept
+beside itself, as `<name>.kept-<date>-<time>`, and a new one is written. This holds for the files in
+`data/` that you or the app write: settings, MCP servers, agent profiles, skills, teams and prompt
+templates.
+
+While no profile can be read, AgentX's default agents stand in, new ones at every start. Repair the file
+before you build a team on them.
+
+Three things are not noticed. An optional field whose name is mistyped, inside a profile, a skill or a
+server, has no effect and is gone after the next save. A setting whose name is mistyped has no effect
+either, and stays in the file. Of a key that is there twice only the last one counts, and the other is
+gone after the next save.
+
+If you mount one of these files into the container by itself instead of the `data/` folder, its copy is
+kept inside the container.
 
 ---
 

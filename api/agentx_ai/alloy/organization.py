@@ -14,12 +14,13 @@ stays reserved for a future per-team editor.
 
 import logging
 import math
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from ..data_files import load_object, mark_unreadable, write_whole
 
 logger = logging.getLogger(__name__)
 
@@ -72,25 +73,19 @@ class OrganizationLayoutStore:
 
     def _load_config(self, path: Path) -> None:
         try:
-            with open(path) as f:
-                config = yaml.safe_load(f) or {}
-            positions = (config.get("layout") or {}).get("positions") or {}
-            self._positions = validate_positions(positions)
+            layout = (load_object(path, {"layout": dict}, parse=yaml.safe_load) or {}).get("layout", {})
+            self._positions = validate_positions(layout.get("positions") or {})
+            if unknown := sorted(set(layout) - {"positions"}):
+                mark_unreadable(path, f"its layout holds {unknown}, which is not read")
             logger.info(f"Loaded {len(self._positions)} org chart positions from {path}")
         except Exception as e:  # noqa: BLE001 — a bad layout file must not break the org
-            logger.error(f"Failed to load the org chart layout (using the derived layout): {e}")
-            self._positions = {}
+            mark_unreadable(path, e)
+            self._positions = {}  # the chart falls back to its derived layout
 
     def save_config(self, path: Path | None = None) -> None:
-        """Write atomically (temp file, then replace): drags save often, and an
-        interrupted write must never leave a half-written file behind."""
         save_path = path or self.config_path
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = save_path.with_name(save_path.name + ".tmp")
-        with open(tmp_path, "w") as f:
-            yaml.dump({"layout": {"positions": self._positions}}, f,
-                      default_flow_style=False, sort_keys=True)
-        os.replace(tmp_path, save_path)
+        write_whole(save_path, yaml.dump({"layout": {"positions": self._positions}},
+                                         default_flow_style=False, sort_keys=True))
         logger.info(f"Saved {len(self._positions)} org chart positions to {save_path}")
 
     def layout(self) -> dict[str, Any]:

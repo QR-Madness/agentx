@@ -12,9 +12,11 @@ the layer stack — composition is owned by `LayerStore`.
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from ..data_files import add_new, is_marked, load_entries, write_whole
 from .models import PromptTemplate, TemplateType
 from .template_defaults import DEFAULT_TEMPLATES
 
@@ -56,54 +58,39 @@ class PromptTemplateManager:
         for template in DEFAULT_TEMPLATES:
             self._templates[template.id] = template
 
-        # Save defaults to disk
-        self.save_config()
+        # Save defaults to disk, unless the user's file is there and could not be read
+        if not is_marked(self.config_path):
+            self.save_config()
         logger.info(f"Initialized prompt templates with {len(self._templates)} defaults")
 
     def _load_config(self, path: Path) -> None:
-        """Load templates from YAML file."""
-        try:
-            with open(path) as f:
-                config = yaml.safe_load(f)
-
-            if not config or "templates" not in config:
-                self._init_defaults()
-                return
-
-            for template_data in config["templates"]:
-                # Handle datetime fields
-                if "created_at" in template_data and isinstance(template_data["created_at"], str):
-                    template_data["created_at"] = datetime.fromisoformat(template_data["created_at"])
-                if "updated_at" in template_data and isinstance(template_data["updated_at"], str):
-                    template_data["updated_at"] = datetime.fromisoformat(template_data["updated_at"])
-
-                # Handle enum conversion
-                if "type" in template_data and isinstance(template_data["type"], str):
-                    template_data["type"] = TemplateType(template_data["type"])
-
-                template = PromptTemplate(**template_data)
-                self._templates[template.id] = template
-
-            # Ensure all builtin templates exist (may have been added in new versions)
-            for default_template in DEFAULT_TEMPLATES:
-                if default_template.id not in self._templates:
-                    self._templates[default_template.id] = default_template
-                    logger.info(f"Added missing builtin template: {default_template.id}")
-
-            logger.info(f"Loaded {len(self._templates)} prompt templates from {path}")
-
-        except Exception as e:
-            logger.error(f"Failed to load prompt templates: {e}")
+        """Load templates from YAML file; the defaults when none of it can be used."""
+        if load_entries(path, "templates", self._read_template) is None:
             self._init_defaults()
+            return
+
+        # Ensure all builtin templates exist (may have been added in new versions)
+        for default_template in DEFAULT_TEMPLATES:
+            if default_template.id not in self._templates:
+                self._templates[default_template.id] = default_template
+                logger.info(f"Added missing builtin template: {default_template.id}")
+
+        logger.info(f"Loaded {len(self._templates)} prompt templates from {path}")
+
+    def _read_template(self, data: dict[str, Any]) -> None:
+        for key in ("created_at", "updated_at"):
+            if isinstance(data.get(key), str):
+                data[key] = datetime.fromisoformat(data[key])
+        if isinstance(data.get("type"), str):
+            data["type"] = TemplateType(data["type"])
+        template = PromptTemplate(**data)
+        add_new(self._templates, template.id, template)
 
     def save_config(self, path: Path | None = None) -> None:
         """Save current templates to YAML file."""
         save_path = path or self.config_path
         if not save_path:
             raise ValueError("No config path specified")
-
-        # Ensure parent directory exists
-        save_path.parent.mkdir(parents=True, exist_ok=True)
 
         config = {
             "templates": [
@@ -130,8 +117,7 @@ class PromptTemplateManager:
             for t in config["templates"]
         ]
 
-        with open(save_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        write_whole(save_path, yaml.dump(config, default_flow_style=False, sort_keys=False, allow_unicode=True))
 
         logger.info(f"Saved prompt templates to {save_path}")
 

@@ -43,15 +43,17 @@ you're self-hosting and enrolled, the
 
 ## Adding a server by hand
 
-Beyond the catalog, servers live in `mcp_servers.json` at the project root (copy
-`mcp_servers.json.example`). A server names its **transport** and how to reach it:
+Beyond the catalog, servers live in `data/mcp_servers.json` (start from `mcp_servers.json.example`).
+A server names its **transport** and how to reach it:
 
 ```json
 {
-  "filesystem": {
-    "transport": "stdio",
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/projects"]
+  "servers": {
+    "filesystem": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/projects"]
+    }
   }
 }
 ```

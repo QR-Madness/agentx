@@ -12,6 +12,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from ..data_files import load_object, mark_unreadable, write_whole
+
 logger = logging.getLogger(__name__)
 
 
@@ -158,8 +160,8 @@ class ServerRegistry:
         Initialize the server registry.
         
         Args:
-            config_path: Path to mcp_servers.json config file.
-                        Defaults to 'mcp_servers.json' in project root.
+            config_path: Path to the mcp_servers.json file. Without one, the
+                        registry starts empty.
         """
         self._servers: dict[str, ServerConfig] = {}
         self._config_path = Path(config_path) if config_path else None
@@ -169,21 +171,18 @@ class ServerRegistry:
     
     def load_from_file(self, path: Path) -> None:
         """Load server configurations from a JSON file."""
-        try:
-            with open(path) as f:
-                data = json.load(f)
-            
-            servers = data.get("servers", {})
-            for name, config in servers.items():
-                try:
-                    server = ServerConfig.from_dict(name, config)
-                    server.validate()
-                    self._servers[name] = server
-                    logger.info(f"Loaded MCP server config: {name}")
-                except Exception as e:
-                    logger.warning(f"Failed to load server '{name}': {e}")
-        except Exception as e:
-            logger.error(f"Failed to load MCP config from {path}: {e}")
+        servers = (load_object(path, {"servers": dict}) or {}).get("servers", {})
+        failed = []
+        for name, config in servers.items():
+            try:
+                server = ServerConfig.from_dict(name, config)
+                server.validate()
+                self._servers[name] = server
+                logger.info(f"Loaded MCP server config: {name}")
+            except Exception as e:  # noqa: BLE001 — one bad server must not take the others with it
+                failed.append(f"server '{name}' ({e})")
+        if failed:
+            mark_unreadable(path, "; ".join(failed))
     
     def register(self, config: ServerConfig) -> None:
         """Register a server configuration."""
@@ -256,6 +255,5 @@ class ServerRegistry:
         if not save_path:
             raise ValueError("No config path specified")
         
-        with open(save_path, "w") as f:
-            json.dump(self.to_dict(), f, indent=2)
+        write_whole(save_path, json.dumps(self.to_dict(), indent=2))
         logger.info(f"Saved MCP config to {save_path}")
