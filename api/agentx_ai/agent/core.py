@@ -28,7 +28,8 @@ from .tool_output_compressor import get_compressor
 from .tool_output_storage import store_tool_output
 
 if TYPE_CHECKING:
-    from ..mcp.tool_executor import ToolResult
+    from ..mcp.client import MCPClientManager
+    from ..mcp.tool_executor import ToolInfo, ToolResult
     from .models import AgentProfile
 
 logger = logging.getLogger(__name__)
@@ -211,6 +212,7 @@ class Agent:
         self._session_manager = None
         self._memory = None
         self._mcp_client = None
+        self._offered: dict[str, ToolInfo] | None = None  # the tools the model was offered, by name
         # Lifecycle subscribers (built lazily once memory resolves)
         self._hooks: list[AgentHooks] | None = None
 
@@ -321,85 +323,90 @@ class Agent:
     #  Tool helpers
     # ──────────────────────────────────────────────
     
+    def _server_gate(self, mcp: MCPClientManager) -> dict[str, bool]:
+        """Which registered servers this agent may use (``allowed_agent_ids`` on ServerConfig).
+
+        A server with a whitelist refuses an agent whose id is unknown: a misrouted request
+        must not get past the whitelist that way.
+        """
+        agent_id = getattr(self.config, "agent_id", None)
+        gate: dict[str, bool] = {}
+        try:
+            for cfg in mcp.registry.list():
+                allowed = cfg.allowed_agent_ids
+                gate[cfg.name] = allowed is None or (agent_id is not None and agent_id in allowed)
+        except Exception as e:
+            logger.warning(f"Failed to build server gate: {e}")
+        return gate
+
+    def _may_use(self, tool: ToolInfo, server_gate: dict[str, bool], *, called: bool = False) -> bool:
+        """Whether this agent may use a tool: its server's whitelist, then the profile's
+        block and allow lists. A tool that is ``called`` may also be one that the platform's
+        own messages name (``NAMED_IN_MESSAGES``), unless it is blocked."""
+        # Servers that are not in the registry are allowed (the internal tools' "_internal").
+        if server_gate.get(tool.server_name) is False:
+            return False
+        # The lists are keyed by the fully-qualified `{server_name}.{tool_name}`, since two
+        # servers may have a tool of one name; tools without a server fall back to the bare
+        # name. A renamed built-in tool (workspace_search → project_search) also matches
+        # its former names, so lists written before the rename hold.
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, NAMED_IN_MESSAGES, legacy_names_for
+
+        names, built_in = {tool.name}, tool.server_name == INTERNAL_SERVER_NAME
+        if built_in:
+            names.update(legacy_names_for(tool.name))
+        candidates = {f"{tool.server_name}.{n}" for n in names} if tool.server_name else names
+        if not candidates.isdisjoint(self.config.blocked_tools or ()):
+            return False
+        if called and built_in and tool.name in NAMED_IN_MESSAGES:
+            return True
+        return not self.config.allowed_tools or not candidates.isdisjoint(self.config.allowed_tools)
+
+    def _offered_tools(self, mcp: MCPClientManager, server_gate: dict[str, bool]) -> tuple[dict[str, ToolInfo], list[str]]:
+        """The tools this agent is offered now, by name, and those it could use whose name is
+        taken.
+
+        A call names no server, so there is one tool per name: a built-in one before a
+        server's, and that of the server that connected first before another's. A built-in
+        tool that is not offered (blocked for this agent, or switched off) leaves its name
+        to a server.
+        """
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME
+
+        usable = [t for t in mcp.list_tools() if self._may_use(t, server_gate)]
+        built_in = {t.name for t in usable if t.server_name == INTERNAL_SERVER_NAME}
+        offered: dict[str, ToolInfo] = {}
+        taken: list[str] = []
+        for t in usable:
+            if t.name in offered or (t.name in built_in and t.server_name != INTERNAL_SERVER_NAME):
+                taken.append(f"{t.server_name}.{t.name}")
+            else:
+                offered[t.name] = t
+        return offered, taken
+
     def _get_tools_for_provider(self) -> list[dict[str, Any]] | None:
         """
-        Convert MCP tools to OpenAI function-calling format.
-        
+        The tools this agent is offered, in OpenAI function-calling format.
+
         Returns None when tools are disabled or no tools are available,
         which tells providers to skip tool-calling entirely.
         """
-        if not self.config.enable_tools or not self.mcp_client:
+        mcp = self.mcp_client if self.config.enable_tools else None
+        if mcp is None:
             return None
-        
-        mcp_tools = self.mcp_client.list_tools()
-        logger.debug(
-            f"MCP tools for provider: {len(mcp_tools)} tools from "
-            f"{len(self.mcp_client.list_connections())} connections"
-        )
-        if not mcp_tools:
-            return None
-        
-        # Phase 18.2: server-side per-agent whitelist (allowed_agent_ids on ServerConfig).
-        # Build server_name -> bool gate once per call.
-        # Security: when a whitelist is set but the caller's agent_id is unknown,
-        # default to DENY rather than allow — otherwise a misrouted request silently
-        # bypasses the whitelist.
+
+        server_gate = self._server_gate(mcp)
+        offered, taken = self._offered_tools(mcp, server_gate)
+        self._offered = offered
         agent_id = getattr(self.config, "agent_id", None)
-        server_gate: dict[str, bool] = {}
-        try:
-            for cfg in self.mcp_client.registry.list():
-                allowed = cfg.allowed_agent_ids
-                if allowed is None:
-                    server_gate[cfg.name] = True
-                elif agent_id is None:
-                    server_gate[cfg.name] = False
-                    logger.warning(
-                        f"Server '{cfg.name}' has whitelist but agent_id is unknown — denying"
-                    )
-                else:
-                    server_gate[cfg.name] = agent_id in allowed
-            logger.info(
-                f"[tool-gate] agent_id={agent_id!r} gate={server_gate}"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to build server gate: {e}")
-
-        from ..mcp.internal_tools import legacy_names_for
-
-        tools = []
-        for t in mcp_tools:
-            # Server-side whitelist (default-allow only for servers not in registry,
-            # e.g. internal tools with server_name="_internal").
-            server_name = getattr(t, "server_name", None) or getattr(t, "server", None)
-            if server_name in server_gate and server_gate[server_name] is False:
-                continue
-            # Phase 18.9.x: allow/block filters keyed by fully-qualified
-            # `{server_name}.{tool_name}`. Two MCP servers may legitimately
-            # expose a same-named tool; matching on bare names would gate them
-            # together. Internal tools resolve to `_internal.<name>`. Tools
-            # without a server attribution (legacy paths) fall back to the
-            # bare name so old configs keep working until they're migrated.
-            # Renamed internal tools (e.g. workspace_search → project_search)
-            # also match their legacy names so existing profile lists hold.
-            names = {t.name, *legacy_names_for(t.name)}
-            candidates = (
-                {f"{server_name}.{n}" for n in names} if server_name else names
-            )
-            if self.config.allowed_tools and candidates.isdisjoint(self.config.allowed_tools):
-                continue
-            if self.config.blocked_tools and not candidates.isdisjoint(self.config.blocked_tools):
-                continue
-
-            tools.append({
-                "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.input_schema or {"type": "object"},
-                },
-            })
-
-        if not tools:
+        for server_name, allowed in server_gate.items():
+            if agent_id is None and not allowed:
+                logger.warning(f"Server '{server_name}' has whitelist but agent_id is unknown — denying")
+        logger.info(
+            f"[tool-gate] agent_id={agent_id!r} gate={server_gate}: {len(offered)} tools"
+            + (f"; not offered, as another tool has the name: {', '.join(taken)}" if taken else "")
+        )
+        if not offered:
             return None
 
         # Don't send tools to a model that can't use them — OpenRouter 404s
@@ -412,7 +419,17 @@ class Agent:
                 f"[tool-gate] model {self.config.default_model!r} has no tool support — sending no tools"
             )
             return None
-        return tools
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.input_schema or {"type": "object"},
+                },
+            }
+            for t in offered.values()
+        ]
 
     def _model_supports_tools(self) -> bool:
         """Whether the agent's chat model supports tool/function calling. Defaults to
@@ -437,10 +454,28 @@ class Agent:
             logger.debug(f"[tool-gate] capability probe failed, assuming tools ok: {e}")
             return True
     
+    def _tool_for(self, name: str, mcp: MCPClientManager, server_gate: dict[str, bool]) -> ToolInfo | None:
+        """The tool that a call by this name runs, or None when this agent may not run one."""
+        from ..mcp.internal_tools import find_internal_tool
+
+        if self._offered is None:
+            self._offered, _ = self._offered_tools(mcp, server_gate)
+        # A name that was not offered can still be a built-in tool's, by a former name or
+        # switched off: the call is made, and its answer says what is switched off.
+        tool = self._offered.get(name) or find_internal_tool(name)
+        return tool if tool is not None and self._may_use(tool, server_gate, called=True) else None
+
+    def runs(self, name: str) -> bool:
+        """Whether a call by this name would run a tool. For what is shown before the call is made."""
+        mcp = self.mcp_client
+        return mcp is not None and self._tool_for(name, mcp, self._server_gate(mcp)) is not None
+
     def _execute_tool_calls(self, tool_calls: list[ToolCall], task_context: str = "") -> list[Message]:
         """
         Execute tool calls via MCP and return tool-result messages.
         
+        A call runs the tool that this agent was last offered under that name
+        (``_get_tools_for_provider``), if its server still lets this agent in.
         Each tool call produces a Message with role=TOOL containing the result
         text, keyed by tool_call_id so the provider can match call → result.
 
@@ -463,23 +498,22 @@ class Agent:
                 for tc in tool_calls
             ]
 
-        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, is_internal_tool
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, is_retrieval_tool
 
+        server_gate = self._server_gate(mcp)
         for tc in tool_calls:
-            # Find which server owns this tool
-            tool_info = mcp.tool_executor.find_tool(tc.name)
-            if not tool_info:
+            tool_info = self._tool_for(tc.name, mcp, server_gate)
+            if tool_info is None:
                 results.append(Message(
                     role=MessageRole.TOOL,
-                    content=json.dumps({"error": f"Tool '{tc.name}' not found"}),
+                    content=json.dumps({"error": f"Tool '{tc.name}' is not available to this agent"}),
                     tool_call_id=tc.id,
                     name=tc.name,
                 ))
                 continue
-            
-            records_usage = not (
-                tool_info.server_name == INTERNAL_SERVER_NAME or is_internal_tool(tc.name)
-            )
+
+            is_built_in = tool_info.server_name == INTERNAL_SERVER_NAME
+            records_usage = not is_built_in
             tool_result = None
             call_started = time.perf_counter()
             try:
@@ -519,12 +553,14 @@ class Agent:
                         str(e),
                     )
 
-            content = self.handle_oversized_tool_output(
-                tool_call_id=tc.id,
-                tool_name=tc.name,
-                content=content,
-                task_context=task_context,
-            )
+            # What a built-in tool read from storage is never stored again.
+            if not (is_built_in and is_retrieval_tool(tool_info.name)):
+                content = self.handle_oversized_tool_output(
+                    tool_call_id=tc.id,
+                    tool_name=tc.name,
+                    content=content,
+                    task_context=task_context,
+                )
 
             results.append(Message(
                 role=MessageRole.TOOL,
@@ -553,11 +589,9 @@ class Agent:
         ``read_stored_output``/``tool_output_query`` affordances when a
         specialist returns a large response.
         """
-        from ..mcp.internal_tools import is_retrieval_tool
-
         max_chars = self.config.max_tool_result_chars
         original_len = len(content)
-        if original_len <= max_chars or is_retrieval_tool(tool_name):
+        if original_len <= max_chars:
             return content
 
         if self.config.store_oversized_results:

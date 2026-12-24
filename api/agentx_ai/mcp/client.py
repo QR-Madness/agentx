@@ -28,7 +28,6 @@ from .internal_tools import (
     INTERNAL_SERVER_NAME,
     get_internal_tools,
     execute_internal_tool,
-    is_internal_tool,
 )
 from .transports.stdio import StdioTransport
 from .transports.sse import SSETransport
@@ -886,7 +885,7 @@ class MCPClientManager:
         Internal tools (server_name="_internal") are executed directly without MCP.
         """
         # Handle internal tools directly (no MCP protocol needed)
-        if server_name == INTERNAL_SERVER_NAME or is_internal_tool(tool_name):
+        if server_name == INTERNAL_SERVER_NAME:
             return execute_internal_tool(tool_name, arguments)
 
         return self._run_async(self.call_tool(server_name, tool_name, arguments))

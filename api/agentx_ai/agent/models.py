@@ -204,7 +204,7 @@ class AgentProfile(BaseModel):
     # Phase 18.2 / 18.9.x: per-profile tool gating. Entries are fully-qualified
     # `server.tool` keys — built-in tools are `_internal.<tool_name>` (e.g.
     # `_internal.checkpoint`); MCP tools are `<server_name>.<tool_name>`. The
-    # matching in `Agent._get_tools_for_provider` is exact-string and case-
+    # matching in `Agent._may_use` is exact-string and case-
     # sensitive. Bare names (no `.`) won't match anything under the FQ scheme
     # and are flagged with a startup warning; see profiles.py.
     allowed_tools: list[str] | None = Field(
