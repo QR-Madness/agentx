@@ -9013,6 +9013,22 @@ class MemoryViewsUseTheStoreTest(TestCase):
         with patch(f'{self.CU}.size_mb', return_value=12.5):
             self.assertEqual(_get_storage_metrics()["memory_size_mb"], 12.5)
 
+    def test_every_storage_size_is_a_number(self):
+        from decimal import Decimal
+
+        from agentx_ai.views import _get_storage_metrics
+        connections = 'agentx_ai.kit.agent_memory.connections'
+        engine, redis = MagicMock(), MagicMock()
+        engine.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
+            Decimal("12.3456"),)
+        redis.info.return_value = {"used_memory": 3 * 1024 * 1024}
+        with patch(f'{connections}.PostgresConnection.get_engine', return_value=engine), \
+             patch(f'{connections}.RedisConnection.get_client', return_value=redis), \
+             patch(f'{self.CU}.size_mb', return_value=4.5):
+            sizes = _get_storage_metrics()
+        self.assertEqual(sizes, {"postgres_size_mb": 12.35, "memory_size_mb": 4.5, "redis_memory_mb": 3.0})
+        self.assertEqual({type(size) for size in sizes.values()}, {float})
+
 
 class ConsolidationJobsUseTheStoreTest(TestCase):
     """The scheduled consolidation jobs query through the store (ADR-21, Slice 1a). The
@@ -15806,8 +15822,7 @@ class PortabilityContractTest(TestCase):
             pg_tool_invocations=[{**call, "timestamp": at + timedelta(seconds=1), "tool_input": {"query": "room"}}],
         )
         summary = MemoryImporter(self.ada).import_export(json.loads(file.model_dump_json()))
-        self.assertEqual((summary["imported"]["tool_invocations"], summary["pg_tool_invocations"]),
-                         ({"created": 1, "total": 1}, 0))
+        self.assertEqual(summary["imported"]["tool_invocations"], {"created": 1, "total": 1})
         self.assertEqual(self._held()["tool_invocations"][0]["tool_input"], {"query": "room"})
 
     def test_export_extract_and_import_run_on_this_store_from_end_to_end(self):
@@ -15849,7 +15864,7 @@ class PortabilityContractTest(TestCase):
                           lambda _self, texts: [self._direction(131)] * len(texts)):
             summary = MemoryImporter(self.ada).import_export(payload)
         self.assertEqual(summary["imported"]["tool_invocations"], {"created": 1, "total": 1})
-        self.assertEqual(summary["pg_tool_invocations"], 0)
+        self.assertEqual(set(summary), {"mode", "channel", "recomputed_embeddings", "imported", "pg_conversation_logs"})
         self.assertEqual(without_vectors(self._held()), without_vectors(before))
         self.assertTrue(all("embedding" in row for row in self._held()["entities"]))
 

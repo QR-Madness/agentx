@@ -22,10 +22,10 @@ Returns `{"message": "Hello, AgentX AI!"}`.
 
 ```
 GET /api/health
-GET /api/health?include_memory=true
+GET /api/health?include_memory=true&include_storage=true
 ```
 
-Returns API, compute device, embedding engine, and (optionally) memory system health.
+Returns API, compute device, embedding engine, and (optionally) memory system health and storage.
 
 **Response:**
 ```json
@@ -37,11 +37,12 @@ Returns API, compute device, embedding engine, and (optionally) memory system he
   "memory": {
     "postgres": {"status": "healthy"},
     "redis": {"status": "healthy"}
-  }
+  },
+  "storage": {"postgres_size_mb": 84.31, "memory_size_mb": 12.5, "redis_memory_mb": 1.9}
 }
 ```
 
-`compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. Memory section only appears when `include_memory=true`.
+`compute.device` is `cuda`/`cpu`; `embeddings` reports the (locked, local by default) embedding engine. The memory section only appears when `include_memory=true`, and storage when `include_storage=true`: megabytes, `memory_size_mb` being the memory tables' share of the database, and `null` where a store does not answer.
 
 ---
 

@@ -97,6 +97,13 @@ paths:
             type: boolean
             default: false
           description: Include memory system health (postgres, redis).
+        - name: include_storage
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Include how much the databases occupy.
       responses:
         '200':
           description: Health status
@@ -6298,6 +6305,22 @@ components:
           type: object
           description: Present only when include_memory=true.
           additionalProperties: true
+        storage:
+          type: object
+          description: >-
+            Present only when include_storage=true. Megabytes; null where a
+            store does not answer.
+          properties:
+            postgres_size_mb:
+              type: number
+              nullable: true
+            memory_size_mb:
+              type: number
+              nullable: true
+              description: The memory tables' share of the PostgreSQL database.
+            redis_memory_mb:
+              type: number
+              nullable: true
         version:
           type: string
         protocol_version:

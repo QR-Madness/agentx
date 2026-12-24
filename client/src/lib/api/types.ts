@@ -1400,7 +1400,6 @@ export interface MemoryImportResult {
   recomputed_embeddings: number;
   imported: Record<string, { created: number; total: number }>;
   pg_conversation_logs: number;
-  pg_tool_invocations: number;
 }
 
 /** Receipt of an Extract — export with verified deletion (POST /api/memory/extract). */

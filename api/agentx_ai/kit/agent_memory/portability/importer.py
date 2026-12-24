@@ -232,9 +232,6 @@ class MemoryImporter:
                 k: {"created": c, "total": t} for k, (c, t) in results.items()
             },
             "pg_conversation_logs": pg_logs,
-            # No table of its own: what the file has here was written into the calls
-            # that `imported` counts.
-            "pg_tool_invocations": 0,
         }
         if pg_wiped is not None:
             summary["pg_wiped"] = pg_wiped
