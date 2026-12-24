@@ -11,6 +11,7 @@ import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
+from typing import Any
 from unittest import skipUnless
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -11384,6 +11385,579 @@ class ProfileFormerToolNamesTest(TestCase):
                 self.assertEqual((everything.allowed_tools, everything.blocked_tools), (None, []))
 
 
+class DataFilesTest(TestCase):
+    """data_files: a file is written whole or not at all, and one that was not read in full is kept."""
+
+    def setUp(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.path = self.folder / "store.yaml"
+
+    def _others(self) -> list[str]:
+        return sorted(p.name for p in self.folder.iterdir() if p != self.path)
+
+    def _kept(self) -> list[str]:
+        """What the kept copies hold."""
+        return sorted(p.read_text() for p in self.folder.glob("store.yaml.kept-*"))
+
+    def _marked(self, text: str) -> None:
+        """A file with this text, which could not be read in full."""
+        from agentx_ai.data_files import mark_unreadable
+
+        self.path.write_text(text)
+        with self.assertLogs("agentx_ai.data_files", level="ERROR") as said:
+            mark_unreadable(self.path, "a typo")
+        self.assertIn("store.yaml could not be read in full: a typo.", said.output[0])
+
+    def _mark_again(self) -> None:
+        from agentx_ai.data_files import mark_unreadable
+
+        with self.assertLogs("agentx_ai.data_files", level="ERROR"):
+            mark_unreadable(self.path, "a typo")
+
+    def test_a_write_that_fails_leaves_the_file_as_it_was(self) -> None:
+        from agentx_ai.data_files import write_whole
+
+        self.path.write_text("before")
+        for broken in ("os.fsync", "os.replace"):
+            with self.subTest(broken), patch(f"agentx_ai.data_files.{broken}", side_effect=OSError(28, "No space left")), \
+                    self.assertRaises(OSError):
+                write_whole(self.path, "after")
+            self.assertEqual((self.path.read_text(), self._others()), ("before", []))
+
+    def test_a_file_keeps_its_permissions_and_a_link_its_target(self) -> None:
+        from agentx_ai.data_files import write_whole
+
+        self.path.write_text("before")
+        self.path.chmod(0o640)
+        link = self.folder / "link.yaml"
+        link.symlink_to(self.path)
+        write_whole(link, "after")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((self.path.read_text(), self.path.stat().st_mode & 0o777), ("after", 0o640))
+        write_whole(self.path, "a secret", private=True)
+        self.assertEqual((self.path.read_text(), self.path.stat().st_mode & 0o777), ("a secret", 0o600))
+
+    def test_nothing_is_more_open_than_the_file_while_it_is_written(self) -> None:
+        """Neither the new file nor the copy that is kept."""
+        import os
+
+        from agentx_ai import data_files
+
+        fill, open_to = data_files._fill, []
+
+        def spy(descriptor: int, data: bytes) -> None:
+            open_to.append(os.fstat(descriptor).st_mode & 0o777)
+            fill(descriptor, data)
+
+        for mode, private, kept in ((0o600, False, 0o600), (0o644, True, 0o600), (0o640, False, 0o640)):
+            with self.subTest(mode=oct(mode), private=private), patch.object(data_files, "_fill", spy):
+                self._marked("mine")
+                self.path.chmod(mode)
+                data_files.write_whole(self.path, "theirs", private=private)
+                (copy,) = self.folder.glob("store.yaml.kept-*")
+                self.assertEqual((copy.stat().st_mode & 0o777, [m & ~mode for m in open_to]), (kept, [0, 0]))
+                self.assertEqual(self.path.stat().st_mode & 0o777, 0o600 if private else mode)
+                if private:
+                    self.assertEqual(open_to, [0o600, 0o600])
+                copy.unlink()
+                open_to.clear()
+
+    def test_the_new_file_and_the_copy_belong_to_the_owner_of_the_old_one(self) -> None:
+        from agentx_ai.data_files import write_whole
+
+        self._marked("mine")
+        owner = (self.path.stat().st_uid, self.path.stat().st_gid)
+        with patch("agentx_ai.data_files.os.chown") as chown:
+            write_whole(self.path, "theirs")
+        given = [(call.args[0].name, call.args[1:]) for call in chown.call_args_list]
+        self.assertEqual([to for _, to in given], [owner, owner])
+        self.assertEqual(sorted(name.split("-")[0].split(".")[1:3] for name, _ in given), [["store", "yaml"], ["yaml", "kept"]])
+        with patch("agentx_ai.data_files.os.chown", side_effect=PermissionError(1, "Operation not permitted")):
+            write_whole(self.path, "again")  # someone else's file, which we may write
+        self.assertEqual(self.path.read_text(), "again")
+
+    def test_a_file_that_cannot_be_replaced_is_written_into(self) -> None:
+        """A file mounted into a container by itself. What it held goes back if that fails."""
+        import errno
+
+        from agentx_ai.data_files import write_whole
+
+        self.path.write_text("before, and longer")
+        busy = patch("agentx_ai.data_files.os.replace", side_effect=OSError(errno.EBUSY, "Device or resource busy"))
+        with busy, patch("agentx_ai.data_files.os.fsync", side_effect=[None, OSError(28, "No space left")]), self.assertRaises(OSError):
+            write_whole(self.path, "after")
+        self.assertEqual((self.path.read_text(), self._others()), ("before, and longer", []))
+        with busy:
+            write_whole(self.path, "after")
+        self.assertEqual((self.path.read_text(), self._others()), ("after", []))
+        self._marked("mine")
+        with busy:
+            write_whole(self.path, "a secret", private=True)
+        self.assertEqual((self.path.read_text(), self._kept(), self.path.stat().st_mode & 0o777), ("a secret", ["mine"], 0o600))
+
+    def test_permissions_are_respected(self) -> None:
+        import os
+
+        from agentx_ai.data_files import write_whole
+
+        if os.geteuid() == 0:
+            self.skipTest("root may write everywhere")
+        self.path.write_text("before")
+        self.addCleanup(self.folder.chmod, 0o700)
+        self.folder.chmod(0o500)  # it takes no new file, but the file itself may be written
+        write_whole(self.path, "after")
+        self.assertEqual(self.path.read_text(), "after")
+        self._marked("mine")  # nor can a copy be kept there: the file stays
+        with self.assertRaises(PermissionError):
+            write_whole(self.path, "theirs")
+        self.assertEqual(self.path.read_text(), "mine")
+        with self.assertRaises(PermissionError):
+            write_whole(self.folder / "another.yaml", "new")
+        self.folder.chmod(0o700)
+        for mode in (0o444, 0o464):  # and one that is write-protected is not replaced either; `chmod u-w` leaves the group its bit
+            self.path.chmod(mode)
+            with self.subTest(oct(mode)), self.assertRaisesRegex(PermissionError, "write-protected"):
+                write_whole(self.path, "theirs")
+            self.assertEqual((self.path.read_text(), self._others()), ("mine", []))
+        self.path.chmod(0o644)
+        with patch("agentx_ai.data_files.os.access", lambda path, how: how != os.W_OK):  # another user's, which only they may write
+            write_whole(self.path, "theirs")
+        self.assertEqual((self.path.read_text(), self._kept(), self.path.stat().st_mode & 0o777), ("theirs", ["mine"], 0o644))
+        self.path.chmod(0o444)
+        with patch("agentx_ai.data_files.os.access", return_value=True):  # root may write everything
+            write_whole(self.path, "root's")
+        self.assertEqual((self.path.read_text(), self.path.stat().st_mode & 0o777), ("root's", 0o444))
+
+    def test_a_marked_file_that_may_not_be_read_is_moved_aside(self) -> None:
+        """The container's private file, for an API on the host."""
+        import os
+
+        from agentx_ai.data_files import write_whole
+
+        if os.geteuid() == 0:
+            self.skipTest("root may read everything")
+        self._marked("mine")
+        self.path.chmod(0o200)
+        with patch("agentx_ai.data_files.os.replace", side_effect=OSError(28, "No space left")), self.assertRaises(OSError):
+            write_whole(self.path, "theirs")  # it cannot be moved: it stays
+        self.assertEqual((self._others(), self.path.stat().st_size), ([], len("mine")))
+        replace = os.replace
+
+        def interrupted(source, target):  # by Ctrl+C, say, when the file has just been moved
+            replace(source, target)
+            raise KeyboardInterrupt
+
+        with patch("agentx_ai.data_files.os.replace", interrupted), self.assertRaises(KeyboardInterrupt):
+            write_whole(self.path, "theirs")
+        (kept,) = self.folder.glob("store.yaml.kept-*")
+        self.assertEqual((self.path.exists(), self._others()), (False, [kept.name]))
+        kept.rename(self.path)
+        elsewhere = self.folder / "by another process"
+
+        def taken(source, target):
+            if source == self.path:
+                replace(source, elsewhere)
+            replace(source, target)
+
+        with patch("agentx_ai.data_files.os.replace", taken):
+            write_whole(self.path, "theirs", private=True)
+        self.assertEqual((self.path.read_text(), self._others()), ("theirs", [elsewhere.name]))
+        elsewhere.rename(self.path)
+        self._mark_again()
+        write_whole(self.path, "theirs", private=True)
+        (kept,) = self.folder.glob("store.yaml.kept-*")
+        self.assertEqual((kept.stat().st_mode & 0o777, self.path.stat().st_mode & 0o777), (0o200, 0o600))
+        kept.chmod(0o600)
+        self.assertEqual((self.path.read_text(), self._others(), kept.read_text()), ("theirs", [kept.name], "mine"))
+
+    def test_a_file_on_a_read_only_file_system_is_written_into(self) -> None:
+        """A container whose own file system is read-only, with the one file mounted."""
+        import errno
+
+        from agentx_ai.data_files import write_whole
+
+        with patch("agentx_ai.data_files._create", side_effect=OSError(errno.EROFS, "Read-only file system")):
+            self.path.write_text("before, and longer")
+            write_whole(self.path, "after")
+            self.assertEqual(self.path.read_text(), "after")
+            self._marked("mine")  # no copy can be kept there: the file stays
+            for path in (self.path, self.folder / "another.yaml"):
+                with self.assertRaises(OSError):
+                    write_whole(path, "theirs")
+        self.assertEqual((self.path.read_text(), self._others()), ("mine", []))
+        full = self.folder / "another.yaml"
+        full.write_text("before")
+        with patch("agentx_ai.data_files._create", side_effect=OSError(errno.ENOSPC, "No space left")), self.assertRaises(OSError):
+            write_whole(full, "after")  # a full disk is another matter
+        self.assertEqual(full.read_text(), "before")
+
+    def test_the_folder_is_made_when_it_is_not_there(self) -> None:
+        from agentx_ai.data_files import write_whole
+
+        path = self.folder / "data" / "stores" / "store.yaml"
+        write_whole(path, "text")
+        self.assertEqual(path.read_text(), "text")
+
+    def test_a_marked_file_is_kept_by_the_write_that_replaces_it(self) -> None:
+        from agentx_ai.data_files import is_marked, write_whole
+
+        self._marked("mine: [")
+        self.assertEqual((self.path.read_text(), self._others(), is_marked(self.path)), ("mine: [", [], True))  # until then
+        write_whole(self.path, "theirs")
+        self.assertFalse(is_marked(self.path))
+        write_whole(self.path, "theirs again")
+        self.assertEqual((self.path.read_text(), self._kept()), ("theirs again", ["mine: ["]))
+        self.assertRegex(self._others()[0], r"^store\.yaml\.kept-\d{8}-\d{6}$")
+
+    def test_a_marked_file_is_kept_whatever_has_become_of_it(self) -> None:
+        from agentx_ai.data_files import write_whole
+
+        self._marked("mine: [")
+        self.path.write_text("mine: [repaired, while the app ran]")
+        write_whole(self.path, "theirs")
+        self.assertEqual((self.path.read_text(), self._kept()), ("theirs", ["mine: [repaired, while the app ran]"]))
+        self._marked("mine: [")
+        self.path.unlink()  # then there is nothing to keep
+        write_whole(self.path, "theirs")
+        self.assertEqual((self.path.read_text(), len(self._kept())), ("theirs", 1))
+
+    def test_no_copy_takes_the_place_of_another(self) -> None:
+        from datetime import datetime
+
+        from agentx_ai.data_files import write_whole
+
+        with patch("agentx_ai.data_files.datetime") as clock:
+            clock.now.return_value = datetime(2026, 1, 2, 3, 4, 5)
+            for text in ("first [", "second [", "third ["):
+                self._marked(text)
+                write_whole(self.path, "theirs")
+        self.assertEqual(self._others(), [f"store.yaml.kept-20260102-030405{more}" for more in ("", "-2", "-3")])
+        self.assertEqual(self._kept(), ["first [", "second [", "third ["])
+
+    def test_a_marked_file_that_cannot_be_kept_is_not_replaced(self) -> None:
+        from agentx_ai.data_files import write_whole
+
+        self._marked("mine")
+        # The new text is on the disk; the copy is not.
+        with patch("agentx_ai.data_files.os.fsync", side_effect=[None, OSError(28, "No space left")]), self.assertRaises(OSError):
+            write_whole(self.path, "theirs")
+        self.assertEqual((self.path.read_text(), self._others()), ("mine", []))
+        write_whole(self.path, "theirs")
+        self.assertEqual((self.path.read_text(), self._kept()), ("theirs", ["mine"]))
+
+    def test_an_object_is_read_as_far_as_it_is_known(self) -> None:
+        from agentx_ai.data_files import _marked, is_marked, load_object
+
+        whole = '{"servers": {"one": {}}, "names": ["a"]}'
+        for text, found, why in (
+            (whole, json.loads(whole), None),
+            ('{"servers": {}}', {"servers": {}}, None),
+            ("{}", {}, None),
+            (" \n", None, None),  # a file with nothing in it is as good as none
+            (None, None, None),
+            ('{"mcpServers": {}, "names": ["a"]}', {"names": ["a"]}, "it holds 'mcpServers', which is not read"),
+            ('{"servers": [], "names": null}', {}, "'servers' is not an object; 'names' is not a list"),
+            ('["servers"]', None, "ValueError: it does not hold an object"),
+            ('{"servers": {}', None, "JSONDecodeError: Expecting ',' delimiter: line 1 column 15"),
+        ):
+            with self.subTest(text):
+                self.path.unlink(missing_ok=True)
+                if text is not None:
+                    self.path.write_text(text)
+                if why is None:
+                    with self.assertNoLogs("agentx_ai.data_files"):
+                        self.assertEqual(load_object(self.path, {"servers": dict, "names": list}), found)
+                else:
+                    with self.assertLogs("agentx_ai.data_files", level="ERROR") as said:
+                        self.assertEqual(load_object(self.path, {"servers": dict, "names": list}), found)
+                    self.assertIn(f"in full: {why}", said.output[0])
+                self.assertEqual(is_marked(self.path), why is not None)
+                _marked.clear()
+
+    def test_a_reason_names_the_place_and_not_the_text(self) -> None:
+        from pydantic import BaseModel
+
+        from agentx_ai.data_files import load_entries
+
+        class Entry(BaseModel):
+            name: str
+            size: int
+
+        for text, says in (("entries:\n- {name: One, size: 1}\n- {name: Two, size: 'top secret'}\n",
+                            "entry 2 of 2, 'Two' (size: Input should be a valid integer"),
+                           ("entries:\n- name: 'top secret\n", "ScannerError in line 3, column 1"),
+                           ("entries:\n- *top_secret\n", "ComposerError in line 2, column 3")):
+            self.path.write_text(text)
+            with self.subTest(says), self.assertLogs("agentx_ai.data_files", level="ERROR") as said:
+                load_entries(self.path, "entries", lambda entry: Entry(**entry))
+            self.assertIn(says, said.output[0])
+            self.assertNotRegex(said.output[0], "top.secret")
+
+
+class UserFilesSurviveTest(TestCase):
+    """What each store does with a file it cannot load, or cannot load all of."""
+
+    def setUp(self) -> None:
+        import logging
+        import tempfile
+        from pathlib import Path
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def _kept(self, path: Any) -> list[str]:
+        """What the kept copies of a file hold."""
+        return [p.read_text() for p in self.folder.glob(f"{path.name}.kept-*")]
+
+    # Each store: how to start it on a file, what it lists, two entries of its file, and one that cannot be read.
+    @staticmethod
+    def _stores() -> dict[str, dict[str, Any]]:
+        from agentx_ai.agent.profiles import ProfileManager
+        from agentx_ai.agent.skills import SkillsManager
+        from agentx_ai.alloy.manager import WorkflowManager
+        from agentx_ai.prompts.template_manager import PromptTemplateManager
+
+        def team(name: str, **more: Any) -> dict[str, Any]:
+            return {"id": name, "name": name, "supervisor_agent_id": "a", "members": [{"agent_id": "a", "role": "supervisor"}], **more}
+
+        def template(name: str, **more: Any) -> dict[str, Any]:
+            return {"id": name, "name": name, "content": "c", "default_content": "c", "type": "system", **more}
+
+        return {
+            "profiles": {"start": ProfileManager, "listed": lambda m: [p.name for p in m.list_profiles()],
+                         "good": [{"id": "mine", "name": "mine", "is_default": True}, {"id": "last", "name": "last"}],
+                         "bad": {"id": "bad", "name": "bad", "temperature": "hot"}},
+            "skills": {"start": SkillsManager, "listed": lambda m: [s.name for s in m.list_skills()],
+                       "good": [{"id": n, "name": n, "description": "d", "body": "b"} for n in ("mine", "last")],
+                       "bad": {"id": "bad", "name": "bad", "enabled": "perhaps"}},
+            "templates": {"start": PromptTemplateManager, "listed": lambda m: [t.name for t in m.list_templates()],
+                          "good": [template("mine"), template("last")], "bad": template("bad", type="unheard-of")},
+            "workflows": {"start": WorkflowManager, "listed": lambda m: [w.name for w in m.list()],
+                          "good": [team("mine"), team("last")], "bad": team("bad", members=[{"agent_id": "a", "role": "king"}])},
+        }
+
+    def test_one_entry_that_cannot_be_read_costs_only_itself(self) -> None:
+        import yaml
+
+        for key, store in self._stores().items():
+            with self.subTest(key):
+                path = self.folder / f"{key}.yaml"
+                first, last = store["good"]
+                before = yaml.dump({key: [first, store["bad"], last]})
+                path.write_text(before)
+                manager = store["start"](path)
+                manager.save_config()
+                for loaded in (manager, store["start"](path)):  # as loaded, and as saved
+                    listed = store["listed"](loaded)
+                    self.assertLessEqual({"mine", "last"}, set(listed))
+                    self.assertNotIn("bad", listed)
+                self.assertEqual(self._kept(path), [before])
+
+    def test_a_file_of_which_nothing_can_be_read_gives_way_to_the_defaults(self) -> None:
+        import yaml
+
+        for key, store in self._stores().items():
+            with self.subTest(key):
+                fresh = store["start"](self.folder / f"{key}-fresh.yaml")
+                whole = yaml.dump({key: store["good"]})
+                for number, (how, before) in enumerate({
+                    "no entry that can be read": yaml.dump({key: [store["bad"]]}),
+                    "cut off": whole + "- id: 'half",
+                    "a mistyped key": whole.replace(key, f"{key}s"),
+                    "nothing under it": f"{key}:\n",
+                    "only comments": "# mine\n",
+                    "another shape": "- mine\n",
+                }.items()):
+                    with self.subTest(key, how=how):
+                        path = self.folder / f"{key}-{number}.yaml"
+                        path.write_text(before)
+                        started = store["start"](path)
+                        self.assertEqual(sorted(store["listed"](started)), sorted(store["listed"](fresh)))
+                        self.assertEqual((path.read_text(), self._kept(path)), (before, []))  # as it was, to be repaired
+                        started.save_config()
+                        self.assertEqual(self._kept(path), [before])
+                        self.assertIn(key, yaml.safe_load(path.read_text()))
+
+    def test_a_spoiled_list_of_seeds_costs_no_entry(self) -> None:
+        import yaml
+
+        stores = self._stores()
+        for key in ("profiles", "skills"):
+            with self.subTest(key):
+                path = self.folder / f"{key}.yaml"
+                before = yaml.dump({key: stores[key]["good"], "seeded_defaults": True})
+                path.write_text(before)
+                started = stores[key]["start"](path)
+                self.assertLessEqual({"mine", "last"}, set(stores[key]["listed"](started)))
+                self.assertEqual((path.read_text(), self._kept(path)), (before, []))
+                started.save_config()
+                self.assertEqual(self._kept(path), [before])
+
+    def test_a_list_that_was_commented_out_is_not_taken_for_none(self) -> None:
+        """What the app itself wrote beside it is still there."""
+        import yaml
+
+        stores = self._stores()
+        for key in ("profiles", "skills"):
+            with self.subTest(key):
+                path = self.folder / f"{key}.yaml"
+                before = "".join(f"# {line}" for line in yaml.dump({key: stores[key]["good"]}).splitlines(True)) + "seeded_defaults: [one]\n"
+                path.write_text(before)
+                started = stores[key]["start"](path)
+                self.assertEqual((path.read_text(), self._kept(path)), (before, []))
+                started.save_config()
+                self.assertEqual(self._kept(path), [before])
+
+    def test_of_two_entries_with_one_id_neither_is_lost(self) -> None:
+        import yaml
+
+        for key, store in self._stores().items():
+            with self.subTest(key):
+                path = self.folder / f"{key}.yaml"
+                first, last = store["good"]
+                before = yaml.dump({key: [first, {**last, "id": first["id"]}]})
+                path.write_text(before)
+                started = store["start"](path)
+                listed = store["listed"](started)
+                self.assertIn("mine", listed)
+                self.assertNotIn("last", listed)
+                self.assertEqual((path.read_text(), self._kept(path)), (before, []))
+                started.save_config()
+                self.assertEqual(self._kept(path), [before])
+
+    def test_a_file_that_loads_leaves_no_copy(self) -> None:
+        import yaml
+
+        for key, store in self._stores().items():
+            with self.subTest(key):
+                for text in (yaml.dump({key: store["good"]}), "", "{}"):
+                    path = self.folder / f"{key}.yaml"
+                    path.write_text(text)
+                    store["start"](path).save_config()
+        self.assertEqual(list(self.folder.glob("*.kept-*")), [])
+
+    def test_a_skill_library_someone_emptied_stays_empty(self) -> None:
+        import yaml
+
+        from agentx_ai.agent.skills import _ONE_TIME_SEEDS, SkillsManager
+
+        path = self.folder / "skills.yaml"
+        path.write_text(yaml.dump({"skills": [], "seeded_defaults": list(_ONE_TIME_SEEDS)}))
+        self.assertEqual(SkillsManager(path).list_skills(), [])
+
+    def test_a_typo_in_the_configuration_costs_nothing(self) -> None:
+        """A start seeds provider keys from the environment, and moves an old global prompt into the layers."""
+        from agentx_ai.config import DEFAULT_CONFIG, ConfigManager
+        from agentx_ai.prompts.manager import PromptManager
+
+        path = self.folder / "config.json"
+        for before in ('{"providers": {"openai": {"api_key": "mine"}},}', '["mine"]'):
+            path.write_text(before)
+            with self.subTest(before), patch.object(ConfigManager, "CONFIG_PATH", path), \
+                    patch.dict("os.environ", {"OPENAI_API_KEY": "from the environment"}):
+                manager = ConfigManager()
+                self.assertEqual(manager.get("providers.openai.api_key"), DEFAULT_CONFIG["providers"]["openai"]["api_key"])
+                self.assertIn("openai", manager.seed_provider_keys_from_env())
+                self.assertEqual(manager.get("providers.openai.api_key"), "from the environment")
+                prompts = MagicMock()
+                prompts._global_prompt.content = "an old prompt of mine"
+                with patch("agentx_ai.config.get_config_manager", return_value=manager), \
+                        patch("agentx_ai.prompts.layers.get_layer_store") as layers:
+                    PromptManager._ensure_layers_migrated(prompts)
+                layers.assert_not_called()
+                self.assertEqual((path.read_text(), self._kept(path)), (before, []))  # as it was, to be repaired
+                self.assertTrue(manager.save())
+                self.assertEqual(json.loads(path.read_text())["providers"]["openai"]["api_key"], "from the environment")
+                (kept,) = self.folder.glob("config.json.kept-*")
+                self.assertEqual(kept.read_text(), before)
+                self.assertEqual({p.stat().st_mode & 0o777 for p in (path, kept)}, {0o600})
+                kept.unlink()
+
+    def test_a_server_that_cannot_be_read_is_kept_and_the_others_load(self) -> None:
+        from agentx_ai.mcp.server_registry import ServerRegistry
+
+        path = self.folder / "mcp_servers.json"
+        good = {"transport": "stdio", "command": "serve"}
+        for before, names in ((json.dumps({"servers": {"one": good, "bad": {"transport": "pigeon"}, "two": good}}), ["one", "two"]),
+                              ('{"servers": {"one": ', []),
+                              (json.dumps({"mcpServers": {"one": good}}), []),  # as other clients name it
+                              (json.dumps({"servers": [good]}), [])):
+            path.write_text(before)
+            with self.subTest(before):
+                registry = ServerRegistry(path)
+                self.assertEqual((registry.list_names(), path.read_text()), (names, before))
+                registry.save_to_file()
+                (kept,) = self.folder.glob("mcp_servers.json.kept-*")
+                self.assertEqual((kept.read_text(), list(json.loads(path.read_text())["servers"])), (before, names))
+                kept.unlink()
+
+    def test_the_small_stores_keep_their_file_too(self) -> None:
+        from agentx_ai.agent.name_pools import NamePools
+        from agentx_ai.alloy.organization import OrganizationLayoutStore
+
+        for name, before, change in (("name_pools.json", '{"preferred": ["Mine"', lambda p: NamePools(p).add_preferred("Wren Vale")),
+                                     ("name_pools.json", '["Mine"]', lambda p: NamePools(p).add_preferred("Wren Vale")),
+                                     ("name_pools.json", '{"prefered": ["Mine"]}', lambda p: NamePools(p).add_preferred("Wren Vale")),
+                                     ("name_pools.json", '{"preferred": "Mine"}', lambda p: NamePools(p).add_preferred("Wren Vale")),
+                                     ("name_pools.json", '{"preferred": ["Mine", 7]}', lambda p: NamePools(p).add_preferred("Wren Vale")),
+                                     ("organization.yaml", "layuot: {positions: {}}", lambda p: OrganizationLayoutStore(p).replace({})),
+                                     ("organization.yaml", "layout: {postions: {mine: {x: 1, y: 2}}}", lambda p: OrganizationLayoutStore(p).replace({})),
+                                     ("organization.yaml", "layout: {positions: {mine: 1}}", lambda p: OrganizationLayoutStore(p).replace({}))):
+            path = self.folder / name
+            path.write_text(before)
+            with self.subTest(before):
+                (NamePools if name == "name_pools.json" else OrganizationLayoutStore)(path)
+                self.assertEqual((path.read_text(), self._kept(path)), (before, []))  # a start writes nothing
+                change(path)
+                (kept,) = self.folder.glob(f"{name}.kept-*")
+                self.assertEqual(kept.read_text(), before)
+                self.assertNotEqual(path.read_text(), before)
+                kept.unlink()
+
+    def test_the_org_chart_loads_beside_what_it_does_not_know(self) -> None:
+        from agentx_ai.alloy.organization import OrganizationLayoutStore
+        from agentx_ai.data_files import is_marked
+
+        path = self.folder / "organization.yaml"
+        path.write_text("layout: {positions: {'agent:mine': {x: 1, y: 2}}, note: 1, 7: 2}")
+        self.assertEqual((OrganizationLayoutStore(path).layout(), is_marked(path)), ({"positions": {"agent:mine": {"x": 1, "y": 2}}}, True))
+
+    def test_memory_settings_that_do_not_parse_are_kept_when_one_is_saved(self) -> None:
+        from agentx_ai.kit.agent_memory import config as memory_config
+
+        path = self.folder / "memory_settings.json"
+        before = '{"recall_enable_hyde": true,}'
+        path.write_text(before)
+        self.addCleanup(memory_config.save_memory_settings, {})  # drops the cached settings
+        with patch.object(memory_config, "MEMORY_SETTINGS_PATH", path):
+            memory_config.save_memory_settings({"extraction_enabled": False})
+            memory_config.save_memory_settings({"recall_enable_hyde": True})
+        self.assertEqual(json.loads(path.read_text()), {"extraction_enabled": False, "recall_enable_hyde": True})
+        self.assertEqual(self._kept(path), [before])
+
+    def test_every_store_writes_through_the_module(self) -> None:
+        """A store that opens its own file for writing is a store that can lose it."""
+        import pathlib
+        import re
+
+        api = pathlib.Path(__file__).resolve().parent
+        stores = ("agent/profiles.py", "agent/skills.py", "agent/name_pools.py", "alloy/manager.py", "alloy/organization.py",
+                  "prompts/template_manager.py", "mcp/server_registry.py", "config.py", "kit/agent_memory/config.py")
+        for name in stores:
+            source = (api / name).read_text()
+            with self.subTest(name):
+                self.assertIn("write_whole(", source)
+                self.assertEqual(re.findall(r"""open\([^)]*["']w["']|\.write_text\(|yaml\.dump\([^)]*, f\b|json\.dump\(""", source), [])
+
+
 class ProfileSeedAndReorderTest(TestCase):
     """Fresh-install seed set (AgentX + Researcher + Image Creator),
     one-time-seed markers, and reorder-by-ids."""
@@ -17562,6 +18136,8 @@ class AmbassadorPersonaDefaultsEndpointTest(TestCase):
 
 class _FakeConfigManager:
     """In-memory ConfigManager stand-in (dot-notation get/set + no-op save)."""
+
+    file_unreadable = False
 
     def __init__(self):
         self.data = {}

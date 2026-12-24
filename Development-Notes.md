@@ -924,6 +924,34 @@ Each profile has a Docker-style `agent_id` (auto-generated, immutable, adj-adj-n
 - **A delegation's result is appended to the supervisor's conversation** (`alloy/executor.py`). It is stored with `store_turn`, which allocates its position under the conversation's lock, one past the last turn the transcript or the projection holds (see "A turn is stored when its transcript row commits" above). Executors nested under one another, branches running at once and the chat stream's own exchange therefore never take the same position. The cost ledger keys the specialist's spend by the position the store returned; a result that could not be stored has no position, and its spend is recorded without a key. A result sits before the user turn that asked for it: the chat stream stores its exchange when the reply has ended.
 - **Delegation project-provenance (v0.21.198)**: a specialist's tool context is rebound to the parent conversation's `workspace_id`, but `_build_specialist_messages` also injects `render_project_identity_block` + `render_instructions_block` (`kit/workspaces/retrieval.py`) from `current_context().workspace_id` — so a delegated agent is *told* which project it's in (name, instructions, file-tool guidance), not just silently able to touch it. Guard: `AlloyDelegationMetricsTest.test_specialist_messages_include_project_context`.
 
+### Files that hold what a user made (`data_files.py`)
+
+Profiles, skills, prompt templates, teams, the org chart, name pools, MCP servers, `config.json` and
+the memory settings each live in one file under `data/`. A store reads its file at start, works in
+memory and writes the whole file back on every change, so what it could not read is one save away
+from being replaced by whatever it fell back to. Three rules keep it:
+
+- **Write through `write_whole`.** All of the file or none of it: a temporary file beside it takes its
+  place. It keeps the permissions, and the owner too when the API container writes as root into the
+  user's folder, and follows a link. A file that cannot be replaced (mounted by itself, or in a folder
+  that takes no new file) is written into, and what it held goes back if that fails. A write-protected
+  one is left alone and the save fails, except for root. One that only another user may write is replaced
+  where the folder allows it. `private=True` for secrets.
+- **Say `mark_unreadable` when a file, or a part of it, could not be read, and go on.** The next write
+  first keeps the file beside itself, as `<name>.kept-<date>-<time>`, whatever has become of it by
+  then (one that the process may not read is moved there); if it cannot be kept, it is not replaced. Read through `load_object`, or `load_entries` for a
+  YAML list, where one entry that cannot be read costs only itself. Told what a store reads (`holds`),
+  they also mark a file for an unknown key at its top; in `config.json` and the memory settings such a
+  key passes unseen and stays in the file. A store that is loading takes an entry with `add_new`, which
+  refuses a second one with the same id. Two things pass unseen and are gone after the next write: a
+  field inside an entry that its store does not know, and the first of a key that is there twice.
+- **Write nothing at start while the file is marked** (`is_marked`). What a start seeds or migrates
+  then stays in memory, and the file stays as the user left it. The default agents that stand in for a
+  broken `agent_profiles.yaml` are therefore new ones, with new agent ids, at every start.
+
+The log names the entry and the reason. A parser's error is told by its place alone, since its message
+can hold whole lines of the file. (`DataFilesTest`, `UserFilesSurviveTest`.)
+
 ### Memory Settings & Eval Pinning (override discipline)
 
 Since the settings overhaul (S1, v0.21.156) the memory kit reads settings **live**: every read

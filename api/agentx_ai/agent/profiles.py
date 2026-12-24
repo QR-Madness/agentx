@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 
+from ..data_files import add_new, is_marked, load_entries, write_whole
 from .models import (
     MANAGER_REPORT_ONLY_BLOCKED_TOOLS,
     AgentProfile,
@@ -239,8 +240,13 @@ class ProfileManager:
         self._seeded_markers = list(_ONE_TIME_SEEDS.keys())
 
         # Save defaults to disk
-        self.save_config()
+        self._save_at_start()
         logger.info("Initialized agent profiles with defaults")
+
+    def _save_at_start(self) -> None:
+        """Save what a start seeded or filled in, unless the file could not be read in full."""
+        if not is_marked(self.config_path):
+            self.save_config()
 
     def _ensure_seeded_defaults(self) -> None:
         """Apply one-time seeds to stores created before they shipped.
@@ -263,7 +269,7 @@ class ProfileManager:
             self._seeded_markers.append(marker)
             changed = True
         if changed:
-            self.save_config()
+            self._save_at_start()
 
     def _ensure_ambassador_defaults(self) -> None:
         """Migrate legacy ambassadors to `kind='ambassador'` and guarantee a default
@@ -323,48 +329,33 @@ class ProfileManager:
             changed = True
 
         if changed:
-            self.save_config()
+            self._save_at_start()
             logger.info("Ensured ambassador profile defaults (migrate/seed)")
 
     def _load_config(self, path: Path) -> None:
-        """Load profiles from YAML file."""
-        try:
-            with open(path) as f:
-                config = yaml.safe_load(f)
-
-            if not config or "profiles" not in config:
-                self._init_defaults()
-                return
-
-            # One-time-seed markers ride at the YAML root (absent on stores
-            # created before the mechanism — exactly the ones seeds target).
-            self._seeded_markers = list(config.get("seeded_defaults") or [])
-
-            for profile_data in config["profiles"]:
-                # Handle datetime fields
-                if "created_at" in profile_data and isinstance(profile_data["created_at"], str):
-                    profile_data["created_at"] = datetime.fromisoformat(profile_data["created_at"])
-                if "updated_at" in profile_data and isinstance(profile_data["updated_at"], str):
-                    profile_data["updated_at"] = datetime.fromisoformat(profile_data["updated_at"])
-
-                profile = AgentProfile(**profile_data)
-                self._profiles[profile.id] = profile
-                _warn_unqualified_tool_names(profile)
-
-            logger.info(f"Loaded {len(self._profiles)} agent profiles from {path}")
-
-        except Exception as e:
-            logger.error(f"Failed to load agent profiles: {e}")
+        """Load profiles from YAML file; the defaults when none of it can be used."""
+        config = load_entries(path, "profiles", self._read_profile, lists=("seeded_defaults",))
+        if config is None:
             self._init_defaults()
+            return
+        # One-time-seed markers ride at the YAML root (absent on stores
+        # created before the mechanism — exactly the ones seeds target).
+        self._seeded_markers = list(config.get("seeded_defaults", []))
+        logger.info(f"Loaded {len(self._profiles)} agent profiles from {path}")
+
+    def _read_profile(self, data: dict[str, Any]) -> None:
+        for key in ("created_at", "updated_at"):
+            if isinstance(data.get(key), str):
+                data[key] = datetime.fromisoformat(data[key])
+        profile = AgentProfile(**data)
+        add_new(self._profiles, profile.id, profile)
+        _warn_unqualified_tool_names(profile)
 
     def save_config(self, path: Path | None = None) -> None:
         """Save current profiles to YAML file."""
         save_path = path or self.config_path
         if not save_path:
             raise ValueError("No config path specified")
-
-        # Ensure parent directory exists
-        save_path.parent.mkdir(parents=True, exist_ok=True)
 
         config: dict[str, Any] = {
             "profiles": [
@@ -419,8 +410,7 @@ class ProfileManager:
         if self._seeded_markers:
             config["seeded_defaults"] = list(self._seeded_markers)
 
-        with open(save_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+        write_whole(save_path, yaml.dump(config, default_flow_style=False, sort_keys=False))
 
         logger.info(f"Saved agent profiles to {save_path}")
 

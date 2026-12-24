@@ -537,27 +537,18 @@ def save_memory_settings(settings_dict: dict[str, Any]) -> None:
     Args:
         settings_dict: Dictionary of settings to save
     """
+    from ...data_files import load_object, write_whole
+
     global _runtime_settings, _settings_cache_time
 
     if settings_dict:
-        # Ensure data directory exists
-        MEMORY_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-        # Load existing settings if any
-        existing = {}
-        if MEMORY_SETTINGS_PATH.exists():
-            try:
-                with open(MEMORY_SETTINGS_PATH) as f:
-                    existing = json.load(f)
-            except Exception:
-                existing = {}
+        # Load existing settings if any; the change is saved all the same when they do not load
+        existing = load_object(MEMORY_SETTINGS_PATH) or {}
 
         # Merge new settings
         existing.update(settings_dict)
 
-        # Write back
-        with open(MEMORY_SETTINGS_PATH, "w") as f:
-            json.dump(existing, f, indent=2)
+        write_whole(MEMORY_SETTINGS_PATH, json.dumps(existing, indent=2))
 
     # Clear cached settings so next get_settings() reloads immediately
     _runtime_settings = None

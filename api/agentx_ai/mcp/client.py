@@ -978,7 +978,7 @@ def get_mcp_manager() -> MCPClientManager:
     """
     Get the global MCP client manager instance.
     
-    Auto-discovers mcp_servers.json from the project root on first call.
+    Loads the servers of data/mcp_servers.json on the first call, if the file is there.
     Thread-safe via double-check locking.
     """
     global _global_manager
@@ -989,7 +989,6 @@ def get_mcp_manager() -> MCPClientManager:
         if _global_manager is not None:
             return _global_manager
         
-        # Auto-discover config file from project root
         # TODO make this a bit smarter (search up the directory tree, support env var override, etc.)
         config_path = Path(__file__).parent.parent.parent.parent / "data" / "mcp_servers.json"
         if config_path.exists():

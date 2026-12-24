@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from ..agent.profiles import get_profile_manager
+from ..data_files import add_new, load_entries, write_whole
 from .models import (
     MemberRole,
     Workflow,
@@ -81,28 +82,21 @@ class WorkflowManager:
     # ------------------------------------------------------------------
 
     def _load_config(self, path: Path) -> None:
-        try:
-            with open(path) as f:
-                config = yaml.safe_load(f)
-            if not config or "workflows" not in config:
-                return
-            for entry in config["workflows"]:
-                wf = _parse_workflow(entry)
-                self._workflows[wf.id] = wf
-            logger.info(f"Loaded {len(self._workflows)} workflows from {path}")
-        except Exception as e:
-            logger.error(f"Failed to load workflows: {e}")
+        load_entries(path, "workflows", self._read_workflow)
+        logger.info(f"Loaded {len(self._workflows)} workflows from {path}")
+
+    def _read_workflow(self, data: dict) -> None:
+        wf = _parse_workflow(data)
+        add_new(self._workflows, wf.id, wf)
 
     def save_config(self, path: Path | None = None) -> None:
         save_path = path or self.config_path
-        save_path.parent.mkdir(parents=True, exist_ok=True)
         config = {"workflows": []}
         for wf in self._workflows.values():
             entry = wf.to_dict()
             entry = {k: v for k, v in entry.items() if v is not None}
             config["workflows"].append(entry)
-        with open(save_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+        write_whole(save_path, yaml.dump(config, default_flow_style=False, sort_keys=False))
         logger.info(f"Saved {len(self._workflows)} workflows to {save_path}")
 
     # ------------------------------------------------------------------

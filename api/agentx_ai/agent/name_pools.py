@@ -21,6 +21,8 @@ import random
 from collections.abc import Iterable
 from pathlib import Path
 
+from ..data_files import is_marked, load_object, mark_unreadable, write_whole
+
 logger = logging.getLogger(__name__)
 
 MAX_NAME_LENGTH = 40
@@ -75,24 +77,19 @@ class NamePools:
         self._data = self._load()
 
     def _load(self) -> dict[str, list[str]]:
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = {"preferred": list(PREFERRED_SEEDS), "custom_random": []}
-            self._save(data)
-            return data
-        except (ValueError, OSError) as e:
-            logger.warning(f"name_pools: unreadable {self.path} ({e}); using seeds in memory")
-            return {"preferred": list(PREFERRED_SEEDS), "custom_random": []}
-        return {
-            "preferred": [_clean(n) for n in raw.get("preferred", []) if isinstance(n, str) and n.strip()],
-            "custom_random": [_clean(n) for n in raw.get("custom_random", []) if isinstance(n, str) and n.strip()],
-        }
+        seeds = {"preferred": list(PREFERRED_SEEDS), "custom_random": []}
+        raw = load_object(self.path, {"preferred": list, "custom_random": list})
+        if raw is None:
+            if not is_marked(self.path):
+                self._save(seeds)
+            return seeds
+        if not all(isinstance(name, str) for names in raw.values() for name in names):
+            mark_unreadable(self.path, "it holds names that are not text")
+        return {pool: [_clean(n) for n in raw.get(pool, []) if isinstance(n, str) and n.strip()] for pool in seeds}
 
     def _save(self, data: dict[str, list[str]] | None = None) -> None:
         payload = data if data is not None else self._data
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        write_whole(self.path, json.dumps(payload, indent=2) + "\n")
 
     @property
     def preferred(self) -> list[str]:
