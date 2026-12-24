@@ -1,4 +1,4 @@
-"""Pure ranking metrics for the recall eval harness (no Django/Neo4j imports).
+"""Pure ranking metrics for the recall eval harness (no Django or store imports).
 
 Conventions:
 - ``ranked_ids`` is the ordered result list (best first) — for facts that is

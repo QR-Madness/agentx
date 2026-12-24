@@ -99,12 +99,8 @@ class HealthCheckTest(APITestBase):
         data = response.json()  # type: ignore[union-attr]
         self.assertEqual(response.status_code, 200)  # type: ignore[union-attr]
         self.assertIn('memory', data)
-        self.assertIn('neo4j', data['memory'])
-        self.assertIn('postgres', data['memory'])
-        self.assertIn('redis', data['memory'])
+        self.assertEqual(set(data['memory']), {'postgres', 'redis'})
         # Assert all database connections are healthy
-        self.assertEqual(data['memory']['neo4j']['status'], 'healthy', 
-                         f"Neo4j unhealthy: {data['memory']['neo4j'].get('error')}")
         self.assertEqual(data['memory']['postgres']['status'], 'healthy',
                          f"PostgreSQL unhealthy: {data['memory']['postgres'].get('error')}")
         self.assertEqual(data['memory']['redis']['status'], 'healthy',
@@ -5625,7 +5621,7 @@ class ProcedureCandidateTest(TestCase):
         self.assertIsNone(detect_explicit_rule(""))
 
     def test_stage_candidate_inserts_row(self) -> None:
-        from agentx_ai.kit.agent_memory.memory import procedural as proc_mod
+        from agentx_ai.kit.agent_memory.memory.postgres import procedural as proc_mod
 
         mock_session = MagicMock()
         cm = MagicMock()
@@ -5633,7 +5629,7 @@ class ProcedureCandidateTest(TestCase):
         cm.__exit__.return_value = False
         with patch.object(proc_mod, "get_embedder", return_value=MagicMock()), \
              patch.object(proc_mod, "get_postgres_session", return_value=cm):
-            pm = proc_mod.ProceduralMemory()
+            pm = proc_mod.PgProceduralMemory()
             pm.stage_candidate(
                 "conv1", "correction", "do Y not X",
                 context={"after_tools": ["search"]}, channel="proj", agent_id="bold-falcon",
@@ -5649,54 +5645,38 @@ class ProcedureCandidateTest(TestCase):
 
 
 class EntityGraphNodeDictTest(TestCase):
-    """Regression: get_entity_graph must return related entities as mutable dicts.
-
-    A raw neo4j Node rejects item assignment, but the retriever's scoring does
-    `entity["final_score"] = …` — a raw node there raised "'Node' object does not
-    support item assignment", silently breaking recall + 500'ing user-history.
+    """What ``get_entity_graph`` returns can be written to: recall sets
+    `entity["final_score"] = …` on a related entity, which a database row does not
+    take, so every record comes back as a plain dict.
     """
 
-    class _FakeNode:
-        """Mimics a neo4j Node: dict()-able + .get(), but rejects __setitem__."""
-        def __init__(self, data):
-            self._d = dict(data)
-
-        def keys(self):
-            return self._d.keys()
-
-        def __getitem__(self, k):
-            return self._d[k]
-
-        def get(self, k, default=None):
-            return self._d.get(k, default)
-
-        def __setitem__(self, k, v):
-            raise TypeError("'Node' object does not support item assignment")
-
     def test_related_entities_are_mutable_dicts(self) -> None:
-        from agentx_ai.kit.agent_memory.memory import semantic as sem_mod
+        from types import MappingProxyType
 
-        record = {
-            "entity": self._FakeNode({"id": "e1", "name": "Root"}),
-            "related": [{
-                "entity": self._FakeNode({"id": "e2", "name": "Project X", "type": "Project"}),
-                "relationship": "RELATES_TO",
-                "path_length": 1,
-            }],
-            "facts": [],
-        }
-        mock_session = MagicMock()
-        mock_session.run.return_value = [record]
-        cm = MagicMock()
-        cm.__enter__.return_value = mock_session
-        cm.__exit__.return_value = False
-        with patch.object(sem_mod.Neo4jConnection, "session", return_value=cm):
-            out = sem_mod.SemanticMemory().get_entity_graph(["e1"])
+        from agentx_ai.kit.agent_memory.memory.postgres import semantic as sem_mod
+
+        root = MappingProxyType({"id": "e1", "name": "Root"})  # reads like a row, takes no item
+        related = MappingProxyType(
+            {"id": "e2", "name": "Project X", "type": "Project", "relationship": "RELATES_TO", "path_length": 1}
+        )
+
+        def execute(statement, *_):
+            sql = str(statement)
+            rows = [related] if "path_length" in sql else ([root] if "FROM memory_entities" in sql else [])
+            result = MagicMock()
+            result.mappings.return_value.all.return_value = rows
+            result.mappings.return_value.__iter__.side_effect = lambda: iter(rows)
+            return result
+
+        scope = MagicMock()
+        scope.return_value.__enter__.return_value.execute.side_effect = execute
+        with patch.object(sem_mod, "user_scope", scope):
+            out = sem_mod.PgSemanticMemory().get_entity_graph(["e1"], user_id="ada")
 
         related_entity = out["related"][0]["entity"]
         self.assertIsInstance(related_entity, dict)
         self.assertEqual(related_entity["id"], "e2")
-        related_entity["final_score"] = 1.0  # must not raise (the bug)
+        related_entity["final_score"] = 1.0
         self.assertEqual(out["related"][0]["relationship"], "RELATES_TO")
 
 
@@ -11442,52 +11422,6 @@ class ProfileSeedAndReorderTest(TestCase):
         self.assertEqual(set(new), set(ids))  # nothing dropped
 
 
-class SchemaLoaderTest(TestCase):
-    """Comment-aware Cypher statement splitting (regression for the
-    'Invalid input id' schema-init bug caused by a ';' inside a // comment)."""
-
-    def test_semicolon_inside_comment_does_not_break_next_statement(self):
-        from agentx_ai.kit.agent_memory.schema_loader import split_cypher_statements
-        # The exact shape that broke init_memory_schema: a comment containing a
-        # ';' immediately followed by a real statement.
-        cypher = (
-            '// Phase 16.5: one node per (agent, conversation); id is "<conv_id>:<agent_id>"\n'
-            "CREATE CONSTRAINT agent_participant_id IF NOT EXISTS\n"
-            "FOR (ap:AgentParticipant) REQUIRE ap.id IS UNIQUE;\n"
-        )
-        stmts = split_cypher_statements(cypher)
-        self.assertEqual(len(stmts), 1)
-        self.assertTrue(stmts[0].startswith("CREATE CONSTRAINT agent_participant_id"))
-        # The orphaned comment tail must NOT have leaked into the statement.
-        self.assertNotIn("id is", stmts[0])
-
-    def test_trailing_inline_comment_with_semicolon(self):
-        from agentx_ai.kit.agent_memory.schema_loader import split_cypher_statements
-        cypher = "CREATE INDEX foo IF NOT EXISTS FOR (n:Foo) ON (n.bar);  // note; with semicolon\n"
-        stmts = split_cypher_statements(cypher)
-        self.assertEqual(len(stmts), 1)
-        self.assertNotIn("note", stmts[0])
-
-    def test_blank_and_return_markers_dropped(self):
-        from agentx_ai.kit.agent_memory.schema_loader import split_cypher_statements
-        self.assertEqual(split_cypher_statements("// only a comment\nRETURN 1;\n"), [])
-
-    def test_real_baseline_schema_parses_cleanly(self):
-        """Every parsed statement from the real baseline must start with a
-        Cypher keyword — a leaked comment fragment would start lowercase."""
-        from pathlib import Path
-        from agentx_ai.kit.agent_memory.schema_loader import split_cypher_statements
-        schema = Path(__file__).resolve().parents[2] / "queries" / "neo4j_schemas.cypher"
-        stmts = split_cypher_statements(schema.read_text())
-        self.assertGreater(len(stmts), 0)
-        for s in stmts:
-            first = s.split(None, 1)[0]
-            self.assertTrue(
-                first.isupper() or first[0].isupper(),
-                f"statement does not start with a keyword (leaked comment?): {s[:60]!r}",
-            )
-
-
 class PresentExhibitToolTest(TestCase):
     """Exhibits — the declarative content-part protocol (Slice 1: Mermaid).
 
@@ -13919,7 +13853,7 @@ class SettingsManifestTest(TestCase):
         self.assertEqual(by_key["trajectory_compression.model"]["writable_via"],
                          "/api/config/update")
         # Plumbing keys are API-read-only.
-        self.assertIsNone(by_key["neo4j_uri"]["writable_via"])
+        self.assertIsNone(by_key["redis_uri"]["writable_via"])
         # Display-only consolidation keys are not writable, even though they ride
         # the same GET payload as the settings the panel edits.
         self.assertIsNone(by_key["entity_types"]["writable_via"])
@@ -13940,7 +13874,7 @@ class SettingsManifestTest(TestCase):
                               f"{entry['key']}.{field} leaked: {v!r}")
         # The credential-bearing keys are actually classified as secret.
         by_key = {e["key"]: e for e in m["entries"]}
-        for key in ("neo4j_password", "postgres_uri", "openai_api_key",
+        for key in ("postgres_uri", "openai_api_key",
                     "search.tavily_api_key", "providers.anthropic.api_key"):
             self.assertTrue(by_key[key]["secret"], f"{key} not marked secret")
 
@@ -13996,8 +13930,8 @@ class SettingsManifestEndpointTest(TestCase):
         self.assertEqual(by_key["recall_first_person_guard"]["tier"], "experimental")
 
         # An undeclared key carries none of the v2 axes.
-        self.assertNotIn("constraints", by_key["neo4j_uri"])
-        self.assertNotIn("tier", by_key["neo4j_uri"])
+        self.assertNotIn("constraints", by_key["redis_uri"])
+        self.assertNotIn("tier", by_key["redis_uri"])
 
         # source_policy is advertised as one atomic entry, not per-leaf.
         policy = by_key["search.source_policy"]
@@ -14251,7 +14185,7 @@ class SettingsRegistryTest(TestCase):
         from agentx_ai.settings_registry import is_secret_path
 
         for path in ("search.tavily_api_key", "providers.anthropic.api_key",
-                     "neo4j_password", "postgres_uri",
+                     "ledger_password", "postgres_uri",
                      "providers.custom.x.headers.authorization"):
             self.assertTrue(is_secret_path(path), f"{path} not classified secret")
         for path in ("reasoning.sc_k", "search.max_results", "recall_candidate_pool"):
@@ -15415,7 +15349,7 @@ class ShellSandboxTest(TestCase):
         from agentx_ai.kit.shell.env import minimal_env
         env = minimal_env("/work")
         self.assertEqual(env["HOME"], "/work")
-        for secret in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "POSTGRES_PASSWORD", "NEO4J_PASSWORD"):
+        for secret in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "POSTGRES_PASSWORD"):
             self.assertNotIn(secret, env)
 
     def test_policy_blocks_destructive(self):
@@ -15586,30 +15520,30 @@ class SalientCoreTest(TestCase):
     """Foundation #3 — stable high-salience core memory method."""
 
     def test_get_salient_facts_maps_and_orders(self):
-        from agentx_ai.kit.agent_memory.memory import semantic as sem_mod
+        from agentx_ai.kit.agent_memory.memory.postgres import semantic as sem_mod
         records = [
             {"id": "f1", "claim": "high", "confidence": 0.9, "channel": "_global",
              "salience": 0.95, "temporal_context": "current"},
             {"id": "f2", "claim": "mid", "confidence": 0.7, "channel": "_global",
              "salience": 0.7, "temporal_context": "current"},
         ]
-        mock_session = MagicMock()
-        mock_session.run.return_value = records
-        cm = MagicMock()
-        cm.__enter__.return_value = mock_session
-        cm.__exit__.return_value = False
-        with patch.object(sem_mod.Neo4jConnection, "session", return_value=cm):
-            out = sem_mod.SemanticMemory().get_salient_facts(["_global"], limit=8)
+        scope = MagicMock()
+        found = scope.return_value.__enter__.return_value.execute.return_value.mappings.return_value
+        found.all.return_value = records
+        found.__iter__.side_effect = lambda: iter(records)
+        with patch.object(sem_mod, "user_scope", scope):
+            out = sem_mod.PgSemanticMemory().get_salient_facts(["_global"], limit=8, user_id="ada")
+        scope.assert_called_once_with("ada")
         self.assertEqual([f["id"] for f in out], ["f1", "f2"])
         self.assertIsInstance(out[0], dict)
         out[0]["final_score"] = 1.0  # must be a mutable plain dict
 
     def test_get_salient_facts_empty_channels_short_circuits(self):
-        from agentx_ai.kit.agent_memory.memory import semantic as sem_mod
-        with patch.object(sem_mod.Neo4jConnection, "session") as sess:
-            out = sem_mod.SemanticMemory().get_salient_facts([], limit=8)
+        from agentx_ai.kit.agent_memory.memory.postgres import semantic as sem_mod
+        with patch.object(sem_mod, "user_scope") as scope:
+            out = sem_mod.PgSemanticMemory().get_salient_facts([], limit=8, user_id="ada")
         self.assertEqual(out, [])
-        sess.assert_not_called()  # no DB round-trip when there are no channels
+        scope.assert_not_called()  # no DB round-trip when there are no channels
 
     def test_get_salient_core_gated_off_returns_empty(self):
         from types import SimpleNamespace
@@ -16498,7 +16432,7 @@ class AmbassadorServiceTest(TestCase):
     def test_survey_conversations_shows_goals_and_degrades(self):
         # 16.7 Slice 4 follow-on: the survey surfaces each conversation's goals (what its
         # agent set out to do), best-effort — a goal-store failure degrades to no goals
-        # line without sinking the survey (goal reads hit Neo4j, which can be down).
+        # line without sinking the survey (goal reads hit the memory store, which can be down).
         from types import SimpleNamespace
         from agentx_ai.agent import ambassador_tools as t
 
@@ -16522,10 +16456,10 @@ class AmbassadorServiceTest(TestCase):
         self.assertIn("✓ Catalogue the county archives", out)
         self.assertIn("◷ Reconcile duplicate records", out)
 
-        # Goal store unavailable (Neo4j down) → no goals line, survey still renders.
+        # Goal store unavailable → no goals line, survey still renders.
         with patch.object(t, "list_recent_conversations", return_value=convs), \
              patch.object(t, "get_summary", return_value=None), \
-             patch("agentx_ai.kit.memory_utils.get_agent_memory", side_effect=RuntimeError("neo4j down")):
+             patch("agentx_ai.kit.memory_utils.get_agent_memory", side_effect=RuntimeError("the store is down")):
             out2 = t.execute_tool("survey_conversations", {}, focused_conversation_id="conv")
         self.assertIn("id=g1", out2)
         self.assertNotIn("goals:", out2)
@@ -17063,7 +16997,7 @@ class AmbassadorServiceTest(TestCase):
 
         # recall wraps its own degrade (friendlier note than the generic catch)
         with patch("agentx_ai.kit.memory_utils.get_agent_memory",
-                   side_effect=RuntimeError("neo4j down")):
+                   side_effect=RuntimeError("the store is down")):
             out = t.execute_tool("recall_memory", {"query": "metrics"},
                                  focused_conversation_id="c1")
         self.assertIn("Memory recall is unavailable", out)
@@ -20208,72 +20142,29 @@ class AuthClientIpTrustTest(TestCase):
 # Bootstrap command (single-process container boot)
 # ---------------------------------------------------------------------------
 
-class _FakeNeo4jResult:
-    def __init__(self, rows=None, single=None):
-        self._rows = rows or []
-        self._single = single
-
-    def __iter__(self):
-        return iter(self._rows)
-
-    def single(self):
-        return self._single
-
-
-class _FakeNeo4jSession:
-    """Answers SHOW INDEXES with configurable states; absorbs everything else."""
-
-    def __init__(self, index_states=None):
-        vector_names = ["turn_embeddings", "entity_embeddings", "fact_embeddings", "strategy_embeddings"]
-        self.index_states = index_states if index_states is not None else dict.fromkeys(vector_names, "ONLINE")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def run(self, query, *args, **kwargs):
-        if "SHOW INDEXES" in query:
-            return _FakeNeo4jResult(rows=[
-                {"name": name, "state": state} for name, state in self.index_states.items()
-            ])
-        if "SHOW CONSTRAINTS" in query:
-            return _FakeNeo4jResult(rows=[])
-        if "apoc.version" in query:
-            return _FakeNeo4jResult(single={"version": "test"})
-        return _FakeNeo4jResult(single=None)
-
-
-class _FakeNeo4jDriver:
-    def __init__(self, session):
-        self._session = session
-
-    def session(self):
-        return self._session
-
 
 class _BootstrapTestBase(TestCase):
     """Shared patches: no real DBs, no real migrate/init, no alembic run."""
 
-    def run_bootstrap(self, *, index_states=None, neo4j_version=999, redis_ping=True,
+    SIZES = {"memory_turns.embedding": 1024, "memory_facts.embedding": 1024, "archive.embedding": -1}
+
+    def run_bootstrap(self, *, sizes=None, redis_ping=True,
                       provider="local", cache_hit=True, full=False):
         from io import StringIO
         from unittest.mock import MagicMock, patch
 
-        session = _FakeNeo4jSession(index_states=index_states)
-        driver = _FakeNeo4jDriver(session)
-        settings = MagicMock(embedding_provider=provider, local_embedding_model="BAAI/bge-m3")
+        settings = MagicMock(
+            embedding_provider=provider, local_embedding_model="BAAI/bge-m3", embedding_dimensions=1024,
+        )
         nested = MagicMock()  # records nested call_command("migrate"/"init_memory_schema")
         out = StringIO()
+        columns = {"side_effect": sizes} if isinstance(sizes, Exception) else {
+            "return_value": self.SIZES if sizes is None else sizes}
 
         with patch("agentx_ai.management.commands.bootstrap.call_command", nested), \
              patch("agentx_ai.management.commands.bootstrap.Command._alembic_upgrade",
                    return_value="testhead"), \
-             patch("agentx_ai.management.commands.migrate_schema.get_neo4j_version",
-                   return_value=neo4j_version), \
-             patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.get_driver",
-                   return_value=driver), \
+             patch("agentx_ai.management.commands.init_memory_schema.vector_column_sizes", **columns), \
              patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client",
                    return_value=MagicMock(ping=MagicMock(return_value=redis_ping))), \
              patch("agentx_ai.kit.agent_memory.config.get_settings", return_value=settings), \
@@ -20288,29 +20179,26 @@ class _BootstrapTestBase(TestCase):
 
 
 class BootstrapStampTest(_BootstrapTestBase):
-    """Warm-boot stamp fast path vs full init fallback."""
+    """Warm-boot fast path vs the full check."""
 
     def _init_calls(self, nested):
         return [c for c in nested.call_args_list if c.args and c.args[0] == "init_memory_schema"]
 
-    def test_fast_path_skips_init_when_all_stamps_pass(self):
+    def test_fast_path_skips_init_when_the_check_passes(self):
         out, nested = self.run_bootstrap()
         self.assertIn("BOOTSTRAP memory_schema=verified", out)
         self.assertEqual(self._init_calls(nested), [])
 
-    def test_full_init_on_neo4j_version_behind_disk(self):
-        out, nested = self.run_bootstrap(neo4j_version=0)
+    def test_full_init_on_a_vector_column_of_another_size(self):
+        out, nested = self.run_bootstrap(sizes={**self.SIZES, "memory_facts.embedding": 768})
         self.assertIn("BOOTSTRAP memory_schema=initialized", out)
         self.assertEqual(len(self._init_calls(nested)), 1)
 
-    def test_full_init_on_vector_index_missing_or_not_online(self):
-        out, _ = self.run_bootstrap(index_states={"turn_embeddings": "ONLINE"})
-        self.assertIn("BOOTSTRAP memory_schema=initialized", out)
-        out, _ = self.run_bootstrap(index_states={
-            "turn_embeddings": "ONLINE", "entity_embeddings": "ONLINE",
-            "fact_embeddings": "POPULATING", "strategy_embeddings": "ONLINE",
-        })
-        self.assertIn("BOOTSTRAP memory_schema=initialized", out)
+    def test_full_init_when_the_columns_are_missing_or_cannot_be_read(self):
+        for sizes in ({}, RuntimeError("no connection")):
+            out, nested = self.run_bootstrap(sizes=sizes)
+            self.assertIn("BOOTSTRAP memory_schema=initialized", out)
+            self.assertEqual(len(self._init_calls(nested)), 1)
 
     def test_full_init_on_redis_ping_failure(self):
         out, _ = self.run_bootstrap(redis_ping=False)
@@ -20394,48 +20282,73 @@ class BootstrapContractTest(_BootstrapTestBase):
 
 
 class InitMemorySchemaEmbedderTest(TestCase):
-    """Schema init must be model-free unless --validate-embedder is passed."""
+    """init_memory_schema: the size of the vector columns against the setting, Redis,
+    and no model loaded unless --validate-embedder is passed."""
 
-    def _patches(self, index_states=None):
+    FITTING = {"memory_turns.embedding": 1024, "memory_facts.embedding": 1024}
+
+    def _run(self, *flags, sizes=None, embedder=None, redis_error=None):
+        from io import StringIO
+        from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
-        session = _FakeNeo4jSession(index_states=index_states)
-        return (
-            patch("agentx_ai.kit.agent_memory.connections.Neo4jConnection.get_driver",
-                  return_value=_FakeNeo4jDriver(session)),
-            patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client",
-                  return_value=MagicMock(
-                      ping=MagicMock(return_value=True),
-                      info=MagicMock(return_value={}),
-                      dbsize=MagicMock(return_value=0),
-                  )),
-            patch("agentx_ai.kit.agent_memory.embeddings.get_embedder",
-                  side_effect=AssertionError("embedder must not load during schema init")),
+        from django.core.management import call_command
+
+        redis = MagicMock(
+            ping=MagicMock(return_value=True, side_effect=redis_error),
+            info=MagicMock(return_value={}), dbsize=MagicMock(return_value=0),
         )
+        model = {"return_value": embedder} if embedder else {
+            "side_effect": AssertionError("the embedder must not load during the check")}
+        out = StringIO()
+        with patch("agentx_ai.management.commands.init_memory_schema.vector_column_sizes",
+                   return_value=self.FITTING if sizes is None else sizes) as columns, \
+             patch("agentx_ai.kit.agent_memory.config.get_settings",
+                   return_value=SimpleNamespace(embedding_dimensions=1024)), \
+             patch("agentx_ai.kit.agent_memory.connections.RedisConnection.get_client", return_value=redis), \
+             patch("agentx_ai.kit.agent_memory.embeddings.get_embedder", **model):
+            call_command("init_memory_schema", *flags, stdout=out)
+        self.columns = columns
+        return out.getvalue()
 
-    def test_default_init_does_not_load_embedder(self):
-        from io import StringIO
-        from django.core.management import call_command
-        p1, p2, p3 = self._patches()
-        with p1, p2, p3:
-            call_command("init_memory_schema", stdout=StringIO())  # must not raise
+    def test_the_check_does_not_load_the_embedder(self):
+        for flags in ((), ("--verify",), ("--verbose",)):
+            with self.subTest(flags=flags):
+                self.assertIn("2 vector columns fit the embedder", self._run(*flags))
 
-    def test_verify_does_not_load_embedder(self):
-        from io import StringIO
-        from django.core.management import call_command
-        p1, p2, p3 = self._patches()
-        with p1, p2, p3:
-            call_command("init_memory_schema", "--verify", stdout=StringIO())
+    def test_a_column_of_another_size_warns_and_fails_only_under_verify(self):
+        from django.core.management.base import CommandError
+
+        sizes = {**self.FITTING, "memory_facts.embedding": 768, "archive.embedding": -1}
+        out = self._run(sizes=sizes)
+        self.assertIn("EMBEDDING_DIMENSIONS is 1024", out)
+        self.assertIn("memory_facts.embedding (768)", out)
+        self.assertNotIn("archive.embedding (", out)  # a column that takes any size fits
+        with self.assertRaises(CommandError):
+            self._run("--verify", sizes=sizes)
+        with self.assertRaises(CommandError):
+            self._run("--verify", sizes={})  # nothing migrated yet
+
+    def test_redis_not_answering_fails_the_check(self):
+        from django.core.management.base import CommandError
+
+        for flags in ((), ("--redis-only",)):
+            with self.subTest(flags=flags), self.assertRaises(CommandError):
+                self._run(*flags, redis_error=ConnectionError("away"))
+
+    def test_redis_only_leaves_the_columns_alone(self):
+        self._run("--redis-only")
+        self.columns.assert_not_called()
 
     def test_validate_embedder_flag_invokes_validation(self):
-        from io import StringIO
-        from unittest.mock import MagicMock, patch
-        from django.core.management import call_command
+        from unittest.mock import MagicMock
+        from django.core.management.base import CommandError
+
         embedder = MagicMock(validate_dimensions=MagicMock(return_value=(1024, 1024, True)))
-        p1, p2, _ = self._patches()
-        with p1, p2, patch("agentx_ai.kit.agent_memory.embeddings.get_embedder",
-                           return_value=embedder):
-            call_command("init_memory_schema", "--validate-embedder", stdout=StringIO())
+        self._run("--validate-embedder", embedder=embedder)
         embedder.validate_dimensions.assert_called_once()
+        embedder.validate_dimensions.return_value = (768, 1024, False)
+        with self.assertRaises(CommandError):
+            self._run("--validate-embedder", "--verify", embedder=embedder)
 
 
 @override_settings(AGENTX_AUTH_ENABLED=False)

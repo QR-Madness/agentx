@@ -1,43 +1,39 @@
-"""Procedural memory on PostgreSQL: ``memory_procedures``, ``memory_strategies``,
-``memory_tools`` and ``memory_tool_invocations``.
+"""Procedural memory: ``memory_procedures``, ``memory_strategies``, ``memory_tools``
+and ``memory_tool_invocations``.
 
-The twin of ``memory/procedural.py``. Same public methods and the same shapes
-back; what it does differently, it does on purpose (Decisions.md ADR-22):
-
-- **Every call names a user**, the reflex core included. The graph read that by
-  channel alone, searched and counted procedures across users, and strengthened
-  one by its id.
-- **A tool's statistics belong to a user.** On the graph one node per tool was
-  shared by everyone, so one user's latency moved every other user's average.
-- **A tool call in a conversation's first turn is recorded.** The graph attached
-  the call to the conversation and silently recorded nothing when the
-  conversation was not stored yet, which is every tool call of a first turn. The
-  conversation's row is made here if it is missing.
-- **The call is recorded once.** The graph wrote it to an audit table as well;
-  ``memory_tool_invocations`` carries those columns, and the audit table retires
-  at the cut.
+- **Every call names a user**, the reflex core included.
+- **A tool's statistics belong to a user.**
+- **A tool call in a conversation's first turn is recorded.** The conversation's
+  row is made here if it is missing, which it is until that turn is stored.
+- **The call is recorded once**, whole: its input, output, outcome and latency are
+  one row of ``memory_tool_invocations``.
 - **A strategy's tools are its own list.** There are no links from a strategy to
-  tool nodes, so the statistics read the list.
+  the tools' rows, so the statistics read the list.
 - **A strategy comes back with its channel**, and rows without their vector.
 
-``stage_candidate``, ``count_candidates`` and ``mark_candidates`` are inherited:
-the staging table was always in PostgreSQL.
+``stage_candidate``, ``count_candidates`` and ``mark_candidates`` work on the
+staging table, ``procedure_candidates``, which is outside the memory scopes.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
+from ...connections import get_postgres_session
+from ...embeddings import get_embedder
 from ...models import Procedure, Strategy, storable_json
 from ...query_utils import convert_all_datetimes
-from ..procedural import ProceduralMemory
 from ..scope import user_scope
 from . import channel_clause, embedder_name, nearest_rows, require_user, similarity, vector_literal
+
+if TYPE_CHECKING:
+    from ...audit import MemoryAuditLogger
 
 logger = logging.getLogger(__name__)
 
@@ -136,9 +132,136 @@ def _texts(values: Any) -> list[str]:
     return [value for value in (values or []) if isinstance(value, str)]
 
 
-class PgProceduralMemory(ProceduralMemory):
-    """Procedures, strategies and tool use, on PostgreSQL. See the module
-    docstring for what differs from the graph on purpose."""
+# Cheap, LLM-free detector for an explicit standing rule/preference stated in a
+# user message — a high-signal procedural candidate (the "encode" loop). Lossy-
+# permissive by design: Slice 1's baseline-deviation filter prunes false positives.
+_RULE_TRIGGERS = re.compile(
+    r"\b("
+    r"from now on|going forward|in (?:the )?future|"
+    r"always|never|"
+    r"make sure(?: to)?|be sure to|ensure that|"
+    r"remember to|don'?t forget to|"
+    r"don'?t ever|do not ever|"
+    r"i(?:'d| would)? prefer|i prefer|we prefer|we usually|"
+    r"please always|please never|you should always|you should never"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def detect_explicit_rule(message: str) -> str | None:
+    """Return the rule clause if a message states a standing rule/preference, else None.
+
+    Heuristic only (no LLM): matches imperative/preference phrasing and returns the
+    clause from the trigger to the end of its sentence (capped at 500 chars).
+    """
+    if not message:
+        return None
+    m = _RULE_TRIGGERS.search(message)
+    if not m:
+        return None
+    # Clause = from the trigger phrase to the next sentence boundary (or end).
+    tail = message[m.start():]
+    clause = re.split(r"(?<=[.!?\n])\s", tail, maxsplit=1)[0].strip()
+    return clause[:500] or None
+
+
+class PgProceduralMemory:
+    """Procedures, strategies and tool use. See the module docstring."""
+
+    def __init__(self, audit_logger: MemoryAuditLogger | None = None):
+        """Args:
+            audit_logger: Optional audit logger for operation tracking.
+        """
+        self.embedder = get_embedder()
+        self._audit_logger = audit_logger
+
+    # -- staged candidates --------------------------------------------------
+
+    def stage_candidate(
+        self,
+        conversation_id: str,
+        signal: str,
+        content: str,
+        *,
+        context: dict[str, Any] | None = None,
+        channel: str = "_global",
+        agent_id: str | None = None,
+        turn_index: int | None = None,
+    ) -> None:
+        """Stage a raw procedural-memory candidate (the encode loop).
+
+        A cheap PG insert of a high-signal event — a steer/correction or an
+        explicit user rule. Slice 1 consolidation distills `pending` rows into
+        scoped Procedures. Mirrors `record_invocation`'s write pattern.
+        """
+        with get_postgres_session() as session:
+            session.execute(
+                text(
+                    """
+                INSERT INTO procedure_candidates
+                (conversation_id, turn_index, signal, content, context, channel, agent_id)
+                VALUES (:conv_id, :turn_idx, :signal, :content, :context, :channel, :agent_id)
+            """
+                ),
+                {
+                    "conv_id": conversation_id,
+                    "turn_idx": turn_index,
+                    "signal": signal,
+                    "content": content,
+                    "context": json.dumps(context) if context else None,
+                    "channel": channel,
+                    "agent_id": agent_id,
+                },
+            )
+
+    def count_candidates(self, *, status: str = "pending", channel: str | None = None) -> int:
+        """Count staged candidates (for observability / stats)."""
+        sql = "SELECT COUNT(*) FROM procedure_candidates WHERE status = :status"
+        params: dict[str, Any] = {"status": status}
+        if channel:
+            sql += " AND channel = :channel"
+            params["channel"] = channel
+        with get_postgres_session() as session:
+            return int(session.execute(text(sql), params).scalar() or 0)
+
+    def mark_candidates(
+        self,
+        candidate_ids: list[int],
+        status: str,
+        *,
+        distilled_into: str | None = None,
+    ) -> None:
+        """Bulk-update staged candidates' lifecycle (``distilled`` | ``discarded``)."""
+        if not candidate_ids:
+            return
+        with get_postgres_session() as session:
+            session.execute(
+                text(
+                    """
+                UPDATE procedure_candidates
+                SET status = :status, distilled_into = :distilled_into
+                WHERE id = ANY(:ids)
+            """
+                ),
+                {
+                    "status": status,
+                    "distilled_into": distilled_into,
+                    "ids": candidate_ids,
+                },
+            )
+
+    def _safe_embed(self, text_value: str) -> list[float] | None:
+        """Embed text, degrading to None if no embedder is available.
+
+        Keeps procedural writes working (sans vector dedupe/search) on a box
+        with no embedding model — consistent with the rest of the kit.
+        """
+        try:
+            return self.embedder.embed_single(text_value)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Procedure embedding skipped (no embedder?): {e}")
+            return None
 
     # -- tool use -----------------------------------------------------------
 
@@ -156,8 +279,7 @@ class PgProceduralMemory(ProceduralMemory):
         user_id: str | None = None,
     ) -> None:
         """Record one tool call in a conversation of the user's and count it in
-        that user's statistics for the tool. `turn_id` is accepted and not stored,
-        as on the graph."""
+        that user's statistics for the tool. `turn_id` is accepted and not stored."""
         user = require_user(user_id)
         # What the call was given and gave back is JSON here, which holds no NUL.
         tool_input, tool_output = storable_json(tool_input), storable_json(tool_output)

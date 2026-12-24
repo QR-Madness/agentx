@@ -67,19 +67,6 @@ def truncate_text(text: str, max_length: int = 200) -> str:
     return text[:max_length - 3] + "..."
 
 
-def sanitize_cypher_string(text: str) -> str:
-    """
-    Sanitize string for use in Cypher queries.
-
-    Args:
-        text: Text to sanitize
-
-    Returns:
-        Sanitized text
-    """
-    return text.replace("'", "\\'").replace('"', '\\"')
-
-
 def deduplicate_by_id(items: list[dict[str, Any]], id_key: str = "id") -> list[dict[str, Any]]:
     """
     Deduplicate list of dictionaries by ID key.

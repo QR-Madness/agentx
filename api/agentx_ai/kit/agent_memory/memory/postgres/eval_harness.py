@@ -1,11 +1,12 @@
-"""Seeding, readouts and wipes for the eval and debug harnesses, on PostgreSQL.
+"""Seeding, readouts and wipes for the eval and debug harnesses.
 
-The twin of ``memory/eval_harness.py``. Same public methods and the same shapes
-back; what it does differently, it does on purpose (Decisions.md ADR-22):
+``eval_consolidation``, ``eval_recall`` and ``debug_attribution`` seed memory, read
+back what the pipeline stored and clean up after themselves. They run against a
+sterile cluster (or a unique test user and channel prefix). Nothing in the running
+app calls this class.
 
-- **A seeded conversation has an owner.** The graph seeded one with no user at
-  all. Every row here has an owner, so ``seed_conversation`` and ``seed_outcome``
-  take the user the harness runs as.
+- **A seeded conversation has an owner.** Every row here has one, so
+  ``seed_conversation`` and ``seed_outcome`` take the user the harness runs as.
 - **One user's work stays in that user's scope.** A user's wipe, its access reset
   and its fact readout run where row-level security holds the line. Only what
   spans users (a prefix wipe, a channel readout, the run wipe) reaches past it,
@@ -13,20 +14,19 @@ back; what it does differently, it does on purpose (Decisions.md ADR-22):
   hands the harness its way across users, so the cross-user store stays the one
   module that names the system scope.
 - **An access reset is a return to the beginning.** ``last_accessed`` is never
-  empty here, so a reset puts it back to when the row was first seen, with a
-  count of zero. The graph cleared it, on every node the user had.
-- **A live fact is one that is neither superseded nor forgotten.** The graph's
-  readout looked only at the first.
+  empty, so a reset puts it back to when the row was first seen, with a count of
+  zero.
+- **A live fact is one that is neither superseded nor forgotten.**
 - **A conversation has one outcome.** It is two columns of the conversation, so
-  seeding an outcome again replaces the one before. The graph adds an ``Outcome``
-  node at every call.
-- **The eval user is its rows.** The graph's run wipe deleted the eval user's
-  node and the named tools, which belonged to nobody; what the run had promoted to
-  ``_global`` stayed, ownerless. Here every row has an owner, tool statistics
-  included, so the run's wipe removes every row the eval user owns and nothing of
-  a run is left behind.
+  seeding an outcome again replaces the one before.
+- **The eval user is its rows.** Every row has an owner, tool statistics included,
+  so the run's wipe removes every row the eval user owns and nothing of a run is
+  left behind.
 - **A wipe takes the rows that carry the channel,** relationships asserted in it
-  included. The graph removed nodes, and a relationship only with one of its ends.
+  included.
+- **A wipe by channel prefix reaches every user's rows,** so it takes only a prefix
+  of the eval commands' own channels (``eval_prefix``), and the prefix is matched as
+  it is written: none of its characters is a wildcard.
 """
 
 from __future__ import annotations
@@ -38,9 +38,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..eval_harness import EvalHarness, eval_prefix
 from ..scope import MEMORY_TABLES, user_scope
 from . import require_user
+
+# What every channel the eval commands make begins with (`_eval_`, `_evalr_`).
+EVAL_CHANNEL_STEM = "_eval"
 
 # The tables whose rows carry a channel, children before what they belong to.
 _CHANNEL_TABLES = (
@@ -96,7 +98,7 @@ _CHANNEL_RELATIONSHIPS = text("""
 """)
 
 # A strategy learned from a conversation in the channel, found through the
-# conversation it succeeded in, as on the graph.
+# conversation it succeeded in.
 _LEARNED_STRATEGY = text("""
     SELECT s.tool_sequence AS tools, s.description AS d
       FROM memory_strategies s
@@ -108,6 +110,19 @@ _LEARNED_STRATEGY = text("""
      ORDER BY s.created_at, s.id
      LIMIT 1
 """)
+
+
+def eval_prefix(prefix: Any) -> str:
+    """`prefix`, once it is known to name eval channels and no others. Every channel
+    begins with the empty prefix, and the built-in ones (``_global``, ``_self_…``,
+    ``_project_…``) with ``_``, so a wipe by either would take every user's memory:
+    whatever does not begin with ``_eval`` is refused."""
+    if not isinstance(prefix, str) or not prefix.startswith(EVAL_CHANNEL_STEM):
+        raise ValueError(
+            "a wipe by channel prefix reaches every user, so the prefix must begin with "
+            f"{EVAL_CHANNEL_STEM!r}: got {prefix!r}"
+        )
+    return prefix
 
 
 def _rows(session: Session, statement: Any, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -130,9 +145,8 @@ def _wipe_user(session: Session, user_id: str) -> None:
         )
 
 
-class PgEvalHarness(EvalHarness):
-    """The harnesses' store operations, on PostgreSQL. See the module docstring for
-    what differs from the graph on purpose. Obtain it from
+class PgEvalHarness:
+    """The harnesses' store operations. Obtain it from
     ``PgCrossUserStore.eval_harness()``."""
 
     def __init__(self, across_users: Callable[[], AbstractContextManager[Session]]) -> None:

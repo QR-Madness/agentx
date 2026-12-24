@@ -1,31 +1,33 @@
-"""Cross-user memory operations on PostgreSQL.
+"""Cross-user memory operations: the one memory class whose methods span every user.
 
-The twin of ``memory/cross_user.py``. Same public methods and the same shapes
-back; what it does differently, it does on purpose (Decisions.md ADR-22):
+Every other memory class works within a user (and usually a channel). Admin, eval
+and maintenance work needs the whole store: cluster snapshots and wipes, agent
+renames that reach every user's copy of an agent, and the scheduled consolidation
+maintenance (decay, archiving, promotion to ``_global``, pattern detection, the
+entity backfills, the vectors of turns stored without one). That work goes through
+here and nowhere else.
 
 - **Two scopes, each for one thing.** Finding work spans every user, and
   maintenance that is the same for everyone does too: those run in the system
   scope, and this module is the only one that may name it. Acting on one user's
   row runs in that user's own scope, where row-level security holds the line.
-- **An id belongs to its user.** The graph found a row by id alone. Here every
-  row a cross-user read returns names its owner (``user_id``), and every write to
-  one row takes that owner.
+- **An id belongs to its user.** Every row a cross-user read returns names its
+  owner (``user_id``), and every write to one row takes that owner.
 - **Every row has an owner.** A promoted ``_global`` copy belongs to the user it
   was promoted for, and is looked for among that user's rows. A detected strategy
   belongs to the owner of the conversation it was detected in, in that
-  conversation's channel. The graph minted both with no owner at all.
+  conversation's channel.
 - **A promoted copy is the row it came from:** it keeps the vector, and a fact
   keeps the turn it was drawn from, so a lead back to the conversation can still
-  be drawn. The graph's copy had neither.
+  be drawn.
 - **A forgotten fact stays forgotten.** Decay, promotion and the link backfill
   pass it by.
 - **Channels are a user's own.** The list, the existence check and the delete
-  take the user and see only that user's rows; the graph spanned everyone's.
+  take the user and see only that user's rows.
 - **Discovery picks its conversations first** and reads only their turns, in
-  order. The graph collected every pending turn in the store before it kept ten
-  conversations.
+  order.
 - **A detected pattern's tools are in a fixed order,** so the same set of tools
-  is the same strategy next time. The graph kept whatever order it met them in.
+  is the same strategy next time.
 - **A source channel is recorded once** on a promoted row, however often the
   promotion runs.
 - **Decay is done in passes.** One statement over every stale row writes each new
@@ -48,7 +50,7 @@ import logging
 from collections.abc import Iterator
 from datetime import timedelta
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -56,17 +58,16 @@ from sqlalchemy.orm import Session
 
 from ...connections import get_postgres_session
 from ...models import compute_claim_hash
-from ..cross_user import CrossUserStore, WipeResult, wipe_mirror_tables
 from ..scope import MEMORY_TABLES, system_scope, user_scope
 from . import embedder_name, require_user, texts, vector_literal
 
 if TYPE_CHECKING:
-    from ..entity_maintenance import EntityMaintenance
-    from ..eval_harness import EvalHarness
+    from .entity_maintenance import PgEntityMaintenance
+    from .eval_harness import PgEvalHarness
 
 logger = logging.getLogger(__name__)
 
-# The tables whose rows stand for something (the graph's nodes); edges join them.
+# The tables whose rows stand for something; edges join them.
 _NODE_TABLES = tuple(table for table in MEMORY_TABLES if table != "memory_edges")
 # The tables a user's memory can begin in.
 _OWNED = (
@@ -79,7 +80,7 @@ _CHANNEL_FAMILIES = (
     ("strategies", "memory_strategies"), ("goals", "memory_goals"),
     ("procedures", "memory_procedures"), ("conversations", "memory_conversations"),
 )
-# What the channel list counts (the graph's five).
+# What the channel list counts.
 _LISTED = ("turns", "entities", "facts", "strategies", "goals")
 
 _COUNT_CONVERSATIONS = text("SELECT count(*) FROM memory_conversations")
@@ -115,7 +116,7 @@ _FAMILY_ROWS = " UNION ALL ".join(
     f"SELECT '{family}' AS family, channel FROM {table}"  # noqa: S608
     for family, table in _CHANNEL_FAMILIES
 )
-# In code-point order, as the graph lists them, whatever the database's collation.
+# In code-point order, whatever the database's collation.
 _CHANNELS = text(
     f"SELECT channel, {_FAMILY_COUNTS} FROM ({_FAMILY_ROWS}) AS held "  # noqa: S608
     'GROUP BY channel ORDER BY channel COLLATE "C"'
@@ -465,9 +466,32 @@ def _deleted(session: Session, table: str, where: str = "", params: dict[str, An
     return int(session.execute(statement, params or {}).scalar_one())
 
 
-class PgCrossUserStore(CrossUserStore):
-    """Operations across every user, on PostgreSQL. See the module docstring for
-    what differs from the graph on purpose."""
+class WipeResult(NamedTuple):
+    """What `PgCrossUserStore.wipe_all` removed."""
+
+    # Rows of the memory tables that stood for something, edges apart.
+    graph_nodes: int
+    pg_rows: int
+    # Set when the transcript half failed; the memory half has already run.
+    pg_error: str | None
+
+
+def wipe_mirror_tables() -> tuple[int, str | None]:
+    """Empty the transcript and audit tables (`conversation_logs`, `memory_audit_log`).
+    Returns the rows removed and, if it failed part-way, the error: the caller has
+    already wiped the memory store itself and reports both."""
+    pg_rows = 0
+    try:
+        with get_postgres_session() as pg:
+            for statement in ("DELETE FROM conversation_logs", "DELETE FROM memory_audit_log"):
+                pg_rows += pg.execute(text(statement)).rowcount  # pyright: ignore[reportAttributeAccessIssue]
+    except Exception as e:  # noqa: BLE001 — reported to the caller, which decides what to say
+        return pg_rows, str(e)
+    return pg_rows, None
+
+
+class PgCrossUserStore:
+    """Operations across every user. Callers own any safety gating (see `wipe_all`)."""
 
     def count_conversations(self) -> int:
         """Conversations stored, across all users."""
@@ -836,7 +860,7 @@ class PgCrossUserStore(CrossUserStore):
     # -- entity maintenance, the agent-attribution backfill, the harnesses ---------
 
     @contextmanager
-    def entity_maintenance(self) -> Iterator[EntityMaintenance]:
+    def entity_maintenance(self) -> Iterator[PgEntityMaintenance]:
         """One transaction for entity dedupe and merge (`PgEntityMaintenance`),
         across every user. Nothing persists unless the caller calls ``commit()``;
         leaving the block any other way, including by an exception, rolls the
@@ -868,7 +892,7 @@ class PgCrossUserStore(CrossUserStore):
             session.execute(_REWRITE_CLAIM, {"fact_id": fact_id, "claim": claim, "claim_hash": claim_hash})
             session.execute(_LINK_AGENT, {"fact_id": fact_id, "entity_id": agent_entity_id})
 
-    def eval_harness(self) -> EvalHarness:
+    def eval_harness(self) -> PgEvalHarness:
         """Seeding, readouts and wipes for ``eval_consolidation``, ``eval_recall`` and
         ``debug_attribution`` (`PgEvalHarness`). What it does for one user runs in
         that user's scope; the way across users, for the rest, is handed to it here."""

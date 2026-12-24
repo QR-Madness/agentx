@@ -27,7 +27,7 @@ from .handler import build_console_handler
 from .redaction import RedactionFilter
 from .ring_buffer import RingBufferHandler, set_ring_handler
 
-_NOISY_THIRD_PARTY = ("httpx", "httpcore", "neo4j", "urllib3", "asyncio", "openai", "anthropic")
+_NOISY_THIRD_PARTY = ("httpx", "httpcore", "urllib3", "asyncio", "openai", "anthropic")
 
 _configured = False
 _listener: logging.handlers.QueueListener | None = None

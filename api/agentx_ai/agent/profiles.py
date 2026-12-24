@@ -26,7 +26,7 @@ def _propagate_agent_rename(agent_id: str, old_name: str, new_name: str) -> None
     """Rename the agent's first-class memory entity and keep the old name as an alias.
 
     Best-effort and lazily imported so profile CRUD never hard-depends on the
-    memory layer (or a running Neo4j). The rename reaches every user's
+    memory layer (or a running database). The rename reaches every user's
     ``agent:{agent_id}`` entity, so it goes through the cross-user store.
     """
     try:

@@ -4,7 +4,7 @@ End-to-end consolidation quality eval (prompt tuning + regression checking).
 
 Seeds graded conversation cases (ranging from a single fact to multi-turn,
 multi-entity narratives with temporal/negation/refinement) into isolated memory
-channels, runs the REAL consolidation pipeline against live Neo4j + a configured
+channels, runs the REAL consolidation pipeline against the live store + a configured
 LLM provider, and scores each case's extracted entities/facts against
 expectations. Use it to compare models and tune extraction prompts.
 
@@ -413,8 +413,7 @@ class Command(BaseCommand):
         channel = CHANNEL_PREFIX + case.name
         conv_id = str(uuid4())
         harness = cross_user_store().eval_harness()
-        # The eval user owns what is seeded. The graph ignores the owner here (its
-        # seeded conversation has none); on PostgreSQL every row has one.
+        # The eval user owns what is seeded: every row has an owner.
         harness.seed_conversation(conv_id, channel, user_id=EVAL_USER)
         proc = procedural_memory()
         for i, tool in enumerate(case.tool_sequence):
@@ -590,20 +589,15 @@ class Command(BaseCommand):
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
         from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from sqlalchemy import text
-        # On the graph, tools created by procedural cases are global (no channel) —
-        # collect their names so we can delete them explicitly — and strategies
-        # aren't channel-tagged; the store deletes them through the SUCCEEDED_IN
-        # edge back to the eval conversations BEFORE those conversations are gone.
-        # On PostgreSQL every row the eval user owns goes, tool statistics included.
+        # Every row the eval user owns goes, tool statistics included.
         eval_tools = sorted({t for c in cases if c.is_procedural for t in c.tool_sequence})
         cross_user_store().eval_harness().wipe_eval_run(CHANNEL_PREFIX, EVAL_USER, eval_tools)
         try:
             with get_postgres_session() as ses:
                 # starts_with, not LIKE: in a LIKE pattern each "_" of the prefix
                 # matches any character, and "_eval_%" takes eval_recall's rows too.
-                for tbl in ("conversation_logs", "tool_invocations"):
-                    ses.execute(text(f"DELETE FROM {tbl} WHERE starts_with(channel, :p)"),
-                                {"p": CHANNEL_PREFIX})
+                ses.execute(text("DELETE FROM conversation_logs WHERE starts_with(channel, :p)"),
+                            {"p": CHANNEL_PREFIX})
         except Exception:
             pass
 

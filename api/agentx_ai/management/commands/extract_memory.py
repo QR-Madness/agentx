@@ -2,8 +2,8 @@
 Django management command for Extract — export with verified deletion.
 
 Serializes the named channel(s) into a vault artifact, verifies the written
-file against the live stores, and only then wipes those channels (Neo4j + the
-PostgreSQL mirror). The artifact and a ``.receipt.json`` sidecar stay in
+file against the live stores, and only then wipes those channels (memory
+and the transcript). The artifact and a ``.receipt.json`` sidecar stay in
 ``data/vault/`` (nothing hard-deletes them automatically).
 
 Usage:

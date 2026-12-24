@@ -96,7 +96,7 @@ paths:
           schema:
             type: boolean
             default: false
-          description: Include memory system health (neo4j, postgres, redis).
+          description: Include memory system health (postgres, redis).
       responses:
         '200':
           description: Health status
@@ -4648,8 +4648,8 @@ paths:
       operationId: memoryConversationDelete
       summary: Delete a conversation and its turns
       description: >-
-        Removes the conversation across Neo4j (turns), PostgreSQL
-        (`conversation_logs`), Redis working memory, project membership, its
+        Removes the conversation across PostgreSQL (its memory turns
+        and `conversation_logs`), Redis working memory, project membership, its
         `conversation_meta` row (custom title / archived flag), and its sidecar
         families — structured state, rolling summary, and the ambassador's Inquiry
         thread (each best-effort; the response's `deleted.sidecars` lists what
@@ -5408,7 +5408,7 @@ paths:
       summary: Export the user's memory graph to a round-trippable JSON envelope
       description: >
         Serializes conversations/turns, facts/entities, strategies, procedures,
-        goals and tool-invocations (plus the PostgreSQL audit mirror) keyed by
+        goals and tool-invocations (plus the transcript) keyed by
         stable ids, with two edge collections: `entity_relationships` (what
         relates two entities) and `entity_mentions` (which conversations
         mention one). An edge is exported when either of its ends is in the
@@ -5507,15 +5507,14 @@ paths:
       summary: Extract channel(s) — export with verified deletion
       description: >
         Exports the named channels to the server-side vault (data/vault/),
-        verifies the written artifact against the live stores, and only then
-        wipes those channels (Neo4j + the PostgreSQL mirror), in the strict
+        verifies the written artifact against the live store, and only then
+        wipes those channels (their memory and their transcript rows), in the strict
         order export → write → verify → wipe → receipt. The export is
         exact-channel (never includes _global), and holds every edge between
         the user's own records that touches a node of those channels, since
         the wipe takes them. The verify holds the artifact to what the wipe
         takes, as read at the verify: each kind of record by its count, and
-        the transcript row for row (beside the graph, the tool-call audit rows
-        too, counted under each row's conversation, index and tool). On any
+        the transcript row for row. On any
         verify mismatch the
         artifact is kept and nothing is deleted. Channels are
         consolidation-frozen for the duration.

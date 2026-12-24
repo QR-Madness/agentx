@@ -15,9 +15,6 @@ superusers bypass row-level security even when it is forced. ``SET LOCAL`` ends
 with the transaction, so a pooled connection goes back clean; a scope therefore
 re-enters at the start of every transaction its session begins, and a commit or
 rollback inside the ``with`` block does not step outside it.
-
-The PostgreSQL twins of the memory classes (Slice 3) are built on these; until
-then nothing reads the tables.
 """
 
 from __future__ import annotations

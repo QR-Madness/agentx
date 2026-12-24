@@ -1,53 +1,43 @@
-"""Entity dedupe and merge on PostgreSQL, in one transaction the caller commits or
-rolls back.
+"""Entity dedupe and merge, in one transaction the caller commits or rolls back.
 
-The twin of ``memory/entity_maintenance.py``. Same public methods and the same
-shapes back; what it does differently, it does on purpose (Decisions.md ADR-22):
+``manage.py dedupe_entities`` finds duplicate entities by name (within a channel,
+or across one user's channels) and by embedding similarity, then folds each group
+into a survivor (``maintenance/entity_merge.py``): the survivor's fields, every
+relationship re-homed, the duplicates deleted.
 
 - **An id belongs to its user.** Every row a scan returns names its owner, and
-  every read or write of one entity, or of one group, takes that owner. The graph
-  found an entity by id alone.
-- **Neighbors are the owner's own.** The graph asked the index for the nearest
-  entities of every user and left the caller to drop the others, so a user with
-  few entities could find its real neighbors crowded out. Here the search is
-  among the owner's entities, and exact when they are few.
+  every read or write of one entity, or of one group, takes that owner.
+- **Neighbors are the owner's own.** The search is among the owner's entities, and
+  exact when they are few.
 - **A relationship is moved, or folded.** The edges table holds one row per
   relationship (its two ends, its kind and its predicate), so a relationship of a
   duplicate that the survivor already has is folded into that one as it is moved.
   Of the two, the more confident is kept whole: its confidence, the channel it
   was asserted in, what else it carries and when it was made. The survivor's own
-  stays when the duplicate's is no stronger. The graph moves every one and
-  collapses the doubles afterwards, to the same end. Nothing is left to collapse
-  here: ``collapse_parallel_relationships`` says how many of the survivor's
+  stays when the duplicate's is no stronger. Nothing is left to collapse
+  afterwards: ``collapse_parallel_relationships`` says how many of the survivor's
   relationships took one in and are still there (one that pointed at a later
-  duplicate of the same group went with that duplicate, on both stores).
-- **Owning an entity is a column, not a relationship.** On the graph the owner's
-  ``HAS_ENTITY`` edge moves with the duplicate's other relationships and then
-  makes one more double to collapse. So for the same merge the graph reports one
-  more relationship rewritten for each duplicate, and one more set collapsed for
-  each survivor. A relationship of a duplicate with itself is not moved either;
-  the graph moves it, counts it, and deletes it with the duplicate.
-- **An Agent is never merged, and the store says so.** The graph trusted its
-  caller to leave Agent entities out (INV-3: ``agent_id`` is durable identity).
-  Here the merge refuses one.
+  duplicate of the same group went with that duplicate).
+- **Owning an entity is a column, not a relationship,** so it is not counted as
+  one. A relationship of a duplicate with itself is not moved either: it goes
+  with the duplicate.
+- **An Agent is never merged, and the store says so** (INV-3: ``agent_id`` is
+  durable identity). The scans leave Agent entities out, and the merge refuses
+  one.
 - **Groups come in a fixed order,** and so do the members of a group whose
-  salience, access count and age are all equal (by id). The graph left both to
-  chance.
+  salience, access count and age are all equal (by id).
 - **A promoted copy takes no part.** A user's ``_global`` copy of a promoted
-  entity has the name, the type and the vector of the entity it came from, and
-  here it has the same owner too (``memory/postgres/cross_user.py``). Every scan
-  would pair the two: the cross-channel pass would fold the source into its
-  copy, and the semantic pass the copy into its source, which the next promotion
-  would then make again. So the scans, the count and the neighbor search leave
-  promoted copies out (``promoted_at`` is set), and what becomes of a copy stays
-  with promotion. The graph's copy has no owner and no vector, so no scan of one
-  user's entities returns it there either; a scan of every user's groups the
-  ownerless copies among themselves.
+  entity has the name, the type, the vector and the owner of the entity it came
+  from (``memory/postgres/cross_user.py``). Every scan would pair the two: the
+  cross-channel pass would fold the source into its copy, and the semantic pass
+  the copy into its source, which the next promotion would then make again. So
+  the scans, the count and the neighbor search leave promoted copies out
+  (``promoted_at`` is set), and what becomes of a copy stays with promotion.
 
 Everything runs in the system scope on one session, so a dry run over every user
 rolls back as a whole. Every statement that touches one user's rows names that
 user. The class is reachable only through ``PgCrossUserStore.entity_maintenance()``,
-which is the one place the system scope is entered.
+which is the one place the system scope is entered for it.
 """
 
 from __future__ import annotations
@@ -57,7 +47,6 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..entity_maintenance import EntityMaintenance
 from . import nearest_rows, require_user, similarity, texts
 
 # Who survives a merge: the most salient, then the most recalled, then the oldest.
@@ -109,7 +98,7 @@ _COUNT_UNEMBEDDED = text(f"""
      WHERE embedding IS NULL AND {_NOT_A_COPY} AND {_OF_USER}
 """)  # noqa: S608 — as above
 
-# The vector comes back as a list of numbers, as the graph gives it.
+# The vector comes back as a list of numbers.
 _EMBEDDED = text(f"""
     SELECT id, name, type, user_id, CAST(embedding AS real[]) AS embedding
       FROM memory_entities
@@ -155,7 +144,7 @@ def _of_duplicate(near: str, far: str) -> str:
     )
 
 
-# No confidence counts as none at all, as the graph's collapse has it.
+# A confidence that is not known counts as none at all.
 _GONE_IS_STRONGER = "COALESCE(gone.confidence, 0) > COALESCE(kept.confidence, 0)"
 
 
@@ -223,10 +212,9 @@ def _rows(session: Session, statement: Any, params: dict[str, Any]) -> list[dict
     return [dict(row) for row in session.execute(statement, params).mappings()]
 
 
-class PgEntityMaintenance(EntityMaintenance):
-    """Dedupe scans and the merge over one open transaction, on PostgreSQL. See the
-    module docstring for what differs from the graph on purpose. Obtain it from
-    ``PgCrossUserStore.entity_maintenance()``."""
+class PgEntityMaintenance:
+    """Dedupe scans and the merge over one open transaction. See the module
+    docstring. Obtain it from ``PgCrossUserStore.entity_maintenance()``."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -275,7 +263,7 @@ class PgEntityMaintenance(EntityMaintenance):
     ) -> list[Any]:
         """The owner's `k` entities nearest `embedding`, the entity itself and any
         promoted copy left out, nearest first: ``id``, ``name``, ``type``,
-        ``user_id``, ``score`` (the graph's scale: 1 is identical). The caller
+        ``user_id``, ``score`` (1 is identical, 0.5 unrelated). The caller
         filters by type and score."""
         user = require_user(user_id)
         nearest = nearest_rows(
@@ -346,8 +334,7 @@ class PgEntityMaintenance(EntityMaintenance):
 
     def collapse_parallel_relationships(self, survivor_id: str, user_id: str | None = None) -> int:
         """How many of the survivor's relationships took in one or more of its
-        duplicates' since this was last asked, and are still there: the sets of
-        parallel relationships the graph collapses, its ownership edge apart.
+        duplicates' since this was last asked, and are still there.
         Nothing is collapsed here, because the table cannot hold the same
         relationship twice."""
         user = require_user(user_id)

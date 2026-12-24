@@ -93,9 +93,11 @@ class MemoryExport(BaseModel):
     entity_relationships: list[dict[str, Any]] = Field(default_factory=list)
     entity_mentions: list[dict[str, Any]] = Field(default_factory=list)
 
-    # PostgreSQL audit mirror (carries fields not on the graph nodes: model,
-    # metadata/cost on logs; tool_input/tool_output on invocations).
+    # The transcript's rows (they carry what a turn does not: model, metadata, cost).
     pg_conversation_logs: list[dict[str, Any]] = Field(default_factory=list)
+    # Read from a file, never written: a file exported by a release whose memory ran
+    # on the graph store has each tool call's input, output and error here, apart from
+    # its row in `tool_invocations`. An import joins the two.
     pg_tool_invocations: list[dict[str, Any]] = Field(default_factory=list)
 
     def counts(self) -> dict[str, int]:

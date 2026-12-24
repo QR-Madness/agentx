@@ -28,12 +28,12 @@ def count_conversations() -> int:
 
 
 def wipe_cluster(log: Log = _noop_log, err: Log = _noop_log) -> None:
-    """DESTROY all memory data: every Neo4j node + the PG mirror tables."""
+    """DESTROY all memory data: every memory row, the transcript and the audit log."""
     from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
     result = cross_user_store().wipe_all()
     if result.pg_error:
         err(f"  postgres wipe note: {result.pg_error}")
-    log(f"  wiped Neo4j nodes={result.graph_nodes}, postgres rows={result.pg_rows}")
+    log(f"  wiped memory rows={result.graph_nodes}, transcript and audit rows={result.pg_rows}")
 
 
 def list_user_ids() -> list[str]:

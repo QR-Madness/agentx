@@ -7,10 +7,9 @@ The hard invariant, in order and non-negotiable:
 The wipe never runs until the written artifact re-parses cleanly from disk and
 the verify holds it to what the wipe takes. The export runs in **exact-channel**
 mode (``include_global=False``): a memory family is exported, counted and wiped
-by the same channels, so its count stands for its rows. The tables beside the
-store are exported by conversation and wiped by channel, so they are held row
-for row: the rows a wipe of the channels takes there, as read at the verify,
-must be the artifact's rows (``_live_rows``, ``_ROW_NAMES``). Artifacts land in the vault
+by the same channels, so its count stands for its rows. The transcript is exported
+by conversation and wiped by channel, so it is held row for row: the rows a wipe
+of the channels takes there, as read at the verify, must be the artifact's rows (``_live_rows``, ``_ROW_NAMES``). Artifacts land in the vault
 (``data/vault/``, bind-mounted → survives containers) beside a ``.receipt.json``
 sidecar; nothing hard-deletes them automatically (the grace window).
 
@@ -19,13 +18,12 @@ While an extract runs, its channels are **consolidation-frozen** via Redis keys
 (silent loss). Deeper write-freezes (``store_turn``) are deliberately deferred —
 see ``todo/backlog/cores.md``.
 
-The verify step is envelope-agnostic on purpose: a per-family
-``(name, count_query)`` table (``memory.portability_store._count_queries``), so
-future core envelopes (Agent/Project Cores) plug into the same verify-before-wipe
-machinery. The counts and the wipe are the portability store's
-(``memory.backend``), on whichever store the process runs; this module keeps the
-freeze, the artifact, the tables beside the store (the transcript and, beside the
-graph, the tool-call audit table) and the receipt.
+The verify step is envelope-agnostic on purpose: it compares whatever families the
+store counts (``PortabilityStore.count_channels``) with the artifact's own counts,
+so future core envelopes (Agent/Project Cores) plug into the same
+verify-before-wipe machinery. The counts and the wipe are the portability store's
+(``memory.backend``); this module keeps the freeze, the artifact, the transcript
+and the receipt.
 """
 
 from __future__ import annotations
@@ -47,7 +45,7 @@ from ..connections import RedisConnection, get_postgres_session
 from ..memory.backend import portability_store
 from ..query_utils import SQLFilterBuilder
 from .exporter import MemoryExporter
-from .importer import mirror_tables, wipe_pg_mirror
+from .importer import MIRROR_TABLES, wipe_pg_mirror
 from .schema import MemoryExport
 
 logger = logging.getLogger(__name__)
@@ -59,14 +57,11 @@ _FREEZE_KEY = "extract_freeze:{user_id}:{channel}"
 DEFAULT_VAULT_DIR = Path("data") / "vault"
 
 # What names a row of each table beside the store, in the artifact and in the
-# table alike. A transcript row is the only one of its name; an audit row has no
-# key of its own, so those rows are held as a count per name. A count per name
-# is enough there because the export takes every audit row of its conversations
-# (`exporter._export_pg_tools`): a narrower read there needs a finer name here.
+# table alike. A transcript row is the only one of its name.
 _ROW_NAMES: dict[str, tuple[str, ...]] = {
     "conversation_logs": ("conversation_id", "turn_index"),
-    "tool_invocations": ("conversation_id", "turn_index", "tool_name"),
 }
+
 
 class ExtractError(ValueError):
     """Bad extract request (channels missing / '_all' not allowed in v1)."""
@@ -148,10 +143,9 @@ def _write_artifact(path: Path, export: MemoryExport) -> str:
 
 def _live_counts(user_id: str, channels: list[str]) -> dict[str, int]:
     """Count every family in the live stores under the exact extract scope."""
-    store = portability_store()
-    counts = store.count_channels(user_id, channels)
+    counts = portability_store().count_channels(user_id, channels)
 
-    for table in mirror_tables(store):
+    for table in MIRROR_TABLES:
         family = f"pg_{table}"
         builder = SQLFilterBuilder().add_channel_filter(channels, include_global=False)
         with get_postgres_session() as session:
@@ -167,7 +161,7 @@ def _live_rows(channels: list[str]) -> dict[str, Counter[tuple[Any, ...]]]:
     """The rows a wipe of `channels` takes from each table beside the store, by
     name (`_ROW_NAMES`), under the family the counts use (``pg_<table>``)."""
     rows: dict[str, Counter[tuple[Any, ...]]] = {}
-    for table in mirror_tables(portability_store()):
+    for table in MIRROR_TABLES:
         names = ", ".join(
             "conversation_id::text" if name == "conversation_id" else name for name in _ROW_NAMES[table]
         )
@@ -271,9 +265,8 @@ def extract_memory(
             return receipt
 
         # 4. Wipe — only now, and only the verified scope.
-        store = portability_store()
-        receipt.wiped_counts = store.wipe_channels(user_id, chans)
-        receipt.wiped_counts.update(wipe_pg_mirror(chans, mirror_tables(store)))
+        receipt.wiped_counts = portability_store().wipe_channels(user_id, chans)
+        receipt.wiped_counts.update(wipe_pg_mirror(chans))
         receipt.wiped = True
         return receipt
     finally:

@@ -8,8 +8,9 @@ import cost. Phases:
 
     1. Django ORM migrations           (call_command("migrate"))
     2. Memory PostgreSQL via Alembic   (alembic.command.upgrade, in-process)
-    3. Memory schema fast path         (version stamps + index states; falls
-                                        back to full init_memory_schema)
+    3. Memory check, fast path         (vector column sizes + Redis PING; falls
+                                        back to init_memory_schema, which says
+                                        what is wrong)
     4. Embedding-warmup signal         (HF cache probe — never loads torch)
     5. Auth setup hint                 (auth_service.is_setup_required())
 
@@ -31,8 +32,8 @@ Exit codes: 0 ok; 1 transient failure (entrypoint retries); 2 configuration
 error such as an unresolvable alembic.ini (entrypoint fails fast).
 
 Usage:
-    python manage.py bootstrap            # fast path when stamps match
-    python manage.py bootstrap --full     # force full init_memory_schema
+    python manage.py bootstrap            # fast path when the check passes
+    python manage.py bootstrap --full     # always run init_memory_schema
 """
 
 import os
@@ -41,13 +42,12 @@ from pathlib import Path
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
-from .init_memory_schema import VECTOR_INDEXES
-from .migrate_schema import _extract_version, neo4j_schema_state
+from .init_memory_schema import vector_size_problem
 
 
 def _find_alembic_ini() -> Path | None:
     """AGENTX_ALEMBIC_INI override, else walk up from this file (repo root in
-    checkouts, /app in the container — same idiom as init_memory_schema)."""
+    checkouts, /app in the container)."""
     override = os.environ.get("AGENTX_ALEMBIC_INI")
     if override:
         path = Path(override)
@@ -72,7 +72,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--full",
             action="store_true",
-            help="Skip the stamp fast path and run full init_memory_schema",
+            help="Skip the fast path and run init_memory_schema",
         )
 
     def handle(self, *args, **options):
@@ -86,7 +86,7 @@ class Command(BaseCommand):
         head = self._alembic_upgrade()
         self.stdout.write(f"BOOTSTRAP alembic=ok head={head}")
 
-        # 3) Neo4j + Redis: stamp fast path, full init on any miss.
+        # 3) Vector columns + Redis: fast path, the full check on any miss.
         if not options["full"] and self._memory_schema_current():
             self.stdout.write("BOOTSTRAP memory_schema=verified")
         else:
@@ -124,40 +124,18 @@ class Command(BaseCommand):
         return ScriptDirectory.from_config(Config(str(ini))).get_current_head() or "?"
 
     def _memory_schema_current(self) -> bool:
-        """Cheap warm-boot stamps: Neo4j _SchemaMeta.version == latest on-disk
-        migration, all vector indexes ONLINE, Redis answers PING. No model
-        load, no writes. Any doubt → False (full init is idempotent)."""
+        """The warm-boot check: every vector column has the embedder's configured
+        size, and Redis answers PING. No model load, no writes. Any doubt → False
+        (init_memory_schema then reports what is wrong)."""
         try:
             from agentx_ai.kit.agent_memory.connections import RedisConnection
 
-            migrations_dir = Path(__file__).resolve().parents[4] / "queries" / "neo4j_migrations"
-            versions = [
-                v for f in migrations_dir.glob("*.cypher")
-                if (v := _extract_version(f.name)) is not None
-            ]
-            latest = max(versions, default=0)
-
-            current, index_states = neo4j_schema_state()
-            if current < latest:
-                self.stdout.write(
-                    f"  memory stamps: Neo4j schema v{current} < v{latest} — full init"
-                )
+            if vector_size_problem() is not None or not RedisConnection.get_client().ping():
                 return False
-            stale = [
-                n for n in VECTOR_INDEXES
-                if index_states.get(n) != "ONLINE"
-            ]
-            if stale:
-                self.stdout.write(f"  memory stamps: vector indexes not online: {stale} — full init")
-                return False
-
-            if not RedisConnection.get_client().ping():
-                return False
-
-            self.stdout.write(f"  memory stamps: Neo4j v{current}, {len(VECTOR_INDEXES)} indexes ONLINE, Redis ok")
+            self.stdout.write("  memory check: vector columns fit the embedder, Redis ok")
             return True
-        except Exception as exc:  # noqa: BLE001 — any stamp doubt falls back to full init
-            self.stdout.write(f"  memory stamps unavailable ({exc}) — full init")
+        except Exception as exc:  # noqa: BLE001 — any doubt falls back to the full check
+            self.stdout.write(f"  memory check unavailable ({exc}) — full check")
             return False
 
     def _warmup_signal(self) -> str:

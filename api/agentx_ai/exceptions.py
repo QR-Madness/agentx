@@ -138,7 +138,7 @@ class ToolExecutionError(AgentXError):
 
 
 class MemoryStoreError(AgentXError):
-    """A memory-store (Neo4j/Postgres/Redis) operation failed at a boundary.
+    """A memory-store (PostgreSQL/Redis) operation failed at a boundary.
 
     Named ``MemoryStoreError`` rather than ``MemoryError`` so it does not shadow
     the Python builtin. Reserved for future memory-boundary adoption.

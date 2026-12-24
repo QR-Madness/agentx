@@ -73,15 +73,12 @@ def check_memory_health() -> dict:
     of truth for per-store liveness.
 
     Returns:
-        Dict with status of each connection (neo4j, postgres, redis)
+        Dict with status of each connection (postgres, redis)
     """
     import queue
-    from .agent_memory.connections import (
-        Neo4jConnection, PostgresConnection, RedisConnection,
-    )
+    from .agent_memory.connections import PostgresConnection, RedisConnection
 
     health = {
-        "neo4j": {"status": "unknown", "error": None},
         "postgres": {"status": "unknown", "error": None},
         "redis": {"status": "unknown", "error": None},
     }
@@ -90,7 +87,6 @@ def check_memory_health() -> dict:
 
     # name -> connection manager whose health_check() to call
     probes = {
-        "neo4j": Neo4jConnection,
         "postgres": PostgresConnection,
         "redis": RedisConnection,
     }
@@ -119,7 +115,7 @@ def check_memory_health() -> dict:
         completed.add(name)
     
     # Mark any that didn't complete as timed out
-    for name in ["neo4j", "postgres", "redis"]:
+    for name in probes:
         if name not in completed:
             health[name]["status"] = "unhealthy"
             health[name]["error"] = f"Connection timed out after {HEALTH_CHECK_TIMEOUT}s"
