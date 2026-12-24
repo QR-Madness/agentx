@@ -517,8 +517,8 @@ job ran the suite against both backends.
         tool calls unless it is exported. The graph's container and data folder are left
         where they are (open question 6).
       - **Left:** the names, done next (below); the import summary's `pg_tool_invocations`,
-        which was always 0 (gone in v0.21.342); `eval_recall --compare`,
-        which has one store left to compare; Extract's refusal of a channel whose
+        which was always 0 (gone in v0.21.342); `eval_recall --compare`, which had one store left
+        to compare (compares any two sets of runs since v0.21.343); Extract's refusal of a channel whose
         conversations continue elsewhere (open question 7), lifted (below); the per-tool statistics
         (`memory_tools`), which no envelope carries, so an import brings tool calls back
         without them (not rebuilt: nothing in the product reads them, `get_tool_stats` has no

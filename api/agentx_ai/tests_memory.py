@@ -6263,17 +6263,21 @@ def _recall_run(store: str | None, run_id: str, *, mrr: float = 0.8, r1: float =
                 ks: Sequence[int] = (1, 5), arms: Sequence[str] = ("fused_default",),
                 queries: int = 4, single_hop_mrr: float | None = None,
                 overrides: dict | None = None) -> dict:
-    """A saved eval_recall run, made up: one arm result per name in ``arms``."""
+    """A saved eval_recall run, made up: one arm result per name in ``arms``. Runs b1, c1,
+    b2, c2 were made in that order."""
     by_category = {
         "single_hop": {"mrr": mrr if single_hop_mrr is None else single_hop_mrr,
                        **{f"recall@{k}": {1: r1, 5: r5}.get(k, r5) for k in ks}},
         "negative": {"mrr": None, **{f"recall@{k}": None for k in ks}, "abstention_pass_rate": abstain},
     }
     run: dict = {
-        "harness": "recall", "run_id": run_id,
+        "harness": "recall", "run_id": run_id, "pipeline_version": 1,
+        "timestamp": f"2026-12-24T09:{int(run_id[1:] or 0):02d}:{ord(run_id[0]) % 60:02d}+00:00",
         "corpus": {"name": "mini", "facts": 5, "entities": 1, "turns": 1, "queries": queries,
-                   "categories": {"single_hop": queries - 2, "negative": 2}},
-        "flags": {"ks": list(ks), "top_k": 10, "negative_k": 3, "only": None, "category": None},
+                   "categories": {"negative": 2, "single_hop": queries - 2}},
+        "flags": {"ks": list(ks), "top_k": 10, "negative_k": 3, "only": None, "category": None,
+                  "llm_model": None, "snapshot": False},
+        "cluster_conversations_at_start": 0,
         "base_settings": {"recall_candidate_pool": 50, "cross_encoder_enabled": True,
                           "embedding_provider": "local"},
         "arms": [{
@@ -6281,7 +6285,8 @@ def _recall_run(store: str | None, run_id: str, *, mrr: float = 0.8, r1: float =
             "overrides": overrides or {},
             "metrics": {"mrr": mrr, **{f"recall@{k}": {1: r1, 5: r5}.get(k, r5) for k in ks},
                         "abstention_pass_rate": abstain, "by_category": by_category},
-            "queries": [{"name": f"q_premise_{i}", "latency_ms": x} for i, x in enumerate(latencies)],
+            "queries": [{"name": f"q_premise_{i}", "category": "negative" if i < 2 else "single_hop",
+                         "latency_ms": latencies[i] if i < len(latencies) else None} for i in range(queries)],
         } for name in arms],
     }
     if store is not None:
@@ -6293,62 +6298,194 @@ class RecallCompareTest(SimpleTestCase):
     """recall_compare: the verdicts and refusals of comparing two sets of saved runs
     (made-up runs; no store, no model)."""
 
+    BOTH = ("fused_default", "hybrid_only")
+
     def _compare(self, baseline, candidate):
         from agentx_ai.kit.agent_memory.evals.recall_compare import compare_runs
         return compare_runs(baseline, candidate)
 
+    def _lines(self, result) -> list[str]:
+        from agentx_ai.kit.agent_memory.evals.recall_compare import format_comparison
+        return format_comparison(result)
+
     def _quality(self, result, metric="mrr", arm="fused_default"):
         return next(q for q in result["quality"] if q["arm"] == arm and q["metric"] == metric)
 
-    def test_a_candidate_inside_the_baselines_noise_passes(self) -> None:
-        result = self._compare([_recall_run("neo4j", "b1", mrr=0.80), _recall_run("neo4j", "b2", mrr=0.84)],
-                               [_recall_run("postgres", "c1", mrr=0.79), _recall_run("postgres", "c2", mrr=0.79)])
-        q = self._quality(result)
-        self.assertAlmostEqual(q["baseline"]["mean"], 0.82)
-        self.assertAlmostEqual(q["baseline"]["noise"], 0.04)
-        self.assertAlmostEqual(q["floor"], 0.78)
-        self.assertEqual((q["baseline"]["lowest"], q["baseline"]["highest"]), (0.80, 0.84))
-        self.assertEqual(q["verdict"], "PASS")
-        self.assertEqual(result["gate"], "PASS")
-        self.assertEqual((result["baseline"]["store"], result["candidate"]["store"]), ("neo4j", "postgres"))
+    @staticmethod
+    def _runs(prefix: str, *mrr: float, store: str = "postgres", **made: Any) -> list[dict]:
+        """A side: one run per MRR, called b1, b2, …"""
+        return [_recall_run(store, f"{prefix}{i}", mrr=value, **made) for i, value in enumerate(mrr, 1)]
 
-    def test_a_candidate_below_the_baselines_noise_misses_and_is_named(self) -> None:
-        result = self._compare([_recall_run("neo4j", "b1", r1=0.60), _recall_run("neo4j", "b2", r1=0.64)],
-                               [_recall_run("postgres", "c1", r1=0.55)])
-        self.assertEqual(self._quality(result, "recall@1")["verdict"], "MISS")
-        self.assertEqual(self._quality(result, "mrr")["verdict"], "PASS")
-        self.assertEqual(result["gate"], "MISS")
-        self.assertEqual(len(result["misses"]), 1)
-        self.assertIn("fused_default recall@1", result["misses"][0])
+    # -- quality -------------------------------------------------------------------
+    def test_the_candidates_mean_is_held_to_the_baselines_mean_less_its_noise(self) -> None:
+        baseline = self._runs("b", 0.80, 0.90, 0.82)  # mean 0.84; from its lowest to its highest run 0.10
+        level = self._compare(baseline, self._runs("c", 0.70, 0.779))
+        q = self._quality(level)
+        self.assertAlmostEqual(q["baseline"]["mean"], 0.84)
+        self.assertAlmostEqual(q["baseline"]["noise"], 0.10)
+        self.assertAlmostEqual(q["floor"], 0.7395)
+        self.assertEqual((q["baseline"]["lowest"], q["baseline"]["highest"]), (0.80, 0.90))
+        self.assertAlmostEqual(q["candidate"]["mean"], 0.7395)  # one of its runs is below the floor
+        self.assertEqual((q["verdict"], level["gate"]), ("PASS", "PASS"))
 
-    def test_a_baseline_with_no_spread_makes_its_mean_the_floor(self) -> None:
-        baseline = [_recall_run("neo4j", "b1", mrr=0.8), _recall_run("neo4j", "b2", mrr=0.8)]
-        level = self._compare(baseline, [_recall_run("postgres", "c1", mrr=0.8)])
-        self.assertEqual(self._quality(level)["floor"], 0.8)
-        self.assertEqual(self._quality(level)["verdict"], "PASS")
-        lower = self._compare(baseline, [_recall_run("postgres", "c1", mrr=0.7999)])
-        self.assertEqual(self._quality(lower)["verdict"], "MISS")
+        lower = self._compare(baseline, self._runs("c", 0.66, 0.80))  # and here one is above it
+        self.assertEqual((self._quality(lower)["verdict"], lower["gate"]), ("MISS", "MISS"))
+        self.assertEqual(lower["misses"], [
+            "fused_default mrr: candidate mean 0.7300 is below the floor 0.7395 (baseline mean 0.8400 less noise 0.1000 and 0.0005)"])
+        self.assertEqual(self._quality(lower, "recall@1")["verdict"], "PASS")
 
-    def test_the_latency_verdict_is_on_the_pooled_p95(self) -> None:
-        baseline = [_recall_run("neo4j", "b1", latencies=(10.0, 20.0, 30.0)),
-                    _recall_run("neo4j", "b2", latencies=(40.0, 50.0, 60.0))]
-        # Pooled, the baseline's p95 is 60 ms; its runs' own p95s are 30 and 60.
-        faster = self._compare(baseline, [_recall_run("postgres", "c1", latencies=(10.0, 20.0, 30.0)),
-                                          _recall_run("postgres", "c2", latencies=(40.0, 50.0, 55.0))])
-        lat = faster["latency"][0]
-        self.assertEqual((lat["baseline"]["p95"], lat["baseline"]["p50"]), (60.0, 30.0))
-        self.assertEqual((lat["baseline"]["run_p95_lowest"], lat["baseline"]["run_p95_highest"]), (30.0, 60.0))
-        self.assertEqual((lat["candidate"]["p95"], lat["candidate"]["samples"]), (55.0, 6))
-        self.assertEqual(lat["verdict"], "PASS")
-        self.assertEqual(faster["gate"], "PASS")
-        slower = self._compare(baseline, [_recall_run("postgres", "c1", latencies=(10.0, 20.0, 70.0))])
-        self.assertEqual(slower["latency"][0]["verdict"], "MISS")
-        self.assertEqual(slower["gate"], "MISS")
-        self.assertIn("fused_default p95 latency", slower["misses"][0])
+    def test_every_measure_of_every_arm_can_miss(self) -> None:
+        for arm, metric in ((0, "mrr"), (0, "recall@5"), (1, "recall@1"), (1, "mrr")):
+            with self.subTest(arm=arm, metric=metric):
+                candidate = self._runs("c", 0.8, 0.8, arms=self.BOTH)
+                for run in candidate:
+                    run["arms"][arm]["metrics"][metric] = 0.4
+                result = self._compare(self._runs("b", 0.8, 0.8, arms=self.BOTH), candidate)
+                self.assertEqual([miss.split(":")[0] for miss in result["misses"]], [f"{self.BOTH[arm]} {metric}"])
 
+    def test_a_measure_that_some_run_did_not_score_is_left_out_by_name(self) -> None:
+        candidate = self._runs("c", 0.8, 0.8)
+        candidate[1]["arms"][0]["metrics"]["recall@5"] = None
+        result = self._compare(self._runs("b", 0.8, 0.8), candidate)
+        self.assertEqual(result["left_out"], ["arm fused_default recall@5: not scored in some run"])
+        self.assertEqual({q["metric"] for q in result["quality"]}, {"mrr", "recall@1"})
+
+    def test_two_runs_of_a_build_may_differ_by_one_answers_place(self) -> None:
+        baseline = self._runs("b", 0.8, 0.8)
+        for mrr, verdict in ((0.7995, "PASS"), (0.7994, "MISS")):
+            self.assertEqual(self._quality(self._compare(baseline, self._runs("c", mrr)))["verdict"], verdict)
+
+    # -- latency -------------------------------------------------------------------
+    @staticmethod
+    def _timed(run_id: str, p50: float, p95: float | None = None, arms: Sequence[str] = ("fused_default",)) -> dict:
+        """A run whose arms have these latency percentiles."""
+        return _recall_run("postgres", run_id, arms=arms, latencies=(p50 / 2, p50, p50 * 2 if p95 is None else p95))
+
+    def test_latency_is_judged_on_the_lowest_value_of_each_sides_runs(self) -> None:
+        baseline = [self._timed("b1", 20.0, 48.0), self._timed("b2", 24.0, 40.0)]
+        level = self._compare(baseline, [self._timed("c1", 24.0, 56.4), self._timed("c2", 28.0, 47.0)])
+        (lat,) = level["latency"]
+        self.assertEqual((level["latency_allowed"], level["latency_limit"]), (0.2, None))
+        self.assertEqual(lat["baseline"], {"p50": {"lowest": 20.0, "highest": 24.0}, "p95": {"lowest": 40.0, "highest": 48.0}})
+        self.assertEqual(lat["candidate"]["p95"], {"lowest": 47.0, "highest": 56.4})  # not from the run with the lowest p50
+        self.assertAlmostEqual(lat["ratio"]["p50"], 1.2)  # as much as is allowed
+        self.assertEqual((lat["verdict"], level["gate"]), ("PASS", "PASS"))
+
+        slower = self._compare(baseline, [self._timed("c1", 25.0, 50.0), self._timed("c2", 28.0, 50.0)])
+        self.assertEqual((slower["latency"][0]["slower"], slower["gate"]), (["p50", "p95"], "MISS"))
+        self.assertIn("fused_default p50 latency: the candidate's lowest is 25.0 ms, "
+                      "25 % above the baseline's 20.0 ms (20 % is allowed)", slower["misses"])
+        # The tail alone can be slower.
+        tail = self._compare(baseline, [self._timed("c1", 20.0, 90.0), self._timed("c2", 20.0, 95.0)])
+        self.assertEqual((tail["latency"][0]["slower"], tail["gate"]), (["p95"], "MISS"))
+        # So can the second arm alone.
+        both = [[self._timed(f"{side}{i}", 20.0, arms=self.BOTH) for i in (1, 2)] for side in "bc"]
+        for run in both[1]:
+            run["arms"][1]["queries"] = self._timed("x", 30.0)["arms"][0]["queries"]
+        self.assertEqual([lat["verdict"] for lat in self._compare(*both)["latency"]], ["PASS", "MISS"])
+        self.assertEqual(len(self._compare(*both)["misses"]), 2)
+
+    def _not_judged(self, baseline: list[dict], candidate: list[dict], why: str, left_out: int = 0) -> dict:
+        """The latencies are given without a verdict, and the gate's line says so."""
+        result = self._compare(baseline, candidate)
+        self.assertIsNone(result["latency_allowed"])
+        self.assertTrue(any(line.startswith("  not judged: ") and why in line for line in self._lines(result)), result["latency_limit"])
+        self.assertTrue(all("verdict" not in lat and lat["ratio"] for lat in result["latency"]))
+        self.assertEqual((result["misses"], result["gate"]), ([], "PASS"))
+        more = f"; {left_out} left out, named above" if left_out else ""
+        self.assertEqual(self._lines(result)[-1], f"GATE: PASS (latency was not judged{more})")
+        return result
+
+    def test_a_machine_in_use_raises_what_is_allowed(self) -> None:
+        """By the widest spread within a side: one arm of one run shows it, by its median or its tail."""
+        for busy in ("baseline", "candidate"):
+            for p50, p95, measure in ((1.25, 2.0, "p50"), (1.0, 2.5, "p95")):
+                for factor, verdict in ((1.5, None), (1.51, "MISS")):
+                    with self.subTest(busy=busy, measure=measure, factor=factor):
+                        level = {"baseline": 20.0, "candidate": 20.0 * factor}
+                        runs = {side: [self._timed(f"{side[0]}{i}", low, arms=self.BOTH) for i in (1, 2, 3)] for side, low in level.items()}
+                        runs[busy][2]["arms"][1]["queries"] = self._timed("x", level[busy] * p50, level[busy] * p95)["arms"][0]["queries"]
+                        result = self._compare(runs["baseline"], runs["candidate"])
+                        lines = self._lines(result)
+                        self.assertAlmostEqual(result["latency_allowed"], 0.5)
+                        self.assertTrue(any(line.startswith(
+                            "  judged in part: the machine was in use, or the build's own latency is uneven: "
+                            f"the {busy}'s own runs of hybrid_only differ by 25 % in {measure}. "
+                            "With that and the usual 20 %, only a candidate more than 50 % slower is called slower.") for line in lines), lines)
+                        self.assertEqual([lat.get("verdict") for lat in result["latency"]], [verdict] * 2)
+                        self.assertIn(f"GATE: {verdict or 'PASS'} (slower was judged only above 50 %)", lines)
+                        shown = {line.split("%")[-1].strip() for line in lines if line.startswith(("  fused_default  p", "  hybrid_only    p"))}
+                        self.assertEqual(shown, {verdict or ""})  # and never a PASS
+                        if verdict:
+                            self.assertIn("fused_default p50 latency: the candidate's lowest is 30.2 ms, 51 % above the baseline's "
+                                          "20.0 ms (50 % is allowed, with the spread of the runs)", result["misses"])
+        # A figure that is not slower is not judged either, though the one beside it is.
+        lines = self._lines(self._compare([self._timed("b1", 20.0, 60.0), self._timed("b2", 25.0, 60.0)],
+                                          [self._timed("c1", 31.0, 60.0), self._timed("c2", 31.0, 60.0)]))
+        self.assertEqual([line.split("]")[-1].split() for line in lines if line.startswith("  fused_default  p")],
+                         [["+55", "%", "MISS"], ["+0", "%"]])
+        # As much as is allowed between the sides is allowed within one.
+        apart = [self._timed("b1", 20.0), self._timed("b2", 24.0)]
+        self.assertIsNone(self._compare(apart, [self._timed("c1", 20.0), self._timed("c2", 20.0)])["latency_limit"])
+
+    def test_an_arm_that_waits_for_a_language_model_says_nothing_about_the_machine(self) -> None:
+        for technique, asking in (("recall_enable_hyde", "bc"), ("recall_enable_self_query", "bc"), ("recall_enable_hyde", "c")):
+            sides = {side: [self._timed(f"{side}{i}", 20.0, arms=self.BOTH) for i in (1, 2)] for side in "bc"}
+            for side, runs in sides.items():
+                for run, waited in zip(runs, (800.0, 2400.0), strict=True):
+                    run["arms"][1]["queries"] = self._timed("x", waited)["arms"][0]["queries"]
+                    if side in asking:
+                        run["arms"][1]["overrides"] = {technique: True}
+            with self.subTest(technique, asking=asking):
+                result = self._compare(sides["b"], sides["c"])
+                self.assertEqual((result["latency_allowed"], result["latency_limit"]), (0.2, None))
+                self.assertEqual([(lat["arm"], lat.get("verdict")) for lat in result["latency"]], [("fused_default", "PASS"), ("hybrid_only", None)])
+                self.assertEqual(result["left_out"], ["arm hybrid_only latency: it waits for a language model"])
+                self.assertEqual({q["arm"] for q in result["quality"]}, set(self.BOTH))
+                # Its figures are there all the same.
+                self.assertTrue(any(line.startswith("  hybrid_only    p50") and line.endswith("candidate 800.0 [2400.0]  +0 %  (waits for a language model)")
+                                    for line in self._lines(result)))
+        for runs in sides.values():
+            for run in runs:
+                run["arms"] = [{**run["arms"][1], "overrides": {"recall_enable_hyde": True}}]
+        self._not_judged(sides["b"], sides["c"], "every arm waits for a language model", left_out=1)
+
+    def test_latency_gets_no_verdict_from_one_run(self) -> None:
+        result = self._not_judged([self._timed("b1", 20.0), self._timed("b2", 20.0)], [self._timed("c1", 90.0)],
+                                  "the candidate has one run")
+        self.assertEqual(result["latency"][0]["ratio"]["p50"], 4.5)
+
+    def test_latency_gets_no_verdict_when_one_side_was_run_after_the_other(self) -> None:
+        early, late = [self._timed(f"b{i}", 20.0) for i in (1, 2)], [self._timed(f"c{i}", 60.0) for i in (2, 3)]
+        for baseline, candidate in ((early, late), (late, early)):
+            self._not_judged(baseline, candidate, "no run of the candidate was made between the baseline's first and last")
+        late[0]["timestamp"] = "2026-12-24T09:01:59+00:00"  # between the baseline's two
+        self.assertEqual(self._compare(early, late)["gate"], "MISS")
+        # A, B, B, A: a load during the two runs in the middle would look like a difference as well.
+        late[1]["timestamp"] = "2026-12-24T09:02:00+00:00"
+        self._not_judged(early, late, "no run of the baseline was made between the candidate's first and last")
+        self._not_judged(late, early, "no run of the candidate was made between the baseline's first and last")
+        del late[0]["timestamp"]
+        self._not_judged(early, late, "not every run records when it was made")
+
+    def test_an_arm_with_no_latencies_in_a_run_gets_no_latency_verdict(self) -> None:
+        candidate = self._runs("c", 0.8, 0.8, arms=self.BOTH)
+        for query in candidate[0]["arms"][1]["queries"]:
+            query["latency_ms"] = None
+        result = self._compare(self._runs("b", 0.8, 0.8, arms=self.BOTH), candidate)
+        self.assertEqual([lat["arm"] for lat in result["latency"]], ["fused_default"])
+        self.assertIn("arm hybrid_only latency: no query latencies in some run", result["left_out"])
+        self.assertEqual({q["arm"] for q in result["quality"]}, set(self.BOTH))
+        self.assertEqual(self._lines(result)[-1], "GATE: PASS (1 left out, named above)")
+
+    def test_runs_that_timed_no_query_are_compared_on_quality(self) -> None:
+        result = self._compare(self._runs("b", 0.8, 0.8), self._runs("c", 0.8, 0.8, latencies=()))
+        self.assertEqual((result["latency"], result["latency_allowed"], result["latency_limit"], result["gate"]),
+                         ([], None, "no arm has query latencies in every run", "PASS"))
+
+    # -- without a verdict -----------------------------------------------------------
     def test_abstention_is_reported_without_a_verdict(self) -> None:
-        result = self._compare([_recall_run("neo4j", "b1", abstain=1.0), _recall_run("neo4j", "b2", abstain=1.0)],
-                               [_recall_run("postgres", "c1", abstain=0.0)])
+        result = self._compare(self._runs("b", 0.8, 0.8, abstain=1.0), self._runs("c", 0.8, abstain=0.0))
         abst = result["abstention"][0]
         self.assertEqual((abst["baseline"]["mean"], abst["candidate"]["mean"]), (1.0, 0.0))
         self.assertNotIn("verdict", abst)
@@ -6356,9 +6493,8 @@ class RecallCompareTest(SimpleTestCase):
         self.assertEqual(result["gate"], "PASS")
 
     def test_per_category_means_carry_no_verdict(self) -> None:
-        result = self._compare(
-            [_recall_run("neo4j", "b1", single_hop_mrr=0.6), _recall_run("neo4j", "b2", single_hop_mrr=0.8)],
-            [_recall_run("postgres", "c1", single_hop_mrr=0.1)])
+        baseline = self._runs("b", 0.8, single_hop_mrr=0.6) + [_recall_run("postgres", "b2", single_hop_mrr=0.8)]
+        result = self._compare(baseline, self._runs("c", 0.8, single_hop_mrr=0.1))
         cats = result["by_category"]["fused_default"]
         self.assertAlmostEqual(cats["single_hop"]["mrr"]["baseline"], 0.7)
         self.assertAlmostEqual(cats["single_hop"]["mrr"]["candidate"], 0.1)
@@ -6366,37 +6502,154 @@ class RecallCompareTest(SimpleTestCase):
         self.assertNotIn("mrr", cats["negative"])  # no positive queries there
         self.assertEqual(result["gate"], "PASS")
 
-    def test_arms_and_k_values_not_shared_are_left_out(self) -> None:
-        result = self._compare(
-            [_recall_run("neo4j", "b1", arms=("fused_default", "hybrid_only"), ks=(1, 5)),
-             _recall_run("neo4j", "b2", arms=("fused_default", "hybrid_only"), ks=(1, 5))],
-            [_recall_run("postgres", "c1", arms=("fused_default",), ks=(1,))])
+    # -- what only some runs share ------------------------------------------------------
+    def test_arms_and_k_values_not_shared_are_left_out_and_the_gate_says_so(self) -> None:
+        result = self._compare(self._runs("b", 0.8, 0.8, arms=self.BOTH, ks=(1, 5)), self._runs("c", 0.8, 0.8, ks=(1,)))
         self.assertEqual((result["arms"], result["ks"]), (["fused_default"], [1]))
-        self.assertTrue(any("hybrid_only" in item for item in result["left_out"]))
-        self.assertTrue(any("recall@5" in item for item in result["left_out"]))
+        self.assertEqual(result["left_out"], ["recall@5: not scored in every run", "arm hybrid_only: not run (or skipped) in every run"])
         self.assertEqual({q["metric"] for q in result["quality"]}, {"mrr", "recall@1"})
+        self.assertEqual(self._lines(result)[-1], "GATE: PASS (2 left out, named above)")
+        one_run = self._compare(self._runs("b", 0.8, 0.8, arms=self.BOTH), self._runs("c", 0.8))
+        self.assertEqual(self._lines(one_run)[-1], "GATE: PASS (latency was not judged; 1 left out, named above)")
 
-    def test_an_arm_run_with_different_settings_is_left_out(self) -> None:
-        result = self._compare(
-            [_recall_run("neo4j", "b1", arms=("fused_default", "hybrid_only")),
-             _recall_run("neo4j", "b2", arms=("fused_default", "hybrid_only"))],
-            [_recall_run("postgres", "c1", arms=("fused_default",)) | {"arms": [
-                _recall_run("postgres", "x")["arms"][0],
-                {**_recall_run("postgres", "x", arms=("hybrid_only",))["arms"][0],
-                 "overrides": {"recall_enable_hybrid": False}},
-            ]}])
-        self.assertEqual(result["arms"], ["fused_default"])
-        self.assertTrue(any("hybrid_only" in item and "different settings" in item
-                            for item in result["left_out"]))
+    # How a run can have run an arm otherwise, and what is said of it.
+    _WAYS = (
+        ({"overrides": {"recall_enable_hybrid": False}}, "recall_enable_hybrid", "<not recorded>", False),
+        ({"use_recall_layer": False}, "use_recall_layer", True, False),
+        ({"cross_encoder_loaded": False}, "cross-encoder", "as set", "failed to load"),
+    )
 
+    def test_an_arm_that_a_side_ran_in_two_ways_is_left_out(self) -> None:
+        for change, what, was, now in self._WAYS:
+            for odd in (0, 1, 2):
+                with self.subTest(what, odd=odd):
+                    sides = [self._runs(side, 0.8, 0.8, 0.8, arms=self.BOTH) for side in "bc"]
+                    sides[1][odd]["arms"][1].update(change)
+                    result = self._compare(*sides)
+                    told = [f"{json.dumps(was)} in {', '.join(f'c{i}' for i in (1, 2, 3) if i != odd + 1)}", f"{json.dumps(now)} in c{odd + 1}"]
+                    self.assertEqual((result["arms"], result["left_out"]), (["fused_default"], [
+                        f"arm hybrid_only: within the candidate {what} is {', '.join(told if odd else told[::-1])}"]))
+                    self.assertEqual(result["differences"], [])  # not even its own
+
+    def test_an_arm_that_the_sides_ran_differently_is_compared_and_the_difference_named(self) -> None:
+        """An arm the change redefined, or whose cross-encoder no longer loads, is what the comparison is for."""
+        for change, what, was, now in self._WAYS:
+            with self.subTest(what):
+                candidate = self._runs("c", 0.5, 0.5)
+                for run in candidate:
+                    run["arms"][0].update(change)
+                result = self._compare(self._runs("b", 0.8, 0.8), candidate)
+                self.assertEqual(result["differences"], [
+                    {"name": f"arm fused_default: {what}", "baseline": was, "candidate": now, "in_use": True}])
+                self.assertEqual((result["left_out"], result["gate"]), ([], "MISS"))
+                self.assertFalse([note for note in result["notes"] if "cross-encoder" in note])  # it loaded on one side
+        # Without its cross-encoder on both sides, it is compared as it ran, with a note.
+        sides = [self._runs(side, 0.8, 0.8, 0.8) for side in "bc"]
+        for run in sum(sides, []):
+            run["arms"][0]["cross_encoder_loaded"] = False
+        result = self._compare(*sides)
+        self.assertEqual((result["left_out"], result["differences"], result["gate"]), ([], [], "PASS"))
+        self.assertIn("  note: the cross-encoder failed to load in every run of fused_default", self._lines(result))
+
+    def test_a_setting_an_arm_sets_is_compared_as_it_was_in_force(self) -> None:
+        def side(name: str, base: int, *own: int | None) -> list[dict]:
+            runs = self._runs(name, *([0.8] * len(own)))
+            for run, value in zip(runs, own, strict=True):
+                run["base_settings"] = {**run["base_settings"], "recall_candidate_pool": base}
+                run["arms"][0]["overrides"] = {} if value is None else {"recall_candidate_pool": value}
+            return runs
+
+        named = "arm fused_default: recall_candidate_pool"
+        # Set by the candidate's arm alone: it was the run's before.
+        result = self._compare(side("b", 50, None, None), side("c", 50, 80, 80))
+        self.assertEqual(result["differences"], [{"name": named, "baseline": 50, "candidate": 80, "in_use": True}])
+        # Set to what the run has: no difference, between the sides or within one.
+        result = self._compare(side("b", 50, None, 50), side("c", 50, 50, None))
+        self.assertEqual((result["differences"], result["left_out"]), ([], []))
+        # Taken from the run by the candidate's arm alone: that run's value counts.
+        result = self._compare(side("b", 50, 50, 50), side("c", 80, None, None))
+        self.assertEqual(result["differences"], [
+            {"name": "base_settings.recall_candidate_pool", "baseline": 50, "candidate": 80, "in_use": True},
+            {"name": named, "baseline": 50, "candidate": 80, "in_use": True}])
+
+    def test_an_arm_that_one_run_in_the_middle_lacks_is_left_out(self) -> None:
+        baseline = self._runs("b", 0.8, 0.8, 0.8, arms=self.BOTH)
+        baseline[1]["arms"][1].update(status="SKIPPED", metrics=None)
+        result = self._compare(baseline, self._runs("c", 0.8, 0.8, arms=self.BOTH))
+        self.assertEqual(result["left_out"], ["arm hybrid_only: not run (or skipped) in every run"])
+
+    # -- what differs between the sides ---------------------------------------------------
+    def test_each_difference_between_the_sides_is_named(self) -> None:
+        baseline, candidate = self._runs("b", 0.8, 0.8, 0.8, store="neo4j"), self._runs("c", 0.8, 0.8, 0.8)
+        for run in baseline:
+            run["version"] = "0.21.340"
+        for run in candidate:
+            run["version"] = "0.21.341"
+            run["embedder"] = "local:BAAI/bge-m3"
+            run["flags"]["llm_model"] = "lab:small"
+            run["base_settings"].update(recall_candidate_pool=40, new_knob=True)
+        result = self._compare(baseline, candidate)
+        self.assertEqual([(d["name"], d["baseline"], d["candidate"], d["in_use"]) for d in result["differences"]], [
+            ("memory_store", "neo4j", "postgres", True),
+            ("version", "0.21.340", "0.21.341", True),
+            ("embedder", "<not recorded>", "local:BAAI/bge-m3", True),
+            ("llm_model", None, "lab:small", True),
+            ("base_settings.recall_candidate_pool", 50, 40, True),
+            ("base_settings.new_knob", "<not recorded>", True, True),
+        ])
+        self.assertEqual((result["baseline"]["store"], result["candidate"]["version"], result["gate"]), ("neo4j", "0.21.341", "PASS"))
+        self.assertIn("  differs: base_settings.recall_candidate_pool: 50 → 40", self._lines(result))
+
+    def test_a_change_of_code_alone_is_compared_and_said_to_be_unrecorded(self) -> None:
+        result = self._compare(self._runs("b", 0.8, 0.8), self._runs("c", 0.8, 0.8))
+        self.assertEqual((result["differences"], result["gate"]), ([], "PASS"))
+        self.assertIn("  differs: nothing that the runs record; they do not record a change of code", self._lines(result))
+
+    def test_a_setting_that_no_arm_took_from_its_run_is_named_as_that(self) -> None:
+        def sides(**arm: Any) -> list[list[dict]]:
+            made = [self._runs(side, 0.8, 0.8, arms=self.BOTH) for side in "bc"]
+            for side, runs in enumerate(made):
+                for run in runs:
+                    run["base_settings"].update(recall_enable_hyde=bool(side), cross_encoder_enabled=bool(side))
+                    run["arms"][0]["overrides"] = {"recall_enable_hyde": False}  # it sets its own
+                    run["arms"][1].update(arm)
+            return made
+
+        # The other arm runs without the recall layer, whose settings are the recall_* ones.
+        result = self._compare(*sides(use_recall_layer=False))
+        self.assertEqual({d["name"]: d["in_use"] for d in result["differences"]},
+                         {"base_settings.recall_enable_hyde": False, "base_settings.cross_encoder_enabled": True})
+        self.assertIn("  differs: base_settings.recall_enable_hyde: False → True (no compared arm took it from its run)", self._lines(result))
+        self.assertTrue(all(d["in_use"] for d in self._compare(*sides())["differences"]))  # the second arm takes both
+
+    def test_a_store_that_fills_up_is_named_and_not_refused(self) -> None:
+        def at_start(prefix: str, *held: int, **flags: Any) -> list[dict]:
+            runs = self._runs(prefix, *[0.8] * len(held))
+            for run, n in zip(runs, held, strict=True):
+                run["cluster_conversations_at_start"] = n
+                run["flags"].update(flags)
+            return runs
+
+        filled = self._compare(at_start("b", 118, 119), at_start("c", 118, 121))
+        self.assertEqual(filled["differences"], [{"name": "conversations of others in the store", "baseline": "118, 119",
+                                                  "candidate": "118, 121", "in_use": True}])
+        self.assertEqual(self._compare(at_start("b", 118, 119), at_start("c", 118, 119))["differences"], [])
+        for flag in ("snapshot", "wipe"):  # a clean room, whatever the store held before
+            self.assertEqual(self._compare(at_start("b", 0, 0), at_start("c", 118, 121, **{flag: True}))["differences"], [])
+
+    # -- the printed form -------------------------------------------------------------
     def test_the_lines_end_with_the_gate(self) -> None:
-        from agentx_ai.kit.agent_memory.evals.recall_compare import format_comparison
-        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
-        passed = format_comparison(self._compare(baseline, [_recall_run("postgres", "c1")]))
-        self.assertEqual(passed[-1], "GATE: PASS")
-        self.assertIn("baseline neo4j (2 runs) vs candidate postgres (1 runs)", passed[0])
-        missed = format_comparison(self._compare(baseline, [_recall_run("postgres", "c1", mrr=0.1)]))
-        self.assertIn("GATE: MISS", missed)
+        passed = self._lines(self._compare(self._runs("b", 0.8, 0.8, store="neo4j"), self._runs("c", 0.8)))
+        self.assertEqual(passed[-1], "GATE: PASS (latency was not judged)")
+        self.assertEqual(passed[0], "Recall comparison — baseline (2 runs) vs candidate (1 run)")
+        self.assertEqual(passed[1], "  differs: memory_store: neo4j → postgres")
+        self.assertIn("  corpus mini (5 facts, 1 entities, 1 turns), 4 queries", passed)
+        self.assertIn("  note: two baseline runs are a weak measure of noise; make three or more", passed)
+        judged = self._lines(self._compare(self._runs("b", 0.8, 0.8, 0.8), self._runs("c", 0.8, 0.8)))
+        self.assertEqual(judged[-1], "GATE: PASS")
+        self.assertFalse(any("weak measure" in line or "not judged" in line for line in judged))
+        missed = self._lines(self._compare(self._runs("b", 0.8, 0.8), self._runs("c", 0.1)))
+        self.assertIn("GATE: MISS (latency was not judged)", missed)
         self.assertTrue(missed[-1].startswith("  miss: fused_default mrr"))
 
     # -- refusals ------------------------------------------------------------------
@@ -6405,131 +6658,147 @@ class RecallCompareTest(SimpleTestCase):
         with self.assertRaisesRegex(CompareError, pattern):
             self._compare(baseline, candidate)
 
-    def test_refuses_a_side_with_no_run(self) -> None:
-        self._refused("baseline directory holds no eval_recall run file", [], [_recall_run("postgres", "c1")])
-        self._refused("candidate directory holds no eval_recall run file",
-                      [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")], [])
+    def test_refuses_a_side_with_too_few_runs(self) -> None:
+        self._refused("baseline directory holds no eval_recall run file", [], self._runs("c", 0.8))
+        self._refused("candidate directory holds no eval_recall run file", self._runs("b", 0.8, 0.8), [])
+        self._refused("noise needs at least two", self._runs("b", 0.8), self._runs("c", 0.8))
 
-    def test_refuses_a_run_that_names_no_store(self) -> None:
-        self._refused("baseline run b2 names no memory store",
-                      [_recall_run("neo4j", "b1"), _recall_run(None, "b2")], [_recall_run("postgres", "c1")])
+    def test_refuses_a_run_given_twice(self) -> None:
+        baseline, candidate = self._runs("b", 0.8, 0.8), self._runs("c", 0.8, 0.8)
+        self._refused("the same run is given more than once: b2$", baseline, [baseline[1], candidate[0]])
+        self._refused("the same run is given more than once: b1$", [baseline[0], baseline[0]], candidate)
+        self._refused("the same run is given more than once: c1$", baseline, [candidate[0], candidate[0]])
 
-    def test_refuses_a_side_whose_runs_name_different_stores(self) -> None:
-        self._refused("candidate runs name different memory stores",
-                      [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")],
-                      [_recall_run("postgres", "c1"), _recall_run("neo4j", "c2")])
+    def _one_run_differs(self, change: Callable[[dict], Any]) -> tuple[list[dict], list[dict]]:
+        """Two sides of two runs, of which the candidate's second differs by ``change``."""
+        baseline, candidate = self._runs("b", 0.8, 0.8), self._runs("c", 0.8, 0.8)
+        change(candidate[1])
+        return baseline, candidate
 
-    def test_refuses_two_sides_on_the_same_store(self) -> None:
-        self._refused("both directories hold runs on the neo4j store",
-                      [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")], [_recall_run("neo4j", "c1")])
+    def test_refuses_runs_that_do_not_measure_the_same_thing(self) -> None:
+        def rename(run: dict) -> None:
+            for query in run["arms"][0]["queries"][:2]:
+                query["name"] += "_reworded"
 
-    def test_refuses_a_baseline_of_one_run(self) -> None:
-        self._refused("noise needs at least two", [_recall_run("neo4j", "b1")], [_recall_run("postgres", "c1")])
+        for change, told in (
+            (lambda run: run["corpus"].update(name="external"), r'the corpus is "mini \(5 .*" in .*, "external \(5 .*" in candidate c2'),
+            (lambda run: run["corpus"].update(facts=6), "the corpus is .*6 facts"),
+            (lambda run: run["corpus"].update(entities=2), "the corpus is .*2 entities"),
+            (lambda run: run["corpus"].update(turns=2), "the corpus is .*2 turns"),
+            (rename, r"4 queries were not asked in every run: q_premise_0 \(negative\), q_premise_0_reworded \(negative\), "),
+            (lambda run: run["arms"][0]["queries"][3].update(category="temporal"), "2 queries were not asked in every run"),
+            (lambda run: run["flags"].update(negative_k=5), r"flags\.negative_k is 3 in .*, 5 in candidate c2"),
+            (lambda run: run.update(pipeline_version=2), "pipeline_version is 1 in .*, 2 in candidate c2"),
+            # Recall is asked for enough to score the highest k, and searches the wider for it.
+            (lambda run: run["flags"].update(top_k=20), "the number of results asked for is 10 in .*, 20 in candidate c2"),
+            (lambda run: run["flags"].update(ks=[1, 5, 50]), "the number of results asked for is 10 in .*, 50 in candidate c2"),
+        ):
+            with self.subTest(told):
+                self._refused("the runs do not measure the same thing: " + told, *self._one_run_differs(change))
+        many = self._runs("c", 0.8, queries=12)
+        self._refused(r"8 queries were not asked in every run: (q_premise_\d+ \(single_hop\), ){5}…", self._runs("b", 0.8, 0.8), many)
+        # The same number of results, asked for in another way.
+        self.assertEqual(self._compare(*self._one_run_differs(lambda run: run["flags"].update(top_k=5, ks=[1, 5, 10])))["ks"], [1, 5])
 
-    def test_refuses_runs_over_different_corpora_or_numbers_of_queries(self) -> None:
-        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
-        self._refused("differ in their corpus or number of queries",
-                      baseline, [_recall_run("postgres", "c1", queries=6)])
-        other = _recall_run("postgres", "c1")
-        other["corpus"] = {**other["corpus"], "name": "external"}
-        self._refused("differ in their corpus", baseline, [other])
+    def test_refuses_a_corpus_that_says_something_else_where_the_runs_record_it(self) -> None:
+        baseline, candidate = self._runs("b", 0.8, 0.8), self._runs("c", 0.8, 0.8)
+        for run in (*baseline, candidate[1]):
+            run["corpus"]["digest"] = "aa"
+        self.assertEqual(self._compare(baseline, candidate)["gate"], "PASS")  # one is older and cannot tell
+        candidate[1]["corpus"]["digest"] = "bb"
+        self._refused("the corpus says something else in baseline b1, baseline b2 than in candidate c2", baseline, candidate)
 
-    def _made_differently(self, change) -> tuple[list[dict], list[dict]]:
-        """Refused when one candidate run differs from the rest by ``change``."""
-        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
-        odd = _recall_run("postgres", "c2")
-        change(odd)
-        return baseline, [_recall_run("postgres", "c1"), odd]
+    def test_refuses_a_side_that_mixes_two_ways(self) -> None:
+        for change, told in (
+            (lambda run: run.update(memory_store="neo4j"), 'memory_store is "postgres" in c1, "neo4j" in c2'),
+            (lambda run: run.pop("memory_store"), 'memory_store is "postgres" in c1, "<not recorded>" in c2'),
+            (lambda run: run.update(version="0.21.341"), 'version is "<not recorded>" in c1, "0.21.341" in c2'),
+            (lambda run: run.update(embedder="cloud:other"), 'embedder is "<not recorded>" in c1, "cloud:other" in c2'),
+            (lambda run: run["flags"].update(llm_model="lab:small"), 'llm_model is null in c1, "lab:small" in c2'),
+            (lambda run: run["base_settings"].update(recall_candidate_pool=40), r"base_settings\.recall_candidate_pool is 50 in c1, 40 in c2"),
+            (lambda run: run["base_settings"].pop("cross_encoder_enabled"),
+             r'base_settings\.cross_encoder_enabled is true in c1, "<not recorded>" in c2'),
+        ):
+            with self.subTest(told):
+                baseline, candidate = self._one_run_differs(change)
+                self._refused("the candidate runs were not all made the same way: " + told + "$", baseline, candidate)
+        self._refused("the baseline runs were not all made the same way", *reversed(self._one_run_differs(lambda run: run.update(version="1"))))
+        third = self._runs("c", 0.8, 0.8, 0.8)
+        third[2]["version"] = "1"
+        self._refused('version is "<not recorded>" in c1, c2, "1" in c3', self._runs("b", 0.8, 0.8), third)
 
-    def test_refuses_runs_with_a_different_top_k(self) -> None:
-        self._refused(r"not made the same way: flags\.top_k is 10 in baseline b1, baseline b2, "
-                      r"candidate c1, 20 in candidate c2",
-                      *self._made_differently(lambda r: r["flags"].update(top_k=20)))
-
-    def test_refuses_runs_with_a_different_negative_k(self) -> None:
-        self._refused(r"flags\.negative_k is 3 in .*, 5 in candidate c2",
-                      *self._made_differently(lambda r: r["flags"].update(negative_k=5)))
-
-    def test_refuses_runs_with_a_different_only(self) -> None:
-        self._refused(r'flags\.only is null in .*, "q_premise_0" in candidate c2',
-                      *self._made_differently(lambda r: r["flags"].update(only="q_premise_0")))
-
-    def test_refuses_runs_with_a_different_category(self) -> None:
-        self._refused(r'flags\.category is null in .*, "single_hop" in candidate c2',
-                      *self._made_differently(lambda r: r["flags"].update(category="single_hop")))
-
-    def test_refuses_runs_with_different_base_settings_and_names_the_keys(self) -> None:
-        def change(run):
-            run["base_settings"].update(recall_candidate_pool=40, embedding_provider="openai")
-        baseline, candidate = self._made_differently(change)
-        from agentx_ai.kit.agent_memory.evals.recall_compare import CompareError
-        with self.assertRaises(CompareError) as caught:
-            self._compare(baseline, candidate)
-        message = str(caught.exception)
-        self.assertIn("base_settings.embedding_provider is", message)
-        self.assertIn("base_settings.recall_candidate_pool is 50 in", message)
-        self.assertIn("40 in candidate c2", message)
-        self.assertNotIn("cross_encoder_enabled", message)
-
-    def test_refuses_a_base_setting_one_run_lacks(self) -> None:
-        self._refused(r"base_settings\.cross_encoder_enabled is true in .*, \"<absent>\" in candidate c2",
-                      *self._made_differently(lambda r: r["base_settings"].pop("cross_encoder_enabled")))
-
-    def test_an_arm_with_no_latencies_in_a_run_gets_no_latency_verdict(self) -> None:
-        both = ("fused_default", "hybrid_only")
-        candidate = _recall_run("postgres", "c1", arms=both)
-        candidate["arms"][1]["queries"] = []
-        result = self._compare([_recall_run("neo4j", "b1", arms=both), _recall_run("neo4j", "b2", arms=both)],
-                               [candidate])
-        self.assertEqual([lat["arm"] for lat in result["latency"]], ["fused_default"])
-        self.assertIn("arm hybrid_only latency: no query latencies in some run", result["left_out"])
-        self.assertEqual({q["arm"] for q in result["quality"]}, set(both))
-        self.assertEqual(result["gate"], "PASS")
-
-    def test_refuses_when_nothing_is_left_to_judge(self) -> None:
-        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
-        unscored = _recall_run("postgres", "c1")
+    def test_refuses_when_nothing_is_left_to_compare(self) -> None:
+        baseline = self._runs("b", 0.8, 0.8)
+        self._refused("no arm was run by every run", baseline, self._runs("c", 0.8, arms=("hybrid_only",)))
+        self._refused("no k value is scored in every run", baseline, self._runs("c", 0.8, ks=(10,)))
+        unscored = self._runs("c", 0.8)
         for metric in ("mrr", "recall@1", "recall@5"):
-            unscored["arms"][0]["metrics"][metric] = None
-        self._refused("no quality measure is scored in every run", baseline, [unscored])
-        self._refused("no arm has query latencies in every run",
-                      baseline, [_recall_run("postgres", "c1", latencies=())])
-
-    def test_refuses_when_no_arm_or_k_value_is_shared(self) -> None:
-        baseline = [_recall_run("neo4j", "b1"), _recall_run("neo4j", "b2")]
-        self._refused("no arm was run in the same way by every run",
-                      baseline, [_recall_run("postgres", "c1", arms=("hybrid_only",))])
-        self._refused("no k value is scored in every run", baseline, [_recall_run("postgres", "c1", ks=(10,))])
+            unscored[0]["arms"][0]["metrics"][metric] = None
+        self._refused("no quality measure is scored in every run", baseline, unscored)
 
 
 class EvalRecallRunFileStoreTest(SimpleTestCase):
-    """A saved eval_recall run and its index line name the memory store it ran on
+    """A saved eval_recall run and its index line say how it was made
     (the run is persisted from made-up results; no store is opened)."""
 
-    def test_the_run_file_and_the_index_line_name_the_store(self) -> None:
+    def test_the_run_file_and_the_index_line_say_what_ran(self) -> None:
+        from dataclasses import replace
         from types import SimpleNamespace
+        from agentx_ai.kit.agent_memory.evals.recall_corpus import CorpusSpec, GoldenQuery, SeedEntity, SeedFact, SeedTurn
         from agentx_ai.management.commands import eval_recall as er
 
-        settings = SimpleNamespace(cross_encoder_enabled=True, cross_encoder_model="ce",
-                                   reranking_enabled=True, embedding_provider="local")
-        corpus = SimpleNamespace(name="mini", facts=[1, 2], entities=[1], turns=[1])
-        queries = [SimpleNamespace(category="single_hop"), SimpleNamespace(category="negative")]
+        shaping = {"recall_enable_hybrid": True, "recall_hyde_model": "", "retrieval_weight_recency": 0.2, "default_top_k": 10,
+                   "channel_active_boost": 1.2, "cross_encoder_enabled": True, "cross_encoder_model": "ce",
+                   "reranking_enabled": True, "embedding_provider": "local"}
+        settings = SimpleNamespace(model_dump=lambda: {**shaping, "postgres_uri": "not for a file", "retrieval_cache_enabled": True})
+        queries = (GoldenQuery("q_chair", "single_hop", "Who chairs?", ("chair",)), GoldenQuery("q_none", "negative", "And who sings?"))
+        corpus = CorpusSpec("mini", (SeedFact("chair", "The eldest member chairs."),), (), (), queries)
         arm_results = [{"name": "fused_default", "status": "OK",
                         "metrics": {"mrr": 1.0, "recall@1": 1.0}, "queries": []}]
         with tempfile.TemporaryDirectory() as out, \
                 patch("agentx_ai.kit.agent_memory.config.get_settings", return_value=settings), \
-                patch("agentx_ai.kit.agent_memory.config.get_recall_settings", return_value={}), \
+                patch("agentx_ai.kit.agent_memory.portability.schema.current_embedder_info",
+                      return_value=SimpleNamespace(provider_model="local:mini-embedder")), \
                 patch("agentx_ai.kit.agent_memory.memory.backend.memory_store", return_value="postgres"):
             opts = {"output_dir": out, "only": None, "category": None, "top_k": 10,
-                    "llm_model": None, "snapshot": False}
+                    "llm_model": None, "snapshot": False, "wipe": True}
             er.Command(stdout=io.StringIO())._persist_run(opts, corpus, queries, arm_results, (1,), 0)
             (run_path,) = Path(out).glob("*_recall_mini.json")
             run = json.loads(run_path.read_text())
             index = [json.loads(line) for line in (Path(out) / "index.jsonl").read_text().splitlines()]
-        self.assertEqual(run["memory_store"], "postgres")
+        from agentx_ai import VERSION
+        self.assertEqual((run["memory_store"], run["version"], run["embedder"]), ("postgres", VERSION, "local:mini-embedder"))
+        self.assertEqual((run["flags"]["snapshot"], run["flags"]["wipe"]), (False, True))
+        self.assertEqual(run["base_settings"], shaping)
         self.assertEqual(len(index), 1)
-        self.assertEqual(index[0]["memory_store"], "postgres")
+        self.assertEqual((index[0]["memory_store"], index[0]["version"]), ("postgres", VERSION))
         self.assertEqual(index[0]["run_id"], run["run_id"])
+        # The digest is the corpus's: the same again for the same, another for anything it says otherwise.
+        digest = er.Command._digest
+        self.assertEqual(run["corpus"]["digest"], digest(replace(corpus)))
+        otherwise = [
+            replace(corpus, facts=(SeedFact("chair", "The youngest member chairs."),)),
+            replace(corpus, entities=(SeedEntity("chair", "The chair", "person"),)),
+            replace(corpus, turns=(SeedTurn("asked", "Who chairs?"),)),
+            replace(corpus, queries=(replace(queries[0], query="Who takes the chair?"), queries[1])),
+            replace(corpus, queries=(replace(queries[0], expected_fact_keys=()), queries[1])),
+        ]
+        self.assertEqual(len({digest(corpus), *map(digest, otherwise)}), 6)
+
+    def test_a_run_records_every_setting_recall_reads(self) -> None:
+        """A setting that shapes recall and is in no run file would differ between two sides unseen."""
+        import re
+        from agentx_ai.kit.agent_memory import memory
+        from agentx_ai.kit.agent_memory.config import Settings
+        from agentx_ai.management.commands.eval_recall import Command
+
+        folder = Path(memory.__file__).parent
+        source = "".join((folder / name).read_text() for name in ("retrieval.py", "recall.py"))
+        read = {plain or named for plain, named in re.findall(
+            r"""settings(?:\(\))?\.([a-z]\w*)|getattr\((?:self\.)?settings, ["']([a-z]\w*)["']""", source)} & set(Settings.model_fields)
+        self.assertLess({"recall_candidate_pool", "max_results_per_conversation", "always_include_recent_turns", "max_query_length"}, read)
+        self.assertEqual({name for name in read if not Command._shapes_recall(name)},
+                         {"retrieval_cache_enabled", "retrieval_cache_ttl_seconds", "retrieval_cache_key_prefix"})
 
 
 class EvalRecallCompareCommandTest(SimpleTestCase):
@@ -6584,24 +6853,24 @@ class EvalRecallCompareCommandTest(SimpleTestCase):
         self.write(self.candidate, _recall_run("postgres", "c1", mrr=0.79))
         code, out, _ = self.run_command()
         self.assertEqual(code, 0)
-        self.assertIn("baseline neo4j (2 runs) vs candidate postgres (1 runs)", out)
+        self.assertIn("baseline (2 runs) vs candidate (1 run)", out)
         self.assertRegex(out, r"fused_default\s+mrr\s+baseline 0\.8200 \[0\.8000–0\.8400\]\s+"
-                              r"candidate 0\.7900 \[0\.7900–0\.7900\]\s+floor 0\.7800\s+PASS")
-        self.assertEqual(out.strip().splitlines()[-1], "GATE: PASS")
+                              r"candidate 0\.7900 \[0\.7900–0\.7900\]\s+floor 0\.7795\s+PASS")
+        self.assertEqual(out.strip().splitlines()[-1], "GATE: PASS (latency was not judged)")
 
     def test_a_miss_names_it_and_exits_1(self) -> None:
         self.write(self.candidate, _recall_run("postgres", "c1", mrr=0.70))
         code, out, err = self.run_command()
         self.assertEqual(code, 1)
         self.assertIn("GATE: MISS", out)
-        self.assertIn("miss: fused_default mrr: candidate mean 0.7000 is below the floor 0.7800", out)
+        self.assertIn("miss: fused_default mrr: candidate mean 0.7000 is below the floor 0.7795", out)
         self.assertIn("missed on 1 measure", err)
 
     def test_a_refusal_says_what_is_wrong_and_exits_2(self) -> None:
-        self.write(self.candidate, _recall_run("neo4j", "c1"))
+        self.write(self.candidate, _recall_run("neo4j", "b1"))
         code, out, err = self.run_command()
         self.assertEqual(code, 2)
-        self.assertIn("both directories hold runs on the neo4j store", err)
+        self.assertIn("the same run is given more than once: b1", err)
         self.assertNotIn("GATE", out)
         empty = self.root / "empty"
         empty.mkdir()

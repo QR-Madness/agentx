@@ -20,22 +20,28 @@ restored in ``finally``.
 Usage:
     python manage.py eval_recall                       # default arms, save run
     python manage.py eval_recall --list-arms
-    python manage.py eval_recall --arms fused_default,fused_cross_encoder
+    python manage.py eval_recall --arms fused_default,fused_ce_pure
     python manage.py eval_recall --category temporal --no-save
     python manage.py eval_recall --snapshot            # clean-room (wipe+restore)
     python manage.py eval_recall --keep                # leave seeded data in place
     python manage.py eval_recall --compare BASELINE_DIR CANDIDATE_DIR
-                                                       # compare saved runs of two stores
+                                                       # compare two sets of saved runs
 
-A saved run names the memory store it ran on (``memory_store``). ``--compare`` reads
-the run files of two directories, one store each, and says whether the candidate is no
-worse than the baseline (``recall_compare``); it touches no store and no model, and
-exits 0 on a pass, 1 on a miss and 2 when the runs cannot be compared.
+A saved run records how it was made: the version, the memory store, the embedder and the
+recall settings. ``--compare`` reads the run files of two directories, such as the runs
+before and after a change, or with two values of a setting, and says whether the candidate
+is worse than the baseline (``recall_compare``) and what differs between them. It touches
+no store and no model, and exits 0 when nothing that was judged is worse, 1 on a miss and 2
+when the runs cannot be compared. Its ``GATE:`` line says what was not judged; abstention
+and the means per category never are. Save each side to a directory of its own
+(``--output-dir``), three runs or more, in turn (A, B, A, B, …) and on an idle machine:
+latency is judged in full only then.
 """
 
 import argparse
+import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, UTC
 from pathlib import Path
 from time import perf_counter
@@ -147,11 +153,11 @@ class Command(BaseCommand):
                             help="Recovery mode: wipe and restore a snapshot file, then exit.")
         parser.add_argument("--compare", nargs=2, default=None,
                             metavar=("BASELINE_DIR", "CANDIDATE_DIR"),
-                            help="Compare the saved runs of two directories (one memory store "
-                                 "each) and exit: 0 when the candidate is no worse than the "
-                                 "baseline, 1 on a miss, 2 when they cannot be compared. "
-                                 "Touches no store. With --output-dir, also writes the "
-                                 "comparison there as JSON.")
+                            help="Compare the saved runs of two directories (before and after "
+                                 "a change, for example) and exit: 0 when nothing that was "
+                                 "judged is worse (the GATE line says what was not), 1 on a "
+                                 "miss, 2 when they cannot be compared. Touches no store. With "
+                                 "--output-dir, also writes the comparison there as JSON.")
 
     # -- environment (mirrors eval_consolidation) -----------------------------
     @staticmethod
@@ -476,9 +482,25 @@ class Command(BaseCommand):
         self.stdout.write("=" * 78)
 
     # -- persistence -------------------------------------------------------------
+    @staticmethod
+    def _shapes_recall(setting: str) -> bool:
+        """Whether a memory setting has a part in what recall returns, or how fast. The
+        retrieval cache has none here: every arm runs without it."""
+        return (setting.startswith(("recall_", "retrieval_weight_", "cross_encoder_", "reranking_"))
+                or setting in ("default_top_k", "channel_active_boost", "embedding_provider", "max_query_length",
+                               "max_results_per_conversation", "always_include_recent_turns"))
+
+    @staticmethod
+    def _digest(corpus) -> str:
+        """What the corpus says, as one value: another claim, query or expected answer
+        under an old name changes it."""
+        return hashlib.sha256(json.dumps(asdict(corpus), sort_keys=True).encode()).hexdigest()[:16]
+
     def _persist_run(self, opts, corpus, queries, arm_results, ks, cluster_conversations):
-        from agentx_ai.kit.agent_memory.config import get_recall_settings, get_settings
+        from agentx_ai import VERSION
+        from agentx_ai.kit.agent_memory.config import get_settings
         from agentx_ai.kit.agent_memory.memory.backend import memory_store
+        from agentx_ai.kit.agent_memory.portability.schema import current_embedder_info
 
         out_dir = Path(opts["output_dir"]) if opts["output_dir"] else (
             Path(__file__).resolve().parents[4] / "data" / "eval_runs")
@@ -497,31 +519,27 @@ class Command(BaseCommand):
             "harness": "recall",
             "run_id": run_id,
             "timestamp": datetime.now(UTC).isoformat(),
+            "version": VERSION,
             "pipeline_version": PIPELINE_VERSION,
-            "corpus": {"name": corpus.name, "facts": len(corpus.facts),
+            "corpus": {"name": corpus.name, "digest": self._digest(corpus), "facts": len(corpus.facts),
                        "entities": len(corpus.entities), "turns": len(corpus.turns),
                        "queries": len(queries), "categories": categories},
             "flags": {"arms": [r["name"] for r in arm_results], "only": opts["only"],
                       "category": opts["category"], "top_k": opts["top_k"],
                       "ks": list(ks), "negative_k": NEGATIVE_K,
                       "llm_model": opts.get("llm_model"),
-                      "snapshot": bool(opts["snapshot"])},
-            "cluster_conversations_at_start": cluster_conversations,
+                      "snapshot": bool(opts["snapshot"]), "wipe": bool(opts["wipe"])},
+            "cluster_conversations_at_start": cluster_conversations,  # before a snapshot or a wipe
             "memory_store": store,
-            "base_settings": {
-                **get_recall_settings(),
-                "cross_encoder_enabled": settings.cross_encoder_enabled,
-                "cross_encoder_model": settings.cross_encoder_model,
-                "reranking_enabled": settings.reranking_enabled,
-                "embedding_provider": settings.embedding_provider,
-            },
+            "embedder": current_embedder_info().provider_model,
+            "base_settings": {name: value for name, value in settings.model_dump().items() if self._shapes_recall(name)},
             "arms": arm_results,
         }
         path.write_text(json.dumps(payload, indent=2, default=str))
 
         index_line = {
             "run_id": run_id, "timestamp": payload["timestamp"], "harness": "recall",
-            "corpus": corpus.name, "queries": len(queries), "memory_store": store,
+            "corpus": corpus.name, "queries": len(queries), "memory_store": store, "version": VERSION,
             "arms": {
                 r["name"]: {"mrr": r["metrics"]["mrr"],
                             **{f"recall@{k}": r["metrics"][f"recall@{k}"] for k in ks}}

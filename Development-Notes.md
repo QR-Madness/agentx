@@ -964,26 +964,40 @@ embedding provider/dispatcher singleton (provider choice + queue settings + the
 DB connection parameters (first driver/engine/client build), and job intervals
 (worker/registry boot).
 
-**Comparing two stores (`eval_recall --compare`).** Each saved run file and its `index.jsonl`
-line name the store the run was made on (`memory_store`; every run made now says `postgres`).
-The comparer is for runs of two different stores, which today means saved files: the runs made
-on Neo4j before it left are the other side. `eval_recall --compare BASELINE_DIR CANDIDATE_DIR` reads the run files of two directories (one store each, the baseline at least
-two runs) and opens no store or model. Per arm, over the arms and k values every run shares
-(the rest is printed as left out): MRR and each recall@k pass when the candidate's mean is no
-lower than the baseline's mean less its noise (highest minus lowest run); the pooled
-per-query p95 latency passes when it is no higher than the baseline's; abstention and the
-per-category means are reported without verdicts. It ends `GATE: PASS` (exit 0) or
-`GATE: MISS` naming each miss (exit 1), and refuses runs it cannot compare with a reason
-(exit 2: an empty side, a run naming no store, mixed stores, the same store twice, a
-one-run baseline, a different corpus or query count, nothing left to judge (no quality
-measure scored in every run, or no arm with latencies in every run; an arm that lacks
-latencies in some run is left out of the latency verdict), or runs not made the same way: every
-run compared must agree on `flags.top_k`, `negative_k`, `only` and `category` and on every
-key of `base_settings`, and a refusal names the keys and the runs that differ; only
-`memory_store` differs on purpose). `--output-dir` also writes the
-comparison as `*_recall_compare.json`. The rules are pure functions in
-`evals/recall_compare.py`. On a machine in use the pooled p95 swings with the load, so compare
-runs made on an idle machine (the plan's Slice 4 entry shows how much it matters).
+**Comparing two sets of runs (`eval_recall --compare BASELINE_DIR CANDIDATE_DIR`).** Is recall no
+worse than it was? The question is the same for a change and what it changes, for two values of a
+setting, and for the runs made on Neo4j before it left. Each saved run file (and its `index.jsonl`
+line) names the version and the memory store it ran on, and the run file its embedder and recall
+settings. The comparison reads the run files of two directories, one per side, and opens no store and
+no model.
+- **To make the runs:** save each side to a directory of its own (`--output-dir`), three runs or more,
+  in turn (A, B, A, B, …), on an idle machine.
+- **What must agree:** the corpus (its sizes, and what it says where the runs record that), the
+  queries by name, the number of results asked for (the highest k or `--top-k`), `negative_k` and the
+  pipeline's version, in every run. Within a side, also the version, the store, the embedder, the
+  language model and every key of `base_settings`. Between the sides those may differ, and each that
+  does is printed (`differs:`), the way an arm was run among them: its own overrides, or a
+  cross-encoder that no longer loads. An arm sets some settings for itself, and a base setting that no
+  compared arm took from its run is printed as that.
+- **Quality** (MRR and each recall@k, per arm): the candidate passes when its mean is no lower than
+  the baseline's mean less its noise (highest minus lowest run) and less 0.0005, which in the built-in
+  corpus is one answer slipping one place, from the seventh or lower.
+- **Latency** (p50 and p95, per arm): each side is represented by the lowest value of its runs, since
+  load only adds time, and the candidate's may be 20 % higher. If an arm's p50 or p95 differs by more
+  than that between a side's own runs, the machine was in use, or the build's own latency is uneven: the
+  widest such spread is then allowed on top, and a candidate below that is not judged. Nothing is with
+  one run on a side, or unless each side has a run between the other's first and last: a load during one
+  side's runs alone would look like a difference. The figures are printed in every case, with the
+  reason. A load too light to show in them goes unseen. An arm that asks a language model (HyDE,
+  self-query) is not judged: it waits for a provider.
+- **Without a verdict:** abstention and the per-category means. Arms and k values that not every run
+  shares are left out by name, and so is an arm that one side ran in two ways.
+- **The end:** `GATE: PASS` (exit 0) or `GATE: MISS` naming each miss (exit 1), both saying on the
+  same line when latency was not judged, or only in part, and how much was left out; or a refusal with
+  its reason (exit 2). `--output-dir` also writes the comparison as `*_recall_compare.json`.
+
+The rules are pure functions in `evals/recall_compare.py`, whose docstring says how they fared on saved
+runs of a store compared with other runs of the same store.
 
 **Embedding call-site contract:** pass **lists** to `embed()` — the queue only coalesces
 requests that are concurrently in flight from different threads; a sequential
