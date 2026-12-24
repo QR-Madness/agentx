@@ -41,7 +41,7 @@ PG_BACKOFF_SECONDS = 60.0  # durable-tier breaker: skip PG this long after a fai
 # render and the rehydration-overflow notice so the taught signature can't
 # drift between surfaces. (The memory-tools coaching layer repeats it as
 # *versioned* prose: layer content only changes via a default_version bump.)
-READ_THREAD_CURRENT_CALL = 'read_thread(conversation_id="current", center_turn=N)'
+READ_CURRENT_CONVERSATION_CALL = 'read_conversation(conversation_id="current", center_turn=N)'
 
 # Named slots + the freeform catch-all. Tuple order is render order.
 NAMED_SLOTS: tuple[str, ...] = ("goals", "decisions", "open_threads", "artifacts")
@@ -221,7 +221,7 @@ def render_state(state: ConversationState) -> str:
         lines.append(state.digest)
         lines.append(
             f"(The verbatim turns behind this summary remain readable: "
-            f"{READ_THREAD_CURRENT_CALL} — earliest turns are N=0.)"
+            f"{READ_CURRENT_CONVERSATION_CALL} — earliest turns are N=0.)"
         )
     return "\n".join(lines)
 

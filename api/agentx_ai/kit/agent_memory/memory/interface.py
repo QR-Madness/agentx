@@ -563,23 +563,23 @@ class AgentMemory:
                 }
         return result
 
-    def derive_thread_leads(
+    def derive_conversation_leads(
         self,
         facts: list[dict[str, Any]],
         *,
         exclude_conversation_id: str | None = None,
         top_k: int = 5,
     ) -> list[dict[str, Any]]:
-        """Turn already-matched facts into episodic **leads** — pointers back to the
-        past discussions those facts were learned in (Slice 2, "threads to pull").
+        """Turn already-matched facts into **leads** — pointers back to the past
+        conversations those facts were learned in.
 
         Provenance-first: follows each fact's ``source_turn_id`` to its origin turn
         (spreading activation from the semantic hit — no second corpus-wide search;
         cost is O(matched facts)). Leads are deduped per conversation (highest-ranked
-        fact wins), the current conversation is excluded (a lead is for *past*
-        discussion), and the recall order is preserved (already relevance-ranked).
-        Returns lightweight dicts — never verbatim text; the agent pulls a thread
-        with ``read_thread``.
+        fact wins), the current conversation is excluded (a lead is to a *past* one),
+        and the recall order is preserved (already relevance-ranked). Returns
+        lightweight dicts — never verbatim text; the agent reads a conversation with
+        ``read_conversation``.
         """
         leads: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -612,7 +612,7 @@ class AgentMemory:
             })
         return leads
 
-    def read_thread(
+    def read_conversation(
         self,
         conversation_id: str,
         *,
@@ -620,7 +620,7 @@ class AgentMemory:
         radius: int = 6,
         limit: int = 15,
     ) -> list[dict[str, Any]]:
-        """Load the verbatim turns of a past thread on demand (Slice 2 pull). When
+        """Load the verbatim turns of a past conversation on demand. When
         ``center_turn`` is given, returns the window of turns around it; otherwise
         the most recent ``limit`` turns of that conversation. User-scoped."""
         if center_turn is not None:

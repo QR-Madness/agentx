@@ -10,7 +10,7 @@ Proves, against the real dev cluster (`task db:up`):
   4. a both-tiers miss is negative-cached (short TTL) so stateless conversations
      don't re-query Postgres per turn;
   5. clear_state removes both tiers;
-  6. load_turn_window (the read_thread("current") substrate): earliest-first
+  6. load_turn_window (the read_conversation("current") substrate): earliest-first
      default, centered window, non-UUID id degrades to [].
 
 Run:  uv run python api/agentx_ai/scripts/state_durability_e2e.py

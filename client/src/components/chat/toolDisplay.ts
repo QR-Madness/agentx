@@ -78,7 +78,7 @@ const INTERNAL_TOOLS: Record<string, ToolDisplay> = {
   forget: { label: 'Forget', icon: Trash2 },
   recall_user_history: { label: 'Recall history', icon: History },
   read_user_message: { label: 'Read full message', icon: MessageSquare },
-  read_thread: { label: 'Read conversation', icon: MessagesSquare },
+  read_conversation: { label: 'Read conversation', icon: MessagesSquare },
 
   // Stored tool outputs
   read_stored_output: { label: 'Read stored output', icon: FileText },
@@ -118,6 +118,7 @@ const INTERNAL_TOOLS: Record<string, ToolDisplay> = {
  */
 const LEGACY_NAMES: Record<string, string> = {
   workspace_search: 'project_search',
+  read_thread: 'read_conversation',
 };
 
 function displayOf(toolName: string): ToolDisplay | undefined {

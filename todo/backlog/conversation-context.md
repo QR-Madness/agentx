@@ -45,7 +45,7 @@
       `Agent.chat` path now rehydrate + budget-fit; Alloy specialists are task-scoped by contract
       (deliberate), but the plan-resume path still builds its own context.
 - [x] **Digest expandability + >rehydrate-cap coverage** — shipped `[v0.21.205]`. The digest is a
-      summary, not the record: `read_thread(conversation_id="current", center_turn=N)` now pulls the
+      summary, not the record: `read_conversation(conversation_id="current", center_turn=N)` now pulls the
       verbatim turns behind it — served from the durable transcript (`conversation_logs` via
       `load_turn_window`), not episodic memory, so it works even with the memory system off; no
       `center_turn` returns the earliest (aged-out) turns (ambient-context resolved; anchor line in

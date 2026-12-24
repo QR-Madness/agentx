@@ -137,8 +137,8 @@ evaporate with a Redis TTL or wipe, a corrupt hot-cache payload falls through to
 and the durable tier is a *bonus*, never a tax: both-tiers misses are negative-cached and PG
 failures trip a short breaker so Redis-only deployments degrade clean. (ii) The digest is a
 summary, **not the record**: the verbatim turns behind it stay readable via
-`read_thread(conversation_id="current", center_turn=N)` (ambient-context resolved; the one
-spelling lives in `READ_THREAD_CURRENT_CALL`), and the digest render/coaching/overflow-notice all
+`read_conversation(conversation_id="current", center_turn=N)` (ambient-context resolved; the one
+spelling lives in `READ_CURRENT_CONVERSATION_CALL`), and the digest render/coaching/overflow-notice all
 say so — a turn may leave the live window only when it is covered (digest) AND retrievable.
 (iii) **The current conversation's pull reads the durable transcript** (`conversation_logs` via
 `load_turn_window`), not episodic memory — retrievability must hold even with the memory system

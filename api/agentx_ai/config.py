@@ -339,8 +339,8 @@ DEFAULT_CONFIG = {
         "max_input_tokens": 0,
     },
     "memory": {
-        # Episodic "threads to pull" (Slice 2): pointer leads into past
-        # conversations on episodic intent, expanded on demand via read_thread.
+        # Conversation leads: pointers into past conversations on episodic
+        # intent, expanded on demand via read_conversation.
         "episodic_leads_enabled": True,
         # Project (workspace) memory channels — `_project_{ws_id}` scoping.
         "project_channels": True,

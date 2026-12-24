@@ -160,7 +160,7 @@ until then; each rename lands where its code is next written, and is ticked off 
 | [x] | `memory_edges.label` | `predicate` | Alembic `0012` | It holds "works for" and "part of"; predicate is the standard word |
 | [x] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | Alembic `0013`, with the sweep's store (3d-1) | They are times named like flags, and a turn's role already says which applies |
 | [x] | `Procedure.scope` | `channel` | 3c, in the kit; the listings return `scope` beside it until the client moves | Every other model says channel |
-| [ ] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" | After the cut | A thread is the Ambassador's; `read_thread` is a tool agents see, so prompts change with it |
+| [x] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" (`read_conversation`, `conversation_leads`) | Its own change, after the cut (v0.21.344) | A thread is the Ambassador's. Agents see the tool, so the prompts changed with it, and its former name still works |
 
 Also agreed, all for after the cut: a closed list for a fact's `source` (it is free text, with five
 values in use); "core memory" as the one prose name for what rides every turn (salient core,

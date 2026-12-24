@@ -6,7 +6,7 @@ in a new process, after the session-timeout eviction, or restored from history
 starts *cold* — the model would see only memory facts + the new message, not the
 actual conversation. This loads the recent user/assistant turns back from the
 durable ``conversation_logs`` record into the Session, bounded by a token budget
-so a very long thread doesn't load whole.
+so a very long conversation doesn't load whole.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from ..tokens import estimate_tokens
 logger = logging.getLogger(__name__)
 
 # Hard ceiling on rows pulled from the DB regardless of budget (a guard against
-# pathologically long threads); the token budget normally bites first.
+# pathologically long conversations); the token budget normally bites first.
 _MAX_ROWS = 400
 
 # A turn reader returns rows newest-first as either (role, content) or — for the
@@ -67,14 +67,14 @@ def load_turn_window(
 ) -> list[dict[str, Any]]:
     """Verbatim user/assistant turns from the durable transcript
     (``conversation_logs``) — the digest-expansion read behind
-    ``read_thread(conversation_id="current")``.
+    ``read_conversation(conversation_id="current")``.
 
     This reads the same substrate rehydration uses, NOT episodic memory, so
     aged-out turns stay readable even when the memory system is off or
     holds nothing for the conversation. With ``center_turn``: the window of
     turns around that 0-based index. Without it: the EARLIEST turns — digest
-    expansion wants the aged-out start of the thread; the recent turns are
-    already in the live window. Content is capped per turn like the episodic
+    expansion wants the aged-out start of the conversation; the recent turns
+    are already in the live window. Content is capped per turn like the episodic
     reader. Best-effort: returns ``[]`` on any error (including non-UUID
     session ids, which have no durable transcript).
     """
@@ -620,7 +620,7 @@ def hydrate_session_from_history(
     restored, ``session.metadata["history_overflow"]`` is set. Turns beyond the
     cap were never loaded, so no compaction pass can cover them — the chat path
     surfaces the flag as an honest ``history_overflow_notice`` ledger block
-    (the earliest turns stay reachable via memory recall / ``read_thread``)
+    (the earliest turns stay reachable via memory recall / ``read_conversation``)
     instead of letting them silently vanish (INV-CTX-1).
     """
     if session is None or session.messages or session.metadata.get("hydrated"):
@@ -661,6 +661,6 @@ def hydrate_session_from_history(
         logger.warning(
             f"Rehydration hit the {max_rows}-row cap for '{conversation_id}' with no "
             "persisted summary — flagged history_overflow (the chat path surfaces an "
-            "in-prompt notice; earlier turns stay reachable via recall/read_thread)"
+            "in-prompt notice; earlier turns stay reachable via recall/read_conversation)"
         )
     return len(msgs)

@@ -158,6 +158,28 @@ def _warn_unqualified_tool_names(profile: AgentProfile) -> None:
         )
 
 
+def _use_current_tool_names(profile: AgentProfile) -> None:
+    """Give a renamed internal tool its current name in the profile's tool lists.
+
+    The gate honors a former name too, but the profile editor compares plain names: with
+    a former one in a list it would show a blocked tool as available, and could not
+    unblock it. The file follows at the next save.
+    """
+    from ..mcp.internal_tools import INTERNAL_SERVER_NAME, resolve_tool_name
+
+    prefix = f"{INTERNAL_SERVER_NAME}."
+
+    def current(entries: list[str]) -> list[str]:
+        return list(dict.fromkeys(
+            prefix + resolve_tool_name(entry.removeprefix(prefix)) if entry.startswith(prefix) else entry
+            for entry in entries
+        ))
+
+    if profile.allowed_tools is not None:
+        profile.allowed_tools = current(profile.allowed_tools)
+    profile.blocked_tools = current(profile.blocked_tools)
+
+
 class ProfileManager:
     """
     Manages agent profiles and storage.
@@ -188,6 +210,8 @@ class ProfileManager:
         # Load from file or initialize defaults
         if config_path.exists():
             self._load_config(config_path)
+            for profile in self._profiles.values():
+                _use_current_tool_names(profile)
         else:
             self._init_defaults()
 

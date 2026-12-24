@@ -47,7 +47,8 @@ RETRIEVAL_TOOL_NAMES: frozenset[str] = frozenset({
     "tool_output_path",
     "read_user_message",
     "recall_user_history",
-    "read_thread",
+    "read_conversation",
+    "read_thread",  # legacy alias of read_conversation
     "project_search",
     "workspace_search",  # legacy alias of project_search (pre-Projects rename)
     "document_query",
@@ -521,10 +522,10 @@ def recall_user_history(
 
 
 @register_tool(
-    name="read_thread",
+    name="read_conversation",
     description=(
         "Pull verbatim conversation turns on demand. Two uses: (1) a PAST "
-        "conversation surfaced under 'Threads you can pull' — pass the lead's "
+        "conversation surfaced under 'Past conversations you can read' — pass the lead's "
         "`conversation_id` (and its `center_turn`); (2) THIS conversation's "
         "earlier turns that have rolled into the summary digest — pass "
         "conversation_id=\"current\", with `center_turn` N for the window "
@@ -539,7 +540,7 @@ def recall_user_history(
             "conversation_id": {
                 "type": "string",
                 "description": (
-                    "The conversation to pull: an id from a 'Threads you can pull' "
+                    "The conversation to read: an id from a 'Past conversations you can read' "
                     "lead, or \"current\" for this conversation's aged-out turns."
                 ),
             },
@@ -551,8 +552,8 @@ def recall_user_history(
         "required": ["conversation_id"],
     },
 )
-def read_thread(conversation_id: str, center_turn: int | None = None) -> dict[str, Any]:
-    """Load a thread's verbatim turns on demand. A PAST conversation reads the
+def read_conversation(conversation_id: str, center_turn: int | None = None) -> dict[str, Any]:
+    """Load a conversation's verbatim turns on demand. A PAST conversation reads the
     episodic store; the CURRENT conversation — the digest-expandability path —
     reads the durable transcript (`conversation_logs`, the substrate rehydration
     uses), so turns compacted out of the live window stay readable (pointers,
@@ -595,9 +596,9 @@ def read_thread(conversation_id: str, center_turn: int | None = None) -> dict[st
         return err or {"error": "Memory system unavailable", "success": False}
 
     try:
-        turns = memory.read_thread(conv_id, center_turn=center_turn)
+        turns = memory.read_conversation(conv_id, center_turn=center_turn)
     except Exception as e:  # noqa: BLE001 — a tool error never breaks the turn
-        return {"error": f"read_thread failed: {e}", "success": False}
+        return {"error": f"read_conversation failed: {e}", "success": False}
 
     return {
         "conversation_id": conv_id,
@@ -3869,10 +3870,14 @@ def _shell_allowed() -> bool:
     return bool(ws and ws.get("allow_shell"))
 
 
-# Legacy → current tool names. Old conversations, procedural-memory records, and
-# per-profile tool lists may still say `workspace_search` (pre-Projects rename);
-# they must keep resolving/executing.
-_TOOL_ALIASES: dict[str, str] = {"workspace_search": "project_search"}
+# Legacy → current tool names. Old conversations, procedural-memory records, edited
+# prompts and per-profile tool lists may still say `workspace_search` (pre-Projects
+# rename) or `read_thread` (a thread is the Ambassador's); they must keep
+# resolving/executing.
+_TOOL_ALIASES: dict[str, str] = {
+    "workspace_search": "project_search",
+    "read_thread": "read_conversation",
+}
 
 
 def resolve_tool_name(name: str) -> str:

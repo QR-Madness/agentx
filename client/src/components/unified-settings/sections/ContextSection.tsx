@@ -9,7 +9,7 @@
  *   - in-turn trajectory compression of tool rounds (trajectory_compression.*,
  *     moved here from Memory → Consolidation)
  *   - tool-output compression of oversized single results (compression.*)
- *   - episodic thread leads + rehydration bounds (memory.* / context.*)
+ *   - past-conversation leads + rehydration bounds (memory.* / context.*)
  *
  * One flat autosave object; save() buckets changed keys back into their
  * config sections. Built on the settings field kit + useSettingsAutosave.
@@ -366,8 +366,8 @@ export default function ContextSection() {
                 checked={settings.episodic_leads_enabled}
                 onChange={v => update({ episodic_leads_enabled: v })}
                 {...bind('episodic_leads_enabled')}
-                label="Episodic thread leads"
-                hint='On phrasing like "when did we…", offer lightweight pointers into past conversations that the agent can expand on demand (read_thread) — never full transcripts.'
+                label="Past-conversation leads"
+                hint='On phrasing like "when did we…", offer lightweight pointers to past conversations, which the agent can open when it needs the wording — never full transcripts.'
               />
               <NumberField
                 label="Rehydration window (turns)"
