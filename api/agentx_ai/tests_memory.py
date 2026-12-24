@@ -1235,6 +1235,7 @@ class ConsolidationPipelineTest(TestCase):
         return {
             "conversation_id": "conv-2",
             "user_id": "default",
+            "channel": "_default",
             "agent_id": "bold-cosmic-falcon",
             "turns": [{
                 "content": "I am most effective when given explicit constraints "
@@ -5712,6 +5713,34 @@ class MemoryExtractTest(MemoryTestBase):
         self.assertFalse(
             extract_mod.is_channel_frozen(self.test_user_id, "chan_ext_frz")
         )
+
+    def test_a_sweep_skips_the_conversations_of_a_channel_being_extracted(self):
+        """What the user said and what the agent said are swept apart; neither half takes one."""
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
+        from agentx_ai.kit.agent_memory.portability import extract as extract_mod
+
+        conversation, vector = str(uuid4()), SemanticContractTest._direction(1)
+        EpisodicMemory().store_turns([
+            Turn(conversation_id=conversation, index=0, role="user", content="Who chairs the committee?", embedding=vector),
+            Turn(conversation_id=conversation, index=1, role="assistant", content="I look in the minutes first.",
+                 agent_id="clerk", embedding=vector),
+        ], user_id=self.test_user_id, channel="chan_ext_frz", agent_id="clerk")
+
+        def swept() -> tuple[int, int]:
+            with patch.object(consolidation_jobs_module, "_consolidate_user_conversation", new=AsyncMock()) as said, \
+                    patch.object(consolidation_jobs_module, "_consolidate_assistant_conversation", new=AsyncMock()) as answered, \
+                    patch.object(consolidation_jobs_module, "get_extraction_service", return_value=MagicMock()):
+                asyncio.run(consolidate_episodic_to_semantic(only_conversation_id=conversation))
+            return said.await_count, answered.await_count
+
+        self.assertEqual(swept(), (1, 1))
+        self.addCleanup(extract_mod.thaw_channels, self.test_user_id, ["chan_ext_frz"])
+        extract_mod.freeze_channels(self.test_user_id, ["chan_ext_frz"])
+        self.assertEqual(swept(), (0, 0))
+        with patch.object(extract_mod.RedisConnection, "get_client", side_effect=ConnectionError("no Redis")):
+            self.assertEqual(swept(), (1, 1))  # trouble there never stalls a sweep
+        extract_mod.thaw_channels(self.test_user_id, ["chan_ext_frz"])
+        self.assertEqual(swept(), (1, 1))
 
     def test_extract_rejects_all_and_empty(self):
         from agentx_ai.kit.agent_memory.portability import ExtractError, extract_memory

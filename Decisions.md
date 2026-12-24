@@ -422,8 +422,8 @@ the receipt). Three invariants make the verify meaningful:
 3. **Quiesce during.** A sweep skips the conversations of the channels being extracted (Redis
    `extract_freeze:{user}:{channel}`, fail-open, TTL-capped), so that it doesn't write to them between
    export and wipe and have the extract refused. It is a courtesy, not the safeguard: a write that
-   comes all the same, such as what a sweep of another channel's conversation learns about an agent's
-   own, refuses the extract or stays. Deeper write-freezes (`store_turn`) are deliberately deferred.
+   comes all the same (a chat goes on; a sweep of another channel's conversation learns something about
+   the agent) refuses the extract or stays. Deeper write-freezes (`store_turn`) are deliberately deferred.
 Artifacts + `.receipt.json` sidecars stay in the **vault** (`data/vault/`, bind-mounted); nothing
 hard-deletes them automatically — that grace window is the undo story.
 **Contents vs residue** (what an extracted/deleted conversation-scope takes with it): conversation
