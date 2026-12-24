@@ -4,8 +4,8 @@ Recall, consolidation and the API reach memory one record or one search at a tim
 through the per-type classes. Export, import and Extract move everything a user holds
 in a channel scope at once, against one envelope (``portability/schema.py``, version
 3), so their store queries live together here. The portability modules keep everything
-that isn't a memory query: envelope assembly, embedding regeneration, the transcript,
-artifacts and receipts.
+that isn't a query of this kind: envelope assembly, embedding regeneration, the import
+of the transcript's rows, artifacts and receipts.
 
 - **A row is written as exported.** Each family declares, column by column, where a
   value comes from (`_Col`): the file decides, or an absent value leaves what the
@@ -23,6 +23,13 @@ artifacts and receipts.
   channel, as the export and the count read them. A conversation of the channel
   that still holds a turn of another channel is not deleted with it: it leaves
   for that channel.
+- **A transcript row goes by its own channel as well**, whatever other channels its
+  conversation is in. An export holds the rows of the conversations the user's memory
+  holds, the user's own and those that name nobody (written before a row named its
+  user). A row of another conversation is in no export, and Extract leaves it.
+- **Extract's wipe takes what its artifact holds, or nothing**: memory and the
+  transcript go in one transaction, which is rolled back when it would take another
+  number of any family than the artifact has.
 - **A tool call is one row.** It carries its input, output and error. A file
   exported by a release whose memory ran on the graph store has each call twice
   (``tool_invocations``, ``pg_tool_invocations``) and `_tool_calls` joins them.
@@ -41,14 +48,17 @@ import json
 import logging
 import re
 from bisect import bisect_left
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
+from ..connections import get_postgres_session
 from ..models import compute_claim_hash, storable_json, storable_text
-from .scope import user_scope
+from .scope import enter_user_scope, user_scope
 from .sql import embedder_name, require_user, vector_literal
 
 if TYPE_CHECKING:
@@ -159,6 +169,16 @@ _FAMILY_TABLES = (
     ("strategies", "memory_strategies"), ("procedures", "memory_procedures"),
     ("tool_invocations", "memory_tool_invocations"),
 )
+
+# What names a transcript row, in the table and in the envelope: its conversation and
+# its place there.
+TranscriptRow = tuple[str, int]
+
+# The user's transcript rows and those that name nobody, and whether the user's memory
+# holds a row's conversation (asked in the user's scope, which sees no one else's).
+_THEIRS = "(user_id = :user_id OR user_id IS NULL)"
+_IN_MEMORY = """EXISTS (SELECT 1 FROM memory_conversations held
+                         WHERE held.id = CAST(conversation_logs.conversation_id AS text))"""
 
 
 def _linked(rel: str, src_type: str, dst_type: str, alias: str) -> str:
@@ -708,6 +728,10 @@ _COUNT_MENTIONS = text(f"""
 """)  # noqa: S608 — constants
 
 
+class ChannelsChanged(RuntimeError):
+    """The channels no longer hold what the caller has a copy of. Nothing was deleted."""
+
+
 class PortabilityStore:
     """Export, import, and Extract's counting and wiping for one user's memory. See
     the module docstring."""
@@ -725,7 +749,9 @@ class PortabilityStore:
         under the envelope's names, a vector as a list of numbers, the keys that
         carry a record's links, and no key for an absent value. With
         `include_global`, ``_global`` rides along with the named channels. An edge
-        is read when either end is in `channels`, or both ends are in what is read."""
+        is read when either end is in `channels`, or both ends are in what is read.
+        The transcript's rows come last (``pg_conversation_logs``), in order of
+        their conversation and place."""
         chans = _named(channels)
         params: dict[str, Any] = {} if chans is None else {"channels": chans}
 
@@ -804,15 +830,21 @@ class PortabilityStore:
             out["entity_mentions"] = _rows(session, edges["entity_mentions"] + """
                  ORDER BY e.src_id COLLATE "C", e.dst_id COLLATE "C"
             """, params)
+            out["pg_conversation_logs"] = _rows(session, f"""
+                SELECT CAST(conversation_id AS text) AS conversation_id, turn_index, timestamp, role, content,
+                       content_hash, token_count, model, channel, agent_id, metadata
+                  FROM conversation_logs WHERE {scope()} AND {_THEIRS} AND {_IN_MEMORY}
+                 ORDER BY conversation_id, turn_index
+            """, {**params, "user_id": user_id})  # noqa: S608
         return out
 
     # -- Extract ---------------------------------------------------------
 
     def count_channels(self, user_id: str, channels: list[str]) -> dict[str, int]:
-        """Per-family counts, of rows and of the two edge families, under the exact
-        channel scope Extract exports and wipes."""
+        """Per-family counts, of rows, of the two edge families and of the user's
+        transcript rows, under the exact channel scope Extract exports and wipes."""
         chans = _named(channels)
-        params: dict[str, Any] = {} if chans is None else {"channels": chans}
+        params: dict[str, Any] = {"user_id": user_id} if chans is None else {"user_id": user_id, "channels": chans}
         exact = _scope("channel", chans, include_global=False)
         parts = [
             f"SELECT '{family}' AS family, count(*) AS held FROM {table} WHERE {exact}"  # noqa: S608 — constants
@@ -822,15 +854,70 @@ class PortabilityStore:
             f"SELECT '{family}', count(*) FROM ({select}) AS edges"  # noqa: S608 — constants
             for family, select in _edge_selects(chans, include_global=False).items()
         ]
+        parts.append(f"""
+            SELECT 'pg_conversation_logs', count(*) FROM conversation_logs WHERE {exact} AND {_THEIRS} AND {_IN_MEMORY}
+        """)  # noqa: S608 — constants
         with user_scope(require_user(user_id)) as session:
             rows = session.execute(text(" UNION ALL ".join(parts)), params).all()
         return {family: int(held) for family, held in rows}
 
-    def wipe_channels(self, user_id: str, channel: str | list[str] | None) -> dict[str, int]:
-        """Delete `user_id`'s rows in `channel` in one transaction (Extract's wipe
-        step). Returns per-family deleted counts — see `_wipe_scope`."""
+    def transcript_rows(self, user_id: str, channels: list[str]) -> Counter[TranscriptRow]:
+        """The names of the transcript rows an exact export of `channels` holds."""
+        rows = text(f"""
+            SELECT CAST(conversation_id AS text) AS conversation_id, turn_index FROM conversation_logs
+             WHERE {_scope('channel', channels, include_global=False)} AND {_THEIRS} AND {_IN_MEMORY}
+        """)  # noqa: S608 — the scope is this module's own text; values are bound
         with user_scope(require_user(user_id)) as session:
-            return self._wipe_scope(session, channel)
+            found = session.execute(rows, {"user_id": user_id, "channels": channels}).all()
+        return Counter((row.conversation_id, row.turn_index) for row in found)
+
+    def count_transcript_rows_outside_memory(self, user_id: str, channels: list[str]) -> int:
+        """How many transcript rows of `channels`, the user's or nobody's, are in a
+        conversation the user's memory does not hold: no export holds them, and Extract
+        leaves them where they are."""
+        outside = text(f"""
+            SELECT count(*) FROM conversation_logs
+             WHERE {_scope('channel', channels, include_global=False)} AND {_THEIRS} AND NOT {_IN_MEMORY}
+        """)  # noqa: S608 — as above
+        with user_scope(require_user(user_id)) as session:
+            return int(session.execute(outside, {"user_id": user_id, "channels": channels}).scalar_one())
+
+    def wipe_channels(
+        self, user_id: str, channels: list[str], held: Mapping[str, int], rows: Iterable[TranscriptRow],
+    ) -> dict[str, int]:
+        """Extract's wipe: delete from `channels` what an artifact holds, or nothing.
+
+        `held` is the artifact's count of each family and `rows` the names of its
+        transcript rows. Memory goes by channel (`_wipe_scope`) and the transcript by
+        name, in one transaction. When that would take another number of any family
+        than the artifact holds, it is rolled back and raises `ChannelsChanged`: the
+        channels were written to since the artifact was made. Returns the counts."""
+        gone = text(f"""
+            WITH gone AS (
+                DELETE FROM conversation_logs
+                 USING unnest(CAST(:conversations AS uuid[]), CAST(:places AS integer[])) AS named(conversation, place)
+                 WHERE conversation_id = named.conversation AND turn_index = named.place
+                   AND {_scope('channel', channels, include_global=False)} AND {_THEIRS}
+                RETURNING 1)
+            SELECT count(*) FROM gone
+        """)  # noqa: S608 — as above
+        user, names = require_user(user_id), list(rows)
+        with get_postgres_session() as session:
+            # The transcript first, before the session takes the memory role, which reads
+            # and appends to the transcript and deletes nothing there.
+            transcript = int(session.execute(gone, {
+                "user_id": user, "channels": channels,
+                "conversations": [conversation for conversation, _ in names], "places": [place for _, place in names],
+            }).scalar_one())
+            enter_user_scope(session, user)
+            wiped = {**self._wipe_scope(session, channels), "pg_conversation_logs": transcript}
+            changed = [
+                f"{family}: artifact={held.get(family, 0)} live={count}"
+                for family, count in wiped.items() if held.get(family, 0) != count
+            ]
+            if changed:
+                raise ChannelsChanged("; ".join(changed))  # rolls both back
+        return wiped
 
     def _wipe_scope(self, session: Session, channel: str | list[str] | None) -> dict[str, int]:
         """Delete the scope's rows in `channel` (exact match, no ``_global`` spill;

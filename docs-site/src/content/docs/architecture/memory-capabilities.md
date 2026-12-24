@@ -279,7 +279,8 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   rather than drop what it cannot hold. **Extract** takes a channel set
   *out* of the live system: export to the vault → verify the artifact (each kind of record
   by its count, the transcript row for row) → only then wipe (the memory tables and the transcript together),
-  with the channels consolidation-frozen for the duration. The
+  with the channels consolidation-frozen for the duration. Every record goes by its own
+  channel, so a conversation that continues in another channel keeps what it holds there. The
   **debug harness** (below) drives the whole pipeline end-to-end.
 
 ### Debug harness

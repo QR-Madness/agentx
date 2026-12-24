@@ -201,6 +201,13 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
               .map(([k, n]) => `${n} ${k.replace(/_/g, ' ')}`).join(', ') || 'empty'}).
           </p>
           <p>The artifact stays on the server at <code>{dry.file}</code> — nothing is deleted unless it verifies.</p>
+          {dry.transcript_rows_left > 0 && (
+            <p>
+              {dry.transcript_rows_left === 1
+                ? '1 message stays in the history: memory does not hold its conversation.'
+                : `${dry.transcript_rows_left} messages stay in the history: memory does not hold their conversations.`}
+            </p>
+          )}
         </>
       ),
       confirmLabel: 'Extract',

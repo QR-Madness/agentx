@@ -1584,7 +1584,7 @@ When `delete_memories` is true, also deletes all entities, facts, and strategies
 POST /api/memory/export
 ```
 
-Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the transcript into a single round-trippable envelope keyed by stable node ids. Re-import with `/api/memory/import`.
+Serializes the user's memory graph (conversations/turns, facts/entities, strategies, procedures, goals, tool-invocations, the relationships between entities and the conversations that mention them) plus the transcript of the conversations memory holds into a single round-trippable envelope keyed by stable node ids. Every record is in the export by its own channel, a turn and a transcript row included. Re-import with `/api/memory/import`.
 
 **Request (optional):**
 ```json
@@ -1627,7 +1627,9 @@ Scriptable equivalent: `task memory:import -- --input snapshot.json --mode repla
 POST /api/memory/extract
 ```
 
-**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live store, and only then wipes those channels' memory **and** their transcript rows — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`). The verify holds the artifact to what the wipe takes, as read at the verify: each kind of record by its count, and the transcript row for row. On any verify mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
+**Extract** = export with **verified deletion**: serializes the named channels to the server-side vault (`data/vault/`), verifies the written artifact against the live store, and only then wipes those channels' memory **and** their transcript rows — in the strict order *export → write → verify → wipe → receipt*. The export is exact-channel (never includes `_global`). The verify holds the artifact to what the wipe takes: each kind of record by its count, and the transcript row for row. The wipe takes what the artifact holds or nothing: memory and the transcript go in one transaction, which is rolled back when it would take another number of any kind, because the channel was written to in between. On any mismatch the artifact is kept and **nothing is deleted**. Channels are consolidation-frozen while the extract runs.
+
+Every record goes by its own channel, a turn and its transcript row included, so a conversation that began in the channel and went on in another (or the other way about) keeps what it holds there, and stays. A conversation that goes on after an extract can give its new turns the places the extracted ones held. An import never moves a turn, so a store where that happened refuses the artifact.
 
 **Request:**
 ```json
@@ -1638,7 +1640,7 @@ POST /api/memory/extract
 - `confirm`: must be `true` for a real run (`400` otherwise).
 - `dry_run`: report counts + the prospective vault path; write and wipe nothing (no `confirm` needed).
 
-**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically). `counts` and `wiped_counts` include the two edge families: the artifact holds every edge between the user's own records that touches a wiped node, including the ones that cross into another channel, and the wipe counts those same edges.
+**Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "transcript_rows_left", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically). `counts` and `wiped_counts` include the two edge families: the artifact holds every edge between the user's own records that touches a wiped node, including the ones that cross into another channel, and the wipe counts those same edges. `transcript_rows_left` counts the channels' transcript rows in conversations the user's memory does not hold: they are in no export, and they stay where they are.
 
 Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (preview with `--dry-run`). Client: Memory Workbench header → **Extract** (enabled when a specific channel is selected; shows the dry-run counts before confirming).
 

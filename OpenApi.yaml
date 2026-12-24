@@ -5408,7 +5408,8 @@ paths:
       summary: Export the user's memory graph to a round-trippable JSON envelope
       description: >
         Serializes conversations/turns, facts/entities, strategies, procedures,
-        goals and tool-invocations (plus the transcript) keyed by
+        goals and tool-invocations (plus the transcript of the conversations
+        memory holds), each in the export by its own channel, keyed by
         stable ids, with two edge collections: `entity_relationships` (what
         relates two entities) and `entity_mentions` (which conversations
         mention one). An edge is exported when either of its ends is in the
@@ -5512,11 +5513,14 @@ paths:
         order export → write → verify → wipe → receipt. The export is
         exact-channel (never includes _global), and holds every edge between
         the user's own records that touches a node of those channels, since
-        the wipe takes them. The verify holds the artifact to what the wipe
-        takes, as read at the verify: each kind of record by its count, and
-        the transcript row for row. On any
-        verify mismatch the
-        artifact is kept and nothing is deleted. Channels are
+        the wipe takes them. Every record goes by its own channel, a turn and
+        its transcript row included: a conversation that continues in another
+        channel keeps what it holds there. The verify holds the artifact to
+        what the wipe takes: each kind of record by its count, and the
+        transcript row for row. The wipe takes what the artifact holds or
+        nothing: memory and the transcript go in one transaction, which is
+        rolled back when it would take another number of any kind. On any
+        mismatch the artifact is kept and nothing is deleted. Channels are
         consolidation-frozen for the duration.
       requestBody:
         required: true
@@ -5550,7 +5554,11 @@ paths:
                     type: object
                     description: >-
                       {user_id, channels, file, sha256, counts, wiped_counts,
-                      exported_at, verified, wiped, dry_run, error}
+                      transcript_rows_left, exported_at, verified, wiped,
+                      dry_run, error}. `transcript_rows_left` counts the
+                      channels' transcript rows in conversations the user's
+                      memory does not hold; they are in no export and stay
+                      where they are
                     additionalProperties: true
         '400':
           description: Bad channels, "_all", or a real run without confirm

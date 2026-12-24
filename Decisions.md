@@ -393,9 +393,10 @@ own preview-deployment header, and overriding it makes previews indexable.
 ### ADR-14 — Extract's verify-before-wipe order, and the contents-vs-residue ruling
 **Decision:** **Extract** (evicting a channel set from the live system, `portability/extract.py`)
 composes the shipped primitives in one non-negotiable order: **export → write → verify → wipe →
-receipt**. The wipe never runs until the artifact re-parses *from disk* and its per-family counts
-reconcile against the live store; any mismatch keeps the artifact and deletes **nothing**
-(`verified: false` on the receipt). Three invariants make the verify meaningful:
+receipt**. The wipe never runs until the artifact re-parses *from disk* and reconciles against the
+live store, memory by its per-family counts and the transcript row for row; any mismatch keeps the
+artifact and deletes **nothing** (`verified: false` on the receipt). Three invariants make the
+verify meaningful:
 1. **Artifact ≡ wiped set.** The export runs exact-channel (`include_global=False`) — the plain
    export's inclusive default would make the artifact a superset the counts could never reconcile.
    The edge collections (envelope v3) keep the rule from the wipe's side: deleting a node takes
@@ -404,8 +405,15 @@ reconcile against the live store; any mismatch keeps the artifact and deletes **
    (`PortabilityContractTest`). An edge has one owner and joins two of that user's records, so no
    edge leaves with an end that is in somebody else's memory. A plain export, where `_global` rides along, adds the edges between two records
    that both ride, and nothing that relates `_global` to a channel it did not name.
-2. **Memory and transcript together.** The wipe covers the memory tables **and** the channels'
-   transcript rows (`wipe_transcript`); replace-mode import clears the same two.
+2. **Memory and transcript together, each record by its own channel.** The wipe covers the memory
+   tables **and** the channels' transcript rows. A conversation can hold several channels: a turn,
+   a tool call and a transcript row go by their own, and what the conversation holds elsewhere
+   stays with it. The wipe takes what the artifact holds, or nothing: both halves go in one
+   transaction, the transcript by the names of the artifact's rows, and it is rolled back when it
+   would take another number of any family. An export holds the transcript of the conversations
+   memory holds and of no other, so a log without a projection (ADR-6) is in no artifact: its rows
+   stay, and the receipt counts them. (Replace-mode import clears the channel in both,
+   `wipe_transcript`.)
 3. **Quiesce during.** Extracted channels are consolidation-frozen (Redis
    `extract_freeze:{user}:{channel}`, fail-open, TTL-capped) so a sweep can't land facts between
    export and wipe. Deeper write-freezes (`store_turn`) are deliberately deferred.
