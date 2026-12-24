@@ -97,16 +97,22 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("Memory Check Summary"))  # type: ignore[attr-defined]
         self.stdout.write("=" * 50)
         for db, result in results.items():
-            if result["success"]:
-                self.stdout.write(f"  ✓ {db.upper()}: {result['message']}")
+            line = f"{db.upper()}: {result['message']}"
+            if not result["success"]:
+                self.stdout.write(self.style.ERROR(f"  ✗ {line}"))  # type: ignore[attr-defined]
+            elif result.get("warning"):
+                self.stdout.write(self.style.WARNING(f"  ⚠ {line}"))  # type: ignore[attr-defined]
             else:
-                self.stdout.write(
-                    self.style.ERROR(f"  ✗ {db.upper()}: {result['message']}")  # type: ignore[attr-defined]
-                )
+                self.stdout.write(f"  ✓ {line}")
         failed = [db for db, result in results.items() if not result["success"]]
         if failed:
             raise CommandError(f"Memory checks failed: {', '.join(failed)}")
-        self.stdout.write(self.style.SUCCESS("\n✅ Memory is ready!"))  # type: ignore[attr-defined]
+        if any(result.get("warning") for result in results.values()):
+            self.stdout.write(
+                self.style.WARNING("\n⚠ Memory answers; see the warning above.")  # type: ignore[attr-defined]
+            )
+        else:
+            self.stdout.write(self.style.SUCCESS("\n✅ Memory is ready!"))  # type: ignore[attr-defined]
 
     def _check_vectors(self, verify: bool, verbose: bool, validate_embedder: bool) -> dict:
         """Compare the vector columns, and on request the model, with the setting."""
@@ -124,9 +130,10 @@ class Command(BaseCommand):
         model_fits = self._validate_embedder_dimensions(verbose) if validate_embedder else True
         if problem:
             self.stdout.write(self.style.WARNING(f"  ⚠ {problem}"))  # type: ignore[attr-defined]
-        if verify and (problem or not model_fits):
-            return {"success": False, "message": problem or "the model's output has another size"}
-        return {"success": True, "message": problem or f"{len(sizes)} vector columns fit the embedder"}
+        if problem or not model_fits:
+            message = problem or "the model's output has another size than EMBEDDING_DIMENSIONS"
+            return {"success": not verify, "warning": True, "message": message}
+        return {"success": True, "message": f"{len(sizes)} vector columns fit the embedder"}
 
     def _validate_embedder_dimensions(self, verbose: bool) -> bool:
         """Validate that the embedding model produces the configured dimensions."""

@@ -55,7 +55,8 @@ _LIVE = "{f}superseded_at IS NULL AND {f}forgotten_at IS NULL"
 # What recall reads of a fact, and of an entity.
 _RECALLED_FACT = "id, claim, confidence, source, channel, salience, temporal_context, source_turn_id"
 _RECALLED_ENTITY = "id, name, type, description, salience, channel"
-# An entity or a fact of the neighborhood, as a caller reads it. The vector, the owner and the properties are left out.
+# An entity or a fact of the neighborhood, as a caller reads it. The vector, the owner and
+# the properties are left out.
 _GRAPH_ENTITY = (
     "id, name, type, aliases, description, salience, channel, first_seen, last_accessed, access_count"
 )
@@ -998,7 +999,7 @@ class PgSemanticMemory:
         channel: str | None = None,
         max_related: int = 50,
     ) -> dict[str, Any]:
-        """The neighbourhood of the user's entities `entity_ids`: the entities
+        """The neighborhood of the user's entities `entity_ids`: the entities
         themselves, the entities related to them within `depth` relationships (at
         most 3), and the live facts about them.
 

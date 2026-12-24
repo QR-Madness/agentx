@@ -21,9 +21,9 @@ memory. Consolidation compares the scripted claims with the facts the user alrea
 correction or a contradiction can supersede one of them.
 
 The wipe is not a complete undo. It removes the memory itself: the conversation, its turns,
-and the facts and entities drawn from them. It leaves the
-conversation's rows in the transcript (``conversation_logs``), the run's rows in the audit
-log, and its working memory until that expires.
+and the facts and entities drawn from them. It leaves the conversation's rows in the
+transcript (``conversation_logs``), the run's rows in the audit log, and its working memory
+until that expires.
 
 Usage:
     python manage.py debug_attribution --scenario directive --agents "Mobius,Jeff"

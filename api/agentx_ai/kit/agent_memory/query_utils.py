@@ -14,56 +14,11 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-# Common datetime fields found in memory records
-COMMON_DATETIME_FIELDS = [
-    "timestamp",
-    "created_at",
-    "last_accessed",
-    "first_seen",
-    "last_used",
-    "started_at",
-    "updated_at",
-    "consolidated_at",
-]
-
-
-def convert_record_datetimes(
-    record: dict[str, Any],
-    fields: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    Convert all DateTime fields in a record to ISO strings.
-
-    Useful for preparing query results for JSON serialization.
-
-    Args:
-        record: A row as a dictionary
-        fields: Specific fields to convert (default: common datetime fields)
-
-    Returns:
-        Record with converted datetime fields (mutates original)
-
-    Usage:
-        rows = session.execute(statement).mappings()
-        entities = [convert_record_datetimes(dict(row)) for row in rows]
-    """
-    if fields is None:
-        fields = COMMON_DATETIME_FIELDS
-
-    for field_name in fields:
-        value = record.get(field_name)
-        if value is not None:
-            record[field_name] = value.isoformat() if hasattr(value, "isoformat") else str(value)
-
-    return record
-
-
 def convert_all_datetimes(record: dict[str, Any]) -> dict[str, Any]:
     """
     Convert every temporal-valued field in a record to an ISO string.
 
-    Unlike :func:`convert_record_datetimes` (which only touches a known allowlist),
-    this walks all values and converts anything temporal — detected by
+    This walks all values and converts anything temporal — detected by
     duck-typing ``isoformat()`` — so no raw ``datetime`` reaches JSON
     serialization, whatever the field is called.
     Strings, numbers, lists, and dicts are left untouched.

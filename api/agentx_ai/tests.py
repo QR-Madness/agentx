@@ -20313,7 +20313,9 @@ class InitMemorySchemaEmbedderTest(TestCase):
     def test_the_check_does_not_load_the_embedder(self):
         for flags in ((), ("--verify",), ("--verbose",)):
             with self.subTest(flags=flags):
-                self.assertIn("2 vector columns fit the embedder", self._run(*flags))
+                out = self._run(*flags)
+                self.assertIn("✓ POSTGRES: 2 vector columns fit the embedder", out)
+                self.assertIn("Memory is ready", out)
 
     def test_a_column_of_another_size_warns_and_fails_only_under_verify(self):
         from django.core.management.base import CommandError
@@ -20323,6 +20325,10 @@ class InitMemorySchemaEmbedderTest(TestCase):
         self.assertIn("EMBEDDING_DIMENSIONS is 1024", out)
         self.assertIn("memory_facts.embedding (768)", out)
         self.assertNotIn("archive.embedding (", out)  # a column that takes any size fits
+        # The summary marks the warning, and does not call memory ready.
+        self.assertIn("⚠ POSTGRES: EMBEDDING_DIMENSIONS is 1024", out)
+        self.assertNotIn("✓ POSTGRES", out)
+        self.assertNotIn("Memory is ready", out)
         with self.assertRaises(CommandError):
             self._run("--verify", sizes=sizes)
         with self.assertRaises(CommandError):
@@ -20347,6 +20353,9 @@ class InitMemorySchemaEmbedderTest(TestCase):
         self._run("--validate-embedder", embedder=embedder)
         embedder.validate_dimensions.assert_called_once()
         embedder.validate_dimensions.return_value = (768, 1024, False)
+        out = self._run("--validate-embedder", embedder=embedder)
+        self.assertIn("⚠ POSTGRES: the model's output has another size", out)
+        self.assertNotIn("Memory is ready", out)
         with self.assertRaises(CommandError):
             self._run("--validate-embedder", "--verify", embedder=embedder)
 

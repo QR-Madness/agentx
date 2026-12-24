@@ -12,8 +12,9 @@ Modes:
       the channel ends up matching the envelope exactly.
 
 The memory writes are the portability store's (``memory.backend``); this module
-regenerates embeddings, restores the transcript and reports. A transcript row is written as the importer's and names the turn the file has at
-its place (`turns_by_place`), in a transaction of its own.
+regenerates embeddings, restores the transcript and reports. A transcript row is
+written as the importer's and names the turn the file has at its place
+(`turns_by_place`), in a transaction of its own.
 """
 
 from __future__ import annotations
@@ -335,7 +336,8 @@ class MemoryImporter:
             )
         return written
 
-    # The transcript's rows are written as they were read, without building a turn, so they are made storable here (`models.storable_text`).
+    # The transcript's rows are written as they were read, without building a turn, so
+    # they are made storable here (`models.storable_text`).
 
     @staticmethod
     def _text_param(value: Any) -> Any:

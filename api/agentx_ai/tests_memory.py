@@ -9236,12 +9236,20 @@ class FactMemoryTest(TestCase):
         return memory, semantic, events
 
     def test_a_boost_raises_salience_within_the_unit_interval(self) -> None:
-        memory, _, _ = self._memory()
         for asked, stored in ((0.9, 0.9), (5.0, 1.0), (-1.0, 0.0)):
-            with self.subTest(asked=asked), \
-                 patch.object(memory, "update_fact", return_value={"id": "f1", "salience": stored}) as update:
+            with self.subTest(asked=asked):
+                memory, semantic, events = self._memory()
+                semantic.update_fact.return_value = {"id": "f1", "salience": stored}
                 self.assertEqual(memory.boost_salience("f1", to=asked), {"id": "f1", "salience": stored})
-                update.assert_called_once_with("f1", salience=stored)
+                # The store is asked for that salience and nothing else, for this user and channel.
+                semantic.update_fact.assert_called_once()
+                self.assertEqual(
+                    {name: value for name, value in semantic.update_fact.call_args.kwargs.items()
+                     if value is not None},
+                    {"fact_id": "f1", "user_id": "ada", "channel": "_global", "salience": stored},
+                )
+                self.assertEqual(events.emit.call_args.args[1].fields_updated, ["salience"])
+                memory.retriever.invalidate_cache.assert_called_once_with("ada", "_global")  # type: ignore[attr-defined]
 
     def test_forgetting_a_fact_is_told_and_the_next_recall_is_not_served_from_cache(self) -> None:
         memory, semantic, events = self._memory()
@@ -10878,14 +10886,21 @@ class SemanticContract:
 
     def test_a_fact_is_updated_and_deleted_by_its_owner(self):
         fact = self._fact("The committee meets on Tuesdays", confidence=0.8)
-        updated = self.semantic.update_fact(fact.id, self.ada, confidence=0.4, temporal_context="past")
-        self.assertEqual(
-            (updated["confidence"], updated["temporal_context"], updated["claim"], updated["source"]),
-            (0.4, "past", "The committee meets on Tuesdays", "extraction"),
+        updated = self.semantic.update_fact(
+            fact.id, self.ada, confidence=0.4, temporal_context="past", salience=0.9,
         )
-        self.assertIsNone(self.semantic.update_fact(fact.id, self.grace, confidence=0.1))
+        self.assertEqual(
+            (updated["confidence"], updated["temporal_context"], updated["salience"]), (0.4, "past", 0.9),
+        )
+        # What an update does not name stays as it was.
+        self.assertEqual(
+            (updated["claim"], updated["source"]), ("The committee meets on Tuesdays", "extraction"),
+        )
+        self.assertIsNone(self.semantic.update_fact(fact.id, self.grace, confidence=0.1, salience=0.1))
         self.assertIsNone(self.semantic.update_fact("no-such-fact", self.ada, confidence=0.1))
-        self.assertEqual(self.semantic.get_fact_by_id(fact.id, self.ada)["confidence"], 0.4)
+        stored = self.semantic.get_fact_by_id(fact.id, self.ada)
+        self.assertEqual((stored["confidence"], stored["salience"]), (0.4, 0.9))
+        self.assertEqual(self.semantic.update_fact(fact.id, self.ada, confidence=0.6)["salience"], 0.9)
 
         self.assertFalse(self.semantic.delete_fact(fact.id, self.grace))
         self.assertTrue(self.semantic.delete_fact(fact.id, self.ada))

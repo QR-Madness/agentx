@@ -656,8 +656,8 @@ _GOAL_DESC = 80
 def _conversation_goals_line(conversation_id: str) -> str:
     """A best-effort ``goals: …`` line for a conversation — what its agent set out to do
     (completed/active/…). Reads the memory store, so this is wrapped to degrade to ``""``
-    when it cannot be read — the survey must never depend on it. Only goals created after conversation-stamping shipped carry
-    a ``conversation_id``; older ones simply won't appear."""
+    when it cannot be read — the survey must never depend on it. Only goals created after
+    conversation-stamping shipped carry a ``conversation_id``; older ones simply won't appear."""
     try:
         from ..kit.memory_utils import get_agent_memory
 

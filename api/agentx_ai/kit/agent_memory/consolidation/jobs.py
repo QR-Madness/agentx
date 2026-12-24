@@ -86,9 +86,9 @@ def _is_semantic_duplicate(
         return store.similar_fact_exists(claim_embedding, user_id, channel, threshold)
     except Exception as e:
         logger.warning(
-            f"Semantic duplicate check failed [{type(e).__name__}] "
-            f"(fact_embeddings index missing/offline or param shape mismatch): {e}. "
-            f"If the index is missing, run: python manage.py init_memory_schema"
+            f"Semantic duplicate check failed [{type(e).__name__}]: {e}. "
+            f"If the memory tables are missing, apply the schema: task db:migrate:pg "
+            f"(agentx migrate in the container)"
         )
         return False
 

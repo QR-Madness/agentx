@@ -9,9 +9,10 @@ the verify holds it to what the wipe takes. The export runs in **exact-channel**
 mode (``include_global=False``): a memory family is exported, counted and wiped
 by the same channels, so its count stands for its rows. The transcript is exported
 by conversation and wiped by channel, so it is held row for row: the rows a wipe
-of the channels takes there, as read at the verify, must be the artifact's rows (``_live_rows``, ``_ROW_NAMES``). Artifacts land in the vault
-(``data/vault/``, bind-mounted → survives containers) beside a ``.receipt.json``
-sidecar; nothing hard-deletes them automatically (the grace window).
+of the channels takes there, as read at the verify, must be the artifact's rows
+(``_live_rows``, ``_ROW_NAMES``). Artifacts land in the vault (``data/vault/``,
+bind-mounted → survives containers) beside a ``.receipt.json`` sidecar; nothing
+hard-deletes them automatically (the grace window).
 
 While an extract runs, its channels are **consolidation-frozen** via Redis keys
 (``extract_freeze:{user_id}:{channel}``) so a sweep can't land facts mid-extract
