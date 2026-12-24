@@ -498,8 +498,9 @@ job ran the suite against both backends.
         took the database from revision 0015 to 0016: the transcript kept its 8 rows, both
         conversations were listed with their messages, and memory was empty. The import
         brought back 5 entities, 9 facts, 2 goals, 8 turns, 2 relationships and 2 tool calls
-        with their input and output; recall returned the expected fact first, a chat turn was
-        given the imported facts, and importing the file again created nothing. The same
+        with their input and output; recall returned the expected fact first, a chat turn (with
+        a stand-in model) was given the imported facts, and importing the file again created
+        nothing. The same
         file cut down to the first envelope version (no procedures, relationships or
         mentions) imported too. The steps for a user: [From a version that runs Neo4j
         ](../../docs-site/src/content/docs/deployment/self-hosting.md#from-a-version-that-runs-neo4j).
@@ -1391,7 +1392,7 @@ Each names the slice that has to settle it.
    of its own, but only while the graph exists. Repair before the cut, or accept the loss?
    **Settled 2026-12-22: accept, and keep the graph's data.** Nothing is repaired now. The cut takes
    Neo4j out of the stack and leaves the graph's data folder where it is, so a repair from that
-   folder stays possible; the release note says the folder is kept.
+   folder stays possible; the self-hosting guide says the folder is kept.
 7. **Conversations that hold more than one channel** (before 3f). A conversation begun in one
    channel and continued in a project has turns in both. Extract refuses such a channel today
    (note 15). On PostgreSQL the wipe is exact, so the refusal could be lifted there by reading

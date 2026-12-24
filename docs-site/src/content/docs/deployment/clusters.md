@@ -85,7 +85,8 @@ deployment bundle, where the variable defaults to `./gateway`.
 !!! note "Updating a cluster that runs Neo4j"
     Memory starts empty on a version that keeps it in PostgreSQL only. Export it before the
     update with `docker exec <name>-api agentx export --output /app/data/memory-export.json`,
-    then update the checkout and run `task cluster:rebuild CLUSTER=<name>`. Import with
+    then update the checkout and run `task cluster:rebuild CLUSTER=<name>` (for a cluster built
+    from source). Import with
     `docker exec <name>-api agentx import --input /app/data/memory-export.json`, and remove the old
     container with `docker stop -t 60 <name>-neo4j && docker rm <name>-neo4j`. What is and is not
     carried over: [From a version that runs Neo4j](self-hosting.md#from-a-version-that-runs-neo4j).
