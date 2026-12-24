@@ -3006,11 +3006,6 @@ def _record_search_spend(
         logger.debug(f"search usage_ledger record failed (backend={backend}): {e}")
 
 
-@register_tool(
-    name="web_search",
-    description=_TOOL_BASE_DESC["web_search"],
-    input_schema=_base_tool_schema("web_search"),
-)
 def _run_backends(
     q: str,
     order: list[str],
@@ -3045,8 +3040,13 @@ def _run_backends(
     return {"errors": errors}
 
 
+@register_tool(
+    name="web_search",
+    description=_TOOL_BASE_DESC["web_search"],
+    input_schema=_base_tool_schema("web_search"),
+)
 def web_search(
-    query: str,
+    query: str = "",
     max_results: int | None = None,
     queries: list[str] | None = None,
     **opts: Any,
@@ -3065,6 +3065,13 @@ def web_search(
     from ..agent.search_budget import mark_seen
     from ..config import get_config_manager
 
+    # Models also send the list as text, or one query in its place.
+    if isinstance(queries, str):
+        try:
+            parsed = json.loads(queries)
+        except ValueError:
+            parsed = None
+        queries = parsed if isinstance(parsed, list) else [queries]
     # `query` plus any extras, de-duplicated, order-preserving, hard-capped.
     raw = [query] + list(queries or [])
     qs: list[str] = []
