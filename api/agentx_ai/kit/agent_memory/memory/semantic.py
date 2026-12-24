@@ -1301,7 +1301,10 @@ class SemanticMemory:
     ) -> list[dict[str, Any]]:
         """The user's live facts in ``channels`` that are about any of the entities,
         most confident first, each with the names of those entities it is about
-        (``linked_entities``): the second step of entity-centric recall."""
+        (``linked_entities``): the second step of entity-centric recall.
+        ``entity_ids`` are in order of preference, best first: among facts of equal
+        confidence and salience, a fact about an earlier entity comes first, so
+        ``limit`` cuts the facts of the later ones."""
         with Neo4jConnection.session() as session:
             result = session.run("""
         MATCH (f:Fact)-[:ABOUT]->(e:Entity)
@@ -1312,15 +1315,17 @@ class SemanticMemory:
           // Exclude forgotten/retired facts (forget_fact: past + salience≈0.05).
           AND NOT (coalesce(f.temporal_context, 'current') = 'past'
                    AND coalesce(f.salience, 0.5) < 0.1)
-        RETURN DISTINCT f.id AS id,
+        WITH f, collect(e.name) AS linked_entities,
+             min([i IN range(0, size($entity_ids) - 1) WHERE $entity_ids[i] = e.id][0]) AS entity_rank
+        RETURN f.id AS id,
                f.claim AS claim,
                f.confidence AS confidence,
                f.source AS source,
                f.channel AS channel,
                f.salience AS salience,
                f.temporal_context AS temporal_context,
-               collect(e.name) AS linked_entities
-        ORDER BY f.confidence DESC, f.salience DESC
+               linked_entities
+        ORDER BY f.confidence DESC, f.salience DESC, entity_rank, f.id
         LIMIT $limit
         """,
                 entity_ids=entity_ids,

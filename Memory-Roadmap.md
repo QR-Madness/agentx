@@ -330,6 +330,33 @@ sterility gate needed (user/channel-scoped; `--snapshot` for a clean room). The 
 snapshot/wipe/restore util now lives in `portability/cluster.py` (eval_consolidation
 delegates). Corpus is a seam: external corpora plug in as `CorpusSpec` adapters.
 
+**Comparing stores:** each saved run names its memory store (`memory_store`, in the run file
+and its `index.jsonl` line). `eval_recall --compare BASELINE_DIR CANDIDATE_DIR` compares two
+directories of saved runs, one store each, without opening either: per arm, MRR and each
+recall@k pass when the candidate's mean is no lower than the baseline's mean less the
+baseline's run-to-run noise (so the baseline needs at least two runs), and pooled per-query
+p95 latency passes when no higher; abstention and per-category means are reported without
+a verdict. An arm with no latencies in some run gets no latency verdict, and a comparison left
+with no quality measure, or with no latency, is refused. The runs must have been made the same way: the same corpus and number of queries,
+the same `flags` `top_k`/`negative_k`/`only`/`category` and the same `base_settings`
+(every key); only `memory_store` differs, and anything else that differs is refused, naming
+the keys and runs. Prints `GATE: PASS`/`GATE: MISS` (exit 0/1; 2 when the runs cannot be compared);
+`--output-dir` saves the comparison as JSON. This is the instrument of the memory-store
+parity gate (`todo/backlog/memory-store-consolidation.md`, Slice 4).
+
+**Store parity (2026-12-24, bge-m3, the nine arms that need no language model):** since
+entity-centric recall returns its facts in a set order (confidence, salience, the rank of the
+best-matched entity, id), every arm scores the same on the graph store and on PostgreSQL: 35
+of 36 measures are identical in every run, and the 36th (`fused_no_ce` MRR) moves by 0.0001
+from run to run on both alike. Latency on an idle machine, three pairs of runs: pooled p95 is
+12 to 20 % lower on PostgreSQL in five arms and within 3 % in the other four. In the fused
+cross-encoder arms PostgreSQL's faster retrieval is offset by a cross-encoder call that ran
+longer after it. The offset disappears when the process is confined to the fast cores of a
+test machine with fast and slow ones, with eight threads in place of twelve: a fused recall
+then takes about 164 ms on PostgreSQL against about 230 ms on the graph in two of the three
+arms. Whole-run timings from a machine in use say nothing about a store: measure latency on
+an idle one. The plan's Slice 4 entry has the detail.
+
 **W1 baseline (2026-07-05, bge-m3, fused_default arm, dev cluster):** overall MRR 0.59 ·
 r@1 0.39 · r@5 0.90 · r@10 0.99 · p95 269ms. Per category: single-hop MRR 0.65, paraphrase
 0.59, callback 0.92 (verbatim turns retrieve well), **multi-hop 0.29** (weakest — §3.6 PPR's

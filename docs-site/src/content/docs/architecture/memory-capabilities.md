@@ -232,6 +232,9 @@ double-compress the same content).
 - **RecallLayer** offers five techniques (hybrid BM25+vector, entity-centric, query
   expansion, HyDE, self-query) over the channel list `[active, _self_{agent_id}, _global]`,
   so an agent sees the user's context, its own self-knowledge, and global facts together.
+- **Entity-centric recall keeps the best match's facts.** The facts about the matched entities
+  come by confidence, then salience, then the rank of the best-matched entity each is about, so
+  when the technique holds more facts than it returns, the better match's facts are the ones kept.
 - **Two-stage rerank** (default-ON): stage 1 over-fetches a ~50-candidate pool
   (`recall_candidate_pool`); stage 2 reranks the fused pool with a cross-encoder
   (`cross-encoder/ms-marco-MiniLM-L-6-v2`, loaded once per process and shared, failure-safe) and cuts back to top-k.

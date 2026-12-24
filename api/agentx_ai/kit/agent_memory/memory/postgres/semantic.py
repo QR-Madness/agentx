@@ -361,7 +361,8 @@ _FACTS_ABOUT_ENTITIES = text(f"""
        AND f.channel = ANY(CAST(:channels AS text[]))
        AND {_LIVE.format(f='f.')}
      GROUP BY f.user_id, f.id
-     ORDER BY f.confidence DESC, f.salience DESC, f.id
+     ORDER BY f.confidence DESC, f.salience DESC,
+              min(array_position(CAST(:entity_ids AS text[]), e.id)), f.id
      LIMIT :limit
 """)  # noqa: S608 — constant fragments; values are bound
 
@@ -869,7 +870,9 @@ class PgSemanticMemory(SemanticMemory):
     ) -> list[dict[str, Any]]:
         """The user's live facts in `channels` that are about any of the entities,
         most confident first, each with the names of those entities it is about
-        (``linked_entities``)."""
+        (``linked_entities``). `entity_ids` are in order of preference, best first:
+        among facts of equal confidence and salience, a fact about an earlier
+        entity comes first, so `limit` cuts the facts of the later ones."""
         if not entity_ids or not channels:
             return []
         with user_scope(require_user(user_id)) as session:
