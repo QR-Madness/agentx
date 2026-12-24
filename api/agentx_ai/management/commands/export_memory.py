@@ -1,8 +1,8 @@
 """
 Django management command to export a user's agent memory to a JSON envelope.
 
-Serializes the full memory graph (conversations/turns, facts/entities,
-strategies/tool-invocations, goals) plus the PostgreSQL audit mirror into a
+Serializes the user's memory (conversations/turns, facts/entities, procedures,
+strategies/tool-invocations, goals) plus the conversation transcript into a
 single round-trippable file. Re-import with ``import_memory``.
 
 Exports are text-only — embeddings are regenerated from text on import, so the

@@ -7,9 +7,10 @@
 > [Decisions.md](../../Decisions.md)); amended 2026-11-28 by ADR-22, which made the conversion a
 > hard cut (memory starts empty on the new store; no copy command, no deprecation window).
 > The slices below are the record of how it was done, written as each one landed: "the graph" is
-> Neo4j, and a "twin" is the PostgreSQL class that replaced a graph class. Still open: the rename of
-> the `Pg` classes, the unticked rows of the [vocabulary](#vocabulary), what each slice lists as
-> left, and the [open questions](#open-questions) that are not struck out.
+> Neo4j, and a "twin" is the PostgreSQL class that replaced a graph class: a `Pg…` class in
+> `memory/postgres/` then, and the class of that name without the prefix in `memory/` now. Still
+> open: the unticked rows of the [vocabulary](#vocabulary), what each slice lists as left, and the
+> [open questions](#open-questions) that are not struck out.
 > Supersedes the audit in [phase-19 §19.5](../phases/phase-19-cloud-operation.md), whose numbers
 > were partly wrong (corrected under [What Neo4j did](#what-neo4j-did)).
 
@@ -168,7 +169,7 @@ in `Development-Notes.md`. Spelling is American from here on, the repository's m
 
 Names that stay: episodic, semantic, procedural and working memory; consolidation, salience,
 supersede, promotion, channel; and the entity graph, which is still a graph whatever stores it.
-"Twin" went with the cut; the `Pg` prefix is scaffolding and goes in the pull request after it.
+"Twin" went with the cut, and the `Pg` prefix right after it.
 
 ### Slices
 
@@ -515,15 +516,21 @@ job ran the suite against both backends.
         relationships between entities from one written before v0.21.322, and the old log of
         tool calls unless it is exported. The graph's container and data folder are left
         where they are (open question 6).
-      - **Left:** the rename (the `Pg` prefix, `memory/postgres/`, `graph_size_mb()`,
-        `WipeResult.graph_nodes`, `wipe_pg_mirror`, the import summary's `pg_tool_invocations`);
-        test docstrings and two contract switches (`owning_is_a_relationship`,
-        `tools_come_in_name_order`) that still speak of two stores; `eval_recall --compare`,
+      - **Left:** the names, done next (below); the import summary's `pg_tool_invocations`,
+        which is always 0; `eval_recall --compare`,
         which has one store left to compare; Extract's refusal of a channel whose
         conversations continue elsewhere (open question 7); the per-tool statistics
         (`memory_tools`), which no envelope carries, so an import brings tool calls back
         without them; `/api/health` sends `postgres_size_mb` as text and the other sizes as
         numbers; a full test pass leaves rows in the audit log.
+- [x] **After the cut — the names** (2026-12-24). The classes lost the `Pg` prefix and their
+      second package: `memory/postgres/semantic.py::PgSemanticMemory` is
+      `memory/semantic.py::SemanticMemory`, what they share is `memory/sql.py`, and nothing
+      re-exports anything. Also `graph_size_mb()` → `size_mb()`, `wipe_pg_mirror()` →
+      `wipe_transcript()`, `wipe_mirror_tables()` → `wipe_logs()`, and `WipeResult`'s fields →
+      `memory_rows`, `log_rows`, `log_error`. In the tests, each contract and its one runner are
+      one class (`SemanticContractTest`), without the waits and switches that only the graph
+      needed. No statement, setting or response changed. The entity graph keeps its name.
 
 ~~Slice 5 — copy command~~ and ~~Slice 7 — removal after a deprecation window~~ are withdrawn
 (ADR-22): there is nothing to copy and no window to wait out.

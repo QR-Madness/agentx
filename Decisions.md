@@ -401,11 +401,11 @@ reconcile against the live store; any mismatch keeps the artifact and deletes **
    The edge collections (envelope v3) keep the rule from the wipe's side: deleting a node takes
    every edge that touches it, so an edge is in a scope when **either** end is, and the export,
    the count Extract verifies and the count the wipe reports are of those same edges
-   (`PortabilityContract`). An edge has one owner and joins two of that user's records, so no
+   (`PortabilityContractTest`). An edge has one owner and joins two of that user's records, so no
    edge leaves with an end that is in somebody else's memory. A plain export, where `_global` rides along, adds the edges between two records
    that both ride, and nothing that relates `_global` to a channel it did not name.
 2. **Memory and transcript together.** The wipe covers the memory tables **and** the channels'
-   transcript rows (`wipe_pg_mirror`); replace-mode import clears the same two.
+   transcript rows (`wipe_transcript`); replace-mode import clears the same two.
 3. **Quiesce during.** Extracted channels are consolidation-frozen (Redis
    `extract_freeze:{user}:{channel}`, fail-open, TTL-capped) so a sweep can't land facts between
    export and wipe. Deeper write-freezes (`store_turn`) are deliberately deferred.
@@ -736,8 +736,8 @@ revisions).
 waited for was met first (Slice 4, `eval_recall` on both stores); the slices and their measurements
 are in the plan. With Neo4j went its schema files and migration runner, the `memory_store` setting,
 and what only the two-store design had a use for: the tables `tool_invocations` and
-`memory_timeline`, and the vector column of `conversation_logs`. The classes live in `kit/agent_memory/memory/postgres/`, and
-callers build one through `memory/backend.py`.
+`memory_timeline`, and the vector column of `conversation_logs`. The classes live in
+`kit/agent_memory/memory/`, and callers build one through `memory/backend.py`.
 **Row-level security, as built (Slice 2):** memory queries run as one of two roles that cannot log
 in, entered with `SET LOCAL ROLE` through `kit/agent_memory/memory/scope.py` and nowhere else:
 `agentx_memory` for one named user's rows (`user_scope`), `agentx_memory_system` for every user's
@@ -750,7 +750,7 @@ fails on a role, the `agentx.user_id` setting or a role switch spelled out outsi
 the system scope named outside the cross-user store. `tests_memory.MemoryStoreSchemaLiveTest` (CI's
 live job) checks the policies against a real database: every memory table forced, a transaction
 confined to the user it named, nothing for one that named nobody. The contract tests
-(`EpisodicContract` and its siblings) hold what each memory class promises its callers.
+(`EpisodicContractTest` and its siblings) hold what each memory class promises its callers.
 
 ### ADR-22 — The memory store conversion is a hard cut: memory resets, nothing is copied
 **Decision (ruled 2026-11-28; amends ADR-21):** the release that makes PostgreSQL the memory store

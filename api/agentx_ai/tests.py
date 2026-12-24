@@ -5621,7 +5621,7 @@ class ProcedureCandidateTest(TestCase):
         self.assertIsNone(detect_explicit_rule(""))
 
     def test_stage_candidate_inserts_row(self) -> None:
-        from agentx_ai.kit.agent_memory.memory.postgres import procedural as proc_mod
+        from agentx_ai.kit.agent_memory.memory import procedural as proc_mod
 
         mock_session = MagicMock()
         cm = MagicMock()
@@ -5629,7 +5629,7 @@ class ProcedureCandidateTest(TestCase):
         cm.__exit__.return_value = False
         with patch.object(proc_mod, "get_embedder", return_value=MagicMock()), \
              patch.object(proc_mod, "get_postgres_session", return_value=cm):
-            pm = proc_mod.PgProceduralMemory()
+            pm = proc_mod.ProceduralMemory()
             pm.stage_candidate(
                 "conv1", "correction", "do Y not X",
                 context={"after_tools": ["search"]}, channel="proj", agent_id="bold-falcon",
@@ -5653,7 +5653,7 @@ class EntityGraphNodeDictTest(TestCase):
     def test_related_entities_are_mutable_dicts(self) -> None:
         from types import MappingProxyType
 
-        from agentx_ai.kit.agent_memory.memory.postgres import semantic as sem_mod
+        from agentx_ai.kit.agent_memory.memory import semantic as sem_mod
 
         root = MappingProxyType({"id": "e1", "name": "Root"})  # reads like a row, takes no item
         related = MappingProxyType(
@@ -5671,7 +5671,7 @@ class EntityGraphNodeDictTest(TestCase):
         scope = MagicMock()
         scope.return_value.__enter__.return_value.execute.side_effect = execute
         with patch.object(sem_mod, "user_scope", scope):
-            out = sem_mod.PgSemanticMemory().get_entity_graph(["e1"], user_id="ada")
+            out = sem_mod.SemanticMemory().get_entity_graph(["e1"], user_id="ada")
 
         related_entity = out["related"][0]["entity"]
         self.assertIsInstance(related_entity, dict)
@@ -15520,7 +15520,7 @@ class SalientCoreTest(TestCase):
     """Foundation #3 — stable high-salience core memory method."""
 
     def test_get_salient_facts_maps_and_orders(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import semantic as sem_mod
+        from agentx_ai.kit.agent_memory.memory import semantic as sem_mod
         records = [
             {"id": "f1", "claim": "high", "confidence": 0.9, "channel": "_global",
              "salience": 0.95, "temporal_context": "current"},
@@ -15532,16 +15532,16 @@ class SalientCoreTest(TestCase):
         found.all.return_value = records
         found.__iter__.side_effect = lambda: iter(records)
         with patch.object(sem_mod, "user_scope", scope):
-            out = sem_mod.PgSemanticMemory().get_salient_facts(["_global"], limit=8, user_id="ada")
+            out = sem_mod.SemanticMemory().get_salient_facts(["_global"], limit=8, user_id="ada")
         scope.assert_called_once_with("ada")
         self.assertEqual([f["id"] for f in out], ["f1", "f2"])
         self.assertIsInstance(out[0], dict)
         out[0]["final_score"] = 1.0  # must be a mutable plain dict
 
     def test_get_salient_facts_empty_channels_short_circuits(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import semantic as sem_mod
+        from agentx_ai.kit.agent_memory.memory import semantic as sem_mod
         with patch.object(sem_mod, "user_scope") as scope:
-            out = sem_mod.PgSemanticMemory().get_salient_facts([], limit=8, user_id="ada")
+            out = sem_mod.SemanticMemory().get_salient_facts([], limit=8, user_id="ada")
         self.assertEqual(out, [])
         scope.assert_not_called()  # no DB round-trip when there are no channels
 

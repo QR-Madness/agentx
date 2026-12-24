@@ -26,7 +26,6 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from time import sleep
 from collections.abc import Sequence
 from typing import Any
 from unittest import skipUnless
@@ -282,7 +281,7 @@ class ImportedTranscriptRowTest(TestCase):
         self.assertEqual(json.loads(params["metadata"]), {"tool": "read", "score": None})
 
     def test_a_tool_call_row_is_bound_storable(self):
-        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import _tool_calls
+        from agentx_ai.kit.agent_memory.memory.portability_store import _tool_calls
 
         call = {"conversation_id": "c", "turn_index": 0, "tool_name": "read", "timestamp": "2026-03-01T09:30:00+00:00"}
         export = MemoryExport(user_id="u", embedder=current_embedder_info(), tool_invocations=[{
@@ -338,7 +337,7 @@ class ImportedTranscriptRowTest(TestCase):
 
 class TurnsByPlaceTest(TestCase):
     """`turns_by_place`: the turn that stands at each place of a file, one to a place
-    and one place to a turn, by the rule of the PostgreSQL store (`_placed`)."""
+    and one place to a turn, by the rule of the portability store (`_placed`)."""
 
     CONVERSATION = "6f1c2a9e-4b7d-4e3a-9c58-2d0b7a1e5f34"
 
@@ -385,7 +384,7 @@ class TurnsByPlaceTest(TestCase):
                          {here: "zeal"})  # the text is not met under another spelling: the later id stands
 
     def test_the_turn_named_is_one_the_postgres_store_keeps(self):
-        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import _placed
+        from agentx_ai.kit.agent_memory.memory.portability_store import _placed
         from agentx_ai.kit.agent_memory.portability.importer import turns_by_place
 
         early, late = "2026-03-01T09:30:00+00:00", "2026-03-01T09:31:00+00:00"
@@ -801,7 +800,7 @@ class ConversationAgentIdsTest(TestCase):
     def test_returns_non_null_agent_ids(self) -> None:
         mock_session = create_mock_postgres_session()
         mock_session.execute.return_value = [("alpha-agent",), ("beta-agent",), (None,)]
-        with patch('agentx_ai.kit.agent_memory.memory.postgres.episodic.get_postgres_session') as mock_pg:
+        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
             mock_pg.return_value = mock_session
             ids = EpisodicMemory().get_conversation_agent_ids("conv-1")
         self.assertEqual(ids, ["alpha-agent", "beta-agent"])  # NULL row dropped
@@ -809,7 +808,7 @@ class ConversationAgentIdsTest(TestCase):
     def test_query_filters_and_binds_conversation(self) -> None:
         mock_session = create_mock_postgres_session()
         mock_session.execute.return_value = []
-        with patch('agentx_ai.kit.agent_memory.memory.postgres.episodic.get_postgres_session') as mock_pg:
+        with patch('agentx_ai.kit.agent_memory.memory.episodic.get_postgres_session') as mock_pg:
             mock_pg.return_value = mock_session
             EpisodicMemory().get_conversation_agent_ids("conv-xyz")
         sql = str(mock_session.execute.call_args[0][0]).lower()
@@ -823,7 +822,7 @@ class TurnIndexPassthroughTest(TestCase):
 
     def _recorded(self, **call: Any) -> dict[str, Any]:
         """What ``record_invocation`` binds to the statement that stores the call."""
-        from agentx_ai.kit.agent_memory.memory.postgres import procedural
+        from agentx_ai.kit.agent_memory.memory import procedural
 
         session = create_mock_postgres_session()
         with patch.object(procedural, "user_scope", return_value=session) as scope:
@@ -5141,7 +5140,7 @@ class MemoryPortabilityTest(MemoryTestBase):
     Runs against the live cluster — tearDown removes everything the test
     seeded (the user's memory, and the transcript by seeded conversation ids) so
     repeated runs leave no residue. The round trip of every column, edge and vector
-    is PortabilityPostgresContractTest's.
+    is PortabilityContractTest's.
     """
 
     def setUp(self):
@@ -5401,7 +5400,7 @@ class MemoryExtractTest(MemoryTestBase):
     The invariant under test everywhere: the wipe NEVER runs unless the
     written artifact verified against the live stores.
 
-    Channel names are static, and the PG mirror has no user column — so these
+    Channel names are static, and a transcript row is wiped by its channel — so these
     tests scrub their channels in BOTH setUp and tearDown (live-cluster
     integration tests must not accumulate residue across runs).
     """
@@ -5722,7 +5721,7 @@ class MemoryExtractTest(MemoryTestBase):
         with self.assertRaises(ExtractError):
             extract_memory(self.test_user_id, ["_all"])
 
-    def test_replace_import_wipes_pg_mirror(self):
+    def test_replace_import_wipes_the_transcript(self):
         """Replace-mode import clears the transcript of the wiped channel too."""
         from agentx_ai.kit.agent_memory.portability.schema import (
             MemoryExport, current_embedder_info,
@@ -5901,7 +5900,7 @@ class EvalSnapshotRestoreTest(MemoryTestBase):
         finally:
             snap_path.unlink(missing_ok=True)
             self._delete_user(self.test_user_id)
-            # The PG mirror has no user column — clear the seeded rows too.
+            # A transcript row is wiped by its channel — clear the seeded rows too.
             from sqlalchemy import text as sql_text
 
             from agentx_ai.kit.agent_memory.connections import get_postgres_session
@@ -6000,7 +5999,7 @@ class ProcedureWritePathTest(TestCase):
     """ProceduralMemory.get_reflex_procedures with nothing to ask for."""
 
     def test_get_reflex_procedures_empty_channels(self) -> None:
-        with patch("agentx_ai.kit.agent_memory.memory.postgres.procedural.user_scope") as scope:
+        with patch("agentx_ai.kit.agent_memory.memory.procedural.user_scope") as scope:
             self.assertEqual(ProceduralMemory().get_reflex_procedures([], limit=5, user_id="ada"), [])
         scope.assert_not_called()
 
@@ -6900,7 +6899,7 @@ class EntityMergeUtilTest(TestCase):
         survivor_id, aliases, description, access_count = store.apply_survivor_fields.call_args.args
         self.assertEqual((survivor_id, description, access_count), ("surv", "a retrieval pattern", 6))
         self.assertIn("Retrieval-Augmented Generation", aliases)
-        # The group's owner goes to every call: on PostgreSQL an id belongs to its user.
+        # The group's owner goes to every call: an id belongs to its user.
         self.assertEqual(store.apply_survivor_fields.call_args.kwargs, {"user_id": "ada"})
         self.assertEqual(store.rewrite_and_delete_duplicate.call_args_list,
                          [call("surv", "dup1", user_id="ada"), call("surv", "dup2", user_id="ada")])
@@ -8088,8 +8087,8 @@ class SemanticDedupePairingTest(TestCase):
         self.assertEqual(mock_merge.call_args.kwargs["user_id"], "u")
 
     def test_two_users_holding_the_same_ids_are_two_groups(self) -> None:
-        # On PostgreSQL an id belongs to its user: keyed by id alone, the second
-        # user's pair would be taken for the first's and never merged.
+        # An id belongs to its user: keyed by id alone, the second user's pair would be
+        # taken for the first's and never merged.
         from agentx_ai.kit.agent_memory.memory.entity_maintenance import EntityMaintenance
         from agentx_ai.management.commands import dedupe_entities as de
 
@@ -8323,7 +8322,7 @@ class MemoryScopeBoundaryTest(TestCase):
     SCOPE_MODULE = "kit/agent_memory/memory/scope.py"
     # Who may enter the system scope. Cross-user work goes through CrossUserStore
     # (its entity_maintenance() and eval_harness() included).
-    SYSTEM_SCOPE_CALLERS = ("kit/agent_memory/memory/postgres/cross_user.py",)
+    SYSTEM_SCOPE_CALLERS = ("kit/agent_memory/memory/cross_user.py",)
 
     # A role switch, or a way out of one. `SET role = …` is an UPDATE of a column
     # called role, which turns have, so an equals sign rules a match out.
@@ -8848,7 +8847,7 @@ class MemoryStoreSchemaLiveTest(TestCase):
         # alone does not promise that: it ranks first and filters after, and what it
         # ranks includes rows deleted since the last vacuum. Asked directly, on a
         # database that has seen deletions, it can hand this user nothing.
-        from agentx_ai.kit.agent_memory.memory.postgres import nearest_rows, vector_literal
+        from agentx_ai.kit.agent_memory.memory.sql import nearest_rows, vector_literal
 
         dims = get_settings().embedding_dimensions
         near = [1.0] * dims
@@ -8912,9 +8911,9 @@ class MemoryViewsUseTheStoreTest(TestCase):
     """The memory endpoints answer from the store methods, with unchanged responses.
     The methods are patched on the class ``backend`` builds."""
 
-    OVERVIEW = memory_class_path("overview.PgMemoryOverview")
-    CU = memory_class_path("cross_user.PgCrossUserStore")
-    EPISODIC = memory_class_path("episodic.PgEpisodicMemory")
+    OVERVIEW = memory_class_path("overview.MemoryOverview")
+    CU = memory_class_path("cross_user.CrossUserStore")
+    EPISODIC = memory_class_path("episodic.EpisodicMemory")
 
     def test_stats_combines_the_overview_with_pending_candidates(self):
         pg = MagicMock()
@@ -8976,7 +8975,7 @@ class MemoryViewsUseTheStoreTest(TestCase):
 
     def test_storage_metrics_take_the_memory_size_from_the_store(self):
         from agentx_ai.views import _get_storage_metrics
-        with patch(f'{self.CU}.graph_size_mb', return_value=12.5):
+        with patch(f'{self.CU}.size_mb', return_value=12.5):
             self.assertEqual(_get_storage_metrics()["memory_size_mb"], 12.5)
 
 
@@ -8986,7 +8985,7 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
     job-side glue: the arguments passed, the per-record control
     flow, and the return dicts the job registry reports."""
 
-    CU = memory_class_path("cross_user.PgCrossUserStore")
+    CU = memory_class_path("cross_user.CrossUserStore")
 
     def test_decay_gives_facts_the_square_root_of_the_entity_rate(self):
         override = get_settings().model_copy(update={"salience_decay_rate": 0.81})
@@ -9289,11 +9288,10 @@ class StoreCallersTest(TestCase):
     harness: the callers pass on what the store says, and report what it could not do."""
 
     def test_the_transcript_and_the_audit_log_are_wiped_after_the_memory_tables(self):
-        from agentx_ai.kit.agent_memory.memory import postgres
         from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore, WipeResult
         from agentx_ai.kit.agent_memory.memory.scope import MEMORY_TABLES
 
-        module = f"{postgres.__name__}.cross_user"
+        module = CrossUserStore.__module__
         memory = create_mock_postgres_session()
         memory.execute.return_value.rowcount = 1
         beside = create_mock_postgres_session()
@@ -9331,7 +9329,7 @@ class StoreCallersTest(TestCase):
         with patch('agentx_ai.kit.agent_memory.memory.cross_user.CrossUserStore.wipe_all',
                    return_value=WipeResult(4, 2, "pg down")):
             cluster.wipe_cluster(log, err)
-        err.assert_called_once_with("  postgres wipe note: pg down")
+        err.assert_called_once_with("  transcript and audit wipe note: pg down")
         log.assert_called_once_with("  wiped memory rows=4, transcript and audit rows=2")
 
     def test_extract_counts_and_wipe_go_through_the_store(self):
@@ -9400,11 +9398,10 @@ class StoreCallersTest(TestCase):
     def test_every_kind_of_edge_memory_is_built_from_is_one_an_import_refuses(self):
         # The list of refused kinds is written by hand. This reads the statements the
         # memory classes hold, so a kind added to them is added to the list too.
-        from agentx_ai.kit.agent_memory.memory import postgres
-        from agentx_ai.kit.agent_memory.memory.postgres import portability_store
+        from agentx_ai.kit.agent_memory.memory import portability_store
 
         spelled: set[str] = set()
-        for source in Path(postgres.__file__).parent.glob("*.py"):
+        for source in Path(portability_store.__file__).parent.glob("*.py"):
             spelled.update(re.findall(r"\brel = '([A-Z][A-Z_]+)'", source.read_text(encoding="utf-8")))
         for links in (portability_store._FACT_LINKS, portability_store._STRATEGY_LINKS,
                       portability_store._PROCEDURE_LINKS):
@@ -9552,7 +9549,7 @@ class MemoryBackendTest(TestCase):
         self.assertIs(type(cross_user), CrossUserStore)
         self.assertIs(type(cross_user.eval_harness()), EvalHarness)
         session = MagicMock()
-        with patch("agentx_ai.kit.agent_memory.memory.postgres.cross_user.system_scope") as scope:
+        with patch("agentx_ai.kit.agent_memory.memory.cross_user.system_scope") as scope:
             scope.return_value.__enter__.return_value = session
             with cross_user.entity_maintenance() as maintenance:
                 self.assertIs(type(maintenance), EntityMaintenance)
@@ -9566,25 +9563,34 @@ class MemoryBackendTest(TestCase):
 
         self.assertEqual(backend.memory_store(), "postgres")
 
-    def test_the_modules_callers_name_hold_no_code_of_their_own(self):
-        """``memory/<name>.py`` hands on what ``memory/postgres/<name>.py`` defines, and no
-        module there imports one of them back."""
+    def test_no_memory_class_reaches_up_to_what_is_built_on_it(self):
+        """The class modules sit below the factories (``memory/backend.py``), recall and
+        retrieval, and ``memory/interface.py``, and import none of them in any form."""
         import ast
 
-        package = Path(__file__).resolve().parent / "kit" / "agent_memory" / "memory"
-        names = {path.stem for path in (package / "postgres").glob("*.py")} - {"__init__"}
-        self.assertGreaterEqual(len(names), 10)
-        for name in sorted(names):
-            tree = ast.parse((package / f"{name}.py").read_text(encoding="utf-8"))
-            self.assertLessEqual(
-                {type(node) for node in tree.body}, {ast.Expr, ast.ImportFrom, ast.Assign}, name,
-            )
-            inner = ast.parse((package / "postgres" / f"{name}.py").read_text(encoding="utf-8"))
-            back = {
-                node.module for node in ast.walk(inner)
-                if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module in names
+        from agentx_ai.kit.agent_memory.memory import backend
+
+        below = {
+            node.module for node in ast.parse(inspect.getsource(backend)).body
+            if isinstance(node, ast.ImportFrom) and node.level == 1
+        } | {"entity_maintenance", "eval_harness", "sql", "scope", "turn_log"}
+        self.assertEqual(len(below), 13)
+        above = {"backend", "interface", "recall", "retrieval", "AgentMemory", "MemoryRetriever", "RecallLayer"}
+
+        def imported(source: str) -> set[str]:
+            return {
+                part.rpartition(".")[2]
+                for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import | ast.ImportFrom)
+                for part in (getattr(node, "module", None) or "", *(alias.name for alias in node.names))
             }
-            self.assertEqual(back, set(), name)
+
+        for form in ("from .backend import goal_memory", "from . import backend", "from ..memory.backend import x",
+                     "from agentx_ai.kit.agent_memory.memory.interface import x", "import a.memory.backend as b",
+                     "from .recall import RecallLayer", "from . import AgentMemory"):
+            self.assertTrue(imported(form) & above, form)
+        package = Path(backend.__file__).parent
+        for name in sorted(filter(None, below)):
+            self.assertFalse(imported((package / f"{name}.py").read_text(encoding="utf-8")) & above, name)
 
     def test_the_interface_holds_no_query_of_its_own(self):
         source = inspect.getsource(inspect.getmodule(AgentMemory))
@@ -9604,30 +9610,34 @@ class MemoryBackendTest(TestCase):
         self.assertEqual(offenders, [], "build these through memory/backend.py instead")
 
 
-class EpisodicContract:
-    """What episodic memory does, whichever store it runs on. Each store's test
-    class supplies the class under test and a way to remove a user's rows.
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class EpisodicContractTest(TestCase):
+    """What episodic memory does: every row has an owner, and every call runs in its user's scope.
 
     Vectors are made up, so no embedding model is needed: one direction per turn.
     """
 
     episodic: Any
-    assertEqual: Any
-    skipTest: Any
-    assertIsNone: Any
-    assertAlmostEqual: Any
-    assertIsInstance: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
 
-    def _contract_setup(self) -> None:
+        self.scope = scope
+        self.episodic = EpisodicMemory()
         tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{tag}-ada", f"contract-{tag}-grace"
         self.conversation = str(uuid4())
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:
+            session.execute(text("DELETE FROM memory_conversations"))  # the user's own; turns cascade
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
 
     @staticmethod
     def _direction(axis: int) -> list[float]:
@@ -9756,15 +9766,7 @@ class EpisodicContract:
         )
         query = self._direction(1)
 
-        def search() -> list[dict[str, Any]]:
-            return self.episodic.vector_search(query, top_k=2, user_id=self.ada, channel="minutes")
-
-        found = search()
-        for _ in range(30):  # the graph's vector index takes a moment to catch up
-            if found and found[0]["id"] == turns[1].id:
-                break
-            sleep(0.2)
-            found = search()
+        found = self.episodic.vector_search(query, top_k=2, user_id=self.ada, channel="minutes")
         self.assertEqual(found[0]["id"], turns[1].id)
         self.assertEqual(found[0]["content"], "On Tuesdays, in the east room.")
         self.assertAlmostEqual(found[0]["score"], 1.0, places=3)
@@ -9801,27 +9803,6 @@ class EpisodicContract:
             self.episodic.delete_conversation(self.conversation, user_id=self.ada),
             {"turns": 0, "conversation": 0},
         )
-
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class EpisodicPostgresContractTest(EpisodicContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-
-        self.scope = scope
-        self.episodic = PgEpisodicMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:
-            session.execute(text("DELETE FROM memory_conversations"))  # the user's own; turns cascade
-
-    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
-        with self.scope.user_scope(user_id) as session:
-            return [tuple(row) for row in session.execute(text(sql), params)]
 
     def test_every_call_names_a_user(self):
         turn = self._turn(0, "Whose is this?")
@@ -9865,7 +9846,7 @@ class EpisodicPostgresContractTest(EpisodicContract, TestCase):
         self.assertEqual(self._rows(self.ada, state), [(first.id, "And who keeps the minutes?", False)])
 
     def test_a_conversation_keeps_its_first_agent_and_a_vector_names_its_model(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         self.episodic.store_turn(self._turn(0, "First."), user_id=self.ada, channel="minutes", agent_id=None)
         self.episodic.store_turn(self._turn(1, "Second."), user_id=self.ada, channel="minutes", agent_id="ash")
@@ -9928,7 +9909,7 @@ class _ScriptedEmbedder:
         self.requests.append(list(texts))
         if self.error is not None:
             raise self.error
-        return [EpisodicContract._direction(self.axis + offset) for offset in range(len(texts))]
+        return [EpisodicContractTest._direction(self.axis + offset) for offset in range(len(texts))]
 
 
 class _RefusingEmbedder(_ScriptedEmbedder):
@@ -9946,41 +9927,52 @@ class _RefusingEmbedder(_ScriptedEmbedder):
         return super().embed(texts, timeout=timeout)
 
 
-class TurnLogContract:
-    """How a conversation's turns are stored, whichever store memory runs on
-    (memory/turn_log.py, each store's `store_turns`, `AgentMemory.store_turns`):
-    the transcript row is the record, and the store's projection of the turn is
-    written with it, best effort. Each store's test class supplies the episodic
-    class and a way to read what its projection holds.
+@skipUnless(docker_services_running(), "Docker services not running")
+class TurnLogContractTest(TestCase):
+    """How a conversation's turns are stored (memory/turn_log.py, `EpisodicMemory.store_turns`,
+    `AgentMemory.store_turns`): the transcript row is the record, and memory's projection of
+    the turn is written with it, best effort, in one transaction and in the user's scope.
+    (Working memory and the cleanup reach the other services, so the class asks for all of
+    them.)
 
-    Vectors are made up, so no embedding model is needed. Users and conversations
-    are minted, and forgotten with everything stored under them when a test ends.
+    Vectors are made up, so no embedding model is needed. Users and conversations are minted,
+    and forgotten with everything stored under them when a test ends.
     """
 
     INTERFACE_LOGGER = "agentx_ai.kit.agent_memory.memory.interface"
 
     episodic: Any
+
     # The logger a projection that could not be written is reported on.
-    projection_logger: str
-    # Whether the turns of one call are projected one by one (a turn that cannot
-    # be written leaves the others in place) or together (none is written).
-    projected_one_by_one: bool
-    assertEqual: Any
-    assertIs: Any
-    assertIn: Any
-    assertRaises: Any
-    assertLogs: Any
-    assertNoLogs: Any
-    addCleanup: Any
+    PROJECTION_LOGGER = "agentx_ai.kit.agent_memory.memory.episodic"
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
+
+        self.scope = scope
+        self.episodic = EpisodicMemory()
+        self.ada = str(uuid4())
+        self.conversation = self._conversation()
+
+    def _rows(self, sql: str, **params: Any) -> list[tuple]:
+        with self.scope.user_scope(self.ada) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
 
     def _projection(self, conversation: str, user: str) -> list[tuple]:
         """What the store's projection holds of the conversation, in order:
         (turn id, position, whether it has a vector)."""
-        raise NotImplementedError
+        with self.scope.user_scope(user) as session:
+            return [tuple(row) for row in session.execute(text(
+                "SELECT id, turn_index, embedding IS NOT NULL FROM memory_turns "
+                "WHERE conversation_id = :c ORDER BY turn_index, id"
+            ), {"c": conversation})]
 
-    def _contract_setup(self) -> None:
-        self.ada = str(uuid4())
-        self.conversation = self._conversation()
+    ROW = (
+        "SELECT id, conversation_id, turn_index, timestamp, role, content, token_count, channel, agent_id, "
+        "agent_name, CAST(embedding AS text), embedder, consolidated_at IS NOT NULL FROM memory_turns "
+        "WHERE conversation_id = :c ORDER BY turn_index"
+    )
 
     def _conversation(self) -> str:
         """A conversation of the test's user, forgotten when the test ends."""
@@ -9992,7 +9984,7 @@ class TurnLogContract:
               axis: int | None = 0, agent_id: str | None = None) -> Turn:
         return Turn(
             conversation_id=conversation or self.conversation, index=index, role=role, content=content,
-            embedding=None if axis is None else EpisodicContract._direction(axis), agent_id=agent_id,
+            embedding=None if axis is None else EpisodicContractTest._direction(axis), agent_id=agent_id,
         )
 
     def _exchange(self) -> list[Turn]:
@@ -10007,7 +9999,7 @@ class TurnLogContract:
         return self.episodic.store_turns(turns, user_id=self.ada, channel="minutes", agent_id="ash")
 
     def _memory(self, embedder: Any = None) -> AgentMemory:
-        """An `AgentMemory` over the store under test, whichever store the process runs on."""
+        """An `AgentMemory` over this test's episodic memory."""
         memory = AgentMemory(user_id=self.ada, conversation_id=self.conversation, channel="minutes", agent_id="ash")
         memory.episodic = self.episodic
         memory.embedder = embedder or _ScriptedEmbedder()
@@ -10163,14 +10155,12 @@ class TurnLogContract:
         self.episodic.store_turn(elsewhere, user_id=self.ada, channel="minutes")
         clash, other = self._turn("The committee meets on Tuesdays."), self._turn("In the east room.", axis=1)
         clash.id = elsewhere.id
-        with self.assertLogs(self.projection_logger, level="ERROR") as logged:
+        with self.assertLogs(self.PROJECTION_LOGGER, level="ERROR") as logged:
             stored = self._store([clash, other])
         self.assertEqual([turn.index for turn in stored], [0, 1])
         self.assertEqual(self._transcript(self.conversation), self._held([clash, other])[0])
-        self.assertEqual(
-            self._projection(self.conversation, self.ada),
-            [(other.id, 1, True)] if self.projected_one_by_one else [],
-        )
+        # The turns of one call are projected together: one that cannot be written leaves none.
+        self.assertEqual(self._projection(self.conversation, self.ada), [])
         report = "\n".join(logged.output)
         self.assertIn(clash.id, report)
         self.assertIn(f"conversation {self.conversation}", report)
@@ -10199,7 +10189,7 @@ class TurnLogContract:
         self._store(turns)
         for turn in turns:
             turn.index = 40  # whatever they arrive with the second time
-        with self.assertNoLogs(self.projection_logger, level="ERROR"):  # the projection takes them in place
+        with self.assertNoLogs(self.PROJECTION_LOGGER, level="ERROR"):  # the projection takes them in place
             again = self._store(turns)
         self.assertEqual([turn.index for turn in again], [0, 1, 2])
         transcript, projection = self._held(turns)
@@ -10312,11 +10302,8 @@ class TurnLogContract:
         ])
 
         # A search with room for all three returns the one that has a vector.
-        found = SemanticContract._eventually(
-            lambda: self.episodic.vector_search(
-                EpisodicContract._direction(1), top_k=5, user_id=self.ada, channel="minutes",
-            ),
-            bool,
+        found = self.episodic.vector_search(
+            EpisodicContractTest._direction(1), top_k=5, user_id=self.ada, channel="minutes",
         )
         self.assertEqual([turn["id"] for turn in found], [answer.id])
         # Reading the conversation, and the user's recent turns, returns all three.
@@ -10356,41 +10343,6 @@ class TurnLogContract:
             self.assertIs(memory.store_turn(late), late)
         self.assertEqual(self._transcript(self.conversation), self._held([*turns, late])[0])
 
-
-@skipUnless(docker_services_running(), "Docker services not running")
-class TurnLogPostgresContractTest(TurnLogContract, TestCase):
-    """The contract, and what holds beyond it: the transcript rows and the projection are
-    written in one transaction, in the user's scope. (Working memory and the
-    cleanup reach the other services, so the class asks for all of them.)"""
-
-    projection_logger = "agentx_ai.kit.agent_memory.memory.postgres.episodic"
-    projected_one_by_one = False
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-
-        self.scope = scope
-        self.episodic = PgEpisodicMemory()
-        self._contract_setup()
-
-    def _rows(self, sql: str, **params: Any) -> list[tuple]:
-        with self.scope.user_scope(self.ada) as session:
-            return [tuple(row) for row in session.execute(text(sql), params)]
-
-    def _projection(self, conversation: str, user: str) -> list[tuple]:
-        with self.scope.user_scope(user) as session:
-            return [tuple(row) for row in session.execute(text(
-                "SELECT id, turn_index, embedding IS NOT NULL FROM memory_turns "
-                "WHERE conversation_id = :c ORDER BY turn_index, id"
-            ), {"c": conversation})]
-
-    ROW = (
-        "SELECT id, conversation_id, turn_index, timestamp, role, content, token_count, channel, agent_id, "
-        "agent_name, CAST(embedding AS text), embedder, consolidated_at IS NOT NULL FROM memory_turns "
-        "WHERE conversation_id = :c ORDER BY turn_index"
-    )
-
     def test_a_vector_of_another_size_is_left_out_of_the_projection_and_the_exchange_is_projected(self):
         exchange = self._exchange()
         exchange[1].embedding = [0.25, 0.5, 0.25]  # not the size the column was built with
@@ -10406,7 +10358,7 @@ class TurnLogPostgresContractTest(TurnLogContract, TestCase):
         )
 
     def test_projecting_a_stored_turn_again_writes_the_same_row_and_keeps_its_id(self):
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import project_turn
+        from agentx_ai.kit.agent_memory.memory.episodic import project_turn
 
         stored = self._store(self._exchange())
         self._rows("UPDATE memory_turns SET consolidated_at = NOW() WHERE turn_index = 1 RETURNING id")
@@ -10417,7 +10369,7 @@ class TurnLogPostgresContractTest(TurnLogContract, TestCase):
         self.assertEqual(self._rows(self.ROW, c=self.conversation), before)  # the mark included
 
     def test_a_projection_row_can_be_written_again_from_its_transcript_row(self):
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import project_turn
+        from agentx_ai.kit.agent_memory.memory.episodic import project_turn
 
         answer = self._store(self._exchange())[1]
         answer_row = self._rows(self.ROW, c=self.conversation)[1]
@@ -10558,7 +10510,7 @@ class ConversationLogIdentityLiveTest(TestCase):
 
 
 class NearestRowsTest(TestCase):
-    """memory/postgres: a nearest-neighbour query is never short because the index
+    """memory/sql.py: a nearest-neighbor query is never short because the index
     stopped looking. The index applies row-level security and every other condition
     after it has ranked, so a user holding a small share of a table can be handed
     nothing. Few admitted rows are ranked exactly; a short answer from the index is
@@ -10580,7 +10532,7 @@ class NearestRowsTest(TestCase):
         return session
 
     def _nearest(self, session, limit: int) -> list[dict]:
-        from agentx_ai.kit.agent_memory.memory.postgres import nearest_rows
+        from agentx_ai.kit.agent_memory.memory.sql import nearest_rows
 
         return nearest_rows(
             session, table="memory_turns", columns="id", where="AND channel = :channel",
@@ -10592,7 +10544,7 @@ class NearestRowsTest(TestCase):
         return [str(call.args[0]) for call in session.execute.call_args_list]
 
     def test_few_admitted_rows_are_ranked_exactly_without_the_index(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import EXACT_SCAN_ROWS
+        from agentx_ai.kit.agent_memory.memory.sql import EXACT_SCAN_ROWS
 
         session = self._session(EXACT_SCAN_ROWS, [{"id": "t1", "distance": 0.1}])
         self.assertEqual([r["id"] for r in self._nearest(session, 5)], ["t1"])
@@ -10611,7 +10563,7 @@ class NearestRowsTest(TestCase):
         )
 
     def test_many_admitted_rows_go_to_the_index_and_are_sorted_again(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import EXACT_SCAN_ROWS
+        from agentx_ai.kit.agent_memory.memory.sql import EXACT_SCAN_ROWS
 
         count = MagicMock()
         count.scalar_one.return_value = EXACT_SCAN_ROWS + 1
@@ -10628,7 +10580,7 @@ class NearestRowsTest(TestCase):
         self.assertTrue(query.rstrip().endswith("ORDER BY distance"))
 
     def test_a_short_answer_from_the_index_is_ranked_again_exactly(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import EXACT_SCAN_ROWS
+        from agentx_ai.kit.agent_memory.memory.sql import EXACT_SCAN_ROWS
 
         count = MagicMock()
         count.scalar_one.return_value = EXACT_SCAN_ROWS + 1
@@ -10649,7 +10601,7 @@ class NearestRowsTest(TestCase):
 
     def test_an_old_pgvector_is_named_as_the_problem(self):
         from sqlalchemy.exc import ProgrammingError
-        from agentx_ai.kit.agent_memory.memory.postgres import EXACT_SCAN_ROWS
+        from agentx_ai.kit.agent_memory.memory.sql import EXACT_SCAN_ROWS
 
         count = MagicMock()
         count.scalar_one.return_value = EXACT_SCAN_ROWS + 1
@@ -10662,38 +10614,35 @@ class NearestRowsTest(TestCase):
         self.assertIn("pgvector 0.8", str(refused.exception))
 
 
-class SemanticContract:
-    """What semantic memory does, whichever store it runs on. Each store's test
-    class supplies the class under test and a way to remove a user's rows.
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class SemanticContractTest(TestCase):
+    """What semantic memory does: every row has an owner, and every call runs in its user's scope.
 
-    Vectors are made up, so no embedding model is needed. Each run works in a
-    channel of its own: the graph reads the salient core by channel alone, and its
-    searches rank every user's rows before they filter.
+    Vectors are made up, so no embedding model is needed. Each run works in a channel of its own.
     """
 
     semantic: Any
-    assertEqual: Any
-    assertIsNone: Any
-    assertIsNotNone: Any
-    assertAlmostEqual: Any
-    assertIsInstance: Any
-    assertGreaterEqual: Any
-    assertFalse: Any
-    assertTrue: Any
-    assertIn: Any
-    assertNotIn: Any
-    assertGreater: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.semantic import SemanticMemory
 
-    def _contract_setup(self) -> None:
+        self.scope = scope
+        self.semantic = SemanticMemory()
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
         self.channel = f"minutes-{self.tag}"
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
+            session.execute(text("DELETE FROM memory_facts"))
+            session.execute(text("DELETE FROM memory_entities"))
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
 
     @staticmethod
     def _direction(axis: int, toward: int | None = None, by: float = 0.0) -> list[float]:
@@ -10704,18 +10653,6 @@ class SemanticContract:
         if toward is not None:
             vector[toward] = by
         return vector
-
-    @staticmethod
-    def _eventually(read, settled, tries: int = 40):
-        """`read()` once `settled(result)` holds: the graph's indexes catch up a
-        moment after a write."""
-        found = read()
-        for _ in range(tries):
-            if settled(found):
-                break
-            sleep(0.2)
-            found = read()
-        return found
 
     def _entity(self, name: str, type_: str = "Concept", *, axis: int, user: str | None = None,
                 channel: str | None = None, **fields) -> Entity:
@@ -10953,8 +10890,8 @@ class SemanticContract:
             return [row["id"] for row in self.semantic.keyword_search_facts(word, self.ada, [self.channel], 10)]
 
         # Searched four ways and found in none.
-        self.assertEqual(self._eventually(searched, lambda ids: ids == [kept.id]), [kept.id])
-        self.assertEqual(self._eventually(worded, lambda ids: ids == [kept.id]), [kept.id])
+        self.assertEqual(searched(), [kept.id])
+        self.assertEqual(worded(), [kept.id])
         about = self.semantic.get_facts_about_entities([self.room.id], self.ada, [self.channel], 10)
         self.assertEqual([row["id"] for row in about], [kept.id])
         core = self.semantic.get_salient_facts([self.channel], min_salience=0.6, user_id=self.ada)
@@ -11009,10 +10946,7 @@ class SemanticContract:
         def search(**options) -> list[dict[str, Any]]:
             return self.semantic.vector_search_facts(query, user_id=self.ada, **{"top_k": 10, **options})
 
-        found = self._eventually(
-            lambda: search(channel=self.channel),
-            lambda rows: [row["id"] for row in rows[:3]] == [near.id, shared.id, further.id],
-        )
+        found = search(channel=self.channel)
         ids = [row["id"] for row in found]
         self.assertEqual(ids[:3], [near.id, shared.id, further.id])
         for hidden in (doubted, forgotten, replaced, theirs):
@@ -11043,10 +10977,7 @@ class SemanticContract:
         def search(channel: str | None) -> list[dict[str, Any]]:
             return self.semantic.vector_search_entities(query, top_k=10, user_id=self.ada, channel=channel)
 
-        found = self._eventually(
-            lambda: search(self.channel),
-            lambda rows: [row["id"] for row in rows[:2]] == [self.chair.id, beacon.id],
-        )
+        found = search(self.channel)
         ids = [row["id"] for row in found]
         self.assertEqual(ids[:2], [self.chair.id, beacon.id])
         self.assertNotIn(theirs.id, ids)
@@ -11061,7 +10992,7 @@ class SemanticContract:
     def test_keyword_search_finds_any_keyword_and_puts_the_rare_one_first(self):
         # Two words only this run's facts hold. The visible facts are all six words
         # long, so their order is decided by which keywords they hold and how rare
-        # those are, on either store and whatever else its index holds.
+        # those are, whatever else the table holds.
         rare, hidden_word = f"zq{self.tag}", f"zh{self.tag}"
         both = self._fact(f"The committee elected {rare} quite unanimously")
         only_rare = self._fact(f"A portrait of {rare} hangs upstairs")
@@ -11086,9 +11017,7 @@ class SemanticContract:
         def search(channels: list[str], limit: int = 20) -> list[dict[str, Any]]:
             return self.semantic.keyword_search_facts(keywords, self.ada, channels, limit)
 
-        found = self._eventually(
-            lambda: search([self.channel]), lambda rows: {row["id"] for row in rows} == expected,
-        )
+        found = search([self.channel])
         ids = [row["id"] for row in found]
         self.assertEqual(set(ids), expected)  # any one keyword is enough
         for hidden in (elsewhere, forgotten, replaced, theirs):
@@ -11103,10 +11032,7 @@ class SemanticContract:
             set(found[0]),
             {"id", "claim", "confidence", "source", "channel", "salience", "temporal_context", "score"},
         )
-        wider = self._eventually(
-            lambda: search([self.channel, "somewhere-else"]),
-            lambda rows: elsewhere.id in {row["id"] for row in rows},
-        )
+        wider = search([self.channel, "somewhere-else"])
         self.assertIn(elsewhere.id, [row["id"] for row in wider])
         self.assertEqual(self.semantic.keyword_search_facts(f"nothing{self.tag}", self.ada, [self.channel], 20), [])
         self.assertEqual([row["id"] for row in search([self.channel], limit=2)], [both.id, only_rare.id])
@@ -11326,28 +11252,6 @@ class SemanticContract:
         self.assertEqual(ids(search="TUESDAYS"), ([first.id], 1))
         self.assertEqual(ids(limit=1, offset=1), ([second.id], 3))
 
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class SemanticPostgresContractTest(SemanticContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
-
-        self.scope = scope
-        self.semantic = PgSemanticMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
-            session.execute(text("DELETE FROM memory_facts"))
-            session.execute(text("DELETE FROM memory_entities"))
-
-    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
-        with self.scope.user_scope(user_id) as session:
-            return [tuple(row) for row in session.execute(text(sql), params)]
-
     def test_every_call_names_a_user(self):
         entity = Entity(name="Whose is this?", type="Concept")
         fact = Fact(claim="Whose is this?", source="extraction")
@@ -11415,8 +11319,8 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
     def test_search_is_complete_and_a_recalled_fact_carries_its_source_turn(self):
         near = self._fact("The committee meets on Tuesdays", axis=10, source_turn_id="turn-7")
         next_best = self._fact("Minutes are kept for a year", vector=self._direction(10, 12, 0.3))
-        # Exact matches that are filtered out. The graph ranked these first and then
-        # dropped them, so asking for two could return fewer than two.
+        # Exact matches that the filters rule out: nearer than what is asked for, they
+        # take none of its places.
         for n in range(6):
             self._fact(f"A doubtful claim, number {n}", axis=10, confidence=0.1)
             self._fact(f"Another user's fact, number {n}", axis=10, user=self.grace)
@@ -11463,7 +11367,7 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         self.assertEqual(sum(counts.values()), 1)
 
     def test_a_vector_names_the_model_that_made_it(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         entity = self._entity("East Room", "Location", axis=0)
         bare = Entity(name="Annex", type="Location")
@@ -11494,8 +11398,8 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
         self.semantic.create_relationship(
             self.chair.id, self.room.id, "RELATES_TO", {"type": "works in"}, user_id=self.ada,
         )
-        # Named in one fact with the chair, and nothing more: the graph reached it in
-        # two steps through that fact, and through the user's own node besides.
+        # Named in one fact with the chair, and nothing more: sharing a fact is not a
+        # relationship.
         shared = self._fact("Ada Lovelace once visited the lighthouse", about=(self.chair, beacon))
         replaced = self._fact("Ada Lovelace chairs nothing", about=(self.chair,), confidence=0.99)
         self.semantic.supersede_fact(
@@ -11632,8 +11536,8 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
             ),
             [(0.8, 0.7, "current", True)],
         )
-        # About the past and barely salient: the pair the graph read as "forgotten".
-        # Nobody forgot this one, so it is still recalled.
+        # About the past and barely salient, which is not forgotten: nobody forgot this
+        # one, so it is still recalled.
         aged = self._fact("She lived abroad", axis=10, confidence=0.6, salience=0.05, temporal_context="past")
         found = self.semantic.vector_search_facts(self._direction(10), top_k=5, user_id=self.ada, channel=self.channel)
         self.assertEqual([row["id"] for row in found], [aged.id])
@@ -11642,7 +11546,7 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
     def test_a_value_that_is_not_text_names_nothing(self):
         # An id, a name or a description can come straight from a model's JSON,
         # where a number or a list may stand where a string was asked for. It is
-        # "not found", as on the graph, not a failed statement.
+        # "not found", not a failed statement.
         self._cast()
         fact = self._fact("She keeps the minutes", about=(self.chair,))
         for odd in (7, 3.5, True, ["x"], {"id": "x"}, None):
@@ -11729,10 +11633,10 @@ class SemanticPostgresContractTest(SemanticContract, TestCase):
 
 
 class MemoryHelpersTest(TestCase):
-    """memory/postgres: what the memory classes share besides `nearest_rows`."""
+    """memory/sql.py: what the memory classes share besides `nearest_rows`."""
 
     def test_a_channel_clause_has_the_three_meanings_recall_uses(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import channel_clause
+        from agentx_ai.kit.agent_memory.memory.sql import channel_clause
 
         self.assertEqual(channel_clause(None), ("", {}))
         self.assertEqual(channel_clause("_all"), ("", {}))
@@ -11746,7 +11650,7 @@ class MemoryHelpersTest(TestCase):
         )
 
     def test_a_stamp_is_written_without_waiting_for_a_row_or_for_the_disk(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import stamp_access
+        from agentx_ai.kit.agent_memory.memory.sql import stamp_access
 
         session = MagicMock()
         stamp_access(session, "memory_facts", [])
@@ -11762,14 +11666,14 @@ class MemoryHelpersTest(TestCase):
         self.assertEqual(stamp.args[1], {"ids": ["f2", "f1"]})
 
     def test_a_keyword_search_binds_every_word_and_asks_nothing_for_none(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import semantic as twin
+        from agentx_ai.kit.agent_memory.memory import semantic as module
 
         session = MagicMock()
         session.execute.return_value.mappings.return_value.all.return_value = []
         scope = MagicMock()
         scope.return_value.__enter__.return_value = session
-        with patch.object(twin, "user_scope", scope):
-            memory = twin.PgSemanticMemory()
+        with patch.object(module, "user_scope", scope):
+            memory = module.SemanticMemory()
             self.assertEqual(memory.keyword_search_facts("   ", "ada", ["minutes"], 5), [])
             self.assertEqual(memory.keyword_search_facts("tea", "ada", [], 5), [])
             scope.assert_not_called()
@@ -11782,9 +11686,9 @@ class MemoryHelpersTest(TestCase):
         # only the first few are weighed.
         self.assertNotIn("DROP TABLE", str(query))
         self.assertEqual(
-            params, {**{f"word_{n}": f"w{n}" for n in range(twin._MAX_KEYWORDS)}, "channels": ["minutes"], "limit": 0},
+            params, {**{f"word_{n}": f"w{n}" for n in range(module._MAX_KEYWORDS)}, "channels": ["minutes"], "limit": 0},
         )
-        self.assertEqual(str(query).count("plainto_tsquery('simple', :word_"), 2 * twin._MAX_KEYWORDS)
+        self.assertEqual(str(query).count("plainto_tsquery('simple', :word_"), 2 * module._MAX_KEYWORDS)
 
 
 class RecallStoreSeamTest(TestCase):
@@ -11858,25 +11762,22 @@ class _PlacedEmbedder:
         return self._where[text_value]
 
 
-class ProceduralContract:
-    """What procedural memory does, whichever store it runs on. Each store's test
-    class supplies the class under test and a way to remove a user's rows. Each
-    run works in a channel, and with tool names, of its own: the graph counts and
-    searches procedures across users, and keeps one node per tool for everyone."""
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class ProceduralContractTest(TestCase):
+    """What procedural memory does: every row has an owner, and every call runs in its user's scope.
+
+    Each run works in a channel, and with tool names, of its own.
+    """
 
     procedural: Any
-    assertEqual: Any
-    assertTrue: Any
-    assertFalse: Any
-    assertIsInstance: Any
-    assertGreaterEqual: Any
-    assertAlmostEqual: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
 
-    def _contract_setup(self) -> None:
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+
+        self.scope = scope
+        self.procedural = ProceduralMemory()
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
         self.channel = f"practice-{self.tag}"
@@ -11885,7 +11786,19 @@ class ProceduralContract:
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
 
-    _eventually = staticmethod(SemanticContract._eventually)
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges and calls go with them
+            for table in ("memory_procedures", "memory_strategies", "memory_tools", "memory_conversations"):
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def _recorded(self, tool: str) -> list[tuple]:
+        return self._rows(
+            self.ada, "SELECT tool_input, tool_output FROM memory_tool_invocations WHERE tool_name = :tool", tool=tool,
+        )
 
     def _procedure(self, trigger: str, body: str, *, axis: int, toward: int | None = None, by: float = 0.0,
                    user: str | None = None, channel: str | None = None, **fields) -> Any:
@@ -11969,7 +11882,7 @@ class ProceduralContract:
             )
             return [procedure.id for procedure in found]
 
-        self.assertEqual(self._eventually(find, lambda ids: ids == [exact.id, near.id]), [exact.id, near.id])
+        self.assertEqual(find(), [exact.id, near.id])
         self.assertEqual(find(min_score=0.99), [exact.id])  # the near one is 0.979 alike
         self.assertEqual(find(top_k=1), [exact.id])
         found = self.procedural.find_procedures(asked, channels=[self.channel], top_k=1, user_id=self.ada)[0]
@@ -12000,7 +11913,7 @@ class ProceduralContract:
             return [strategy.id for strategy in found]
 
         # One that never worked is not offered, however alike it is.
-        self.assertEqual(self._eventually(find, lambda ids: ids == [worked.id, other.id]), [worked.id, other.id])
+        self.assertEqual(find(), [worked.id, other.id])
         best = self.procedural.find_strategies(asked, top_k=1, user_id=self.ada, channel=self.channel)[0]
         self.assertEqual(
             (best.description, best.tool_sequence, best.success_count, best.failure_count),
@@ -12009,7 +11922,7 @@ class ProceduralContract:
         # Once it has worked it is offered, ranked by how often it worked and how alike it is.
         self.assertTrue(self.procedural.reinforce_strategy(failed.id, True, user_id=self.ada, channel=self.channel))
         self.assertEqual(
-            self._eventually(find, lambda ids: ids == [worked.id, other.id, failed.id]),
+            find(),
             [worked.id, other.id, failed.id],
         )
         self.assertFalse(self.procedural.reinforce_strategy(worked.id, True, user_id=self.grace, channel=self.channel))
@@ -12078,33 +11991,6 @@ class ProceduralContract:
         (stats,) = self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)
         self.assertEqual((stats["tool"], stats["usage_count"]), (tool, 1))
         self.assertAlmostEqual(stats["avg_latency"], 70.0, places=3)
-
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class ProceduralPostgresContractTest(ProceduralContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
-
-        self.scope = scope
-        self.procedural = PgProceduralMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges and calls go with them
-            for table in ("memory_procedures", "memory_strategies", "memory_tools", "memory_conversations"):
-                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
-
-    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
-        with self.scope.user_scope(user_id) as session:
-            return [tuple(row) for row in session.execute(text(sql), params)]
-
-    def _recorded(self, tool: str) -> list[tuple]:
-        return self._rows(
-            self.ada, "SELECT tool_input, tool_output FROM memory_tool_invocations WHERE tool_name = :tool", tool=tool,
-        )
 
     def test_every_call_names_a_user(self):
         self.placed.place("t\nb", 20)
@@ -12180,7 +12066,7 @@ class ProceduralPostgresContractTest(ProceduralContract, TestCase):
         self.assertFalse(self.procedural.reinforce_procedure(7, user_id=self.ada))  # not text: no such procedure
 
     def test_what_is_learned_points_only_at_the_users_own_conversations(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         mine, theirs = str(uuid4()), str(uuid4())
         self.procedural.record_invocation(mine, None, "search", {}, None, True, 5, user_id=self.ada)
@@ -12209,27 +12095,28 @@ class ProceduralPostgresContractTest(ProceduralContract, TestCase):
         self.assertEqual([(s.id, s.channel) for s in found], [(strategy.id, self.channel)])
 
 
-class GoalContract:
-    """What goal memory does, whichever store it runs on."""
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class GoalContractTest(TestCase):
+    """What goal memory does: every row has an owner, and every call runs in its user's scope."""
 
     goals: Any
-    assertEqual: Any
-    assertIsNone: Any
-    assertTrue: Any
-    assertFalse: Any
-    assertIsInstance: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.goal import GoalMemory
 
-    def _contract_setup(self) -> None:
+        self.scope = scope
+        self.goals = GoalMemory()
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
         self.channel = f"plans-{self.tag}"
         self.conversation = str(uuid4())
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:
+            session.execute(text("DELETE FROM memory_goals"))
 
     def _goal(self, description: str, *, user: str | None = None, channel: str | None = None,
               conversation: str | None = None, **fields) -> Goal:
@@ -12322,23 +12209,6 @@ class GoalContract:
         self.assertEqual([goal.status for goal in found], ["active", "active", "completed"])
         self.assertEqual(self.goals.get_goals_for_conversation(str(uuid4()), self.ada), [])
 
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class GoalPostgresContractTest(GoalContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.goal import PgGoalMemory
-
-        self.scope = scope
-        self.goals = PgGoalMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:
-            session.execute(text("DELETE FROM memory_goals"))
-
     def test_every_call_names_a_user(self):
         calls = (
             lambda: self.goals.add_goal(Goal(description="Whose is this?"), ""),
@@ -12352,7 +12222,7 @@ class GoalPostgresContractTest(GoalContract, TestCase):
                 call()
 
     def test_a_goal_says_what_it_is_part_of_wherever_it_is_read_and_keeps_its_deadline(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         due = datetime.now(UTC) + timedelta(days=7)
         whole = self._goal("Finish the annual report", conversation=self.conversation)
@@ -12379,47 +12249,30 @@ class GoalPostgresContractTest(GoalContract, TestCase):
         self.assertIsNone(self.goals.get_goal(7, self.ada, channel=self.channel))  # not text: no such goal
 
 
-class ConsolidationContract:
-    """What the consolidation sweep's store does, whichever store it runs on. Each
-    store's test class supplies the store, the memory classes to seed through, and
-    how to look at what the store wrote where no memory class reads it back.
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class ConsolidationContractTest(TestCase):
+    """What the consolidation sweep's store does: every row has an owner, and every call runs in its user's scope.
 
-    Vectors are made up, so no embedding model is needed. Each run works in a
-    channel of its own, and on axes no other contract uses: the graph's similarity
-    checks rank every user's facts before they filter.
+    Vectors are made up, so no embedding model is needed. Each run works in a channel of its
+    own, and on axes no other class uses.
     """
 
     open_store: Any
     semantic: Any
     episodic: Any
-    assertEqual: Any
-    assertTrue: Any
-    assertFalse: Any
-    assertIsNone: Any
-    assertAlmostEqual: Any
-    assertRaises: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+    _direction = staticmethod(SemanticContractTest._direction)
 
-    def _pending(self, user_id: str, conversation: str) -> dict[str, list[int]]:
-        """The positions of the turns each sweep has still to read."""
-        raise NotImplementedError
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.consolidation_store import ConsolidationStore
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.semantic import SemanticMemory
 
-    def _conversation_marks(self, user_id: str, conversation: str) -> tuple[bool, bool]:
-        """Whether the conversation carries its user-sweep and assistant-sweep marks."""
-        raise NotImplementedError
-
-    def _edges(self, user_id: str, rel: str) -> set[tuple[str, str]]:
-        """The (from, to) ids of the user's `rel` edges that touch a conversation."""
-        raise NotImplementedError
-
-    def _relationships(self, user_id: str, source_id: str) -> list[tuple[str, str, float]]:
-        """What an entity is related to: (meaning, target id, confidence), in order."""
-        raise NotImplementedError
-
-    def _contract_setup(self) -> None:
+        self.scope = scope
+        self.open_store = ConsolidationStore.open
+        self.semantic = SemanticMemory()
+        self.episodic = EpisodicMemory()
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
         self.channel = f"minutes-{self.tag}"
@@ -12427,8 +12280,50 @@ class ConsolidationContract:
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
 
-    _direction = staticmethod(SemanticContract._direction)
-    _eventually = staticmethod(SemanticContract._eventually)
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
+            for table in ("memory_facts", "memory_entities", "memory_conversations"):
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def _pending(self, user_id: str, conversation: str) -> dict[str, list[int]]:
+        """The positions of the turns each sweep has still to read."""
+        rows = self._rows(
+            user_id,
+            "SELECT role, turn_index FROM memory_turns "
+            "WHERE conversation_id = :c AND consolidated_at IS NULL ORDER BY turn_index",
+            c=conversation,
+        )
+        return {role: [index for held, index in rows if held == role] for role in ("user", "assistant")}
+
+    def _conversation_marks(self, user_id: str, conversation: str) -> tuple[bool, bool]:
+        """Whether the conversation carries its user-sweep and assistant-sweep marks."""
+        return self._rows(
+            user_id,
+            "SELECT consolidated IS NOT NULL, self_consolidated IS NOT NULL FROM memory_conversations WHERE id = :c",
+            c=conversation,
+        )[0]
+
+    def _edges(self, user_id: str, rel: str) -> set[tuple[str, str]]:
+        """The (from, to) ids of the user's `rel` edges that touch a conversation."""
+        return set(self._rows(
+            user_id,
+            "SELECT src_id, dst_id FROM memory_edges "
+            "WHERE rel = :rel AND 'conversation' IN (src_type, dst_type)",
+            rel=rel,
+        ))
+
+    def _relationships(self, user_id: str, source_id: str) -> list[tuple[str, str, float]]:
+        """What an entity is related to: (meaning, target id, confidence), in order."""
+        return self._rows(
+            user_id,
+            "SELECT predicate, dst_id, confidence FROM memory_edges "
+            "WHERE src_type = 'entity' AND src_id = :s AND rel = 'RELATES_TO' ORDER BY predicate, dst_id",
+            s=source_id,
+        )
 
     def _entity(self, name: str, type_: str = "Concept", *, axis: int, user: str | None = None,
                 channel: str | None = None, **fields) -> Entity:
@@ -12507,7 +12402,7 @@ class ConsolidationContract:
                         threshold: float = 0.92) -> bool:
                 return store.similar_fact_exists(vector, user or self.ada, channel or self.channel, threshold)
 
-            self.assertTrue(self._eventually(lambda: similar(near), bool))
+            self.assertTrue(similar(near))
             self.assertFalse(similar(self._direction(69)))  # unrelated
             self.assertFalse(similar(near, threshold=0.995))
             self.assertFalse(similar(near, user=self.grace))
@@ -12549,9 +12444,7 @@ class ConsolidationContract:
 
             # Leaning from the room's fact toward the chair's: scores of 0.95 and 0.72.
             near = self._direction(71, toward=72, by=0.5)
-            similar = self._eventually(
-                lambda: store.similar_facts(near, self.ada, self.channel, 0.6, 10), lambda rows: len(rows) >= 2,
-            )
+            similar = store.similar_facts(near, self.ada, self.channel, 0.6, 10)
             self.assertEqual([row["id"] for row in similar], [about_room.id, about_chair.id])
             self.assertEqual(set(similar[0]), {"id", "claim", "confidence", "temporal_context", "similarity_score"})
             self.assertAlmostEqual(similar[0]["similarity_score"], 0.947, places=2)
@@ -12711,64 +12604,6 @@ class ConsolidationContract:
             store.mark_conversation_self_consolidated(self.conversation, self.ada)
             self.assertEqual(self._conversation_marks(self.ada, self.conversation), (True, True))
 
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class ConsolidationPostgresContractTest(ConsolidationContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
-
-        self.scope = scope
-        self.open_store = PgConsolidationStore.open
-        self.semantic = PgSemanticMemory()
-        self.episodic = PgEpisodicMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
-            for table in ("memory_facts", "memory_entities", "memory_conversations"):
-                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
-
-    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
-        with self.scope.user_scope(user_id) as session:
-            return [tuple(row) for row in session.execute(text(sql), params)]
-
-    def _pending(self, user_id: str, conversation: str) -> dict[str, list[int]]:
-        rows = self._rows(
-            user_id,
-            "SELECT role, turn_index FROM memory_turns "
-            "WHERE conversation_id = :c AND consolidated_at IS NULL ORDER BY turn_index",
-            c=conversation,
-        )
-        return {role: [index for held, index in rows if held == role] for role in ("user", "assistant")}
-
-    def _conversation_marks(self, user_id: str, conversation: str) -> tuple[bool, bool]:
-        return self._rows(
-            user_id,
-            "SELECT consolidated IS NOT NULL, self_consolidated IS NOT NULL FROM memory_conversations WHERE id = :c",
-            c=conversation,
-        )[0]
-
-    def _edges(self, user_id: str, rel: str) -> set[tuple[str, str]]:
-        return set(self._rows(
-            user_id,
-            "SELECT src_id, dst_id FROM memory_edges "
-            "WHERE rel = :rel AND 'conversation' IN (src_type, dst_type)",
-            rel=rel,
-        ))
-
-    def _relationships(self, user_id: str, source_id: str) -> list[tuple[str, str, float]]:
-        return self._rows(
-            user_id,
-            "SELECT predicate, dst_id, confidence FROM memory_edges "
-            "WHERE src_type = 'entity' AND src_id = :s AND rel = 'RELATES_TO' ORDER BY predicate, dst_id",
-            s=source_id,
-        )
-
     def test_every_call_names_a_user(self):
         vector = self._direction(0)
         entity = Entity(name="Whose is this?", type="Concept")
@@ -12797,12 +12632,12 @@ class ConsolidationPostgresContractTest(ConsolidationContract, TestCase):
 
     def test_a_phase_holds_no_session(self):
         from agentx_ai.kit.agent_memory.memory.consolidation_store import TURN_MARKERS
-        from agentx_ai.kit.agent_memory.memory.postgres import consolidation_store as twin
+        from agentx_ai.kit.agent_memory.memory import consolidation_store as module
 
-        with patch.object(twin, "user_scope", side_effect=AssertionError("opened a scope")):
+        with patch.object(module, "user_scope", side_effect=AssertionError("opened a scope")):
             with self.open_store() as store:
                 self.assertIsNone(store._session)
-        self.assertEqual(set(twin._ROLE_OF_MARKER), set(TURN_MARKERS))
+        self.assertEqual(set(module._ROLE_OF_MARKER), set(TURN_MARKERS))
 
     def test_another_users_rows_are_out_of_reach_by_id(self):
         user_turn, reply = self._turns("user", "assistant")
@@ -12921,7 +12756,7 @@ class ConsolidationPostgresContractTest(ConsolidationContract, TestCase):
             self.assertEqual(self._relationships(self.ada, chair.id)[3], ("sits in", room.id, 0.7))
 
     def test_a_stored_entity_carries_its_vector_and_the_model_that_made_it(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         self._turns("user")
         placed = Entity(name="East Room", type="Location", embedding=self._direction(0))
@@ -12973,20 +12808,29 @@ class ConsolidationPostgresContractTest(ConsolidationContract, TestCase):
             self.assertEqual(self._pending(self.ada, conversation), {"user": [], "assistant": []})
 
 
-class OverviewContract:
-    """What the memory overview does, whichever store it runs on."""
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class OverviewContractTest(TestCase):
+    """What the memory overview does: every row has an owner, and every call runs in its user's scope."""
 
     overview: Any
     semantic: Any
     episodic: Any
     procedural: Any
-    assertEqual: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+    _direction = staticmethod(SemanticContractTest._direction)
 
-    def _contract_setup(self) -> None:
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.overview import MemoryOverview
+        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+        from agentx_ai.kit.agent_memory.memory.semantic import SemanticMemory
+
+        self.scope = scope
+        self.overview = MemoryOverview()
+        self.semantic = SemanticMemory()
+        self.episodic = EpisodicMemory()
+        self.procedural = ProceduralMemory()
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
         self.channel = f"minutes-{self.tag}"
@@ -12995,7 +12839,11 @@ class OverviewContract:
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
 
-    _direction = staticmethod(SemanticContract._direction)
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:
+            for table in ("memory_facts", "memory_entities", "memory_strategies", "memory_procedures",
+                          "memory_conversations"):
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
 
     def _seed(self) -> None:
         def entity(name: str, axis: int, channel: str) -> None:
@@ -13058,41 +12906,16 @@ class OverviewContract:
         self.assertEqual(profile["user"]["id"], self.ada)
         self.assertEqual((profile["preferences"], profile["expertise"], profile["interests"]), ([], [], []))
 
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class OverviewPostgresContractTest(OverviewContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.overview import PgMemoryOverview
-        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
-
-        self.scope = scope
-        self.overview = PgMemoryOverview()
-        self.semantic = PgSemanticMemory()
-        self.episodic = PgEpisodicMemory()
-        self.procedural = PgProceduralMemory()
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:
-            for table in ("memory_facts", "memory_entities", "memory_strategies", "memory_procedures",
-                          "memory_conversations"):
-                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
-
     def test_every_call_names_a_user(self):
         for call in (lambda: self.overview.counts(""), lambda: self.overview.user_context("")):
             with self.assertRaises(ValueError):
                 call()
 
     def test_the_profile_asks_the_database_nothing_and_is_the_same_for_a_user_not_yet_met(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import overview as twin
+        from agentx_ai.kit.agent_memory.memory import overview as module
 
         nobody = f"contract-{self.tag}-nobody"
-        with patch.object(twin, "user_scope", side_effect=AssertionError("asked the database")):
+        with patch.object(module, "user_scope", side_effect=AssertionError("asked the database")):
             profile = self.overview.user_context(nobody, self.channel)
         self.assertEqual(profile, {"user": {"id": nobody}, "preferences": [], "expertise": [], "interests": []})
 
@@ -13184,15 +13007,11 @@ class SterileStoreGateTest(TestCase):
         self.assertIn(f"COMMENT ON DATABASE agent_memory IS '{STERILE_MARK}'", marking)
 
 
-class CrossUserContract:
-    """What the cross-user store does, whichever store it runs on. Every test
-    here reaches past one user, and some change or delete what every user holds,
-    so the store's test classes run only on a sterile store (`sterile_store()`).
-
-    Each store's test class supplies the store, the memory classes to seed
-    through, and how to set and read the few things no memory class does (a row's
-    age, a conversation's outcome). Names, claims, channels and tools carry the
-    run's tag: on the graph a promoted copy and a detected strategy have no owner.
+@skipUnless(sterile_store() and postgres_running(), "needs a sterile store")
+class CrossUserContractTest(TestCase):
+    """What the cross-user store does. Every test here reaches past one user, and some change or
+    delete what every user holds, so the class runs only on a sterile store
+    (`sterile_store()`). Names, claims, channels and tools carry the run's tag.
     """
 
     store: Any
@@ -13200,63 +13019,33 @@ class CrossUserContract:
     semantic: Any
     episodic: Any
     procedural: Any
-    assertEqual: Any
-    assertTrue: Any
-    assertFalse: Any
-    assertIsNone: Any
-    assertIn: Any
-    assertNotIn: Any
-    assertGreaterEqual: Any
-    assertAlmostEqual: Any
-    assertLessEqual: Any
-    addCleanup: Any
 
-    def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+    _direction = staticmethod(SemanticContractTest._direction)
 
-    def _put(self, user_id: str, kind: str, row_id: str, **values: Any) -> None:
-        """Set plain values on one row. `kind` is entity, fact, conversation or turn."""
-        raise NotImplementedError
+    TABLES = {
+        "entity": "memory_entities", "fact": "memory_facts", "conversation": "memory_conversations",
+        "turn": "memory_turns",
+    }
 
-    def _age(self, user_id: str, kind: str, row_id: str, field: str, days: int) -> None:
-        """Set a time on one row to `days` ago."""
-        raise NotImplementedError
+    @classmethod
+    def setUpClass(cls):
+        require_sterile_stores()  # before anything is set up, or changed
+        super().setUpClass()
 
-    def _get(self, user_id: str | None, kind: str, row_id: str, *fields: str) -> tuple:
-        """Read fields of one row (all None when there is no such row)."""
-        raise NotImplementedError
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.consolidation_store import ConsolidationStore
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
+        from agentx_ai.kit.agent_memory.memory.semantic import SemanticMemory
 
-    def _set_outcome(self, user_id: str, conversation: str, task_type: str) -> None:
-        """Record that the conversation turned out well."""
-        raise NotImplementedError
-
-    def _strategy_successes(self, user_id: str, task_type: str) -> list[int]:
-        """The success counts of the strategies detected for a task type."""
-        raise NotImplementedError
-
-    def _mint(self) -> str:
-        """An id for a promoted copy, remembered where cleanup has to find it by id."""
-        raise NotImplementedError
-
-    def _related(self, user_id: str) -> list[tuple]:
-        """The user's relationships between entities, in order: (source id,
-        predicate, target id, confidence)."""
-        raise NotImplementedError
-
-    def _refusal(self, turn_id: str) -> str | None:
-        """The embedder a turn of the test's user is marked refused by, if any."""
-        raise NotImplementedError
-
-    def _portability(self) -> Any:
-        """The store's portability store, for what an export reads."""
-        raise NotImplementedError
-
-    # One where owning an entity is itself a relationship, which a merge then has
-    # to move like any other; none where it is a column.
-    owning_is_a_relationship: int
-    tools_come_in_name_order: bool
-
-    def _contract_setup(self) -> None:
+        self.scope = scope
+        self.store = CrossUserStore()
+        self.open_sweep = ConsolidationStore.open
+        self.semantic = SemanticMemory()
+        self.episodic = EpisodicMemory()
+        self.procedural = ProceduralMemory()
         self.tag = uuid4().hex[:8]
         self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
         self.channel = f"minutes-{self.tag}"
@@ -13265,8 +13054,94 @@ class CrossUserContract:
         for user in (self.ada, self.grace):
             self.addCleanup(self._wipe, user)
 
-    _direction = staticmethod(SemanticContract._direction)
-    _eventually = staticmethod(SemanticContract._eventually)
+    def _mint(self) -> str:
+        """An id for a promoted copy, remembered where cleanup has to find it by id."""
+        return str(uuid4())
+
+    def _wipe(self, user_id: str) -> None:
+        with self.scope.user_scope(user_id) as session:
+            for table in ("memory_facts", "memory_entities", "memory_strategies", "memory_procedures",
+                          "memory_tools", "memory_conversations"):
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+
+    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
+        with self.scope.user_scope(user_id) as session:
+            return [tuple(row) for row in session.execute(text(sql), params)]
+
+    def _put(self, user_id: str, kind: str, row_id: str, **values: Any) -> None:
+        """Set plain values on one row. `kind` is entity, fact, conversation or turn."""
+        assignments = ", ".join(f"{name} = :{name}" for name in values)
+        with self.scope.user_scope(user_id) as session:
+            session.execute(
+                text(f"UPDATE {self.TABLES[kind]} SET {assignments} WHERE id = :row_id"),  # noqa: S608 — constants
+                {**values, "row_id": row_id},
+            )
+
+    def _age(self, user_id: str, kind: str, row_id: str, field: str, days: int) -> None:
+        """Set a time on one row to `days` ago."""
+        with self.scope.user_scope(user_id) as session:
+            aged = f"UPDATE {self.TABLES[kind]} SET {field} = NOW() - make_interval(days => :days) WHERE id = :row_id"  # noqa: S608
+            session.execute(text(aged), {"days": days, "row_id": row_id})
+
+    def _get(self, user_id: str | None, kind: str, row_id: str, *fields: str) -> tuple:
+        """Read fields of one row (all None when there is no such row)."""
+        found = self._rows(
+            user_id or self.ada, f"SELECT {', '.join(fields)} FROM {self.TABLES[kind]} WHERE id = :row_id",  # noqa: S608
+            row_id=row_id,
+        )
+        return found[0] if found else tuple(None for _ in fields)
+
+    def _set_outcome(self, user_id: str, conversation: str, task_type: str) -> None:
+        """Record that the conversation turned out well."""
+        with self.scope.user_scope(user_id) as session:
+            session.execute(
+                text("UPDATE memory_conversations SET outcome_success = TRUE, outcome_task_type = :task WHERE id = :id"),
+                {"task": task_type, "id": conversation},
+            )
+
+    def _strategy_successes(self, user_id: str, task_type: str) -> list[int]:
+        """The success counts of the strategies detected for a task type."""
+        return [seen for (seen,) in self._rows(
+            user_id, "SELECT success_count FROM memory_strategies WHERE context_pattern = :task", task=task_type,
+        )]
+
+
+    def _related(self, user_id: str) -> list[tuple]:
+        """The user's relationships between entities, in order: (source id,
+        predicate, target id, confidence)."""
+        return sorted(
+            (source, predicate, target, round(confidence, 3))
+            for source, predicate, target, confidence in self._rows(
+                user_id,
+                "SELECT src_id, predicate, dst_id, confidence FROM memory_edges "
+                "WHERE rel = 'RELATES_TO' AND src_type = 'entity' AND dst_type = 'entity'",
+            )
+        )
+
+    def _refusal(self, turn_id: str) -> str | None:
+        """The embedder a turn of the test's user is marked refused by, if any."""
+        return self._get(self.ada, "turn", turn_id, "CASE WHEN embedding IS NULL THEN embedder END")[0]
+
+    def _portability(self) -> Any:
+        """The store's portability store, for what an export reads."""
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+
+        return PortabilityStore()
+
+    def _turn_again(self, turn: Turn, *, content: str | None = None, embedding: list[float] | None = None) -> None:
+        """Write `turn`'s projection again at its place, as `store_turn` does."""
+        again = Turn(
+            id=turn.id, conversation_id=turn.conversation_id, index=turn.index, role=turn.role,
+            content=turn.content if content is None else content, embedding=embedding,
+        )
+        self.episodic.store_turn(again, user_id=self.ada, channel=self.channel)
+
+    def _held_vector(self, turn: Turn) -> tuple:
+        """(whether the row has a vector, its size, the embedder named, the vector as text)."""
+        return self._get(
+            self.ada, "turn", turn.id, "embedding IS NOT NULL", "vector_dims(embedding)", "embedder",
+            "CAST(embedding AS text)",
+        )
 
     def _conversation(self, *roles: str, user: str | None = None, agent: str | None = "ash",
                       channel: str | None = None) -> tuple[str, list[Turn]]:
@@ -13556,9 +13431,7 @@ class CrossUserContract:
             )
         self.assertEqual(waiting(), {})
         seen = self._strategy_successes(self.ada, task)
-        self.assertEqual(sum(seen), 2)  # both successes are counted
-        if self.tools_come_in_name_order:
-            self.assertEqual(seen, [2])  # and they are one strategy's
+        self.assertEqual(seen, [2])  # both successes are counted, and they are one strategy's
         self.assertEqual(self.store.owner_of_conversation(first), self.ada)
         self.assertIsNone(self.store.owner_of_conversation(str(uuid4())))
 
@@ -13579,16 +13452,13 @@ class CrossUserContract:
         }])
         self.store.set_entity_embeddings([{"id": bare.id, "user_id": self.ada, "embedding": self._direction(7)}])
         self.assertEqual(missing(), [])
-        found = self._eventually(
-            lambda: self.semantic.vector_search_entities(self._direction(7), user_id=self.ada, channel=self.channel),
-            bool,
-        )
+        found = self.semantic.vector_search_entities(self._direction(7), user_id=self.ada, channel=self.channel)
         self.assertEqual(found[0]["id"], bare.id)
         self.store.set_entity_embeddings([])
 
     def _stored_turns(self, *turns: Turn) -> list[Turn]:
         """Store `turns` as one exchange of a new conversation, the way a chat turn is stored."""
-        self.addCleanup(EpisodicContract._forget_transcript, turns[0].conversation_id)
+        self.addCleanup(EpisodicContractTest._forget_transcript, turns[0].conversation_id)
         return self.episodic.store_turns(list(turns), user_id=self.ada, channel=self.channel)
 
     def _turns_missing(self, limit: int = 1000) -> list[dict]:
@@ -13621,10 +13491,7 @@ class CrossUserContract:
             {"id": placed.id, "user_id": self.ada, "embedding": self._direction(7)},
         ])
         self.assertEqual([row["id"] for row in self._turns_missing()], [later.id])
-        found = self._eventually(
-            lambda: self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada, channel=self.channel),
-            lambda rows: any(row["id"] == earlier.id for row in rows),
-        )
+        found = self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada, channel=self.channel)
         self.assertEqual(
             [(row["id"], round(row["score"], 3)) for row in found], [(earlier.id, 1.0), (placed.id, 0.5)],
         )
@@ -13645,10 +13512,7 @@ class CrossUserContract:
         self.assertGreaterEqual(embedded, 1)
         self.assertIn(bare.content, [text_ for request in embedder.requests for text_ in request])
         self.assertEqual(self._turns_missing(), [])
-        found = self._eventually(
-            lambda: self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada, channel=self.channel),
-            bool,
-        )
+        found = self.episodic.vector_search(self._direction(7), top_k=5, user_id=self.ada, channel=self.channel)
         self.assertEqual([row["id"] for row in found], [bare.id])
 
     def _backfill(self, embedder: Any) -> int:
@@ -13668,7 +13532,7 @@ class CrossUserContract:
         return sum(request.count(content) for request in embedder.requests)
 
     def test_a_turn_the_embedder_refuses_twice_is_marked_and_not_asked_for_again(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         conversation = str(uuid4())
         proof = Turn(
@@ -13701,10 +13565,7 @@ class CrossUserContract:
             self.assertEqual(self._turns_missing(), [])
         # A vector written later replaces the mark.
         self.assertIsNone(self._refusal(proof.id))
-        found = self._eventually(
-            lambda: self.episodic.vector_search(self._direction(3), top_k=5, user_id=self.ada, channel=self.channel),
-            lambda rows: any(row["id"] == proof.id for row in rows),
-        )
+        found = self.episodic.vector_search(self._direction(3), top_k=5, user_id=self.ada, channel=self.channel)
         self.assertEqual(found[0]["id"], proof.id)
 
     def test_a_mark_is_written_only_where_a_turn_has_no_vector(self):
@@ -13941,8 +13802,7 @@ class CrossUserContract:
             upkeep.commit()
         # Two facts and three relationships were the duplicate's; one fact and one
         # relationship of those the survivor had already.
-        owning = self.owning_is_a_relationship
-        self.assertEqual(counted, {"duplicates": 1, "rewritten": 5 + owning, "collapsed": 2 + owning})
+        self.assertEqual(counted, {"duplicates": 1, "rewritten": 5, "collapsed": 2})
         self.assertEqual(self._get(self.ada, "entity", gone.id, "name"), (None,))
         aliases, description, accesses = self._get(self.ada, "entity", kept.id, "aliases", "description", "access_count")
         self.assertEqual((list(aliases), description, accesses), (["Countess", "Lovelace"], "Wrote the first program", 2))
@@ -13978,8 +13838,7 @@ class CrossUserContract:
             (group,) = upkeep.in_channel_groups(self.ada, self.channel)
             counted = self._merge(upkeep, group)
             upkeep.commit()
-        owning = self.owning_is_a_relationship
-        self.assertEqual(counted, {"duplicates": 1, "rewritten": 4 + owning, "collapsed": 4 + owning})
+        self.assertEqual(counted, {"duplicates": 1, "rewritten": 4, "collapsed": 4})
         self.assertEqual(self._related(self.ada), sorted([
             (kept.id, "funds", other.id, 0.8), (other.id, "cites", kept.id, 0.7),
             (kept.id, "knows", other.id, 0.9), (other.id, "admires", kept.id, 0.6),
@@ -14003,8 +13862,7 @@ class CrossUserContract:
             upkeep.commit()
         # The first duplicate's relationship met the survivor's own. Both pointed at the second
         # duplicate and went with it, so nothing that took one in is left to count.
-        owning = self.owning_is_a_relationship
-        self.assertEqual(counted, {"duplicates": 2, "rewritten": 1 + 2 * owning, "collapsed": owning})
+        self.assertEqual(counted, {"duplicates": 2, "rewritten": 1, "collapsed": 0})
         self.assertEqual(self._related(self.ada), [])
         self.assertEqual(self._get(self.ada, "entity", kept.id, "name"), (name,))
 
@@ -14023,9 +13881,9 @@ class CrossUserContract:
         vector = [0.0] * get_settings().embedding_dimensions
         vector[60] = 1.0
 
-        # On PostgreSQL a copy has its source's owner, name, type and vector: every scan would
-        # pair the two, one pass folding the source into the copy and another the copy into the
-        # source. On the graph the copy has no owner and no vector. On neither is it a candidate.
+        # A copy has its source's owner, name, type and vector: every scan would pair the two,
+        # one pass folding the source into the copy and another the copy into the source. So a
+        # copy is no candidate.
         with self.store.entity_maintenance() as upkeep:
             # One name is in two channels as the user's own. Its copy is a third of the name, and
             # a second of it in `_global`: it joins neither group.
@@ -14069,7 +13927,7 @@ class CrossUserContract:
             def the_two(rows: list[Any]) -> list[Any]:
                 return [row for row in rows if row["id"] in (nearer.id, farther.id)]
 
-            found = self._eventually(neighbors, lambda rows: len(the_two(rows)) == 2)
+            found = neighbors()
             self.assertNotIn(near.id, [row["id"] for row in found])  # never its own neighbor
             self.assertEqual([row["id"] for row in the_two(found)], [nearer.id, farther.id])
             self.assertEqual({row["user_id"] for row in the_two(found)}, {self.ada})
@@ -14195,120 +14053,8 @@ class CrossUserContract:
         self.assertEqual(harness.channel_contents(channel), ([], [], []))
         self.assertIsNone(harness.learned_strategy(channel))
 
-
-@skipUnless(sterile_store() and postgres_running(), "needs a sterile store")
-class CrossUserPostgresContractTest(CrossUserContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    TABLES = {
-        "entity": "memory_entities", "fact": "memory_facts", "conversation": "memory_conversations",
-        "turn": "memory_turns",
-    }
-
-    @classmethod
-    def setUpClass(cls):
-        require_sterile_stores()  # before anything is set up, or changed
-        super().setUpClass()
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
-        from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
-
-        self.scope = scope
-        self.store = PgCrossUserStore()
-        self.open_sweep = PgConsolidationStore.open
-        self.semantic = PgSemanticMemory()
-        self.episodic = PgEpisodicMemory()
-        self.procedural = PgProceduralMemory()
-        self._contract_setup()
-
-    def _mint(self) -> str:
-        return str(uuid4())
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:
-            for table in ("memory_facts", "memory_entities", "memory_strategies", "memory_procedures",
-                          "memory_tools", "memory_conversations"):
-                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
-
-    def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
-        with self.scope.user_scope(user_id) as session:
-            return [tuple(row) for row in session.execute(text(sql), params)]
-
-    def _put(self, user_id: str, kind: str, row_id: str, **values: Any) -> None:
-        assignments = ", ".join(f"{name} = :{name}" for name in values)
-        with self.scope.user_scope(user_id) as session:
-            session.execute(
-                text(f"UPDATE {self.TABLES[kind]} SET {assignments} WHERE id = :row_id"),  # noqa: S608 — constants
-                {**values, "row_id": row_id},
-            )
-
-    def _age(self, user_id: str, kind: str, row_id: str, field: str, days: int) -> None:
-        with self.scope.user_scope(user_id) as session:
-            aged = f"UPDATE {self.TABLES[kind]} SET {field} = NOW() - make_interval(days => :days) WHERE id = :row_id"  # noqa: S608
-            session.execute(text(aged), {"days": days, "row_id": row_id})
-
-    def _get(self, user_id: str | None, kind: str, row_id: str, *fields: str) -> tuple:
-        found = self._rows(
-            user_id or self.ada, f"SELECT {', '.join(fields)} FROM {self.TABLES[kind]} WHERE id = :row_id",  # noqa: S608
-            row_id=row_id,
-        )
-        return found[0] if found else tuple(None for _ in fields)
-
-    def _set_outcome(self, user_id: str, conversation: str, task_type: str) -> None:
-        with self.scope.user_scope(user_id) as session:
-            session.execute(
-                text("UPDATE memory_conversations SET outcome_success = TRUE, outcome_task_type = :task WHERE id = :id"),
-                {"task": task_type, "id": conversation},
-            )
-
-    def _strategy_successes(self, user_id: str, task_type: str) -> list[int]:
-        return [seen for (seen,) in self._rows(
-            user_id, "SELECT success_count FROM memory_strategies WHERE context_pattern = :task", task=task_type,
-        )]
-
-    owning_is_a_relationship = 0  # it is a column
-    tools_come_in_name_order = True
-
-    def _related(self, user_id: str) -> list[tuple]:
-        return sorted(
-            (source, predicate, target, round(confidence, 3))
-            for source, predicate, target, confidence in self._rows(
-                user_id,
-                "SELECT src_id, predicate, dst_id, confidence FROM memory_edges "
-                "WHERE rel = 'RELATES_TO' AND src_type = 'entity' AND dst_type = 'entity'",
-            )
-        )
-
-    def _refusal(self, turn_id: str) -> str | None:
-        return self._get(self.ada, "turn", turn_id, "CASE WHEN embedding IS NULL THEN embedder END")[0]
-
-    def _portability(self) -> Any:
-        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
-
-        return PgPortabilityStore()
-
-    def _turn_again(self, turn: Turn, *, content: str | None = None, embedding: list[float] | None = None) -> None:
-        """Write `turn`'s projection again at its place, as `store_turn` does."""
-        again = Turn(
-            id=turn.id, conversation_id=turn.conversation_id, index=turn.index, role=turn.role,
-            content=turn.content if content is None else content, embedding=embedding,
-        )
-        self.episodic.store_turn(again, user_id=self.ada, channel=self.channel)
-
-    def _held_vector(self, turn: Turn) -> tuple:
-        """(whether the row has a vector, its size, the embedder named, the vector as text)."""
-        return self._get(
-            self.ada, "turn", turn.id, "embedding IS NOT NULL", "vector_dims(embedding)", "embedder",
-            "CAST(embedding AS text)",
-        )
-
     def test_a_projection_written_again_without_a_vector_keeps_the_vector_the_row_holds(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         placed = Turn(
             conversation_id=str(uuid4()), index=0, role="user", content=f"On Tuesdays. {self.tag}",
@@ -14334,7 +14080,7 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self.assertEqual([row["id"] for row in self._turns_missing()], [stored.id])
 
     def test_a_marked_row_written_again_without_a_vector_keeps_its_mark(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         bare = Turn(conversation_id=str(uuid4()), index=0, role="user", content=f"The whole proof {self.tag}")
         (stored,) = self._stored_turns(bare)
@@ -14413,7 +14159,7 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
                 call()
 
     def test_a_turns_vector_goes_to_its_owners_turn_and_names_its_model(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         shared = f"shared-{self.tag}"
         for user in (self.ada, self.grace):
@@ -14455,7 +14201,7 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self.assertIsNone(self.store.global_entity_named("East Room", user_id=self.grace))
 
     def test_a_promoted_copy_is_its_users_and_keeps_what_its_source_had(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         _conversation, turns = self._conversation("user")
         room = self._entity(f"East Room {self.tag}", "Location", axis=0, aliases=["the east room"])
@@ -14518,31 +14264,31 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self.assertEqual(self.store.global_fact_with_claim(forgotten.claim, user_id=self.ada)["id"], "copy")
 
     def test_a_decay_in_passes_reaches_every_row_once(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import cross_user as twin
+        from agentx_ai.kit.agent_memory.memory import cross_user as module
 
         entities = [self._entity(f"Room {number} {self.tag}", salience=0.8) for number in range(48)]
         for entity in entities:
             self._age(self.ada, "entity", entity.id, "last_accessed", 2)
         entered = []
-        system_scope = twin.system_scope
+        system_scope = module.system_scope
 
         def counted():
             entered.append(1)
             return system_scope()
 
-        with patch.object(twin, "system_scope", side_effect=counted):
+        with patch.object(module, "system_scope", side_effect=counted):
             decayed, _facts = self.store.decay_salience(0.5, 0.5)
         self.assertGreaterEqual(decayed, 48)
-        self.assertEqual(len(entered), 1 + twin._DECAY_PASSES)  # the time, then a transaction a pass
+        self.assertEqual(len(entered), 1 + module._DECAY_PASSES)  # the time, then a transaction a pass
         saliences = self._rows(self.ada, "SELECT DISTINCT salience FROM memory_entities")
         self.assertEqual(saliences, [(0.4,)])  # every one of them, and none twice
-        self.assertEqual(twin._DECAY_PASSES & (twin._DECAY_PASSES - 1), 0)  # the hash mask needs a power of two
+        self.assertEqual(module._DECAY_PASSES & (module._DECAY_PASSES - 1), 0)  # the hash mask needs a power of two
         # Each pass takes its share: the store's own statement, at a rate that changes nothing.
         shares = [
             self._everyone(
-                str(twin._DECAY_ENTITIES), rate=1.0, before=datetime.now(UTC), pass_number=pass_number,
+                str(module._DECAY_ENTITIES), rate=1.0, before=datetime.now(UTC), pass_number=pass_number,
             )[0][0]
-            for pass_number in range(twin._DECAY_PASSES)
+            for pass_number in range(module._DECAY_PASSES)
         ]
         self.assertGreaterEqual(sum(shares), 48)
         self.assertGreaterEqual(sum(1 for share in shares if share), 4)  # 48 rows are not all in one pass
@@ -14571,7 +14317,7 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self.assertEqual(self._rows(self.grace, "SELECT count(*) FROM memory_tool_invocations"), [(1,)])
 
     def test_a_detected_strategy_belongs_to_the_conversations_owner_in_its_channel(self):
-        from agentx_ai.kit.agent_memory.memory.postgres import embedder_name
+        from agentx_ai.kit.agent_memory.memory.sql import embedder_name
 
         task = f"research-{self.tag}"
         conversation, _turns = self._conversation("user")
@@ -14633,17 +14379,17 @@ class CrossUserPostgresContractTest(CrossUserContract, TestCase):
         self._conversation("user", "assistant")
         room = self._entity(f"East Room {self.tag}", "Location", axis=0)
         self._fact(f"The committee meets in the East Room {self.tag}", axis=1, about=(room,))
-        self.assertGreaterEqual(self.store.graph_size_mb(), 0.01)
+        self.assertGreaterEqual(self.store.size_mb(), 0.01)
 
         wiped = self.store.wipe_all()
-        self.assertGreaterEqual(wiped.graph_nodes, 5)  # a conversation, two turns, an entity, a fact
-        self.assertIsNone(wiped.pg_error)
+        self.assertGreaterEqual(wiped.memory_rows, 5)  # a conversation, two turns, an entity, a fact
+        self.assertIsNone(wiped.log_error)
         self.assertEqual(self.store.count_conversations(), 0)
         self.assertEqual(self.store.list_user_ids(), [])
         self.assertEqual(self._everyone("SELECT count(*) FROM memory_edges"), [(0,)])
-        self.assertEqual(self.store.wipe_all().graph_nodes, 0)
+        self.assertEqual(self.store.wipe_all().memory_rows, 0)
 
-    # -- behind the two doors: what the twins do differently on purpose ----------------
+    # -- behind the two doors: entity maintenance and the eval harness ------------------
 
     def _edge(
         self, user_id: str, source: str, predicate: str, target: str, confidence: float | None = None, *,
@@ -14999,35 +14745,160 @@ class MemoryEnvelopeVersionTest(TestCase):
             MemoryImporter._coerce(self._payload(schema_version=4))
 
 
-class PortabilityContract:
-    """What export, import and Extract's counting and wiping do in a store, whichever
-    store it is: `PortabilityStore`, under the envelope of ``portability/schema.py``.
-    Each store's test class supplies the store and the memory classes to seed through.
-    Vectors are made up, so no embedding model is needed. The PostgreSQL twin joins
-    this contract in the slice that adds it.
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class PortabilityContractTest(TestCase):
+    """What export, import and Extract's counting and wiping do in the store:
+    `PortabilityStore`, under the envelope of ``portability/schema.py``.
+
+    Vectors are made up, so no embedding model is needed.
     """
 
     portability: Any
     semantic: Any
     episodic: Any
     open_store: Any
-    assertEqual: Any
-    assertIn: Any
-    assertNotIn: Any
-    assertIsNotNone: Any
-    assertLogs: Any
-    addCleanup: Any
+
+    _direction = staticmethod(SemanticContractTest._direction)
+
+    # -- The transcript an import writes: each row as the importer's, naming its turn.
+
+    _IMPORTER_LOG = "agentx_ai.kit.agent_memory.portability.importer"
+
+    def setUp(self):
+        from agentx_ai.kit.agent_memory.memory import scope
+        from agentx_ai.kit.agent_memory.memory.consolidation_store import ConsolidationStore
+        from agentx_ai.kit.agent_memory.memory.episodic import EpisodicMemory
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+        from agentx_ai.kit.agent_memory.memory.semantic import SemanticMemory
+
+        self.scope = scope
+        self.portability = PortabilityStore()
+        self.semantic = SemanticMemory()
+        self.episodic = EpisodicMemory()
+        self.open_store = ConsolidationStore.open
+        self.tag = uuid4().hex[:8]
+        self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
+        self.channel, self.elsewhere = f"minutes-{self.tag}", f"ledgers-{self.tag}"
+        self.conversation, self.audit, self.theirs = str(uuid4()), str(uuid4()), str(uuid4())
+        for user in (self.ada, self.grace):
+            self.addCleanup(self._wipe, user)
 
     def _wipe(self, user_id: str) -> None:
-        raise NotImplementedError
+        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
+            for table in self.scope.MEMORY_TABLES:
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
 
     def _cross_user(self) -> Any:
         """The store's cross-user store, which writes a turn's refusal mark."""
-        raise NotImplementedError
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+
+        return CrossUserStore()
 
     def _refusal(self, turn_id: str) -> str | None:
         """The embedder a turn of Ada's is marked refused by, if any."""
-        raise NotImplementedError
+        from agentx_ai.kit.agent_memory.memory import scope
+
+        with scope.user_scope(self.ada) as session:
+            return session.execute(
+                text("SELECT CASE WHEN embedding IS NULL THEN embedder END FROM memory_turns WHERE id = :id"),
+                {"id": turn_id},
+            ).scalar()
+
+    def _file(self, **collections: list[dict[str, Any]]) -> MemoryExport:
+        """A file as an import receives it: times as text, vectors on the rows."""
+        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
+
+        return MemoryExport(
+            user_id=self.ada,
+            embedder=EmbedderInfo(provider_model="contract:placed", dimensions=1024),
+            **{family: [convert_all_datetimes(dict(row)) for row in rows] for family, rows in collections.items()},
+        )
+
+    def _held(self, user_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Everything the user holds, as the export reads it, with the two columns
+        that travel as JSON text read back into what they hold."""
+        held = self.portability.read_collections(user_id or self.ada, None)
+        for family, column in (("entities", "properties"), ("procedures", "trigger_features")):
+            for row in held[family]:
+                row[column] = json.loads(row[column])
+        return held
+
+    def _name(self, kind: str) -> str:
+        return f"{kind}-{self.tag}"
+
+    def _whole(self) -> dict[str, list[dict[str, Any]]]:
+        """A file with every column of every table said, in order of id as an export
+        gives it. Times are instants here; `_file` writes them as text."""
+        day = [datetime(2026, 3, n, 9, 30, tzinfo=UTC) for n in range(1, 10)]
+        one, two = sorted((self.conversation, self.audit))
+        vector, name = self._direction(130), self._name
+        return {
+            "conversations": [
+                {"id": one, "channel": self.channel, "agent_id": "clerk", "started_at": day[0],
+                 "consolidated": day[1], "self_consolidated": day[2], "archived": True,
+                 "patterns_extracted": True, "outcome_success": True, "outcome_task_type": "minutes"},
+                {"id": two, "channel": self.elsewhere, "started_at": day[0]},
+            ],
+            "turns": [
+                {"id": name("a-asked"), "conversation_id": one, "index": 0, "timestamp": day[0], "role": "user",
+                 "content": "Where does the committee meet?", "token_count": 7, "channel": self.channel,
+                 "agent_id": "clerk", "consolidated": day[1], "embedding": vector},
+                {"id": name("b-answered"), "conversation_id": one, "index": 1, "timestamp": day[1],
+                 "role": "assistant", "content": "In the East Room.", "token_count": 5, "channel": self.channel,
+                 "agent_id": "clerk", "agent_name": "Clerk", "archived": True, "self_consolidated": day[2],
+                 "embedding": vector},
+            ],
+            "entities": [
+                {"id": name("a-room"), "name": "East Room", "type": "Reliquary", "aliases": ["the east room"],
+                 "description": "Where the committee meets.", "salience": 0.7, "properties": {"floor": 2},
+                 "channel": self.channel, "first_seen": day[0], "last_accessed": day[3], "access_count": 4,
+                 "embedding": vector},
+                {"id": name("b-archive"), "name": "Archive", "type": "Organization", "aliases": [], "salience": 0.5,
+                 "properties": {}, "channel": "_global", "first_seen": day[0], "last_accessed": day[0],
+                 "access_count": 0, "promoted_from": [self.channel], "promoted_at": day[4],
+                 "last_promoted": day[5], "embedding": vector},
+            ],
+            "facts": [
+                {"id": name("a-old"), "claim": "The committee meets on Mondays.", "claim_hash": "0123456789abcdef",
+                 "confidence": 0.6, "source": "user_stated", "source_turn_id": name("a-asked"),
+                 "channel": self.channel, "created_at": day[0], "last_accessed": day[3], "access_count": 2,
+                 "salience": 0.4, "temporal_context": "past", "superseded_at": day[4],
+                 "superseded_by_id": name("b-new"), "flagged_for_review": True, "forgotten_at": day[5],
+                 "embedding": vector, "entity_ids": [name("a-room")], "conversation_ids": [one]},
+                {"id": name("b-new"), "claim": "The committee meets on Tuesdays.", "claim_hash": "fedcba9876543210",
+                 "confidence": 0.9, "source": "extraction", "channel": self.channel, "created_at": day[4],
+                 "last_accessed": day[4], "access_count": 0, "salience": 0.5, "supersedes_id": name("a-old"),
+                 "flagged_for_review": False, "promoted_from": [self.elsewhere], "promoted_at": day[5],
+                 "last_promoted": day[6], "embedding": vector, "entity_ids": [], "conversation_ids": []},
+            ],
+            "goals": [
+                # The child stands before its parent, as an order by id can have it.
+                {"id": name("a-child"), "description": "Book the room.", "status": "completed", "priority": 2,
+                 "parent_goal_id": name("b-parent"), "channel": self.channel, "conversation_id": one,
+                 "created_at": day[0], "deadline": day[7], "completed_at": day[6], "result": "Booked.",
+                 "embedding": vector},
+                {"id": name("b-parent"), "description": "Hold the meeting.", "status": "active", "priority": 1,
+                 "channel": self.channel, "created_at": day[0], "embedding": vector},
+            ],
+            "strategies": [
+                {"id": name("strategy"), "description": "Look in the minutes first.", "context_pattern": "meetings",
+                 "tool_sequence": ["search_minutes", "read_minutes"], "success_count": 3, "failure_count": 1,
+                 "channel": self.channel, "created_at": day[0], "last_used": day[5], "embedding": vector,
+                 "succeeded_in": [one], "failed_in": [two]},
+            ],
+            "procedures": [
+                {"id": name("procedure"), "trigger": "When asked where a body meets",
+                 "trigger_features": {"about": "place"}, "body": "Read the latest minutes.",
+                 "rationale": "Rooms change.", "channel": self.channel, "scope": self.channel, "agent_id": "clerk",
+                 "strength": 3, "evidence_refs": [name("a-asked")], "signal_kinds": ["correction"],
+                 "created_at": day[0], "last_reinforced": day[5], "embedding": vector, "conversation_ids": [one]},
+            ],
+            "tool_invocations": [
+                {"conversation_id": one, "turn_index": 1, "timestamp": day[1], "tool_name": "search_minutes",
+                 "tool_input": {"query": "committee"}, "tool_output": {"hits": 2}, "success": False,
+                 "latency_ms": 40, "error_message": "timed out", "channel": self.channel},
+            ],
+        }
 
     def test_an_import_written_over_a_marked_turn_clears_the_mark(self):
         turn = Turn(conversation_id=self.conversation, index=0, role="user", content=f"The whole proof {self.tag}")
@@ -15036,16 +14907,6 @@ class PortabilityContract:
         self.assertIsNotNone(self._refusal(turn.id))
         self.portability.write_collections(self.ada, self._envelope(self.ada, [self.channel], include_global=False))
         self.assertIsNone(self._refusal(turn.id))
-
-    def _contract_setup(self) -> None:
-        self.tag = uuid4().hex[:8]
-        self.ada, self.grace = f"contract-{self.tag}-ada", f"contract-{self.tag}-grace"
-        self.channel, self.elsewhere = f"minutes-{self.tag}", f"ledgers-{self.tag}"
-        self.conversation, self.audit, self.theirs = str(uuid4()), str(uuid4()), str(uuid4())
-        for user in (self.ada, self.grace):
-            self.addCleanup(self._wipe, user)
-
-    _direction = staticmethod(SemanticContract._direction)
 
     def _turn(self, conversation: str, channel: str, user: str | None = None) -> None:
         self.episodic.store_turn(
@@ -15294,10 +15155,6 @@ class PortabilityContract:
         self.portability.write_collections(self.ada, remembered)
         self.assertEqual(state(self._envelope(self.ada)), state(remembered))
 
-    # -- The transcript an import writes: each row as the importer's, naming its turn.
-
-    _IMPORTER_LOG = "agentx_ai.kit.agent_memory.portability.importer"
-
     def _forget_transcript(self, conversation: str) -> None:
         with get_postgres_session() as session:
             session.execute(text("DELETE FROM conversation_logs WHERE conversation_id = CAST(:c AS UUID)"),
@@ -15441,152 +15298,18 @@ class PortabilityContract:
             [(0, "Who chairs the committee?"), (1, "A row of no user.")],
         )
 
-
-@skipUnless(postgres_running(), "PostgreSQL not running")
-class PortabilityPostgresContractTest(PortabilityContract, TestCase):
-    """The contract, and what holds beyond it: an owner for every row, a scope for every call."""
-
-    def setUp(self):
-        from agentx_ai.kit.agent_memory.memory import scope
-        from agentx_ai.kit.agent_memory.memory.postgres.consolidation_store import PgConsolidationStore
-        from agentx_ai.kit.agent_memory.memory.postgres.episodic import PgEpisodicMemory
-        from agentx_ai.kit.agent_memory.memory.postgres.portability_store import PgPortabilityStore
-        from agentx_ai.kit.agent_memory.memory.postgres.semantic import PgSemanticMemory
-
-        self.scope = scope
-        self.portability = PgPortabilityStore()
-        self.semantic = PgSemanticMemory()
-        self.episodic = PgEpisodicMemory()
-        self.open_store = PgConsolidationStore.open
-        self._contract_setup()
-
-    def _wipe(self, user_id: str) -> None:
-        with self.scope.user_scope(user_id) as session:  # the user's own rows; edges go with them
-            for table in self.scope.MEMORY_TABLES:
-                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
-
-    def _cross_user(self) -> Any:
-        from agentx_ai.kit.agent_memory.memory.postgres.cross_user import PgCrossUserStore
-
-        return PgCrossUserStore()
-
-    def _refusal(self, turn_id: str) -> str | None:
-        from agentx_ai.kit.agent_memory.memory import scope
-
-        with scope.user_scope(self.ada) as session:
-            return session.execute(
-                text("SELECT CASE WHEN embedding IS NULL THEN embedder END FROM memory_turns WHERE id = :id"),
-                {"id": turn_id},
-            ).scalar()
-
-    def _file(self, **collections: list[dict[str, Any]]) -> MemoryExport:
-        """A file as an import receives it: times as text, vectors on the rows."""
-        from agentx_ai.kit.agent_memory.portability.schema import EmbedderInfo
-
-        return MemoryExport(
-            user_id=self.ada,
-            embedder=EmbedderInfo(provider_model="contract:placed", dimensions=1024),
-            **{family: [convert_all_datetimes(dict(row)) for row in rows] for family, rows in collections.items()},
-        )
-
-    def _held(self, user_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
-        """Everything the user holds, as the export reads it, with the two columns
-        that travel as JSON text read back into what they hold."""
-        held = self.portability.read_collections(user_id or self.ada, None)
-        for family, column in (("entities", "properties"), ("procedures", "trigger_features")):
-            for row in held[family]:
-                row[column] = json.loads(row[column])
-        return held
-
-    def _name(self, kind: str) -> str:
-        return f"{kind}-{self.tag}"
-
-    def _whole(self) -> dict[str, list[dict[str, Any]]]:
-        """A file with every column of every table said, in order of id as an export
-        gives it. Times are instants here; `_file` writes them as text."""
-        day = [datetime(2026, 3, n, 9, 30, tzinfo=UTC) for n in range(1, 10)]
-        one, two = sorted((self.conversation, self.audit))
-        vector, name = self._direction(130), self._name
-        return {
-            "conversations": [
-                {"id": one, "channel": self.channel, "agent_id": "clerk", "started_at": day[0],
-                 "consolidated": day[1], "self_consolidated": day[2], "archived": True,
-                 "patterns_extracted": True, "outcome_success": True, "outcome_task_type": "minutes"},
-                {"id": two, "channel": self.elsewhere, "started_at": day[0]},
-            ],
-            "turns": [
-                {"id": name("a-asked"), "conversation_id": one, "index": 0, "timestamp": day[0], "role": "user",
-                 "content": "Where does the committee meet?", "token_count": 7, "channel": self.channel,
-                 "agent_id": "clerk", "consolidated": day[1], "embedding": vector},
-                {"id": name("b-answered"), "conversation_id": one, "index": 1, "timestamp": day[1],
-                 "role": "assistant", "content": "In the East Room.", "token_count": 5, "channel": self.channel,
-                 "agent_id": "clerk", "agent_name": "Clerk", "archived": True, "self_consolidated": day[2],
-                 "embedding": vector},
-            ],
-            "entities": [
-                {"id": name("a-room"), "name": "East Room", "type": "Reliquary", "aliases": ["the east room"],
-                 "description": "Where the committee meets.", "salience": 0.7, "properties": {"floor": 2},
-                 "channel": self.channel, "first_seen": day[0], "last_accessed": day[3], "access_count": 4,
-                 "embedding": vector},
-                {"id": name("b-archive"), "name": "Archive", "type": "Organization", "aliases": [], "salience": 0.5,
-                 "properties": {}, "channel": "_global", "first_seen": day[0], "last_accessed": day[0],
-                 "access_count": 0, "promoted_from": [self.channel], "promoted_at": day[4],
-                 "last_promoted": day[5], "embedding": vector},
-            ],
-            "facts": [
-                {"id": name("a-old"), "claim": "The committee meets on Mondays.", "claim_hash": "0123456789abcdef",
-                 "confidence": 0.6, "source": "user_stated", "source_turn_id": name("a-asked"),
-                 "channel": self.channel, "created_at": day[0], "last_accessed": day[3], "access_count": 2,
-                 "salience": 0.4, "temporal_context": "past", "superseded_at": day[4],
-                 "superseded_by_id": name("b-new"), "flagged_for_review": True, "forgotten_at": day[5],
-                 "embedding": vector, "entity_ids": [name("a-room")], "conversation_ids": [one]},
-                {"id": name("b-new"), "claim": "The committee meets on Tuesdays.", "claim_hash": "fedcba9876543210",
-                 "confidence": 0.9, "source": "extraction", "channel": self.channel, "created_at": day[4],
-                 "last_accessed": day[4], "access_count": 0, "salience": 0.5, "supersedes_id": name("a-old"),
-                 "flagged_for_review": False, "promoted_from": [self.elsewhere], "promoted_at": day[5],
-                 "last_promoted": day[6], "embedding": vector, "entity_ids": [], "conversation_ids": []},
-            ],
-            "goals": [
-                # The child stands before its parent, as an order by id can have it.
-                {"id": name("a-child"), "description": "Book the room.", "status": "completed", "priority": 2,
-                 "parent_goal_id": name("b-parent"), "channel": self.channel, "conversation_id": one,
-                 "created_at": day[0], "deadline": day[7], "completed_at": day[6], "result": "Booked.",
-                 "embedding": vector},
-                {"id": name("b-parent"), "description": "Hold the meeting.", "status": "active", "priority": 1,
-                 "channel": self.channel, "created_at": day[0], "embedding": vector},
-            ],
-            "strategies": [
-                {"id": name("strategy"), "description": "Look in the minutes first.", "context_pattern": "meetings",
-                 "tool_sequence": ["search_minutes", "read_minutes"], "success_count": 3, "failure_count": 1,
-                 "channel": self.channel, "created_at": day[0], "last_used": day[5], "embedding": vector,
-                 "succeeded_in": [one], "failed_in": [two]},
-            ],
-            "procedures": [
-                {"id": name("procedure"), "trigger": "When asked where a body meets",
-                 "trigger_features": {"about": "place"}, "body": "Read the latest minutes.",
-                 "rationale": "Rooms change.", "channel": self.channel, "scope": self.channel, "agent_id": "clerk",
-                 "strength": 3, "evidence_refs": [name("a-asked")], "signal_kinds": ["correction"],
-                 "created_at": day[0], "last_reinforced": day[5], "embedding": vector, "conversation_ids": [one]},
-            ],
-            "tool_invocations": [
-                {"conversation_id": one, "turn_index": 1, "timestamp": day[1], "tool_name": "search_minutes",
-                 "tool_input": {"query": "committee"}, "tool_output": {"hits": 2}, "success": False,
-                 "latency_ms": 40, "error_message": "timed out", "channel": self.channel},
-            ],
-        }
-
     def test_every_column_of_a_table_has_a_rule(self):
         # A column added to a table by a later revision is a column an import has to
         # decide about: the family's list is held to the table itself.
-        from agentx_ai.kit.agent_memory.memory.postgres import portability_store as twin
+        from agentx_ai.kit.agent_memory.memory import portability_store as module
 
         apart = {
             "user_id", "id", "embedding", "embedder",   # written for every family by the statements themselves
             "claim_tsv",                                # generated from the claim
             "parent_goal_id",                           # set once every goal of the file exists
         }
-        families = (twin._CONVERSATIONS, twin._TURNS, twin._ENTITIES, twin._FACTS, twin._GOALS,
-                    twin._STRATEGIES, twin._PROCEDURES)
+        families = (module._CONVERSATIONS, module._TURNS, module._ENTITIES, module._FACTS, module._GOALS,
+                    module._STRATEGIES, module._PROCEDURES)
         with get_postgres_session() as session:
             for family in families:
                 columns = {row[0] for row in session.execute(text(
@@ -15732,8 +15455,8 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual((self._held()["conversations"], self._held()["turns"]), ([], []))
 
     def test_a_file_made_on_the_graph_gives_a_tool_call_its_input_and_output(self):
-        # The graph kept a call twice: thin in the graph, whole in the audit table, each
-        # stamped by its own clock. One row is made of the two.
+        # Such a file has a call twice: thin in `tool_invocations`, whole in
+        # `pg_tool_invocations`, each stamped by its own clock. One row is made of the two.
         early = datetime(2026, 3, 1, 9, 20, tzinfo=UTC)
         before = datetime(2026, 3, 1, 9, 29, 20, tzinfo=UTC)
 
@@ -15751,8 +15474,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
             call("read_minutes", 3, s(30), True, 12),
         ]
         whole = [
-            # The calls of a conversation's first exchange are in the audit table alone: its row
-            # is written first, and the graph's only once the conversation exists. So the two
+            # The calls of a conversation's first exchange are in this list alone, so the two
             # lists are not paired by counting. These have a later call's outcome and latency.
             call("search_minutes", 0, before, True, 40, tool_input={"query": "agenda"}, tool_output={"hits": 5}),
             call("read_minutes", 0, early, True, 12, tool_input={"page": 1}),
@@ -15788,7 +15510,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual(len(self._held()["tool_invocations"]), 9)
 
     def test_a_procedure_from_a_file_made_on_the_graph_keeps_its_channel(self):
-        # The graph calls a procedure's channel its scope, and its file says so.
+        # Such a file calls a procedure's channel its scope.
         file = self._file(procedures=[
             {"id": self._name("older"), "trigger": "A motion is tabled.", "body": "Ask who seconds it.",
              "scope": self.channel},
@@ -15798,7 +15520,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual((kept["channel"], kept["scope"]), (self.channel, self.channel))
 
     def test_two_turns_in_one_place_fold_to_the_one_the_transcript_holds(self):
-        # The graph could hold two turns under one index. The table holds one turn per place, and
+        # A file can have two turns under one index. The table holds one turn per place, and
         # the place is the transcript's: the next turn of a conversation is numbered from the
         # transcript and stored over what holds its place. So no turn is moved to keep both.
         at = [datetime(2026, 3, 1, 9, 30, second, tzinfo=UTC) for second in range(6)]
@@ -15834,7 +15556,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
             tool_invocations=[call(self.conversation, at[5]), call(self._name("nowhere"), at[5]),
                               call(self.conversation, None)],
         )
-        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING") as logs:
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.portability_store", level="WARNING") as logs:
             written = self.portability.write_collections(self.ada, file)
         said_in_log = "\n".join(logs.output)
         self.assertIn("left out 4 of the file's turns: a place", said_in_log)
@@ -15851,7 +15573,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual([(row["id"], row["channel"]) for row in held["conversations"]],
                          [(self.conversation, self.channel)])
         # The file again keeps the same turns where it put them.
-        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING"):
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.portability_store", level="WARNING"):
             self.assertEqual(self.portability.write_collections(self.ada, file)["turns"], (0, 4))
 
     def test_a_conversation_made_for_its_turns_is_of_the_channel_of_the_earliest_of_them_all(self):
@@ -15878,7 +15600,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual(self._held(), before)
 
     def test_a_text_with_a_nul_character_is_stored_without_it(self):
-        # The graph held any text. The database has no NUL character in one, in a column or in
+        # A file can have any text. The database has no NUL character in one, in a column or in
         # JSON, and one such text is no reason to refuse a whole file.
         at = datetime(2026, 3, 1, 9, 30, tzinfo=UTC)
         one, two = self._name("annex"), self._name("hall")
@@ -15982,7 +15704,7 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
                  "type": {"of": "itself"}, "confidence": "certain", "note": "kept"},
             ],
         )
-        with self.assertLogs("agentx_ai.kit.agent_memory.memory.postgres.portability_store", level="WARNING"):
+        with self.assertLogs("agentx_ai.kit.agent_memory.memory.portability_store", level="WARNING"):
             written = self.portability.write_collections(self.ada, file)
         self.assertEqual((written["entities"], written["entity_relationships"]), ((1, 1), (1, 1)))
         entity = self._held()["entities"][0]
@@ -16022,11 +15744,11 @@ class PortabilityPostgresContractTest(PortabilityContract, TestCase):
         self.assertEqual(self._held()["tool_invocations"][0]["tool_input"], {"query": "room"})
 
     def test_export_extract_and_import_run_on_this_store_from_end_to_end(self):
-        from agentx_ai.kit.agent_memory.memory.postgres.procedural import PgProceduralMemory
+        from agentx_ai.kit.agent_memory.memory.procedural import ProceduralMemory
         from agentx_ai.kit.agent_memory.portability import MemoryImporter, extract_memory
 
         self._seed()
-        PgProceduralMemory().record_invocation(
+        ProceduralMemory().record_invocation(
             self.conversation, None, "search_minutes", {"query": "committee"}, {"hits": 2}, True, 40,
             channel=self.channel, turn_index=0, user_id=self.ada,
         )
@@ -16292,20 +16014,38 @@ class CrossEncoderLoaderTest(TestCase):
 
 
 
-class MemoryScopeContract:
-    """Memory objects built for different scopes in one process each keep to their
-    own, whichever store memory runs on: a plan's goals are closed on the channel the
-    plan recorded, and agents with different channels and agent ids each store their
-    exchange under their own. Each store's class says how its rows are read.
+@skipUnless(docker_services_running(), "Docker services not running")
+class MemoryScopeContractTest(TestCase):
+    """Memory objects built for different scopes in one process each keep to their own: a plan's
+    goals are closed on the channel the plan recorded, and agents with different channels and
+    agent ids each store their exchange under their own.
 
-    Users, conversations and channels are minted; everything stored under them is
-    removed when a test ends. Vectors are made up, so no embedding model is needed.
+    Users, conversations and channels are minted; everything stored under them is removed when
+    a test ends. Vectors are made up, so no embedding model is needed.
     """
 
-    assertEqual: Any
-    assertTrue: Any
-    assertFalse: Any
-    addCleanup: Any
+    def setUp(self):
+        self.ada = str(uuid4())
+        self.tag = uuid4().hex[:8]
+        self.conversations: list[str] = []
+
+    def _rows(self, sql: str, conversation: str) -> list[tuple]:
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        with user_scope(self.ada) as session:
+            return [tuple(row) for row in session.execute(text(sql), {"c": conversation})]
+
+    def _projection(self, conversation: str) -> list[tuple]:
+        """The store's projection of the conversation's turns, in order: (channel, agent id)."""
+        return self._rows(
+            "SELECT channel, agent_id FROM memory_turns WHERE conversation_id = :c ORDER BY turn_index",
+            conversation,
+        )
+
+    def _conversation_row(self, conversation: str) -> tuple:
+        """The store's record of the conversation: (channel, agent id)."""
+        rows = self._rows("SELECT channel, agent_id FROM memory_conversations WHERE id = :c", conversation)
+        return rows[0] if rows else ()
 
     def _transcript(self, conversation: str) -> list[tuple]:
         """The conversation's transcript rows, in order: (channel, agent id)."""
@@ -16314,21 +16054,8 @@ class MemoryScopeContract:
                 "SELECT channel, agent_id FROM conversation_logs WHERE conversation_id = :c ORDER BY turn_index"
             ), {"c": conversation})]
 
-    def _projection(self, conversation: str) -> list[tuple]:
-        """The store's projection of the conversation's turns, in order: (channel, agent id)."""
-        raise NotImplementedError
-
-    def _conversation_row(self, conversation: str) -> tuple:
-        """The store's record of the conversation: (channel, agent id)."""
-        raise NotImplementedError
-
     def _wipe_goals(self) -> None:
         """Remove the goals the test's user holds, where `forget_test_user` does not reach."""
-
-    def _contract_setup(self) -> None:
-        self.ada = str(uuid4())
-        self.tag = uuid4().hex[:8]
-        self.conversations: list[str] = []
 
     def _conversation(self) -> str:
         conversation = str(uuid4())
@@ -16345,7 +16072,7 @@ class MemoryScopeContract:
         ))
         memory = agent.memory
         assert memory is not None
-        memory.embedder = MagicMock(embed_single=MagicMock(return_value=EpisodicContract._direction(0)))
+        memory.embedder = MagicMock(embed_single=MagicMock(return_value=EpisodicContractTest._direction(0)))
         return agent
 
     def test_a_plans_goals_are_closed_through_a_memory_built_on_the_channel_the_plan_recorded(self):
@@ -16397,9 +16124,9 @@ class MemoryScopeContract:
             agent.memory.conversation_id = conversation
             agent.memory.store_turns([
                 Turn(conversation_id=conversation, index=0, role="user",
-                     content=f"A question for {agent_id}", embedding=EpisodicContract._direction(0)),
+                     content=f"A question for {agent_id}", embedding=EpisodicContractTest._direction(0)),
                 Turn(conversation_id=conversation, index=1, role="assistant", agent_id=agent_id,
-                     content=f"An answer from {agent_id}", embedding=EpisodicContract._direction(1)),
+                     content=f"An answer from {agent_id}", embedding=EpisodicContractTest._direction(1)),
             ])
         for agent_id, (agent, conversation) in agents.items():
             channel = agent.config.memory_channel
@@ -16407,27 +16134,3 @@ class MemoryScopeContract:
             self.assertEqual(self._transcript(conversation), expected)
             self.assertEqual(self._projection(conversation), expected)
             self.assertEqual(self._conversation_row(conversation), (channel, agent_id))
-
-
-@skipUnless(docker_services_running(), "Docker services not running")
-class MemoryScopePostgresContractTest(MemoryScopeContract, TestCase):
-    """The contract, read back from the memory tables."""
-
-    def setUp(self):
-        self._contract_setup()
-
-    def _rows(self, sql: str, conversation: str) -> list[tuple]:
-        from agentx_ai.kit.agent_memory.memory.scope import user_scope
-
-        with user_scope(self.ada) as session:
-            return [tuple(row) for row in session.execute(text(sql), {"c": conversation})]
-
-    def _projection(self, conversation: str) -> list[tuple]:
-        return self._rows(
-            "SELECT channel, agent_id FROM memory_turns WHERE conversation_id = :c ORDER BY turn_index",
-            conversation,
-        )
-
-    def _conversation_row(self, conversation: str) -> tuple:
-        rows = self._rows("SELECT channel, agent_id FROM memory_conversations WHERE id = :c", conversation)
-        return rows[0] if rows else ()
