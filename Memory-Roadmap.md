@@ -328,18 +328,15 @@ sterility gate needed (user/channel-scoped; `--snapshot` for a clean room). The 
 snapshot/wipe/restore util now lives in `portability/cluster.py` (eval_consolidation
 delegates). Corpus is a seam: external corpora plug in as `CorpusSpec` adapters.
 
-**Comparing stores:** each saved run names its memory store (`memory_store`, in the run file
-and its `index.jsonl` line). `eval_recall --compare BASELINE_DIR CANDIDATE_DIR` compares two
-directories of saved runs, one store each, without opening either: per arm, MRR and each
-recall@k pass when the candidate's mean is no lower than the baseline's mean less the
-baseline's run-to-run noise (so the baseline needs at least two runs), and pooled per-query
-p95 latency passes when no higher; abstention and per-category means are reported without
-a verdict. An arm with no latencies in some run gets no latency verdict, and a comparison left
-with no quality measure, or with no latency, is refused. The runs must have been made the same way: the same corpus and number of queries,
-the same `flags` `top_k`/`negative_k`/`only`/`category` and the same `base_settings`
-(every key); only `memory_store` differs, and anything else that differs is refused, naming
-the keys and runs. Prints `GATE: PASS`/`GATE: MISS` (exit 0/1; 2 when the runs cannot be compared);
-`--output-dir` saves the comparison as JSON. This is the instrument of the memory-store
+**Comparing runs:** `eval_recall --compare BASELINE_DIR CANDIDATE_DIR` compares two directories of
+saved runs without opening a store: before and after a change, two values of a setting, or two
+stores. Per arm, MRR and each recall@k pass when the candidate's mean is no lower than the
+baseline's mean less the baseline's run-to-run noise and 0.0005 (so the baseline needs at least two
+runs, and three are better); latency is judged when the sides were run in turn, and in full only when
+their runs show no sign of a busy machine; abstention and per-category means are reported without a verdict. What
+differs between the sides is named. Prints `GATE: PASS`/`GATE: MISS` (exit 0/1; 2 when the runs
+cannot be compared); `--output-dir` saves the comparison as JSON
+([Development-Notes](Development-Notes.md), "Comparing two sets of runs"). This is the instrument of the memory-store
 parity gate (`todo/backlog/memory-store-consolidation.md`, Slice 4).
 
 **Store parity (2026-12-24, bge-m3, the nine arms that need no language model):** since
