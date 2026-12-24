@@ -122,9 +122,12 @@ def _keep_marked(target: Path, private: bool) -> None:
         os.close(descriptor)
         try:
             os.replace(target, kept)
-        except OSError:
+        except OSError as e:
             os.unlink(kept)  # the empty file that held the name
-            raise
+            if not isinstance(e, FileNotFoundError):
+                raise
+            _marked.discard(target)  # another process has just moved it
+            return
     else:
         with _removed_on_failure(kept):
             _fill(descriptor, data)
@@ -161,7 +164,7 @@ def write_whole(path: Path, text: str, *, private: bool = False) -> None:
     target, data = _target(path), text.encode("utf-8")
     target.parent.mkdir(parents=True, exist_ok=True)
     before = target.stat() if target.exists() else None
-    if before is not None and not before.st_mode & 0o222 and not os.access(target, os.W_OK):
+    if before is not None and not before.st_mode & 0o200 and not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, "the file is write-protected", str(target))
     mode = 0o600 if private else 0o666 if before is None else stat.S_IMODE(before.st_mode)
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")

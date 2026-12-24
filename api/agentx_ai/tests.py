@@ -11413,6 +11413,12 @@ class DataFilesTest(TestCase):
             mark_unreadable(self.path, "a typo")
         self.assertIn("store.yaml could not be read in full: a typo.", said.output[0])
 
+    def _mark_again(self) -> None:
+        from agentx_ai.data_files import mark_unreadable
+
+        with self.assertLogs("agentx_ai.data_files", level="ERROR"):
+            mark_unreadable(self.path, "a typo")
+
     def test_a_write_that_fails_leaves_the_file_as_it_was(self) -> None:
         from agentx_ai.data_files import write_whole
 
@@ -11513,10 +11519,11 @@ class DataFilesTest(TestCase):
         with self.assertRaises(PermissionError):
             write_whole(self.folder / "another.yaml", "new")
         self.folder.chmod(0o700)
-        self.path.chmod(0o444)  # and one that is write-protected is not replaced either
-        with self.assertRaisesRegex(PermissionError, "write-protected"):
-            write_whole(self.path, "theirs")
-        self.assertEqual((self.path.read_text(), self._others()), ("mine", []))
+        for mode in (0o444, 0o464):  # and one that is write-protected is not replaced either; `chmod u-w` leaves the group its bit
+            self.path.chmod(mode)
+            with self.subTest(oct(mode)), self.assertRaisesRegex(PermissionError, "write-protected"):
+                write_whole(self.path, "theirs")
+            self.assertEqual((self.path.read_text(), self._others()), ("mine", []))
         self.path.chmod(0o644)
         with patch("agentx_ai.data_files.os.access", lambda path, how: how != os.W_OK):  # another user's, which only they may write
             write_whole(self.path, "theirs")
@@ -11550,6 +11557,18 @@ class DataFilesTest(TestCase):
         (kept,) = self.folder.glob("store.yaml.kept-*")
         self.assertEqual((self.path.exists(), self._others()), (False, [kept.name]))
         kept.rename(self.path)
+        elsewhere = self.folder / "by another process"
+
+        def taken(source, target):
+            if source == self.path:
+                replace(source, elsewhere)
+            replace(source, target)
+
+        with patch("agentx_ai.data_files.os.replace", taken):
+            write_whole(self.path, "theirs", private=True)
+        self.assertEqual((self.path.read_text(), self._others()), ("theirs", [elsewhere.name]))
+        elsewhere.rename(self.path)
+        self._mark_again()
         write_whole(self.path, "theirs", private=True)
         (kept,) = self.folder.glob("store.yaml.kept-*")
         self.assertEqual((kept.stat().st_mode & 0o777, self.path.stat().st_mode & 0o777), (0o200, 0o600))
@@ -11902,6 +11921,14 @@ class UserFilesSurviveTest(TestCase):
                 self.assertEqual(kept.read_text(), before)
                 self.assertNotEqual(path.read_text(), before)
                 kept.unlink()
+
+    def test_the_org_chart_loads_beside_what_it_does_not_know(self) -> None:
+        from agentx_ai.alloy.organization import OrganizationLayoutStore
+        from agentx_ai.data_files import is_marked
+
+        path = self.folder / "organization.yaml"
+        path.write_text("layout: {positions: {'agent:mine': {x: 1, y: 2}}, note: 1, 7: 2}")
+        self.assertEqual((OrganizationLayoutStore(path).layout(), is_marked(path)), ({"positions": {"agent:mine": {"x": 1, "y": 2}}}, True))
 
     def test_memory_settings_that_do_not_parse_are_kept_when_one_is_saved(self) -> None:
         from agentx_ai.kit.agent_memory import config as memory_config

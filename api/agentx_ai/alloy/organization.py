@@ -75,7 +75,7 @@ class OrganizationLayoutStore:
         try:
             layout = (load_object(path, {"layout": dict}, parse=yaml.safe_load) or {}).get("layout", {})
             self._positions = validate_positions(layout.get("positions") or {})
-            if unknown := sorted(set(layout) - {"positions"}):
+            if unknown := sorted(map(str, set(layout) - {"positions"})):
                 mark_unreadable(path, f"its layout holds {unknown}, which is not read")
             logger.info(f"Loaded {len(self._positions)} org chart positions from {path}")
         except Exception as e:  # noqa: BLE001 — a bad layout file must not break the org
