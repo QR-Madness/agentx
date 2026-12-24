@@ -82,7 +82,7 @@ def test_restart_bundle_with_manager_orphan_falls_through_to_up(bundle, fake_run
     # up — restart must treat the stack as down and fall through to `up`.
     [cluster] = registry.discover(bundle)
     fake_runner.queue(stdout='{"Service":"manager","State":"running","Health":""}')
-    fake_runner.queue(stdout="postgres\nredis\nneo4j\napi\n")  # config --services
+    fake_runner.queue(stdout="postgres\nredis\napi\n")  # config --services
     result = lifecycle.restart(cluster, fake_runner)
     assert result.ok
     assert _flat(fake_runner.calls)[-1].endswith("up -d")
@@ -169,33 +169,33 @@ def test_up_generates_missing_secrets_on_fresh_bundle(bundle, fake_runner):
     result = lifecycle.up(cluster, fake_runner)
     assert result.ok
     env_text = (bundle / ".env").read_text()
-    for key in ("DJANGO_SECRET_KEY", "NEO4J_PASSWORD", "POSTGRES_PASSWORD"):
+    for key in ("DJANGO_SECRET_KEY", "POSTGRES_PASSWORD"):
         line = next(ln for ln in env_text.splitlines() if ln.startswith(f"{key}="))
         assert len(line.split("=", 1)[1]) >= 24
-    assert "generated DJANGO_SECRET_KEY, NEO4J_PASSWORD, POSTGRES_PASSWORD" in result.detail
+    assert "generated DJANGO_SECRET_KEY, POSTGRES_PASSWORD" in result.detail
 
 
 def test_up_preserves_existing_secrets(bundle, fake_runner):
     (bundle / ".env").write_text(
         "AGENTX_CLUSTER_NAME=myhost\nDJANGO_SECRET_KEY=keepme\n"
-        "NEO4J_PASSWORD=n1\nPOSTGRES_PASSWORD=p1\n"
+        "POSTGRES_PASSWORD=p1\n"
     )
     [cluster] = registry.discover(bundle)
     result = lifecycle.up(cluster, fake_runner)
     assert result.ok and "generated" not in result.detail
     env_text = (bundle / ".env").read_text()
     assert "DJANGO_SECRET_KEY=keepme" in env_text
-    assert "NEO4J_PASSWORD=n1" in env_text and "POSTGRES_PASSWORD=p1" in env_text
+    assert "POSTGRES_PASSWORD=p1" in env_text
 
 
 def test_up_never_generates_db_passwords_after_init(bundle, fake_runner):
-    # Once the databases exist, a missing password must NOT be regenerated —
+    # Once the database exists, a missing password must NOT be regenerated —
     # that would lock the user out of their own data. The secret key is safe.
     (bundle / "data" / "postgres").mkdir(parents=True)
     [cluster] = registry.discover(bundle)
     result = lifecycle.up(cluster, fake_runner)
     assert result.ok
     env_text = (bundle / ".env").read_text()
-    assert "NEO4J_PASSWORD" not in env_text and "POSTGRES_PASSWORD" not in env_text
+    assert "POSTGRES_PASSWORD" not in env_text
     assert "DJANGO_SECRET_KEY=" in env_text
     assert "generated DJANGO_SECRET_KEY" in result.detail

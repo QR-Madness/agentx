@@ -29,15 +29,15 @@ Commands:
                          --check          report if setup is required
                          --force          reset password (invalidates sessions)
   warmup [args]        Pre-load the embedding model (avoids a slow first request)
-  export [args]        Export the memory graph to JSON  (memory only)
-  import [args]        Import a memory-graph export      (memory only)
+  export [args]        Export agent memory to JSON      (memory only)
+  import [args]        Import a memory export           (memory only)
   status               Health check (GET /api/health?include_memory=true)
   version              Print the running API version
   manage <args...>     Passthrough to manage.py (escape hatch)
   help                 Show this help
 
-Note: a full database backup is a DB-level operation (pg_dump / neo4j-admin
-dump) — see the deployment docs. `export`/`import` cover the memory graph only.
+Note: a full database backup is a DB-level operation (pg_dump) — see the
+deployment docs. `export`/`import` cover agent memory only.
 EOF
 }
 

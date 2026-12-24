@@ -65,8 +65,6 @@ export interface ServiceStatus {
 
 export interface ClusterPorts {
   api: number;
-  neo4j_http: number;
-  neo4j_bolt: number;
   postgres: number;
   redis: number;
 }

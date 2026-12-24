@@ -115,8 +115,8 @@ In bundle mode the GUI drops the docker vocabulary entirely and becomes a plain-
 single-deployment dashboard: a status hero (**Stopped / Starting up… / Running / Needs
 attention**) with **Start / Stop / Restart** and an **Open AgentX** link, resource tiles
 (processor, memory, network — including a live ↓ rate while the first start downloads AI
-models), a components list with friendly names (AgentX Server, Knowledge Graph, Memory
-Store, Cache…), connection details, and a typed-confirmation **Reset**. A fresh bundle
+models), a components list with friendly names (AgentX Server, Memory Store,
+Cache…), connection details, and a typed-confirmation **Reset**. A fresh bundle
 reads **Stopped** until you press Start; creating additional clusters stays a
 source-checkout (repo mode) feature. Polling pauses automatically in background tabs.
 

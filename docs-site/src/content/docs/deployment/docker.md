@@ -8,32 +8,18 @@ Deploying AgentX with Docker.
 # Start all database services
 task runners
 
-# Or use docker-compose directly
-docker-compose up -d
+# Or use Docker Compose directly
+docker compose up -d --wait postgres redis
 ```
 
 ## Services
 
-The project includes three database services:
+The project includes two database services:
 
 | Service | Port | Purpose |
 |---------|------|---------|
-| Neo4j | 7474 (HTTP), 7687 (Bolt) | Graph database for knowledge graphs |
-| PostgreSQL | 5432 | Relational storage with pgvector |
+| PostgreSQL | 5432 | Agent memory, transcripts and vector search (pgvector) |
 | Redis | 6379 | Caching and working memory |
-
-### Neo4j
-
-Graph database for entity relationships and knowledge graphs.
-
-```bash
-# Access Neo4j Browser
-open http://localhost:7474
-
-# Default credentials (from .env)
-# Username: neo4j
-# Password: changeme
-```
 
 ### PostgreSQL with pgvector
 
@@ -71,7 +57,7 @@ docker-compose down
 docker-compose logs -f
 
 # View specific service logs
-docker-compose logs -f neo4j
+docker-compose logs -f postgres
 
 # Restart a service
 docker-compose restart postgres
@@ -86,13 +72,8 @@ Data is stored in local bind mounts under `./data/`:
 
 ```
 data/
-├── neo4j/
-│   ├── data/
-│   └── logs/
 ├── postgres/
-│   └── data/
 └── redis/
-    └── data/
 ```
 
 ### Initializing Data Directories
@@ -106,13 +87,8 @@ task db:init
 Configure services via `.env` file (copy from `.env.example`):
 
 ```bash
-# Database passwords
-NEO4J_PASSWORD=your_secure_password
+# Database password
 POSTGRES_PASSWORD=your_secure_password
-
-# Neo4j settings
-NEO4J_AUTH=neo4j/${NEO4J_PASSWORD}
-NEO4J_PLUGINS=["apoc"]
 
 # PostgreSQL settings
 POSTGRES_USER=agent
@@ -136,9 +112,6 @@ publicly, run multiple instances, or enable GPU acceleration, see
 ### Backups
 
 ```bash
-# Backup Neo4j
-docker exec agent-neo4j neo4j-admin database dump neo4j --to-path=/backups
-
 # Backup PostgreSQL
 docker exec agent-postgres pg_dump -U agent agent_memory > backup.sql
 
@@ -161,7 +134,7 @@ Add resource constraints in `docker-compose.yml`:
 
 ```yaml
 services:
-  neo4j:
+  postgres:
     deploy:
       resources:
         limits:
@@ -177,11 +150,10 @@ If ports are already in use:
 
 ```bash
 # Check what's using a port
-lsof -i :7474
+lsof -i :5432
 
-# Modify ports in docker-compose.yml
-ports:
-  - "17474:7474"  # Use different host port
+# Use a different host port: set it in .env
+POSTGRES_PORT=15432
 ```
 
 ### Connection Issues
@@ -191,10 +163,10 @@ ports:
 docker-compose ps
 
 # Check container logs
-docker-compose logs neo4j
+docker-compose logs postgres
 
 # Test connectivity
-nc -zv localhost 7687
+nc -zv localhost 5432
 ```
 
 ### Data Directory Permissions

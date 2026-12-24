@@ -39,11 +39,6 @@ These can also be configured at runtime via the Settings UI or `POST /api/config
 ### Database Credentials
 
 ```bash
-# Neo4j
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=changeme
-
 # PostgreSQL (with pgvector)
 POSTGRES_USER=agent
 POSTGRES_PASSWORD=changeme
@@ -267,22 +262,9 @@ Profiles can be managed via the prompts API endpoints. See [Prompts Feature Guid
 
 ## Database Configuration
 
-### Neo4j
+### PostgreSQL
 
 Configured in `docker-compose.yml`:
-
-```yaml
-services:
-  neo4j:
-    environment:
-      - NEO4J_AUTH=neo4j/your_secure_password
-      - NEO4J_server_memory_heap_max__size=2G
-      - NEO4J_server_memory_pagecache_size=1G
-```
-
-Web browser available at `http://localhost:7474`.
-
-### PostgreSQL
 
 ```yaml
 services:

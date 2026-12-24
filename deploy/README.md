@@ -2,13 +2,13 @@
 
 Run the AgentX API and its databases from the published Docker image — no source
 checkout required. This bundle is a self-contained ("isolated") deployment unit:
-the API image plus its own Neo4j, PostgreSQL, and Redis.
+the API image plus its own PostgreSQL and Redis.
 
 ## What's in this bundle
 
 | File | Purpose |
 |------|---------|
-| `docker-compose.yml` | The stack: API (pulled image) + Neo4j + PostgreSQL + Redis — profile `production`, started via the manager |
+| `docker-compose.yml` | The stack: API (pulled image) + PostgreSQL + Redis — profile `production`, started via the manager |
 | `docker-compose.gpu.yml` | Optional NVIDIA GPU overlay for the API |
 | `docker-compose.gateway.yml` | Nginx token gateway (shared secret + rate limiting) in front of the API |
 | `docker-compose.gateway.expose.yml` | Publish the gateway on a host port (BYO reverse proxy / TLS) |
@@ -27,7 +27,7 @@ cp .env.example .env   # defaults are fine — secrets are generated on first St
 docker compose up -d
 ```
 
-Nothing to edit: the Django secret key and database passwords are generated
+Nothing to edit: the Django secret key and database password are generated
 into `.env` on the dashboard's first **Start**, and LLM provider API keys are
 added later in the app (Settings → Providers — saved server-side), not in
 `.env`. Edit `.env` only to change ports or advanced knobs.
@@ -95,11 +95,10 @@ docker compose exec api agentx export --output /app/data/memory-export.json
 docker compose exec api agentx import --input /app/data/memory-export.json
 ```
 
-> `export`/`import` cover the **memory graph** only. For a full database backup,
-> dump the volumes directly:
+> `export`/`import` cover **agent memory** only. For a full backup,
+> dump the PostgreSQL database:
 > ```bash
 > docker compose exec postgres pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.sql
-> docker compose exec neo4j neo4j-admin database dump neo4j --to-path=/backups
 > ```
 
 ## GPU acceleration (optional)
@@ -203,6 +202,14 @@ boot and says so. Keep it on its own image with
 `AGENTX_POSTGRES_IMAGE=pgvector/pgvector:1.0.0-pg16` in `.env`. How to check,
 and what else changes:
 https://agentx.thejpnet.net/docs/deployment/self-hosting/#updating
+
+**If your stack has a container named `<name>-neo4j`:** memory starts empty after this
+update (transcripts are kept). To carry memory over, run
+`docker compose exec api agentx export --output /app/data/memory-export.json` **before** you
+update, and `docker compose exec api agentx import --input /app/data/memory-export.json` after.
+Then remove the old container; its data folder is kept:
+`docker stop -t 60 agentx-neo4j && docker rm agentx-neo4j`. Details:
+https://agentx.thejpnet.net/docs/deployment/self-hosting/#from-a-version-that-runs-neo4j
 
 ## Web/PWA client (Cloudflare Pages)
 

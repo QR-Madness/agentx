@@ -33,7 +33,7 @@ const ENTRIES: SettingsManifestEntry[] = [
   entry({ key: 'recall_hybrid_bm25_weight', ui_section: 'memory-recall', default: 0.3, value: 0.3 }),
   entry({ key: 'context.verbatim_budget_ratio', store: 'config', ui_section: 'context',
           writable_via: '/api/config/update', default: 0.9, value: 0.75 }),
-  entry({ key: 'neo4j_password', writable_via: null, secret: true }),
+  entry({ key: 'postgres_password', writable_via: null, secret: true }),
   entry({ key: 'search.max_results', store: 'config', ui_section: 'search',
           writable_via: '/api/config/update', default: 5, value: 5 }),
 ];
@@ -77,7 +77,7 @@ describe('useSettingsSearch', () => {
   });
 
   it('omits secrets and read-only plumbing — nothing to act on here', () => {
-    const r = search('neo4j');
+    const r = search('postgres_password');
     expect(r.current.settingHits).toHaveLength(0);
   });
 

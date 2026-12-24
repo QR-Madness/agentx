@@ -56,13 +56,12 @@ export interface HealthResponse {
   compute?: { device: string; cuda_available: boolean };
   embeddings?: { provider: string; model: string; dimensions: number } | null;
   memory?: {
-    neo4j?: { status: string };
     postgres?: { status: string };
     redis?: { status: string };
   };
   storage?: {
     postgres_size_mb: number | null;
-    neo4j_size_mb: number | null;
+    memory_size_mb?: number | null;
     redis_memory_mb: number | null;
   };
 }
@@ -1586,7 +1585,7 @@ export interface ConsolidationProgressEvent extends ConsolidationStreamEvent {
   facts?: number;
   relationships?: number;
   conversations_found?: number;
-  total_in_neo4j?: number;
+  total_conversations?: number;
   entities_stored?: number;
   facts_stored?: number;
   relationships_stored?: number;

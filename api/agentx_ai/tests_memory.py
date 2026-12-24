@@ -13160,24 +13160,13 @@ class SterileStoreGateTest(TestCase):
 
         steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["backend-live"]["steps"]
         runs = [n for n, step in enumerate(steps) if step.get("run") == "task test:live"]
-        # The suite runs twice, on the default store and then on PostgreSQL, and
-        # each step that runs it gives the run's word.
-        self.assertEqual(len(runs), 2)
-        on_graph, on_postgres = (steps[n] for n in runs)
-        self.assertEqual(on_graph["env"].get("AGENTX_TEST_STERILE_STORE"), "1")
-        self.assertNotIn("MEMORY_STORE", on_graph["env"])
-        # The second is the first's environment plus the store, so nothing else can drift.
-        self.assertEqual(on_postgres["env"], {**on_graph["env"], "MEMORY_STORE": "postgres"})
-        # It runs whenever the first ran, so a failure on the graph hides nothing.
-        self.assertTrue(on_graph.get("id"), "the run on the graph needs an id for the next step's condition")
-        self.assertEqual(
-            on_postgres.get("if"),
-            f"${{{{ !cancelled() && steps.{on_graph['id']}.outcome != 'skipped' }}}}",
-        )
-        # Before them, each service container is marked where the tests read.
+        # The suite runs once, and the step that runs it gives the run's word.
+        self.assertEqual(len(runs), 1)
+        suite = steps[runs[0]]
+        self.assertEqual(suite["env"].get("AGENTX_TEST_STERILE_STORE"), "1")
+        # Before it, the database is marked where the tests read.
         marking = "\n".join(str(step.get("run", "")) for step in steps[:runs[0]])
         self.assertIn(f"COMMENT ON DATABASE agent_memory IS '{STERILE_MARK}'", marking)
-        self.assertIn("CREATE CONSTRAINT agentx_sterile_test_store IF NOT EXISTS", marking)
 
 
 class CrossUserContract:

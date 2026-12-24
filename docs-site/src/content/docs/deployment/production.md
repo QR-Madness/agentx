@@ -37,7 +37,6 @@ required).
 | Service | Image | Memory limit / reservation |
 |---------|-------|----------------------------|
 | `api` | built from `Dockerfile` | 8G / 4G |
-| `neo4j` | `neo4j:5.15-community` | 4G / 2G |
 | `postgres` | `pgvector/pgvector:0.8.7-pg16` | 2G / 512M |
 | `redis` | `redis:7-alpine` | 768M / 256M |
 
@@ -71,15 +70,12 @@ DJANGO_DEBUG=false
 DJANGO_ALLOWED_HOSTS=your.host.or.ip
 
 # Database credentials — change the defaults
-NEO4J_PASSWORD=<strong>
 POSTGRES_USER=agent
 POSTGRES_PASSWORD=<strong>
 POSTGRES_DB=agent_memory
 
 # Host ports (override to avoid conflicts between clusters)
 API_PORT=12319
-NEO4J_HTTP_PORT=7474
-NEO4J_BOLT_PORT=7687
 POSTGRES_PORT=5432
 REDIS_PORT=6379
 ```
@@ -122,11 +118,10 @@ task cluster:status CLUSTER=prod         # confirm everything is healthy
 ```
 
 !!! warning "Don't skip `cluster:migrate`"
-    `cluster:migrate` runs the in-image bootstrap: the Django/PostgreSQL ORM tables, the memory
-    PostgreSQL (Alembic), **and** the Neo4j/Redis memory schema in one pass (already-current
-    schemas are verified by version stamps in seconds). The memory schema creates the vector
-    indexes recall and the semantic-duplicate check rely on — without it, consolidation logs
-    `fact_embeddings index missing` and silently stops de-duplicating.
+    `cluster:migrate` runs the in-image bootstrap: the Django ORM tables, the PostgreSQL
+    memory schema (Alembic) **and** the Redis check in one pass (already-current schemas are
+    verified by version stamps in seconds). The memory schema creates the memory tables and the
+    vector indexes that recall and the semantic-duplicate check rely on.
 
 Verify the API:
 

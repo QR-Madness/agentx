@@ -10,7 +10,7 @@ orchestration, MCP tool integration, reasoning frameworks, and a layered memory
 system (episodic / semantic / procedural / working).
 
 This image is the server. It is designed to run as a self-contained ("isolated")
-deployment alongside its databases (Neo4j + PostgreSQL/pgvector + Redis) via
+deployment alongside its databases (PostgreSQL/pgvector + Redis) via
 Docker Compose — no source checkout or Taskfile required.
 
 ## Quick start
@@ -67,7 +67,7 @@ mounted cache volume.
 ## Configuration
 
 Set via the `.env` file. Key variables: `DJANGO_SECRET_KEY` (required),
-`DJANGO_ALLOWED_HOSTS`, `NEO4J_PASSWORD` / `POSTGRES_PASSWORD`,
+`DJANGO_ALLOWED_HOSTS`, `POSTGRES_PASSWORD`,
 `AGENTX_AUTH_ENABLED`, `EMBEDDING_PROVIDER` (`local` | `openai`), `AGENTX_DEVICE`
 (`auto` | `cpu` | `cuda`), and provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …).
 

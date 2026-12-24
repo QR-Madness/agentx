@@ -134,7 +134,6 @@ class MemoryTest(TestCase):
     def test_memory_health(self):
         """Requires Docker services running."""
         health = check_memory_health()
-        self.assertIn('neo4j', health)
         self.assertIn('postgres', health)
         self.assertIn('redis', health)
 ```

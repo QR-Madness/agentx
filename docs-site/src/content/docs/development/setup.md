@@ -10,7 +10,7 @@ Set up your development environment for contributing to AgentX.
 | **uv** | latest | Python package manager ([install](https://docs.astral.sh/uv/getting-started/installation/)) |
 | **Node.js** | 24.15+ (or 22.23.4+) | Client and docs-site tooling (jsdom 31 and Astro 7 set the floor) |
 | **bun** | latest | Client package manager ([install](https://bun.sh/docs/installation)) |
-| **Docker** | 24+ | Database services (Neo4j, PostgreSQL, Redis) |
+| **Docker** | 24+ | Database services (PostgreSQL, Redis) |
 | **Docker Compose** | v2+ | Multi-container orchestration |
 | **Task** | 3+ | Task runner ([install](https://taskfile.dev/installation/)) |
 | **Git** | 2.30+ | Version control |
@@ -61,12 +61,12 @@ task setup
 
 # 3. Copy and configure environment variables
 cp .env.example .env
-# Edit .env — at minimum set NEO4J_PASSWORD and POSTGRES_PASSWORD
+# Edit .env — at minimum set POSTGRES_PASSWORD
 
 # 4. Start database services
 task db:up
 
-# 5. Initialize database schemas (Neo4j indexes, PostgreSQL tables)
+# 5. Initialize database schemas (PostgreSQL tables and indexes)
 task db:init:schemas
 
 # 6. Start the full development stack
@@ -77,11 +77,10 @@ task dev
 
 ## Docker Services
 
-`task db:up` starts three containers defined in `docker-compose.yml`:
+`task db:up` starts two containers defined in `docker-compose.yml`:
 
 | Service | Container | Port | Data Directory |
 |---------|-----------|------|----------------|
-| Neo4j | `agent-neo4j` | 7474 (HTTP), 7687 (Bolt) | `data/neo4j/` |
 | PostgreSQL + pgvector | `agent-postgres` | 5432 | `data/postgres/` |
 | Redis | `agent-redis` | 6379 | `data/redis/` |
 
@@ -92,8 +91,12 @@ task db:status          # Check container health
 task db:down            # Stop all services
 task db:shell:postgres  # psql shell
 task db:shell:redis     # redis-cli
-task db:shell:neo4j     # cypher-shell
 ```
+
+If the stack ran Neo4j before, its container is not removed by `task db:up`. Remove it with
+`docker stop -t 60 agent-neo4j && docker rm agent-neo4j`; its data folder, `data/neo4j/`, is kept.
+To carry its memory over, see
+[Updating from a version that runs Neo4j](../deployment/self-hosting.md#from-a-version-that-runs-neo4j).
 
 ## Environment Variables
 
@@ -102,8 +105,7 @@ Copy `.env.example` to `.env`. See [Configuration](../getting-started/configurat
 Key variables for development:
 
 ```bash
-# Database passwords — must match docker-compose.yml
-NEO4J_PASSWORD=changeme
+# Database password — must match docker-compose.yml
 POSTGRES_PASSWORD=changeme
 
 # Default model (used by agent chat)
@@ -157,7 +159,7 @@ A healthy response includes `"status": "healthy"` with database connection statu
 ## Common Issues
 
 **Docker containers won't start, or a dev server can't bind its port**
-Check whether something else already holds one of the stack's ports: PostgreSQL 5432, Redis 6379, Neo4j 7474 and 7687, the API 12319, or the Vite dev server 1420 (HMR 1421). Stop the conflicting service, or adjust the ports in `docker-compose.yml`.
+Check whether something else already holds one of the stack's ports: PostgreSQL 5432, Redis 6379, the API 12319, or the Vite dev server 1420 (HMR 1421). Stop the conflicting service, or adjust the ports in `docker-compose.yml`.
 
 **`task: command not found`**
 Install Task: `sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin`
@@ -166,7 +168,7 @@ Install Task: `sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d 
 Install uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`
 
 **Schema initialization fails**
-Ensure Docker containers are healthy (`task db:status`) before running `task db:init:schemas`. Neo4j takes 10-20 seconds to become ready after container start.
+Ensure Docker containers are healthy (`task db:status`) before running `task db:init:schemas`.
 
 **Model-backed tests are slow on first run**
 Tests that use the local embedding model download it on first execution. Use `task test:ci` to run the full suite offline (model-dependent tests skip until the models are cached), or `task test:quick` for a small fast subset.
