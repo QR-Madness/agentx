@@ -3076,9 +3076,9 @@ async def agent_chat_stream(request):
             # pyright's path budget.
             _append_corpus_awareness_blocks(blocks, workspace_id, conv_id, shrink_tail)
 
-            # Memory (Foundation #3): a STABLE high-salience core injected every
-            # turn (maintained, not searched) + a lower-priority, query-specific
-            # recall *supplement*. The core carries durable knowledge so it no
+            # Memory (Foundation #3): the KEY FACTS, injected every turn
+            # (maintained, not searched) + a lower-priority, query-specific
+            # recall *supplement*. The key facts carry durable knowledge so it no
             # longer hinges on the immediate query matching; the supplement is the
             # first block dropped when the budget tightens (priority < history).
             memory_bundle = None
@@ -3093,8 +3093,8 @@ async def agent_chat_stream(request):
                         time_window_hours=agent.config.memory_time_window_hours,
                     )
                     if memory_bundle is not None:
-                        # The always-on reflex procedures ("how we work here") are
-                        # maintained-not-searched like the salient core, so render
+                        # The key procedures ("how we work here") are
+                        # maintained-not-searched like the key facts, so render
                         # them in the stable block, not the droppable supplement.
                         core_bundle.procedures = memory_bundle.procedures
                         memory_bundle.procedures = []
@@ -3275,8 +3275,8 @@ async def agent_chat_stream(request):
             yield f"event: start\ndata: {json.dumps(start_data)}\n\n"
 
             # Emit memory_context event reflecting *everything injected* — the
-            # stable high-salience core plus the deduped recall supplement (recall
-            # was already deduped against the core, so concatenation has no dupes).
+            # key facts plus the deduped recall supplement (recall was already
+            # deduped against them, so concatenation has no dupes).
             _ev_facts = list(core_bundle.facts if core_bundle else [])
             _ev_facts += list(memory_bundle.facts if memory_bundle else [])
             _ev_entities = list(core_bundle.entities if core_bundle else [])

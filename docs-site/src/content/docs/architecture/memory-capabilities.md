@@ -17,7 +17,7 @@ each one and how it feeds the others.
 | Conversation capture | episodic | shipped | `AgentMemory.store_turns` / `store_turn` (`memory/interface.py`); transcript row via `memory/turn_log.py`, then the projection (`memory/episodic.py`) | active (+ `agent_id` on assistant turns) |
 | Semantic facts & entities | semantic | shipped | `learn_fact`, `upsert_entity` (`memory/semantic.py`) | per subject |
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
-| Procedural distillation + reflex core | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
+| Procedural distillation + key procedures | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
 | Working memory | working | shipped | `WorkingMemory` (Redis, TTL) | active |
 | Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` (records the channel a plan's goals were opened on) | active, conversation-scoped |
 | Relevance + extraction | extraction | shipped | `ExtractionService.check_relevance_and_extract[_assistant]` | — |
@@ -28,7 +28,7 @@ each one and how it feeds the others.
 | Corrections / supersession | jobs | shipped | `check_correction`, `_handle_user_correction` | per channel |
 | Recall (5 techniques) | recall | shipped | `RecallLayer.recall` (hybrid, entity-centric, query-expansion, HyDE, self-query) | `[active, _self_, _global]` |
 | Two-stage rerank | recall | shipped | `RecallLayer._cross_encoder_stage` — 50-candidate pool → post-fusion cross-encoder, bounded demotion (cap 2); default-ON | `[active, _self_, _global]` |
-| Stable salient core | recall | shipped | `AgentMemory.get_salient_core` → `get_salient_facts`/`get_salient_entities` (`memory/semantic.py`); injected as the prio-70 ledger block (`agent/context_ledger.py`) | `[active, _self_, _global]` |
+| Key facts | recall | shipped | `AgentMemory.get_salient_core` → `get_salient_facts`/`get_salient_entities` (`memory/semantic.py`); injected as the prio-70 ledger block (`agent/context_ledger.py`) | `[active, _self_, _global]` |
 | Past-conversation leads | recall | shipped | `AgentMemory.derive_conversation_leads` (fact `source_turn_id` → origin turn) → prio-28 pointer block; `read_conversation` pull tool (also `conversation_id="current"` — the digest-expandability path, served from the durable transcript so it works even with memory off) | leads: past conversations; pulls: any incl. current |
 | Context gating | context | shipped | `ToolOutputCompressor`, `tool_output_chunker`, trajectory compression | active |
 | Structured conversation state | working | shipped | `conversation_state_storage.py` (Redis hot cache + durable Postgres `conversation_state`); `update_conversation_state` tool + `GET/PATCH /api/conversations/{id}/state` | conversation (durable) |
@@ -71,14 +71,14 @@ graph TD
     RECALL -->|"[active, _self_, _global]"| AGENT[Agent prompt]
     T -->|steer / explicit rule| PC[(procedure_candidates<br/>encode)]
     PC -->|distill_procedures| PROC[(Procedures<br/>trigger + body)]
-    PROC -->|reflex core: top-strength| AGENT
+    PROC -->|key procedures: top-strength| AGENT
 ```
 
 ## Conversation context lifecycle (per turn)
 
 The model is **stateless between turns** — every turn the server rebuilds the whole prompt
 from scratch within a token budget (`assemble_ledger`, `agent/context_ledger.py`). Blocks
-compete by priority: the system prompt is mandatory, then memory (salient facts + the
+compete by priority: the system prompt is mandatory, then memory (key facts + the
 structured Conversation State), then the verbatim recent transcript, then the new message;
 low-priority blocks (query-driven recall) are dropped first under pressure.
 
@@ -188,8 +188,8 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   **distilled procedures** (the "how we work here" delta): the encode loop stages
   `procedure_candidates` from steers/corrections + explicit user rules, the `distill_procedures`
   consolidation job mints scoped procedures (trigger + replayable body, strengthened not
-  duplicated), and the **reflex core** (`get_reflex_procedures`) injects the top-strength ones into
-  every prompt. → feeds the **Agent prompt** directly.
+  duplicated), and the **key procedures** (`get_reflex_procedures`), the top-strength ones, go into
+  every chat's prompt: with the key facts they are the agent's **always-on memory**. → feeds the **Agent prompt** directly.
 - **Working** — short-lived Redis context with TTL refresh.
 - **Goals** — `add_goal`/`complete_goal`, linked from `TaskPlanner` so plans track intent. A plan opens a goal for itself and one for each step; the plan executor closes a step's goal when the step ends and the plan's own goal when the plan ends (`completed`, `blocked` when no step completed, `abandoned` when the plan is cancelled, or stopped while steps are still to run). Each goal is stamped with the `conversation_id` that opened it, so `get_goals_for_conversation` attributes goals per conversation (surfaced in the ambassador's cross-conversation survey). Forward-looking: goals created before this carry no `conversation_id`.
 
@@ -247,11 +247,11 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   (2) positions — a hedge against encoder blind spots. Eval: +20pp MRR on the `eval_recall`
   golden set. A first-person attribution guard exists behind `recall_first_person_guard`
   (default-OFF — failed its abstention gate; see Memory-Roadmap §2.11).
-- **Stable salient core** (`get_salient_core`) injects a high-priority, *maintained-not-searched*
-  block of the top-salience facts/entities (cheap non-vector `ORDER BY salience`, excludes
-  superseded/retired) every turn, so durable knowledge no longer depends on the current message
-  matching it. The query-driven RecallLayer rides along as a lower-priority **supplement** (deduped
-  against the core); the **Context Ledger** (`agent/context_ledger.py`) budgets both — see
+- **Key facts** (`get_salient_core`) are a high-priority, *maintained-not-searched*
+  block of the top-salience facts/entities (cheap non-vector `ORDER BY salience`, above a floor and
+  up to a limit; superseded, forgotten and past facts are left out) in every chat turn, so durable
+  knowledge no longer depends on the current message matching it. The query-driven RecallLayer rides along as a lower-priority **supplement** (deduped
+  against the key facts); the **Context Ledger** (`agent/context_ledger.py`) budgets both — see
   *Conversation Context* in `Development-Notes.md`.
 - Every knob named above is documented key-by-key — bounds, defaults, and when to move them — in
   the [Settings Reference](../getting-started/settings-reference.md), generated from the same

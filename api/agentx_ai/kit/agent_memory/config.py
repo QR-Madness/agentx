@@ -285,10 +285,10 @@ class Settings(BaseSettings):
     procedural_distill_timeout_s: int = 90  # bound the LLM call so a dead provider can't stall the job
     procedural_dedupe_threshold: float = 0.85  # cosine >= -> reinforce instead of create
     procedural_distill_batch_limit: int = 100  # max pending candidates per run
-    # Reflex core (always-on procedure injection into the prompt)
+    # Key procedures: always-on procedure injection into the prompt
     reflex_core_enabled: bool = True
     reflex_core_limit: int = 5
-    # Stable salient core (Foundation #3): always-on high-salience fact/entity
+    # Key facts (Foundation #3): always-on high-salience fact/entity
     # injection — maintained, not searched. Limit kept <=10 to match the
     # to_context_string render cap. Min salience filters out low-value/forgotten.
     salient_core_enabled: bool = True
@@ -597,7 +597,7 @@ def get_consolidation_settings() -> dict[str, Any]:
         "combined_extraction_temperature": settings.combined_extraction_temperature,
         "combined_extraction_max_tokens": settings.combined_extraction_max_tokens,
 
-        # Procedural distillation (Slice 1) + reflex core
+        # Procedural distillation (Slice 1) + key procedures
         "procedural_distill_model": settings.procedural_distill_model,
         "procedural_distill_temperature": settings.procedural_distill_temperature,
         "procedural_distill_max_tokens": settings.procedural_distill_max_tokens,

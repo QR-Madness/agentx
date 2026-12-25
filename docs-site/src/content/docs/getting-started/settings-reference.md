@@ -2886,29 +2886,29 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `reflex_core_enabled`
 
-*Put the most important procedures in every prompt.*
+*Put the most important rules about how you like work done, the key procedures, in every chat.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** A small set of distilled procedures injected into the system prompt on every turn, rather than retrieved when they happen to match.
+**What it is.** Key procedures are rules about how you like work done, which the agent has learned from your corrections and from rules you stated. With the key facts they are its always-on memory: part of the prompt whatever your message is about, rather than looked up when something matches.
 
-**How it works.** Maintained, not searched: the core is chosen in the background and simply *is there*, so a rule about how you like work done applies even when nothing in your message would have retrieved it.
+**How it works.** The rules that were confirmed most often come first, from the conversation's own channel, the agent's and the global one. Nothing is searched, so a rule applies even when nothing in your message would have found it.
 
 **When to change it.** Leave it on. Rules about working style are precisely the ones that never match a query — you do not ask about them, you expect them to be followed. Retrieval cannot deliver that; only always-on can.
 
-**Managing it.** Everything in the core costs prompt tokens on every turn. That is the trade: reliability for a small permanent overhead.
+**Managing it.** Key procedures cost prompt tokens on every turn. That is the trade: reliability for a small permanent overhead.
 
 ### `reflex_core_limit`
 
-*How many procedures ride in every prompt.*
+*How many key procedures every chat gets.*
 
 **Default:** `5` · **Range:** 0 to 20, procedures · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The size of the always-on procedure set.
+**What it is.** At most this many procedures are added to the prompt automatically.
 
-**How it works.** The highest-ranked procedures fill the slots; the rest remain retrievable but not automatic.
+**How it works.** Those confirmed most often fill the places. The rest are kept, and listed in the Memory drawer, but the agent does not see them.
 
-**When to change it.** Raise it if the agent follows your stated preferences inconsistently — the relevant rule may simply be outside the core. Lower it to reclaim prompt space; 0 disables the core without disabling distillation.
+**When to change it.** Raise it if the agent follows your stated preferences inconsistently — the relevant rule may simply not be among them. Lower it to reclaim prompt space; 0 leaves them out without turning distillation off.
 
 **Managing it.** Default 5. This is a per-turn cost on every conversation, so a large number here is one of the few settings that quietly raises the price of everything.
 
@@ -2970,45 +2970,45 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `salient_core_enabled`
 
-*Put the most important *facts* in every prompt.*
+*Put the most important facts, the key facts, in every chat.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** The fact-and-entity counterpart to the reflex core: a small set of high-salience items always present rather than retrieved.
+**What it is.** Key facts are the facts that matter most, and beside them the people and things that matter most. With the key procedures they are the agent's always-on memory: part of the prompt whatever your message is about, rather than looked up.
 
-**How it works.** Also maintained rather than searched. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need.
+**How it works.** Chosen afresh for every message by salience, a measure from 0 to 1 of how much something matters, and not by a search. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need. A fact has to be marked for this: choose Remember on it in the Memory drawer.
 
 **When to change it.** Leave it on. It is what stops the agent needing a successful retrieval before it can behave as though it knows you.
 
-**Managing it.** As with the reflex core, everything here is paid for on every turn.
+**Managing it.** As with the key procedures, everything here is paid for on every turn.
 
 ### `salient_core_limit`
 
-*How many facts ride in every prompt.*
+*How many key facts every chat gets.*
 
 **Default:** `8` · **Range:** 0 to 10, facts · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The size of the always-on fact set.
+**What it is.** At most this many facts are added to the prompt automatically, and at most as many people and things.
 
 **How it works.** Filled by salience, highest first.
 
-**When to change it.** Raise it if the agent keeps failing to recall things that ought to be obvious about you. Lower it, or set 0, to reclaim per-turn prompt space.
+**When to change it.** Raise it when you have marked more facts than fit. Lower it, or set 0, to reclaim per-turn prompt space.
 
 **Managing it.** Default 8, capped at 10 to match the renderer's own limit — values above that would be silently ignored, so the cap is honest rather than arbitrary.
 
 ### `salient_core_min_salience`
 
-*How important a fact must be to earn a permanent slot.*
+*How important a fact must be to become a key fact.*
 
 **Default:** `0.6` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** A floor on salience for inclusion in the always-on set.
+**What it is.** The least salience of a key fact. The same bar holds for the people and things beside the facts.
 
-**How it works.** Facts below the bar are excluded even when slots are free, so a thin memory does not pad the core with trivia.
+**How it works.** Whatever is below the bar is left out even when there is room, so a thin memory does not pad the prompt with trivia.
 
-**When to change it.** Raise it if the core is filling with things that are true but unimportant. Lower it on a young install where nothing has accumulated enough salience to qualify and the core sits empty.
+**When to change it.** Raise it if the key facts are filling with things that are true but unimportant. Lower it to 0.5 to let in facts that nobody has marked.
 
-**Managing it.** Default 0.6. Salience grows with reinforcement, so an empty core on a new install is expected and usually resolves itself rather than needing this lowered.
+**Managing it.** Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you choose Remember on it in the Memory drawer, which sets 0.9. People and things start at how sure the agent was of them, so many of them pass the bar by themselves.
 
 ### `semantic_duplicate_threshold`
 

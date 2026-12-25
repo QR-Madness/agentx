@@ -162,10 +162,16 @@ until then; each rename lands where its code is next written, and is ticked off 
 | [x] | `Procedure.scope` | `channel` | 3c, in the kit; the listings return `scope` beside it until the client moves | Every other model says channel |
 | [x] | "Thread", for a past conversation (`read_thread`, `thread_leads`) | "Conversation" (`read_conversation`, `conversation_leads`) | Its own change, after the cut (v0.21.344) | A thread is the Ambassador's. Agents see the tool, so the prompts changed with it, and its former name still works |
 
-Also agreed, all for after the cut: a closed list for a fact's `source` (it is free text, with five
-values in use); "core memory" as the one prose name for what rides every turn (salient core,
-reflex core and stable core today; the `salient_core_*` setting keys stay); and a memory glossary
-in `Development-Notes.md`. Spelling is American from here on, the repository's majority.
+Also agreed, all for after the cut:
+
+- [ ] A closed list for a fact's `source` (it is free text, with five values in use).
+- [x] One prose name for what rides every turn, called salient core, reflex core and stable core
+      until v0.21.353: **always-on memory**, which is the key facts and the key procedures. The name
+      agreed first, "core memory", is too close to Memory Core, the exported file. The
+      `salient_core_*` and `reflex_core_*` setting keys stay.
+- [x] A memory glossary in `Development-Notes.md` (v0.21.353).
+
+Spelling is American from here on, the repository's majority.
 
 Names that stay: episodic, semantic, procedural and working memory; consolidation, salience,
 supersede, promotion, channel; and the entity graph, which is still a graph whatever stores it.

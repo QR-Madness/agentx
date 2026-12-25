@@ -1655,7 +1655,7 @@ export interface ConsolidationSettings {
   combined_extraction_temperature: number;
   combined_extraction_max_tokens: number;
 
-  // Procedural distillation + reflex/salient cores
+  // Procedural distillation, and the memory of every prompt: key procedures and key facts
   procedural_distill_model: string;
   procedural_distill_temperature: number;
   procedural_distill_max_tokens: number;

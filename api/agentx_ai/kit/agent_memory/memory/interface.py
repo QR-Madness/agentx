@@ -882,7 +882,7 @@ class AgentMemory:
     def _attach_reflex_procedures(
         self, bundle: MemoryBundle, channels: list[str]
     ) -> None:
-        """Populate ``bundle.procedures`` with the reflex core (Slice 1).
+        """Populate ``bundle.procedures`` with the key procedures (Slice 1).
 
         Gated by ``reflex_core_enabled`` and bounded by ``reflex_core_limit`` so it
         can be disabled and can't blow the memory token budget.
@@ -895,7 +895,7 @@ class AgentMemory:
         )
 
     def get_reflex_procedures(self, *, limit: int = 5) -> list[dict[str, Any]]:
-        """Reflex-core procedures for this instance's default recall channels."""
+        """The key procedures of this instance's default recall channels."""
         return self.procedural.get_reflex_procedures(
             self._default_recall_channels(), limit=limit, user_id=self.user_id,
         )
@@ -906,12 +906,12 @@ class AgentMemory:
         limit: int | None = None,
         min_salience: float | None = None,
     ) -> MemoryBundle:
-        """The stable high-salience memory core (Foundation #3).
+        """The key facts (Foundation #3).
 
         Cheap, non-vector top-salient facts/entities for this instance's recall
         channels — *maintained, not searched*, recomputed each turn so it stays
-        fresh after a ``learn_fact``/``boost_salience`` without any caching. Mirrors
-        the reflex-core gating (``salient_core_*`` settings) and never raises: on
+        fresh after a ``learn_fact``/``boost_salience`` without any caching. Gated
+        as the key procedures are (``salient_core_*`` settings) and never raises: on
         failure it logs and returns an empty bundle so a turn is never broken.
 
         Injected as a high-priority, stable preamble block while query-specific
@@ -1031,7 +1031,7 @@ class AgentMemory:
                     conversation_id=self.conversation_id,
                 )
 
-            # Reflex core (Slice 1): always-on "how we work here" procedures,
+            # Key procedures (Slice 1): always-on "how we work here" procedures,
             # *maintained, not searched* — attached at the recall() boundary so
             # it appears every turn regardless of which recall technique built the
             # bundle (procedural recall is trigger-conditional, not content-similar).
@@ -1041,7 +1041,7 @@ class AgentMemory:
                         result, channels or self._default_recall_channels()
                     )
                 except Exception as e:  # noqa: BLE001
-                    logger.debug(f"Reflex-core attach skipped: {e}")
+                    logger.debug(f"Key procedures skipped: {e}")
 
             # Calculate counts for event
             turns_count = len(result.relevant_turns) if result else 0

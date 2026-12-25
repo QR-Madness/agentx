@@ -822,7 +822,7 @@ MEMORY_KEY_SPECS: dict[str, KeySpec] = {
                                               unit="candidates per run",
                                               tier="advanced"),
 
-    # -- Always-on cores -----------------------------------------------------
+    # -- Always-on memory: the key procedures and the key facts --------------
     "reflex_core_enabled": KeySpec(tier="essential"),
     "reflex_core_limit": KeySpec(min=0, max=20, step=1, unit="procedures",
                                  tier="advanced"),
