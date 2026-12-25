@@ -1,7 +1,7 @@
 {
   "name": "agentx-client",
   "private": true,
-  "version": "0.21.348",
+  "version": "0.21.349",
   "type": "module",
   "scripts": {
     "dev": "vite",

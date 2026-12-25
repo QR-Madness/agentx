@@ -11678,6 +11678,50 @@ class ProfileFormerToolNamesTest(TestCase):
                 self.assertEqual((everything.allowed_tools, everything.blocked_tools), (None, []))
 
 
+class ProfileSurvivesARestartTest(TestCase):
+    """What a user set on an agent is there after a restart, whichever field it is."""
+
+    def _values(self) -> dict[str, Any]:
+        """A value for every field that is not the field's default."""
+        from datetime import datetime
+
+        from agentx_ai.agent.models import AgentProfile
+
+        values: dict[str, Any] = {
+            "id": "mine", "name": "Mine", "kind": "ambassador", "agent_id": "calm-river", "avatar": "brain", "description": "Weighs both sides",
+            "tags": ["patient", "skeptic"], "default_model": "lmstudio:some-model", "temperature": 0.3, "prompt_profile_id": "calm",
+            "system_prompt": "Weigh both sides.", "reasoning_strategy": "tot", "enable_memory": False, "memory_channel": "study",
+            "enable_tools": False, "direct_mode": True, "allowed_tools": ["_internal.checkpoint"], "blocked_tools": ["mail.send"],
+            "available_for_delegation": True, "delegation_hint": "For weighing two sides", "org_level": "lead",
+            "ambassador": {"enabled": True}, "is_default": True, "is_default_ambassador": True,
+            "created_at": datetime(2026, 1, 2, 3, 4, 5, 6), "updated_at": datetime(2026, 2, 3, 4, 5, 6, 7),
+        }
+        self.assertEqual(set(values), set(AgentProfile.model_fields), "a new field needs a value here")
+        same = [k for k, f in AgentProfile.model_fields.items() if not f.is_required() and k != "agent_id" and values[k] == f.get_default()]
+        self.assertEqual(same, [], "the default would be there without having been saved")
+        return values
+
+    def test_every_field_is_saved(self) -> None:
+        import pathlib
+        import tempfile
+
+        import yaml
+
+        from agentx_ai.agent.models import AgentProfile
+        from agentx_ai.agent.profiles import ProfileManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "agent_profiles.yaml"
+            manager = ProfileManager(path)
+            mine = AgentProfile(**self._values())
+            manager._profiles[mine.id] = mine
+            manager.save_config()
+            self.assertEqual(ProfileManager(path).get_profile("mine"), mine)
+            saved = {p["id"]: p for p in yaml.safe_load(path.read_text())["profiles"]}
+            self.assertNotIn(None, saved["default"].values())
+            self.assertEqual(saved["default"]["temperature"], 0.7)  # written, though it is the default: a later release may have another
+
+
 class DataFilesTest(TestCase):
     """data_files: a file is written whole or not at all, and one that was not read in full is kept."""
 
