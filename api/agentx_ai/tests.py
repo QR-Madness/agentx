@@ -1489,20 +1489,6 @@ class ProviderRobustnessTest(TestCase):
         provider = LMStudioProvider(ProviderConfig(timeout=60.0))
         self.assertEqual(provider._timeout, 60.0)
 
-    def test_openai_provider_close_resets_client(self) -> None:
-        """close() closes the cached client and resets it for re-creation (WS2)."""
-        from agentx_ai.providers.base import ProviderConfig
-        from agentx_ai.providers.openai_provider import OpenAIProvider
-
-        provider = OpenAIProvider(ProviderConfig(api_key="sk-test"))
-        fake_client = MagicMock()
-        fake_client.close = AsyncMock()
-        provider._client = fake_client
-
-        asyncio.run(provider.close())
-        fake_client.close.assert_awaited_once()
-        self.assertIsNone(provider._client)
-
     def test_registry_aclose_closes_cached_providers(self) -> None:
         """Registry.aclose() closes every cached provider and clears the cache (WS2)."""
         from agentx_ai.providers.registry import ProviderRegistry
@@ -11673,6 +11659,85 @@ class BackgroundTurnTest(TestCase):
         self.assertEqual(_request({"job_id": "job-1", "message": "Who chairs?", "use_memory": "1"}), nothing)
 
 
+class ProviderAcrossTurnsTest(TestCase):
+    """Every turn runs in an event loop of its own, and a connection belongs to the loop that opened it.
+    Turns that follow each other are asked once each, and answered, by a server that keeps its connections open."""
+
+    OPENAI = [{"choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}]}, {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+    ANTHROPIC = [
+        {"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "content": [], "model": "m", "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hello"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ]
+
+    def setUp(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        asked = self.asked = []
+        events = {
+            "/v1/chat/completions": "".join(f"data: {json.dumps({'id': 'c', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'm', **e})}\n\n" for e in self.OPENAI) + "data: [DONE]\n\n",
+            "/v1/messages": "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in self.ANTHROPIC),
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # a connection stays open for the next request
+
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers["Content-Length"]))
+                asked.append(self.path)
+                answer = events[self.path].encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def do_GET(self) -> None:  # a model catalog
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "12")
+                self.end_headers()
+                self.wfile.write(b'{"data": []}')
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 — the base class's name for it
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.address = f"http://127.0.0.1:{server.server_port}"
+
+    def test_a_turn_is_asked_once_and_answered(self) -> None:
+        from agentx_ai.providers.anthropic_provider import AnthropicProvider
+        from agentx_ai.providers.base import Message, MessageRole, ProviderConfig
+        from agentx_ai.providers.lmstudio_provider import LMStudioProvider
+        from agentx_ai.providers.openai_compatible_provider import OpenAICompatibleProvider
+        from agentx_ai.providers.openai_provider import OpenAIProvider
+        from agentx_ai.providers.openrouter_provider import OpenRouterProvider
+        from agentx_ai.providers.vercel_provider import VercelProvider
+
+        async def turn(provider) -> str:
+            return "".join([chunk.content async for chunk in provider.stream([Message(role=MessageRole.USER, content="hi")], "m")])
+
+        kinds = {
+            OpenAIProvider: "/v1/chat/completions", OpenRouterProvider: "/v1/chat/completions", VercelProvider: "/v1/chat/completions",
+            LMStudioProvider: "/v1/chat/completions", OpenAICompatibleProvider: "/v1/chat/completions", AnthropicProvider: "/v1/messages",
+        }
+        for kind, path in kinds.items():
+            with self.subTest(kind.__name__):
+                self.asked.clear()
+                config = ProviderConfig(api_key="k", base_url=self.address + ("" if kind is AnthropicProvider else "/v1"))
+                provider = kind(config)
+                self.assertEqual([asyncio.run(turn(provider)) for _ in range(3)], ["hello"] * 3)
+                self.assertEqual(self.asked, [path] * 3)
+
+
 class AgentToolSettingsTest(TestCase):
     """A profile's tool settings hold wherever its agent works, in what a model is sent and in what it is told."""
 
@@ -20619,8 +20684,8 @@ class OpenAIStreamUsageTest(TestCase):
 
             return gen()
 
-        provider._client = SimpleNamespace(
-            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+        provider._get_client = lambda: SimpleNamespace(  # type: ignore[method-assign]
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)), close=AsyncMock(),
         )
 
         async def run():
@@ -20849,8 +20914,8 @@ class AnthropicStreamUsageTest(TestCase):
             async def get_final_message(self):
                 return final
 
-        provider._client = SimpleNamespace(
-            messages=SimpleNamespace(stream=lambda **kw: _AnthropicStream()),
+        provider._get_client = lambda: SimpleNamespace(  # type: ignore[method-assign]
+            messages=SimpleNamespace(stream=lambda **kw: _AnthropicStream()), close=AsyncMock(),
         )
 
         async def run():
@@ -22253,7 +22318,7 @@ class AnthropicRequestShapeTest(TestCase):
                 usage=SimpleNamespace(input_tokens=3, output_tokens=1),
             )
 
-        provider._client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        provider._get_client = lambda: SimpleNamespace(messages=SimpleNamespace(create=create), close=AsyncMock())  # type: ignore[method-assign]
         asyncio.run(provider.complete(
             [Message(role=MessageRole.SYSTEM, content="Be brief."), Message(role=MessageRole.USER, content="hi")],
             "claude", temperature=0.2, tools=self._TOOLS, tool_choice="auto", stop=["END"],
@@ -22289,7 +22354,7 @@ class AnthropicRequestShapeTest(TestCase):
             captured.update(kw)
             return _Stream()
 
-        provider._client = SimpleNamespace(messages=SimpleNamespace(stream=stream))
+        provider._get_client = lambda: SimpleNamespace(messages=SimpleNamespace(stream=stream), close=AsyncMock())  # type: ignore[method-assign]
 
         async def run():
             async for _ in provider.stream([Message(role=MessageRole.USER, content="hi")], "claude",

@@ -451,7 +451,9 @@ OpenAI-compatible endpoint. Four properties hold:
 3. **One custom kind.** Only `openai_compatible` is registerable (`catalog.CUSTOM_KINDS`); the
    other `ProviderKind` values name bespoke built-in implementations. `OpenAICompatibleProvider` is
    a *new* class, not a refactor — `LMStudioProvider` (300s timeout, raw-httpx streaming) and
-   `OpenAIProvider` (cached client) keep their load-bearing specifics.
+   `OpenAIProvider` (its model filter, its own model catalog) keep their specifics. No provider keeps
+   an SDK client between requests: connections belong to the event loop that opened them, and every
+   turn runs in its own. **Guard:** `ProviderAcrossTurnsTest` (`tests.py`).
 4. **Conservative capabilities.** An unknown endpoint reports a modest context window rather than
    an optimistic guess, and `describe_route` returns `known: false` with **null** capabilities for a
    model the provider's catalog doesn't list. Publishing a provider default as if it were the

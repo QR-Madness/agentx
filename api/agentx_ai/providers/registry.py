@@ -603,9 +603,9 @@ class ProviderRegistry:
         Running requests will continue using old providers;
         new requests will use the updated configuration.
         """
-        # Close + clear cached provider instances so evicted clients (OpenAI/
-        # Anthropic hold a long-lived AsyncOpenAI/AsyncAnthropic) don't leak
-        # their connection pools. reload() is sync, so bridge the async close.
+        # Close + clear cached provider instances. None of the built-in ones holds
+        # anything open between requests (ModelProvider.close). reload() is sync, so
+        # bridge the async close.
         from ..utils.async_bridge import run_coro_sync
         try:
             run_coro_sync(self.aclose())

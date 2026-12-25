@@ -8,8 +8,8 @@ custom catalog entry (``providers/catalog.py``) is instantiated here with its ow
 
 Deliberately *not* a refactor of the existing providers. ``LMStudioProvider``
 keeps its 300s timeout, raw-httpx streaming and local defaults; ``OpenAIProvider``
-keeps its cached client. Both are load-bearing and stay untouched — this class
-only serves entries the user registered.
+keeps its model filter and its own model catalog. This class only serves entries
+the user registered.
 
 Capabilities are the honest problem: a bare ``/v1/models`` listing says nothing
 about context windows or tool support, and guessing high causes the exact failure
