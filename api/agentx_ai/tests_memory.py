@@ -1743,6 +1743,27 @@ class ForgetTestUserGuardTest(TestCase):
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
+class WhatAConversationMadeTest(MemoryTestBase):
+    """`load_exhibit_calls`: what a conversation made, then the sources of its searches."""
+
+    def test_many_searches_do_not_crowd_out_a_table(self) -> None:
+        from agentx_ai.agent.conversation_history import load_exhibit_calls
+        from agentx_ai.kit.agent_memory.memory.turn_log import append
+
+        user, conversation = str(uuid4()), str(uuid4())
+        ids = ["exh_first", *(f"exh_src_{n}" for n in range(6)), "exh_doc_1", "exh_last"]
+        turns = [Turn(id=str(uuid4()), conversation_id=conversation, index=0, role="tool_call", content=json.dumps({"id": i}),
+                      metadata={"tool": "present_exhibit", "tool_call_id": i}, timestamp=datetime.now(UTC)) for i in ids]
+        turns.append(Turn(id=str(uuid4()), conversation_id=conversation, index=0, role="tool_call", content='{"id": "another tool"}',
+                          metadata={"tool": "web_search", "tool_call_id": "t1"}, timestamp=datetime.now(UTC)))
+        self.addCleanup(forget_test_user, user, conversation)
+        with get_postgres_session() as session:
+            append(session, turns, user_id=user, channel="_default")
+        self.assertEqual([call["id"] for call in load_exhibit_calls(conversation, limit=3)], ["exh_first", "exh_last", "exh_src_4", "exh_src_5", "exh_doc_1"])
+        self.assertEqual(len(load_exhibit_calls(conversation)), len(ids))
+
+
+@skipUnless(docker_services_running(), "Docker services not running")
 class ForgetTestUserTest(MemoryTestBase):
     """A live test's user is removed from every store it reached, and nobody else's is."""
 

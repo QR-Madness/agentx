@@ -1819,15 +1819,15 @@ class ImageConversationTest(TestCase):
         home.assert_not_called()
 
     def test_emit_media_exhibits_signals_workspace_attached(self) -> None:
+        from agentx_ai.providers.base import Message, MessageRole
         # A generated image emits the `image` exhibit AND a `workspace_attached`
         # signal carrying the workspace the media landed in (so a workspace-less
         # conversation can durably attach the Home store it fell back to).
         import json
-        from types import SimpleNamespace
         from agentx_ai.streaming.tool_loop import _emit_media_exhibits
 
-        tm = SimpleNamespace(
-            name="generate_image",
+        tm = Message(
+            role=MessageRole.TOOL, name="generate_image",
             tool_call_id="tc_1",
             content=json.dumps({
                 "success": True,
@@ -1845,13 +1845,13 @@ class ImageConversationTest(TestCase):
         self.assertEqual(payload, {"workspace_id": "ws_home"})
 
     def test_emit_media_exhibits_skips_signal_without_workspace(self) -> None:
+        from agentx_ai.providers.base import Message, MessageRole
         # No workspace_id in the result → only the exhibit, no attach signal.
         import json
-        from types import SimpleNamespace
         from agentx_ai.streaming.tool_loop import _emit_media_exhibits
 
-        tm = SimpleNamespace(
-            name="generate_image",
+        tm = Message(
+            role=MessageRole.TOOL, name="generate_image",
             tool_call_id="tc_2",
             content=json.dumps({
                 "success": True,
@@ -1863,14 +1863,14 @@ class ImageConversationTest(TestCase):
         self.assertEqual(kinds, ["event: exhibit"])
 
     def test_emit_media_exhibits_renders_generated_speech(self) -> None:
+        from agentx_ai.providers.base import Message, MessageRole
         # A generate_speech result renders an `audio` exhibit with the spoken
         # text as its caption.
         import json
-        from types import SimpleNamespace
         from agentx_ai.streaming.tool_loop import _emit_media_exhibits
 
-        tm = SimpleNamespace(
-            name="generate_speech",
+        tm = Message(
+            role=MessageRole.TOOL, name="generate_speech",
             tool_call_id="tc_3",
             content=json.dumps({
                 "success": True,
@@ -1885,14 +1885,14 @@ class ImageConversationTest(TestCase):
         self.assertEqual(exhibit["elements"][0]["caption"], "hello there")
 
     def test_emit_media_exhibits_renders_mcp_stored_media(self) -> None:
+        from agentx_ai.providers.base import Message, MessageRole
         # An external MCP tool result whose passthrough stored media renders
         # image/audio exhibits (one per stored entry).
         import json
-        from types import SimpleNamespace
         from agentx_ai.streaming.tool_loop import _emit_media_exhibits
 
-        tm = SimpleNamespace(
-            name="some_mcp_tool",
+        tm = Message(
+            role=MessageRole.TOOL, name="some_mcp_tool",
             tool_call_id="tc_4",
             content=json.dumps({
                 "text": "took a screenshot",
@@ -11332,6 +11332,133 @@ class ToolGatingTest(TestCase):
                     self.assertEqual(self._names(agent._get_tools_for_provider()), left)
 
 
+class ToolResultInTheChatTest(TestCase):
+    """What the chat shows of a tool's result, live and when the conversation is opened again."""
+
+    LONG = {"success": True, "query": "tides", "answer": "x" * 13000, "results": [{"title": "Tides", "url": "https://example.org/tides"}]}
+
+    def _turn(self, name: str, answer, **config):
+        """One call through the real agent and the loop: the events, the stored rows, and the message the model gets."""
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.mcp.tool_executor import ToolInfo
+        from agentx_ai.providers.base import StreamChunk, ToolCall
+
+        agent = Agent(AgentConfig(enable_tools=True, enable_memory=False, store_oversized_results=False, **config))
+        tool = ToolInfo(name=name, description="", input_schema={}, server_name="tools")
+        run = MagicMock(side_effect=answer) if isinstance(answer, Exception) else MagicMock(return_value=answer)
+        agent._mcp_client = MagicMock(list_tools=lambda: [tool], registry=SimpleNamespace(list=list), call_tool_sync=run)
+        rounds = [[StreamChunk(tool_calls=[ToolCall(id="t1", name=name, arguments={})])], [StreamChunk(content="done")]]
+        messages: list = []
+        loop = StreamingToolLoopTest()
+        events, result = loop._run(StreamingToolLoopTest._FakeProvider(rounds), agent, messages, None, capture_tool_turns=True)
+        (told,) = [m for m in messages if m.tool_call_id == "t1"]
+        shown = {kind: [json.loads(e.split("data: ", 1)[1]) for e in loop._events_of(events, kind)] for kind in ("tool_result", "exhibit", "workspace_attached")}
+        return shown, result.tool_turns_data, told
+
+    @staticmethod
+    def _says(text: str, success: bool = True):
+        from agentx_ai.mcp.tool_executor import ToolResult
+
+        return ToolResult(success=success, content=[{"type": "text", "text": text}], is_error=not success)
+
+    def test_a_tool_that_failed_is_shown_as_failed(self) -> None:
+        from agentx_ai.mcp.internal_tools import execute_internal_tool
+
+        for title, answer, ok, failed in (
+            ("it says so", self._says("the room is taken", success=False), False, True),
+            ("a built-in one", execute_internal_tool("web_search", {"query": " "}), False, True),
+            ("a built-in one that broke", execute_internal_tool("web_search", {"no_such_argument": 1}), False, True),
+            ("the call broke", RuntimeError("no answer"), False, True),
+            ("an error that its server does not mark", self._says("Error: no such room"), False, False),
+            ("it worked", self._says("the room is yours"), True, False),
+            ("it worked, and speaks of an error", self._says('{"notes": "Error: is a word"}'), True, False),
+        ):
+            with self.subTest(title):
+                shown, stored, told = self._turn("book_room", answer)
+                self.assertEqual(told.failed, failed)
+                self.assertEqual([r["success"] for r in shown["tool_result"]], [ok])
+                self.assertEqual([t["success"] for t in stored if t["type"] == "tool_result"], [ok])
+
+    def test_a_call_that_may_not_run_is_shown_as_failed(self) -> None:
+        shown, _, told = self._turn("book_room", self._says("never"), blocked_tools=["tools.book_room"])
+        self.assertEqual(([r["success"] for r in shown["tool_result"]], told.failed), ([False], True))
+
+    def test_a_call_that_is_answered_without_the_tool_has_failed(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.providers.base import ToolCall
+        from agentx_ai.streaming.tool_loop import STATE_NARRATION_TOOL, ToolLoopResult, _execute_and_emit_tools
+
+        call = ToolCall(id="t1", name=STATE_NARRATION_TOOL, arguments={})
+        messages = Agent(AgentConfig(enable_tools=False, enable_memory=False))._execute_tool_calls([call])  # no tools at all
+        capped = _execute_and_emit_tools([call], [], [call], set(), MagicMock(), messages, task_context="", capture_tool_turns=False,
+                                         result=ToolLoopResult(state_solo_rounds=99), delegation_raw={})  # once too often in a turn
+        asyncio.run(StreamingToolLoopTest._drain(capped))
+        self.assertEqual([m.failed for m in messages], [True, True])
+
+    def test_a_long_result_keeps_its_sources(self) -> None:
+        """The model is given a summary of it, the reader still gets where it came from."""
+        shown, stored, told = self._turn("web_search", self._says(json.dumps(self.LONG)))
+        self.assertLess(len(told.content), 13000)
+        self.assertEqual([e["id"] for e in shown["exhibit"]], ["exh_src_t1"])
+        self.assertEqual([t["tool_call_id"] for t in stored if t["tool"] == "present_exhibit"], ["exh_src_t1"])
+
+    def test_a_long_result_keeps_its_pictures(self) -> None:
+        picture = {"url": "/api/workspaces/w/documents/d1/raw", "media_type": "image/png"}
+        shown, stored, _ = self._turn("take_picture", self._says(json.dumps({"text": "x" * 13000, "stored_media": [picture]})))
+        self.assertEqual([e["elements"][0]["type"] for e in shown["exhibit"]], ["image"])
+        self.assertEqual(len([t for t in stored if t["tool"] == "present_exhibit"]), 1)
+        made = {"success": True, "url": picture["url"], "workspace_id": "w", "prompt": "x" * 13000}
+        shown, _, _ = self._turn("generate_image", self._says(json.dumps(made)))
+        self.assertEqual((len(shown["exhibit"]), shown["workspace_attached"]), (1, [{"workspace_id": "w"}]))
+
+    def test_a_failed_call_still_shows_the_picture_it_came_with(self) -> None:
+        """A server may send one of what went wrong."""
+        picture = {"url": "/api/workspaces/w/documents/d1/raw", "media_type": "image/png"}
+        shown, stored, _ = self._turn("take_picture", self._says(json.dumps({"text": "the page did not load", "stored_media": [picture]}), success=False))
+        self.assertEqual([r["success"] for r in shown["tool_result"]], [False])
+        self.assertEqual((len(shown["exhibit"]), len([t for t in stored if t["tool"] == "present_exhibit"])), (1, 1))
+
+    def test_a_document_that_was_not_written_does_not_count(self) -> None:
+        from agentx_ai.providers.base import Message, MessageRole
+        from agentx_ai.streaming.tool_loop import _is_doc_write_success
+
+        said = {"role": MessageRole.TOOL, "content": '{"note": "the disk is full"}', "tool_call_id": "t1", "name": "create_document"}
+        self.assertEqual([_is_doc_write_success(Message(**said, failed=failed)) for failed in (False, True)], [True, False])
+
+    def test_sources_are_stored_when_a_client_cannot_rebuild_them(self) -> None:
+        """From a web search it can, as long as the stored text is whole; from a document search never."""
+        def answer(size):
+            return self._says(json.dumps({"success": True, "note": "x" * size, "results": [{"title": "Tides", "url": "https://example.org/tides", "document_id": "d1", "filename": "tides", "text": "low"}]}))
+
+        for name, size, ids in (("web_search", 1, []), ("web_search", 2500, ["exh_src_t1"]), ("document_query", 1, ["exh_doc_t1"])):
+            with self.subTest(name, size=size):
+                shown, stored, _ = self._turn(name, answer(size))
+                self.assertEqual(len(shown["exhibit"]), 1)
+                self.assertEqual([t["tool_call_id"] for t in stored if t["tool"] == "present_exhibit"], ids)
+
+    def test_what_the_chat_reads_goes_to_no_model(self) -> None:
+        from agentx_ai.providers.anthropic_provider import AnthropicProvider
+        from agentx_ai.providers.base import Message, MessageRole, convert_messages_to_openai_format
+
+        plain = {"role": MessageRole.TOOL, "content": "a summary", "tool_call_id": "t1", "name": "web_search"}
+        told = Message(**plain, failed=True, full_output="the whole of it")
+        self.assertNotIn("the whole of it", f"{told!r} {told.model_dump_json()}")
+        for convert in (convert_messages_to_openai_format, AnthropicProvider(MagicMock())._convert_messages):
+            self.assertEqual(convert([told]), convert([Message(**plain)]))
+
+    def test_a_search_is_charged_to_its_conversation_and_agent(self) -> None:
+        from agentx_ai.agent.search_budget import attribution, search_budget_window
+        from agentx_ai.mcp.internal_context import InternalToolContext, reset_context, set_context
+
+        token = set_context(InternalToolContext(user_id="u1", agent_id="calm-river", conversation_id="conv-1"))
+        try:
+            with search_budget_window(3):
+                self.assertEqual(attribution(), ("conv-1", "calm-river"))
+        finally:
+            reset_context(token)
+        self.assertEqual(attribution(), (None, None))
+
+
 class OfferedToolRunsTest(TestCase):
     """A call names a tool and no server: it runs the one this agent is offered under that name."""
 
@@ -14174,18 +14301,14 @@ class WebSearchCapabilityTest(TestCase):
         self.assertIsNone(citation_exhibit_from_web_search([], exhibit_id="x"))
 
     def test_emit_web_search_citation(self):
-        from types import SimpleNamespace
-        from agentx_ai.streaming.tool_loop import _emit_web_search_citation
-        tm = SimpleNamespace(
+        from agentx_ai.providers.base import Message, MessageRole
+        from agentx_ai.streaming.tool_loop import _source_exhibit_wires
+        tm = Message(role=MessageRole.TOOL, 
             tool_call_id="tc9",
             name="web_search",
             content=json.dumps({"success": True, "results": [{"title": "A", "url": "https://a"}]}),
         )
-        events = _emit_web_search_citation(tm)
-        self.assertEqual(len(events), 1)
-        self.assertTrue(events[0].startswith("event: exhibit\n"))
-        payload = json.loads(events[0].split("data: ", 1)[1].strip())
-        self.assertEqual(payload["id"], "exh_src_tc9")
+        self.assertEqual([wire["id"] for wire in _source_exhibit_wires(tm)], ["exh_src_tc9"])
 
     def test_web_search_result_shape_stays_citable(self):
         """INVARIANT: `web_search` must always return a flat top-level
@@ -14193,9 +14316,9 @@ class WebSearchCapabilityTest(TestCase):
         that shape, live and on history-restore — reshaping the payload (grouping
         it, nesting it) breaks citations silently, with nothing failing loudly.
         """
-        from types import SimpleNamespace
+        from agentx_ai.providers.base import Message, MessageRole
         from agentx_ai.mcp import internal_tools as it
-        from agentx_ai.streaming.tool_loop import _emit_web_search_citation
+        from agentx_ai.streaming.tool_loop import _source_exhibit_wires
 
         with patch("agentx_ai.config.get_config_manager", return_value=self._cfg()), \
              patch.dict(it._SEARCH_BACKENDS,
@@ -14210,25 +14333,25 @@ class WebSearchCapabilityTest(TestCase):
         self.assertIsInstance(out["results"], list)
         self.assertTrue(all(isinstance(r, dict) and "url" in r and "title" in r
                             for r in out["results"]))
-        tm = SimpleNamespace(tool_call_id="inv1", name="web_search", content=json.dumps(out))
-        self.assertEqual(len(_emit_web_search_citation(tm)), 1)
+        tm = Message(role=MessageRole.TOOL, tool_call_id="inv1", name="web_search", content=json.dumps(out))
+        self.assertEqual(len(_source_exhibit_wires(tm)), 1)
 
     def test_emit_web_search_citation_skips_failed_and_disabled(self):
-        from types import SimpleNamespace
-        from agentx_ai.streaming.tool_loop import _emit_web_search_citation
-        failed = SimpleNamespace(
+        from agentx_ai.providers.base import Message, MessageRole
+        from agentx_ai.streaming.tool_loop import _source_exhibit_wires
+        failed = Message(role=MessageRole.TOOL, 
             tool_call_id="z", name="web_search",
-            content=json.dumps({"success": False, "results": []}),
+            content=json.dumps({"success": False, "results": [{"title": "A", "url": "https://a"}]}),
         )
-        self.assertEqual(_emit_web_search_citation(failed), [])
-        ok = SimpleNamespace(
+        self.assertEqual(_source_exhibit_wires(failed), [])
+        ok = Message(role=MessageRole.TOOL, 
             tool_call_id="z2", name="web_search",
             content=json.dumps({"success": True, "results": [{"title": "A", "url": "https://a"}]}),
         )
         fake = MagicMock()
         fake.get.return_value = False  # citations.auto_capture_web_search off
         with patch("agentx_ai.config.get_config_manager", return_value=fake):
-            self.assertEqual(_emit_web_search_citation(ok), [])
+            self.assertEqual(_source_exhibit_wires(ok), [])
 
 
 class ModelFallbackTest(TestCase):

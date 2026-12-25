@@ -494,6 +494,7 @@ class Agent:
                     content=json.dumps({"error": "Tools are not enabled"}),
                     tool_call_id=tc.id,
                     name=tc.name,
+                    failed=True,
                 )
                 for tc in tool_calls
             ]
@@ -509,12 +510,14 @@ class Agent:
                     content=json.dumps({"error": f"Tool '{tc.name}' is not available to this agent"}),
                     tool_call_id=tc.id,
                     name=tc.name,
+                    failed=True,
                 ))
                 continue
 
             is_built_in = tool_info.server_name == INTERNAL_SERVER_NAME
             records_usage = not is_built_in
             tool_result = None
+            failed = True
             call_started = time.perf_counter()
             try:
                 tool_result = mcp.call_tool_sync(
@@ -536,7 +539,8 @@ class Agent:
                 )
                 if not content:
                     content = tool_result.error or "Tool execution failed (no output)"
-                if not tool_result.success:
+                failed = not tool_result.success
+                if failed:
                     logger.warning(f"Tool '{tc.name}' returned error: {content[:200]}")
             except Exception as e:
                 logger.error(f"Tool execution error for '{tc.name}': {e}")
@@ -553,6 +557,7 @@ class Agent:
                         str(e),
                     )
 
+            whole = content
             # What a built-in tool read from storage is never stored again.
             if not (is_built_in and is_retrieval_tool(tool_info.name)):
                 content = self.handle_oversized_tool_output(
@@ -567,6 +572,8 @@ class Agent:
                 content=content,
                 tool_call_id=tc.id,
                 name=tc.name,
+                failed=failed,
+                full_output=whole if whole != content else None,
             ))
 
         return results

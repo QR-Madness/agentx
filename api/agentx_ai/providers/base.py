@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Any
 from collections.abc import AsyncIterator
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +99,10 @@ class Message(BaseModel):
     # converted to `input_audio` blocks only when the model accepts audio
     # (a non-capable model gets the STT-transcript fallback upstream instead).
     audio: list[MediaRef] | None = None
+    # Of a tool's result, for the chat and never for a model: whether the tool failed,
+    # and its whole output when `content` is a summary of it.
+    failed: bool = False
+    full_output: str | None = Field(default=None, exclude=True, repr=False)
 
 
 class ToolCall(BaseModel):
