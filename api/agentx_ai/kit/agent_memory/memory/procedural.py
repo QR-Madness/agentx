@@ -423,7 +423,7 @@ class ProceduralMemory:
         user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """The user's strongest procedures in `channels`: the key procedures that
-        rides every turn. Each is ``trigger``, ``body``, ``channel`` and
+        ride every turn. Each is ``trigger``, ``body``, ``channel`` and
         ``strength``, with ``scope`` repeating the channel for the client that
         still reads it."""
         if not channels:

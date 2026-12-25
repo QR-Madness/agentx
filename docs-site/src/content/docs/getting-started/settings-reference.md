@@ -2886,13 +2886,13 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `reflex_core_enabled`
 
-*Put the key procedures in every prompt.*
+*Put the most important rules about how you like work done, the key procedures, in every chat.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** The key procedures are the strongest of what the agent has distilled about how you like work done. They are part of every prompt, rather than retrieved when they happen to match.
+**What it is.** Key procedures are rules about how you like work done, which the agent has learned from your corrections and from rules you stated. With the key facts they are its always-on memory: part of the prompt whatever your message is about, rather than looked up when something matches.
 
-**How it works.** Maintained, not searched: the strongest ones simply *are there*, so a rule applies even when nothing in your message would have retrieved it.
+**How it works.** The rules that were confirmed most often come first, from the conversation's own channel, the agent's and the global one. Nothing is searched, so a rule applies even when nothing in your message would have found it.
 
 **When to change it.** Leave it on. Rules about working style are precisely the ones that never match a query — you do not ask about them, you expect them to be followed. Retrieval cannot deliver that; only always-on can.
 
@@ -2900,13 +2900,13 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `reflex_core_limit`
 
-*How many key procedures ride in every prompt.*
+*How many key procedures every chat gets.*
 
 **Default:** `5` · **Range:** 0 to 20, procedures · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The size of the always-on procedure set.
+**What it is.** The most procedures that go into the prompt by themselves.
 
-**How it works.** The highest-ranked procedures fill the slots; the rest remain retrievable but not automatic.
+**How it works.** Those confirmed most often fill the places. The rest are kept, and listed in the Memory drawer, but the agent does not see them.
 
 **When to change it.** Raise it if the agent follows your stated preferences inconsistently — the relevant rule may simply not be among them. Lower it to reclaim prompt space; 0 leaves them out without turning distillation off.
 
@@ -2970,13 +2970,13 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `salient_core_enabled`
 
-*Put the key facts in every prompt.*
+*Put the most important facts, the key facts, in every chat.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** The key facts are the most important of what the agent knows, with the people and things they are about. They are part of every prompt, as the key procedures are, rather than retrieved.
+**What it is.** Key facts are the facts that matter most, and beside them the people and things that matter most. With the key procedures they are the agent's always-on memory: part of the prompt whatever your message is about, rather than looked up.
 
-**How it works.** Also maintained rather than searched. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need.
+**How it works.** Chosen afresh for every message by salience, a measure from 0 to 1 of how much something matters, and not by a search. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need.
 
 **When to change it.** Leave it on. It is what stops the agent needing a successful retrieval before it can behave as though it knows you.
 
@@ -2984,11 +2984,11 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `salient_core_limit`
 
-*How many key facts ride in every prompt.*
+*How many key facts every chat gets.*
 
 **Default:** `8` · **Range:** 0 to 10, facts · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The size of the always-on fact set.
+**What it is.** The most facts that go into the prompt by themselves, and as many people and things beside them.
 
 **How it works.** Filled by salience, highest first.
 
@@ -3002,13 +3002,13 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **Default:** `0.6` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** A floor on salience for inclusion in the always-on set.
+**What it is.** The least salience of a key fact. The same bar holds for the people and things beside the facts.
 
-**How it works.** Facts below the bar are excluded even when slots are free, so a thin memory does not pad the prompt with trivia.
+**How it works.** Whatever is below the bar is left out even when there is room, so a thin memory does not pad the prompt with trivia.
 
-**When to change it.** Raise it if the key facts are filling with things that are true but unimportant. Lower it on a young install where nothing has accumulated enough salience to qualify.
+**When to change it.** Raise it if the key facts are filling with things that are true but unimportant. Lower it to 0.5 to let in facts that nobody has marked.
 
-**Managing it.** Default 0.6. Salience grows with reinforcement, so having no key facts on a new install is expected and usually resolves itself rather than needing this lowered.
+**Managing it.** Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you choose Remember on it in the Memory drawer, or ask the agent to remember it, which sets 0.9. People and things start at how sure the agent was of them, so many of them pass the bar by themselves.
 
 ### `semantic_duplicate_threshold`
 

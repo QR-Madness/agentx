@@ -3275,8 +3275,8 @@ async def agent_chat_stream(request):
             yield f"event: start\ndata: {json.dumps(start_data)}\n\n"
 
             # Emit memory_context event reflecting *everything injected* — the
-            # stable high-salience core plus the deduped recall supplement (recall
-            # was already deduped against the core, so concatenation has no dupes).
+            # key facts plus the deduped recall supplement (recall was already
+            # deduped against them, so concatenation has no dupes).
             _ev_facts = list(core_bundle.facts if core_bundle else [])
             _ev_facts += list(memory_bundle.facts if memory_bundle else [])
             _ev_entities = list(core_bundle.entities if core_bundle else [])

@@ -34,6 +34,8 @@ const ENTRIES: SettingsManifestEntry[] = [
   entry({ key: 'context.verbatim_budget_ratio', store: 'config', ui_section: 'context',
           writable_via: '/api/config/update', default: 0.9, value: 0.75 }),
   entry({ key: 'postgres_password', writable_via: null, secret: true }),
+  entry({ key: 'salient_core_enabled', type: 'bool', ui_section: 'memory-recall', default: true, value: true,
+          help: { summary: 'Put the most important facts, the key facts, in every chat.' } }),
   entry({ key: 'search.max_results', store: 'config', ui_section: 'search',
           writable_via: '/api/config/update', default: 5, value: 5 }),
 ];
@@ -59,6 +61,12 @@ describe('useSettingsSearch', () => {
   it('matches authored help, so you can search by what a setting does', () => {
     const r = search('reranker');
     expect(r.current.settingHits.map(h => h.key)).toEqual(['recall_candidate_pool']);
+  });
+
+  it('finds a renamed setting by its old name, its new one and what it does', () => {
+    for (const query of ['salient core', 'key facts', 'most important facts']) {
+      expect(search(query).current.settingHits.map(h => h.key), query).toEqual(['salient_core_enabled']);
+    }
   });
 
   it('ranks an exact key above an incidental mention', () => {

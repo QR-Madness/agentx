@@ -189,7 +189,7 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   `procedure_candidates` from steers/corrections + explicit user rules, the `distill_procedures`
   consolidation job mints scoped procedures (trigger + replayable body, strengthened not
   duplicated), and the **key procedures** (`get_reflex_procedures`), the top-strength ones, go into
-  every prompt. → feeds the **Agent prompt** directly.
+  every chat's prompt: with the key facts they are the agent's **always-on memory**. → feeds the **Agent prompt** directly.
 - **Working** — short-lived Redis context with TTL refresh.
 - **Goals** — `add_goal`/`complete_goal`, linked from `TaskPlanner` so plans track intent. A plan opens a goal for itself and one for each step; the plan executor closes a step's goal when the step ends and the plan's own goal when the plan ends (`completed`, `blocked` when no step completed, `abandoned` when the plan is cancelled, or stopped while steps are still to run). Each goal is stamped with the `conversation_id` that opened it, so `get_goals_for_conversation` attributes goals per conversation (surfaced in the ambassador's cross-conversation survey). Forward-looking: goals created before this carry no `conversation_id`.
 
@@ -248,9 +248,9 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   golden set. A first-person attribution guard exists behind `recall_first_person_guard`
   (default-OFF — failed its abstention gate; see Memory-Roadmap §2.11).
 - **Key facts** (`get_salient_core`) are a high-priority, *maintained-not-searched*
-  block of the top-salience facts/entities (cheap non-vector `ORDER BY salience`, excludes
-  superseded/retired) in every turn, so durable knowledge no longer depends on the current message
-  matching it. The query-driven RecallLayer rides along as a lower-priority **supplement** (deduped
+  block of the top-salience facts/entities (cheap non-vector `ORDER BY salience`, above a floor and
+  up to a limit; superseded, forgotten and past facts are left out) in every chat turn, so durable
+  knowledge no longer depends on the current message matching it. The query-driven RecallLayer rides along as a lower-priority **supplement** (deduped
   against the key facts); the **Context Ledger** (`agent/context_ledger.py`) budgets both — see
   *Conversation Context* in `Development-Notes.md`.
 - Every knob named above is documented key-by-key — bounds, defaults, and when to move them — in

@@ -923,16 +923,18 @@ memory:
       Default 100. Read together with the run interval below: the two decide how
       quickly a backlog clears.
 
-  # ── Always-on memory ───────────────────────────────────────────────────
+  # ── Always-on memory: the key procedures and the key facts ─────────────
   reflex_core_enabled:
-    summary: Put the key procedures in every prompt.
+    summary: Put the most important rules about how you like work done, the key procedures, in every chat.
     what: >-
-      The key procedures are the strongest of what the agent has distilled about how
-      you like work done. They are part of every prompt, rather than retrieved when
-      they happen to match.
+      Key procedures are rules about how you like work done, which the agent has
+      learned from your corrections and from rules you stated. With the key facts they
+      are its always-on memory: part of the prompt whatever your message is about,
+      rather than looked up when something matches.
     how: >-
-      Maintained, not searched: the strongest ones simply *are there*, so a rule
-      applies even when nothing in your message would have retrieved it.
+      The rules that were confirmed most often come first, from the conversation's own
+      channel, the agent's and the global one. Nothing is searched, so a rule applies
+      even when nothing in your message would have found it.
     why: >-
       Leave it on. Rules about working style are precisely the ones that never
       match a query — you do not ask about them, you expect them to be followed.
@@ -942,12 +944,12 @@ memory:
       reliability for a small permanent overhead.
 
   reflex_core_limit:
-    summary: How many key procedures ride in every prompt.
+    summary: How many key procedures every chat gets.
     what: >-
-      The size of the always-on procedure set.
+      The most procedures that go into the prompt by themselves.
     how: >-
-      The highest-ranked procedures fill the slots; the rest remain retrievable
-      but not automatic.
+      Those confirmed most often fill the places. The rest are kept, and listed in the
+      Memory drawer, but the agent does not see them.
     why: >-
       Raise it if the agent follows your stated preferences inconsistently — the
       relevant rule may simply not be among them. Lower it to reclaim prompt
@@ -958,15 +960,16 @@ memory:
       everything.
 
   salient_core_enabled:
-    summary: Put the key facts in every prompt.
+    summary: Put the most important facts, the key facts, in every chat.
     what: >-
-      The key facts are the most important of what the agent knows, with the people
-      and things they are about. They are part of every prompt, as the key procedures
-      are, rather than retrieved.
+      Key facts are the facts that matter most, and beside them the people and things
+      that matter most. With the key procedures they are the agent's always-on memory:
+      part of the prompt whatever your message is about, rather than looked up.
     how: >-
-      Also maintained rather than searched. These are the things it would be
-      absurd for the agent to have to look up — who you are, what you are working
-      on — rather than things it might need.
+      Chosen afresh for every message by salience, a measure from 0 to 1 of how much
+      something matters, and not by a search. These are the things it would be absurd
+      for the agent to have to look up — who you are, what you are working on — rather
+      than things it might need.
     why: >-
       Leave it on. It is what stops the agent needing a successful retrieval
       before it can behave as though it knows you.
@@ -974,9 +977,10 @@ memory:
       As with the key procedures, everything here is paid for on every turn.
 
   salient_core_limit:
-    summary: How many key facts ride in every prompt.
+    summary: How many key facts every chat gets.
     what: >-
-      The size of the always-on fact set.
+      The most facts that go into the prompt by themselves, and as many people and
+      things beside them.
     how: >-
       Filled by salience, highest first.
     why: >-
@@ -989,18 +993,19 @@ memory:
   salient_core_min_salience:
     summary: How important a fact must be to become a key fact.
     what: >-
-      A floor on salience for inclusion in the always-on set.
+      The least salience of a key fact. The same bar holds for the people and things
+      beside the facts.
     how: >-
-      Facts below the bar are excluded even when slots are free, so a thin
+      Whatever is below the bar is left out even when there is room, so a thin
       memory does not pad the prompt with trivia.
     why: >-
       Raise it if the key facts are filling with things that are true but
-      unimportant. Lower it on a young install where nothing has accumulated
-      enough salience to qualify.
+      unimportant. Lower it to 0.5 to let in facts that nobody has marked.
     manage: >-
-      Default 0.6. Salience grows with reinforcement, so having no key facts on a
-      new install is expected and usually resolves itself rather than needing this
-      lowered.
+      Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you
+      choose Remember on it in the Memory drawer, or ask the agent to remember it, which
+      sets 0.9. People and things start at how sure the agent was of them, so many of
+      them pass the bar by themselves.
 
   # ── Entity linking (backfill) ──────────────────────────────────────────
   entity_linking_enabled:

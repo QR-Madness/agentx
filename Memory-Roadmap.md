@@ -174,7 +174,7 @@ without a `user_id`, with forced row-level security entered only through `memory
 so 1.1's log-first write path and 1.3's embedder provenance are built into the classes.
 **Classes delivered** (Slice 3, 2026-11-28 to 2026-12-23) and **Neo4j removed** (2026-12-24): the
 memory classes run on those tables behind `memory/backend.py`, each held to a contract, and a
-method cannot run without a user, the salient core, the reflex core and the searches included.
+method cannot run without a user, the key facts, the key procedures and the searches included.
 **Still open:** raw SQL outside the kit (the eval harnesses' PostgreSQL cleanup, parts of
 `views.py`), and methods that cannot exist without `(user_id, ChannelRef)`; the channel and
 conversation endpoints still span users (tenancy findings in the plan), due when their
@@ -227,7 +227,7 @@ old exports through the **same** backfill function (one mapping, two callers).
 
 v0.21.30 shipped the token-budgeted assembler — but it fit **only the transcript** and kept
 every SYSTEM block by fiat, while the preamble kept growing (checkpoints, scratchpad, summary,
-memory bundle, participants, reflex core, budget header, soon the workspace manifest). When
+memory bundle, participants, key procedures, budget header, soon the workspace manifest). When
 sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`agent/context_ledger.py`).
 
 - ✅ The assembler is now a **ledger**: each contributor registers a `LedgerBlock(priority,
@@ -503,7 +503,7 @@ are the spine; items below either slot into them or extend them.
 | Active Recall **Tier 3** (agentic `deep_recall` as Alloy specialist) | PPR (3.6) is its strongest hop primitive; ephemeral-brief rule = Invariant 7 |
 | Procedural **Loop 1** (encode; Slice 0 shipped) | Flash facts (3.2) generalize the same heuristic fast path to *facts* |
 | Procedural **Loop 2** (distill = "sleep"; Slice 1 partial) | Generative replay (3.9) is the same job pointed at contested *facts* |
-| Procedural **Loop 3** (activate; reflex core shipped) | Reflexion scoring (3.8) closes the loop with a measured violation signal |
+| Procedural **Loop 3** (activate; key procedures shipped) | Reflexion scoring (3.8) closes the loop with a measured violation signal |
 
 ### 3.1 Event-driven consolidation (idle trigger) `[REFINES: Todo "Nightly consolidation scheduler"]`
 The 15-min sweep means the system is blind to its own last 14 minutes. Debounced
@@ -568,8 +568,8 @@ community summaries, not N full-transcript reads. RAPTOR-style recursive summary
 document/workspace-side analogue of the same altitude gap — if Workspaces RAG grows one, share
 the ledger `shrink_fn` degradation shape.
 
-### 3.8 Reflexion loop: score the reflex core `[REFINES: shipped Procedural Loop 3 reflex core]`
-The reflex core injects top-strength procedures; nothing measures whether they *work*.
+### 3.8 Reflexion loop: score the key procedures `[REFINES: shipped Procedural Loop 3]`
+Every chat gets the top-strength procedures; nothing measures whether they *work*.
 Close it: a reflex procedure in-prompt + a steer matching its trigger in the same turn ⇒
 log `procedure_violation`; repeated violations auto-flag for re-distillation or demotion.
 Steer-free turns with a matched trigger ⇒ reinforce. This is also the missing piece of the
