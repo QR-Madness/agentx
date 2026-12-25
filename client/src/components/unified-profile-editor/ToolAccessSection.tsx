@@ -32,7 +32,8 @@ const SEGMENTS: { value: ToolState; label: string }[] = [
  *   - any tool set to Allow ⇒ allow-list mode (others are off)
  *   - no Allow set          ⇒ all tools on, minus Blocked
  * A per-row effective-state dim makes the "Default means off now" flip visible
- * once an allow-list is active.
+ * once an allow-list is active. The few built-in tools that the platform itself
+ * tells an agent to use stay on (`alwaysAllowed`) and are marked "kept".
  */
 export function ToolAccessSection({
   allowedTools,
@@ -45,12 +46,12 @@ export function ToolAccessSection({
 
   // Fully-qualified `server.tool` keys grouped by server, `_internal` first.
   const groups = useMemo(() => {
-    const byServer = new Map<string, { fq: string; name: string; description: string }[]>();
+    const byServer = new Map<string, { fq: string; name: string; description: string; kept: boolean }[]>();
     for (const t of tools) {
       const server = t.server || '_unknown';
       const fq = `${server}.${t.name}`;
       const arr = byServer.get(server) ?? [];
-      arr.push({ fq, name: t.name, description: t.description });
+      arr.push({ fq, name: t.name, description: t.description, kept: !!t.alwaysAllowed });
       byServer.set(server, arr);
     }
     return Array.from(byServer.entries()).sort(([a], [b]) => {
@@ -79,6 +80,11 @@ export function ToolAccessSection({
   const allowedSet = useMemo(() => new Set(allowedTools ?? []), [allowedTools]);
   const blockedSet = useMemo(() => new Set(blockedTools), [blockedTools]);
   const allowlistActive = allowedTools !== null;
+  // A name has one tool: an allowed one goes before one that is only kept.
+  const allowedNames = useMemo(
+    () => new Set(tools.map(t => [`${t.server}.${t.name}`, t.name]).filter(([fq]) => allowedSet.has(fq) && !blockedSet.has(fq)).map(([, name]) => name)),
+    [tools, allowedSet, blockedSet],
+  );
 
   const toolState = (fq: string): ToolState => {
     if (blockedSet.has(fq)) return 'block';
@@ -86,10 +92,10 @@ export function ToolAccessSection({
     return 'default';
   };
 
-  // Mirrors the backend gate: blocked wins, then allow-list, else on.
-  const effectiveOn = (fq: string): boolean => {
+  // Mirrors the backend gate (`Agent._may_use`): blocked wins, then allow-list, else on.
+  const effectiveOn = (fq: string, kept: boolean): boolean => {
     if (blockedSet.has(fq)) return false;
-    if (allowlistActive && !allowedSet.has(fq)) return false;
+    if (allowlistActive && !allowedSet.has(fq)) return kept;
     return true;
   };
 
@@ -140,7 +146,7 @@ export function ToolAccessSection({
         </span>
         <span className="profile-tool-access-status">
           {allowlistActive
-            ? 'Allow-list active — only Allowed tools run.'
+            ? 'Allow-list active — only Allowed tools run, and those marked kept.'
             : 'All tools run except Blocked.'}
         </span>
         {hasOverrides && (
@@ -201,7 +207,7 @@ export function ToolAccessSection({
               </div>
               {items.map(t => {
                 const state = toolState(t.fq);
-                const off = !effectiveOn(t.fq);
+                const off = !effectiveOn(t.fq, t.kept && !allowedNames.has(t.name));
                 return (
                   <div
                     key={t.fq}
@@ -211,6 +217,14 @@ export function ToolAccessSection({
                       <span className="profile-tool-name" title={t.fq}>
                         {t.name}
                         {off && <span className="profile-tool-off">off</span>}
+                        {!off && allowlistActive && state === 'default' && (
+                          <span
+                            className="profile-tool-off"
+                            title="AgentX tells agents to use this tool, for example to read the rest of a long result. Block it to turn it off."
+                          >
+                            kept
+                          </span>
+                        )}
                       </span>
                       {t.description && (
                         <span className="profile-tool-desc" title={t.description}>

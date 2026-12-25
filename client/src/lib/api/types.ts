@@ -369,6 +369,8 @@ export interface MCPTool {
   description: string;
   server: string;
   inputSchema?: Record<string, unknown>;
+  /** A built-in tool that an agent's allow-list does not leave out; only a block does. */
+  alwaysAllowed?: boolean;
 }
 
 export interface ReasoningStep {

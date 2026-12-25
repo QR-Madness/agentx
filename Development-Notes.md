@@ -498,11 +498,23 @@ goes to the end). The `[tool-gate]` log line names what was left out because its
 
 - **A built-in tool that is not offered leaves its name to a server.** With the project's shell off, a
   filesystem server's `read_file` is offered and runs, also when the shell is switched on during the turn.
+- **Whoever builds an agent from a profile takes `tool_settings(profile)`** (`enable_tools`, both lists, the
+  agent id): the chat stream, plan resume, background jobs, delegation.
 - **`_may_use` is asked again when a call runs.** A server's whitelist is read anew; the profile's lists
-  are the copy the turn began with. An allow-list does not keep `NAMED_IN_MESSAGES` from running: the
-  tools that the platform itself tells a model to go on with, for what it left out (the rest of a result
-  or a message, earlier turns, an earlier picture, the body of a skill). A block list does. Add a tool
-  there when a new note to the model names it.
+  are the copy the turn began with. An allow-list does not leave out `NAMED_IN_MESSAGES`: the tools that
+  the platform itself tells a model to go on with, for what it left out (the rest of a result or a
+  message, earlier turns, an earlier picture, the body of a skill). A block list does. Add a tool there
+  when a new note to the model names it.
+- **`Agent.has_tools` is the one answer to whether a model is sent tools**: the switch, direct mode, and
+  what the model takes. It only reads the provider's catalog, so whoever starts a turn loads that first
+  (`warm_catalog_for`): an empty one says yes for every model. Without tools a prompt leaves out the
+  layers on using them (`_TOOL_LAYERS`) and ends by saying that there are none (`NO_TOOLS`), which also
+  covers the notes of a turn and the user's own prompts that name one. Delegation is apart
+  (`_resolve_delegation_tool`): it asks only whether the model takes tools.
+- **What a model is given in part asks `Agent.can_call`** for the tool that reads the rest. Without it a
+  long message goes out whole (`message_for_model`), and a long result is cut at `max_tool_result_chars`
+  instead of being stored behind a preview (`handle_oversized_tool_output`). The skills index asks for
+  `use_skill` in the same way.
 - **A name that was not offered** still finds a built-in tool that the agent may use, by its current or a
   former name. One that is switched off answers with the reason: the shell and web tools by themselves,
   the document and conversation-state tools through `_switched_off`. Anything else is refused.
@@ -517,7 +529,7 @@ goes to the end). The `[tool-gate]` log line names what was left out because its
   marking it is still recognized by how the text begins (`_failed`). A search's sources are stored beside
   the turn when a client cannot rebuild them from the stored result (`STORED_RESULT_CHARS`).
 
-(`OfferedToolRunsTest`, `ToolGatingTest`, `ToolResultInTheChatTest`.)
+(`OfferedToolRunsTest`, `AgentToolSettingsTest`, `ToolGatingTest`, `ToolResultInTheChatTest`.)
 
 ### MCP Remote OAuth (`mcp/oauth_storage.py` + `mcp/oauth_flow.py`, v0.21.163)
 

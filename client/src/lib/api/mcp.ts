@@ -17,6 +17,7 @@ export const mcpApi = {
       server_name?: string;
       server?: string;
       input_schema?: Record<string, unknown>;
+      always_allowed?: boolean;
     }> }>('/api/mcp/tools');
     return {
       tools: raw.tools.map(t => ({
@@ -24,6 +25,7 @@ export const mcpApi = {
         description: t.description,
         server: t.server ?? t.server_name ?? '',
         inputSchema: t.input_schema,
+        alwaysAllowed: t.always_allowed ?? false,
       })),
     };
   },

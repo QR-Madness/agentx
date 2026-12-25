@@ -101,8 +101,9 @@ still decides whether agents outside the organization can hand it work.
 The **Tools** tab controls the agent's hands. Turn tools on or off wholesale, then optionally
 **gate** them: an allow-list restricts the agent to specific tools, and a block-list removes
 them (block wins over allow). This is how you keep a "planner" tool-free so it thinks instead
-of acting, while a "researcher" gets web search and nothing else. Tools come from your
-connected servers and the built-ins — see [Connectors & Tools](/docs/features/mcp).
+of acting, while a "researcher" gets web search and little else: an allow-list always leaves
+the few tools an agent needs to read on. Tools come from your connected servers and the
+built-ins — see [Connectors & Tools](/docs/features/mcp).
 
 ## Advanced — memory and direct mode
 

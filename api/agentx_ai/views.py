@@ -130,19 +130,12 @@ def _resume_config_kwargs(plan, session_id, agent_profile, *, model, use_memory)
     channel is the plan's (:func:`_resume_memory_channel`), so the run closes
     the plan's goals on the channel they were opened on.
     """
-    from .agent import resolve_agent_model
+    from .agent import resolve_agent_model, tool_settings
 
-    config_kwargs: dict = {"enable_memory": use_memory}
+    config_kwargs: dict = {"enable_memory": use_memory, **tool_settings(agent_profile)}
     resolved_model = resolve_agent_model(model, agent_profile)
     if resolved_model:
         config_kwargs["default_model"] = resolved_model
-    if agent_profile is not None:
-        if agent_profile.allowed_tools is not None:
-            config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
-        if agent_profile.blocked_tools:
-            config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
-        if agent_profile.agent_id:
-            config_kwargs.setdefault("agent_id", agent_profile.agent_id)
     resume_channel = _resume_memory_channel(plan, session_id)
     if resume_channel:
         config_kwargs["memory_channel"] = resume_channel
@@ -402,11 +395,11 @@ def _skills_block(agent) -> list:
 
     Progressive disclosure: only `id — name: description` lines ride the prompt;
     the agent pulls a full body on demand via the `use_skill` internal tool
-    (which is also why this is gated on tools being enabled — an index the
-    agent can't act on is just noise).
+    (which is also why an agent that can't call it gets no index — one it
+    can't act on is just noise).
     """
     try:
-        if not getattr(agent.config, "enable_tools", True):
+        if not agent.can_call("use_skill"):
             return []
         from .agent.skills import get_skills_manager
         skills = get_skills_manager().skills_for_agent(
@@ -894,9 +887,12 @@ def _resolve_delegation_tool(agent, active_workflow) -> list[dict]:
     workflow, an agent with an attached ad-hoc executor (Phase 16.4) delegates to
     any other agent. When the executor has non-blocking mode enabled, the
     `delegate_start` (background work order) variant is offered alongside
-    `delegate_to`. Factored out of the chat-stream generator to keep its
+    `delegate_to`. A model that takes no tools is offered none of these either.
+    Factored out of the chat-stream generator to keep its
     conditional-path count within the type-checker's analysis budget.
     """
+    if not agent._model_supports_tools():
+        return []
     executor = getattr(agent, "_active_alloy_executor", None)
     non_blocking = bool(getattr(executor, "non_blocking_enabled", False))
     if active_workflow is not None and active_workflow.specialists():
@@ -939,13 +935,13 @@ def _build_delegation_roster_block(agent, active_workflow):
     Only outside a workflow (the supervisor block already frames the team
     there) and only when this turn actually offers `delegate_to` — i.e. an
     ad-hoc executor is attached (which encodes the config gate, the
-    per-conversation flag, and "other profiles exist"). Factored out of the
-    chat-stream generator for the same path-budget reason as
-    `_resolve_delegation_tool`.
+    per-conversation flag, and "other profiles exist") and the model takes
+    tools. Factored out of the chat-stream generator for the same path-budget
+    reason as `_resolve_delegation_tool`.
     """
     if active_workflow is not None:
         return None
-    if getattr(agent, "_active_alloy_executor", None) is None:
+    if getattr(agent, "_active_alloy_executor", None) is None or not agent._model_supports_tools():
         return None
     from .alloy.prompts import build_adhoc_roster_prompt
     return build_adhoc_roster_prompt(agent.config.agent_id or "")
@@ -1605,8 +1601,13 @@ def mcp_tools(request):
 
     tools = manager.list_tools(server_name)
 
+    from .mcp.internal_tools import INTERNAL_SERVER_NAME, NAMED_IN_MESSAGES
     return JsonResponse({
-        "tools": [tool.to_dict() for tool in tools],
+        "tools": [
+            # `always_allowed`: an agent's allow-list does not leave the tool out, only a block does.
+            {**tool.to_dict(), "always_allowed": tool.server_name == INTERNAL_SERVER_NAME and tool.name in NAMED_IN_MESSAGES}
+            for tool in tools
+        ],
         "count": len(tools),
     })
 
@@ -2665,7 +2666,6 @@ async def agent_chat_stream(request):
         # are you?") and the agent knows its own identity from the system prompt;
         # stripping it would leave a dangling fragment. Suppressed for workflow
         # runs. Unmatched @tokens are plain text — never an error.
-        model_message = message
         if not workflow_id:
             from .agent.mentions import resolve_first_mention
 
@@ -2740,7 +2740,7 @@ async def agent_chat_stream(request):
         # Nothing resolved ⇒ AgentConfig sits on the floor and marks it, and
         # `agent.resolve_model()` below turns an unrunnable floor into
         # NoModelChosenError, whose message says where to choose a model.
-        from .agent import resolve_agent_model
+        from .agent import resolve_agent_model, tool_settings
         resolved_model = resolve_agent_model(model, agent_profile)
         if resolved_model:
             config_kwargs["default_model"] = resolved_model
@@ -2758,15 +2758,8 @@ async def agent_chat_stream(request):
             0.7,
         ))
 
-        # Phase 18.2: per-profile tool gating (allow/block lists carried into AgentConfig)
+        config_kwargs.update(tool_settings(agent_profile))
         if agent_profile is not None:
-            if agent_profile.allowed_tools is not None:
-                config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
-            if agent_profile.blocked_tools:
-                config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
-            if agent_profile.agent_id:
-                # Needed for the server-side allowed_agent_ids gate (Agent._server_gate).
-                config_kwargs.setdefault("agent_id", agent_profile.agent_id)
             config_kwargs["direct_mode"] = bool(agent_profile.direct_mode)
 
         # When a workflow is active, the supervisor agent must use the
@@ -2839,34 +2832,6 @@ async def agent_chat_stream(request):
                         delegation_timeout_seconds=int(cfg.get("alloy.delegation_timeout_seconds", 300)),
                         non_blocking_enabled=bool(cfg.get("alloy.non_blocking_delegations", True)),
                     )
-
-        # Cache large user messages in Redis to save context. The model sees
-        # `model_message` (any resolved @-mention stripped, 16.5); history/memory
-        # and the cache keep the original `message`.
-        message_for_context = model_message  # Version sent to LLM (may be truncated)
-        cached_message_key = None
-        if len(message) > agent.config.user_message_cache_threshold:
-            from .agent.user_message_storage import store_user_message
-            import uuid
-
-            message_id = str(uuid.uuid4())[:8]
-            cached_message_key = store_user_message(
-                message_id=message_id,
-                content=message,
-                session_id=session_id,
-                ttl_seconds=agent.config.user_message_cache_ttl,
-            )
-
-            if cached_message_key:
-                # Create truncated version with cache hint for context
-                preview_chars = agent.config.user_message_preview_chars
-                message_for_context = (
-                    f"{model_message[:preview_chars]}\n\n"
-                    f"[USER MESSAGE CACHED - key: {cached_message_key}]\n"
-                    f"Full message ({len(message):,} chars) stored in cache. "
-                    f"Use read_user_message(key=\"{cached_message_key}\") to retrieve full content."
-                )
-                logger.info(f"Cached large user message: {cached_message_key} ({len(message):,} chars)")
 
         # Rehydrate a cold session (new process / evicted / restored-from-history)
         # from the durable conversation_logs transcript, BEFORE adding the new turn
@@ -2977,19 +2942,14 @@ async def agent_chat_stream(request):
             model_audio, audio_transcript_lines = await _gate_audio_input(
                 user_audio, accepts_audio, emit_status
             )
+            # A long message is stored and cut short for a model that can read the rest.
+            # Asked here, once the model's catalog is loaded; history and memory keep the
+            # message itself.
+            message_for_context = agent.message_for_model(message, session_id)
             if audio_transcript_lines:
                 message_for_context = (
                     message_for_context + "\n\n" + "\n".join(audio_transcript_lines)
                 ).strip()
-            # Make attachment document_ids model-visible: the agent can then
-            # view_image them or hand them to a specialist via the delegation
-            # `media` param (a direct-input specialist has no tool loop to fetch
-            # anything — the id line is how media reaches it upfront).
-            from .agent.media_input import attachment_reference_line
-            _attach_line = attachment_reference_line(user_images, user_audio)
-            if _attach_line:
-                message_for_context = f"{message_for_context}\n\n{_attach_line}".strip()
-
             # Direct mode (bare turn): the model receives ONLY the user message — no
             # system prompt, no memory, no tools. Manual via the agent profile, and
             # auto-forced for an image-only model. The branchy decision lives in
@@ -2997,6 +2957,15 @@ async def agent_chat_stream(request):
             direct_mode, _img_only = _resolve_direct_mode(agent.config, caps)
             if direct_mode:
                 emit_status("direct_mode", "sending prompt only — direct mode")
+
+            # Make attachment document_ids model-visible: the agent can then
+            # view_image them or hand them to a specialist via the delegation
+            # `media` param (a direct-input specialist has no tool loop to fetch
+            # anything — the id line is how media reaches it upfront).
+            from .agent.media_input import attachment_reference_line
+            _attach_line = attachment_reference_line(user_images, user_audio, usable=not direct_mode)
+            if _attach_line:
+                message_for_context = f"{message_for_context}\n\n{_attach_line}".strip()
 
             # Build messages with system prompt. (Composed even in direct mode, but
             # then discarded — the ledger that would carry it is skipped below.)
@@ -3010,6 +2979,7 @@ async def agent_chat_stream(request):
                 profile_id=profile_id or agent.config.prompt_profile_id,
                 agent_name=agent_name,
                 agent_system_prompt=agent_system_prompt,
+                with_tools=agent.has_tools(),
             )
 
             # --- Build the turn preamble as Context Ledger blocks -------------
@@ -4940,6 +4910,7 @@ async def agent_plan_resume(request, plan_id):
         from .agent.session import get_session_manager
         from .agent.profiles import get_profile_manager
         from .agent.plan_executor import PlanExecutor, PlanResult
+        from .providers.capabilities import warm_catalog_for
 
         start_time = time.time()
         try:
@@ -4966,6 +4937,7 @@ async def agent_plan_resume(request, plan_id):
                 agent.memory.conversation_id = conv_id
 
             provider, model_id, _ = agent.resolve_model()
+            await warm_catalog_for(provider, model_id)
             tools = agent._get_tools_for_provider()
             context = session.get_messages()  # inherited framing for synthesis
 

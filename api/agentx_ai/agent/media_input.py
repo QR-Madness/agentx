@@ -241,13 +241,14 @@ def resolve_media_docs(
     return images, audio, notes
 
 
-def attachment_reference_line(images, audio) -> str | None:
+def attachment_reference_line(images, audio, *, usable: bool = True) -> str | None:
     """A model-visible line naming this turn's attachment document ids, so the
     agent can ``view_image`` them or hand them to a specialist via the delegation
-    ``media`` param. Returns None when there's nothing attached."""
+    ``media`` param. Returns None when there's nothing attached, and in direct mode,
+    where a model has nothing to use an id with (``usable``)."""
     parts = [f"{r.doc_id} ({r.media_type})" for r in (images or [])]
     parts += [f"{r.doc_id} ({r.media_type})" for r in (audio or [])]
-    if not parts:
+    if not parts or not usable:
         return None
     return (
         "[Attached media on this message — document_ids (usable with view_image "

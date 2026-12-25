@@ -126,7 +126,9 @@ GET /api/mcp/tools
 GET /api/mcp/tools?server=filesystem
 ```
 
-Returns available tools from connected servers. Filter by server name with `?server=`.
+Returns available tools from connected servers. Filter by server name with `?server=`. `always_allowed` marks the
+built-in tools that an agent's allow-list does not leave out (see
+[Per-agent tool access](../features/mcp.md#per-agent-tool-access)).
 
 ### List Resources
 

@@ -150,7 +150,7 @@ def _run_job(job: dict[str, Any]) -> None:
     )
 
     try:
-        from ..agent import Agent, AgentConfig, resolve_agent_model
+        from ..agent import Agent, AgentConfig, resolve_agent_model, tool_settings
         from ..agent.profiles import get_profile_manager
 
         config_kwargs: dict[str, Any] = {
@@ -173,12 +173,7 @@ def _run_job(job: dict[str, Any]) -> None:
             config_kwargs["default_model"] = resolved_model
         if agent_profile and agent_profile.prompt_profile_id:
             config_kwargs["prompt_profile_id"] = agent_profile.prompt_profile_id
-        if agent_profile and agent_profile.agent_id:
-            config_kwargs["agent_id"] = agent_profile.agent_id
-        if agent_profile and agent_profile.allowed_tools is not None:
-            config_kwargs["allowed_tools"] = list(agent_profile.allowed_tools)
-        if agent_profile and agent_profile.blocked_tools:
-            config_kwargs["blocked_tools"] = list(agent_profile.blocked_tools)
+        config_kwargs.update(tool_settings(agent_profile))
 
         agent = Agent(AgentConfig(**config_kwargs))
         result = agent.chat(

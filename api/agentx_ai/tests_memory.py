@@ -16860,8 +16860,8 @@ class MemoryScopeContractTest(TestCase):
         profile = MagicMock(allowed_tools=None, blocked_tools=[], agent_id="ash",
                             memory_channel="_global", default_model=None)
         closer = Agent(AgentConfig(
-            **views._resume_config_kwargs(stored, conversation, profile, model="m", use_memory=True),
-            user_id=self.ada, enable_tools=False,
+            **{**views._resume_config_kwargs(stored, conversation, profile, model="m", use_memory=True), "enable_tools": False},
+            user_id=self.ada,
         )).memory
         assert closer is not None
         self.assertEqual(closer.channel, channel)

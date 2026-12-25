@@ -73,9 +73,12 @@ Every [agent profile](agent-profiles.md) can narrow which tools it gets: an **al
 (`allowed_tools`, only these are offered to the model) or a **block-list** (`blocked_tools`, all but
 these). A call to a tool that the agent may not use is refused, also when a prompt or an old
 conversation names it. This is how a specialist stays focused and a delegate can't reach beyond its
-remit. An allow-list leaves the agent the few tools that AgentX itself tells it to go on with: to read
+remit. An allow-list keeps the few tools that AgentX itself tells an agent to go on with: to read
 the rest of a long result, message or conversation, to look at an earlier picture, and to open a skill.
-Block them if it should not.
+The profile editor marks them as **kept**; block them if the agent should not have them.
+
+With **Enable Tools** off, the agent gets none of these, in a chat, a resumed plan, a background job and a
+delegated task alike. Delegation has its own switches: an agent that may hand work to others still can.
 
 With neither list set, the agent gets the tools of every connected server that lets it in, one per name,
 since a call names a tool and no server: a built-in one before a server's, and that of the server that connected

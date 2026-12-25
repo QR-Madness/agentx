@@ -531,8 +531,9 @@ class PlanExecutor:
         # invoking a specialist. An ad-hoc executor (non-workflow conversation
         # with delegation enabled) has no workflow — its targets come from the
         # opted-in roster. The plan path stays blocking-only (no delegate_start).
+        # A model that takes no tools is not sent this one either.
         alloy_executor = getattr(self.agent, "_active_alloy_executor", None)
-        if alloy_executor is not None:
+        if alloy_executor is not None and self.agent._model_supports_tools():
             from ..alloy.delegation_tool import (
                 DELEGATION_TOOL_NAME,
                 build_adhoc_delegation_tool,

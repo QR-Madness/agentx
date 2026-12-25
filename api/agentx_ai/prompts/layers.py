@@ -247,6 +247,16 @@ LEGACY_GLOBAL_LAYER_ID = "legacy-global"
 
 _BUILTIN_BY_ID = {layer.id: layer for layer in BUILTIN_LAYERS}
 
+# The built-in layers that say how to use tools: left out for an agent that has none.
+_TOOL_LAYERS = frozenset({"reasoning-vs-results", "memory-tools", "project-collaboration", "web-research-craft"})
+
+# What such an agent is told instead, at the end of its prompt: the notes of a turn, and
+# the user's own prompts, may name a tool.
+NO_TOOLS = (
+    "You have no tools in this conversation, other than any for handing work to another agent. "
+    "Where an instruction or a note names a tool, work from what you can see here instead."
+)
+
 
 class LayerStore:
     """Durable, delta-backed store for the prompt-layer stack.
@@ -320,9 +330,13 @@ class LayerStore:
                 return layer
         return None
 
-    def compose(self) -> str:
-        """The composed global stack: enabled layers' effective content, in order."""
-        parts = [layer.effective for layer in self.list_layers() if layer.enabled and layer.effective.strip()]
+    def compose(self, *, with_tools: bool = True) -> str:
+        """The composed global stack: enabled layers' effective content, in order, for an
+        agent that has tools or for one that has none."""
+        parts = [
+            layer.effective for layer in self.list_layers()
+            if layer.enabled and layer.effective.strip() and (with_tools or layer.id not in _TOOL_LAYERS)
+        ]
         return "\n\n".join(parts)
 
     # --- mutations (write-through) -----------------------------------------
