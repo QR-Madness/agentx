@@ -11352,7 +11352,7 @@ class ToolResultInTheChatTest(TestCase):
         loop = StreamingToolLoopTest()
         events, result = loop._run(StreamingToolLoopTest._FakeProvider(rounds), agent, messages, None, capture_tool_turns=True)
         (told,) = [m for m in messages if m.tool_call_id == "t1"]
-        shown = {kind: [json.loads(e.split("data: ", 1)[1]) for e in loop._events_of(events, kind)] for kind in ("tool_result", "exhibit")}
+        shown = {kind: [json.loads(e.split("data: ", 1)[1]) for e in loop._events_of(events, kind)] for kind in ("tool_result", "exhibit", "workspace_attached")}
         return shown, result.tool_turns_data, told
 
     @staticmethod
@@ -11407,6 +11407,23 @@ class ToolResultInTheChatTest(TestCase):
         shown, stored, _ = self._turn("take_picture", self._says(json.dumps({"text": "x" * 13000, "stored_media": [picture]})))
         self.assertEqual([e["elements"][0]["type"] for e in shown["exhibit"]], ["image"])
         self.assertEqual(len([t for t in stored if t["tool"] == "present_exhibit"]), 1)
+        made = {"success": True, "url": picture["url"], "workspace_id": "w", "prompt": "x" * 13000}
+        shown, _, _ = self._turn("generate_image", self._says(json.dumps(made)))
+        self.assertEqual((len(shown["exhibit"]), shown["workspace_attached"]), (1, [{"workspace_id": "w"}]))
+
+    def test_a_failed_call_still_shows_the_picture_it_came_with(self) -> None:
+        """A server may send one of what went wrong."""
+        picture = {"url": "/api/workspaces/w/documents/d1/raw", "media_type": "image/png"}
+        shown, stored, _ = self._turn("take_picture", self._says(json.dumps({"text": "the page did not load", "stored_media": [picture]}), success=False))
+        self.assertEqual([r["success"] for r in shown["tool_result"]], [False])
+        self.assertEqual((len(shown["exhibit"]), len([t for t in stored if t["tool"] == "present_exhibit"])), (1, 1))
+
+    def test_a_document_that_was_not_written_does_not_count(self) -> None:
+        from agentx_ai.providers.base import Message, MessageRole
+        from agentx_ai.streaming.tool_loop import _is_doc_write_success
+
+        said = {"role": MessageRole.TOOL, "content": '{"note": "the disk is full"}', "tool_call_id": "t1", "name": "create_document"}
+        self.assertEqual([_is_doc_write_success(Message(**said, failed=failed)) for failed in (False, True)], [True, False])
 
     def test_sources_are_stored_when_a_client_cannot_rebuild_them(self) -> None:
         """From a web search it can, as long as the stored text is whole; from a document search never."""

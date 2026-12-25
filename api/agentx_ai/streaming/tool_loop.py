@@ -268,10 +268,13 @@ def _delegation_media_arg(args: dict) -> list[str] | None:
 def _is_doc_write_success(tm) -> bool:
     """Whether a doc-write tool message reports a genuine write.
 
+    Not when the tool says that it failed, whatever else is in its result.
     Doc tools return JSON dicts; parse and require no error marker (the cheap
     `startswith('{"error"')` heuristic misses `{"success": false, ...}` shapes,
     and a false positive here would suppress a needed finalize nudge).
     """
+    if tm.failed:
+        return False
     try:
         payload = json.loads(_output(tm))
     except (ValueError, TypeError):
@@ -428,7 +431,7 @@ def _emit_media_exhibits(tm) -> list[str]:
         return []
     if tm.name in ("generate_image", "generate_speech"):
         try:
-            ws_id = json.loads(tm.content).get("workspace_id")
+            ws_id = json.loads(_output(tm)).get("workspace_id")
         except (ValueError, TypeError, AttributeError):
             ws_id = None
         if ws_id:
@@ -1069,13 +1072,15 @@ async def _execute_and_emit_tools(
                 "duration_ms": round(tool_avg_time, 2),
             })
             # The sources of a search follow its result (so it reads as "searched,
-            # then these are the sources"); generated media (image/speech) and MCP
-            # media passthrough render inline as image/audio exhibits.
+            # then these are the sources").
             if not is_error:
                 for wire in _source_exhibit_wires(tm):
                     yield _sse("exhibit", wire)
-                for event_str in _emit_media_exhibits(tm):
-                    yield event_str
+            # Generated media (image/speech) and MCP media passthrough render inline
+            # as image/audio exhibits, a server's also beside an error: it may show
+            # what went wrong.
+            for event_str in _emit_media_exhibits(tm):
+                yield event_str
 
         # A client rebuilds an exhibit from the stored call alone, so a refused one is not stored.
         refused_exhibit = tm.name == EXHIBIT_TOOL_NAME and tm.tool_call_id not in suppress_result_ids
@@ -1127,11 +1132,11 @@ async def _execute_and_emit_tools(
             # so without this the card was lost on reload. A client rebuilds a web
             # search's sources from the stored result, unless that was cut short.
             wires: list[dict] = []
-            if not is_error:
-                if tm.name not in _AUTO_CITATION_TOOLS or len(_output(tm)) > STORED_RESULT_CHARS:
-                    wires += _source_exhibit_wires(tm)
-                if _may_carry_media(tm):
-                    wires += _media_exhibit_wires(tm)
+            if not is_error and (tm.name not in _AUTO_CITATION_TOOLS or len(_output(tm)) > STORED_RESULT_CHARS):
+                wires += _source_exhibit_wires(tm)
+            if _may_carry_media(tm):
+                wires += _media_exhibit_wires(tm)
+            if wires:
                 for i, wire in enumerate(wires):
                     result.tool_turns_data.append({
                         "type": "tool_call",

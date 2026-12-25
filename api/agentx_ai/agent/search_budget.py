@@ -153,8 +153,9 @@ def cost_snapshot() -> tuple[float, float, float | None]:
 
 
 def attribution() -> tuple[str | None, str | None]:
-    """``(conversation_id, agent_id)`` of the agent whose search this is, as its turn set them
-    for the built-in tools; ``None`` for each outside a chat."""
+    """``(conversation_id, agent_id)`` of the agent whose search this is, as a streamed chat turn
+    or a delegation sets them for the built-in tools. ``None`` for each where nothing does: the
+    plain chat endpoint, a background job, a resumed plan."""
     from ..mcp.internal_context import current_context
 
     ctx = current_context()
