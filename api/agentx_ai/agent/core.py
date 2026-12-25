@@ -88,8 +88,8 @@ def resolve_agent_model(
 def tool_settings(profile: AgentProfile | None) -> dict[str, Any]:
     """The ``AgentConfig`` arguments that say which tools an agent may use, from its profile.
 
-    Streaming chat, plan resume, background chat jobs and a delegated run all take
-    them from here, so that an agent has the same tools wherever it works. The agent
+    A chat turn (streamed, or a background job's), a resumed plan and a delegated run
+    take them from here, so that an agent has the same tools wherever it works. The agent
     id is one of them: a server's whitelist goes by it.
     """
     if profile is None:
@@ -740,9 +740,8 @@ class Agent:
         trajectory_limit = max_context_tokens or self.config.max_context_tokens
         
         for _ in range(self.config.max_tool_rounds):
-            # Provider.complete is async; bridge it to this sync path (used by
-            # the non-streaming chat + background worker). 10 min covers slow
-            # local models pulling tools.
+            # Provider.complete is async; bridge it to this sync path (the chat
+            # that does not stream). 10 min covers slow local models pulling tools.
             result = run_coro_sync(
                 provider.complete(
                     messages,
@@ -832,12 +831,10 @@ class Agent:
         session = self._session_manager.get_or_create(session_id)
         conversation_id = session_id or session.id
 
-        # Rehydrate a cold session (new process / evicted / a queued background
-        # job picking up an existing conversation) from durable history before
-        # the new turn is appended. Idempotent — a no-op on an already-live or
-        # already-hydrated session — so it never clobbers in-process state. This
-        # is what makes the background-chat path resume warm (the interactive
-        # stream hydrates separately in views.py).
+        # Rehydrate a cold session (new process / evicted) from durable history
+        # before the new turn is appended. Idempotent — a no-op on an already-live
+        # or already-hydrated session — so it never clobbers in-process state.
+        # (The stream hydrates separately in views.py.)
         try:
             from .conversation_history import hydrate_session_from_history
             hydrate_session_from_history(session, conversation_id, token_budget=10_000_000)
@@ -977,8 +974,8 @@ class Agent:
             session.add_message(Message(role=MessageRole.ASSISTANT, content=answer))
 
             # Post-turn compaction pre-warm — the SAME target gate as the
-            # streaming path — so background/queued conversations keep their
-            # digest fresh instead of growing until a later fit drops turns.
+            # streaming path — so a conversation held here keeps its digest
+            # fresh instead of growing until a later fit drops turns.
             try:
                 from .session import compaction_uses_state
                 input_budget = min(

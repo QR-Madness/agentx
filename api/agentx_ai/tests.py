@@ -8248,28 +8248,38 @@ class AgentModelChainTest(StubModelConfigMixin, TestCase):
         return agents, patch.object(Agent, "chat", autospec=True, side_effect=_chat)
 
     def _run_background_job(self, cfg, profile=None, **job):
-        """Run one background chat job with LM Studio and OpenRouter connected.
-        Returns the agent it ran on and that agent's resolved model."""
+        """Run one background chat job up to its model, with LM Studio and OpenRouter
+        connected. Returns the agent it ran on and that agent's resolved model."""
         from unittest.mock import MagicMock, patch
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.session import SessionManager
         from agentx_ai.background import chat_jobs
 
         reg = self._registry(cfg, configured=["lmstudio", "openrouter"])
         profiles = MagicMock()
         profiles.get_profile.return_value = profile
-        agents, chat = self._capture_chat()
+        agents: list[Agent] = []
+
+        def stop(agent):
+            agents.append(agent)
+            raise RuntimeError("stopped at the model")
+
         record = {
             "job_id": "job-1", "message": self.MESSAGE, "model": "", "profile_id": "",
             "agent_profile_id": profile.id if profile else "", "session_id": "",
             "use_memory": "0", **job,
         }
-        with chat, patch.object(chat_jobs, "_update_job") as update, \
-                patch("agentx_ai.config.get_config_manager", return_value=cfg), \
+        with patch("agentx_ai.config.get_config_manager", return_value=cfg), \
                 patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
                 patch("agentx_ai.agent.core.get_registry", return_value=reg):
-            chat_jobs._run_job(record)
-            # _run_job records a failure rather than raising, so check it finished.
-            self.assertEqual(update.call_args_list[-1].kwargs["status"], "done",
-                             update.call_args_list)
+            with patch.object(chat_jobs, "_update_job") as update, \
+                    patch.object(Agent, "resolve_model", stop), \
+                    patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()), \
+                    patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"), \
+                    patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)):
+                chat_jobs._run_job(record)
+            # _run_job records a failure rather than raising, so check where it stopped.
+            self.assertEqual(update.call_args_list[-1].kwargs["error"], "stopped at the model")
             [agent] = agents
             return agent, agent.resolve_model()
 
@@ -11481,6 +11491,188 @@ class ToolResultInTheChatTest(TestCase):
         self.assertEqual(attribution(), (None, None))
 
 
+class BackgroundTurnTest(TestCase):
+    """A background job runs the chat's own turn: its model is sent what it would be sent in a chat,
+    and the job records how the turn ended."""
+
+    CONVERSATION = "0f6a2d1c-7b3e-4c58-9a41-d2e8b5c7f903"
+
+    def _turn(self, *, job: bool, reply: Any = "Ada does.", remembers: bool = False, chosen: bool = False, **body) -> tuple[dict[str, Any], dict[str, Any]]:
+        """A message to Ada in a conversation of a project, in a chat or in the background: what her model was sent, and what the job recorded (or what the chat's run was started with)."""
+        from contextlib import ExitStack
+
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.models import AgentProfile
+        from agentx_ai.agent.session import SessionManager
+        from agentx_ai.background import chat_jobs
+        from agentx_ai.kit.workspaces import repository
+        from agentx_ai.providers.base import StreamChunk
+
+        model, sent, run = AgentToolSettingsTest._model(), {}, {}
+
+        async def stream(messages, name, **options):
+            self.assertEqual([call.kwargs.get("status") for call in update.call_args_list], ["running"] if job else [])
+            sent.update(options, messages=[(m.role.value, m.content) for m in messages])
+            for part in reply if isinstance(reply, list) else [reply]:
+                if isinstance(part, BaseException):
+                    raise part
+                yield StreamChunk(content=part, finish_reason="stop")
+
+        async def drain():
+            return [event async for event in run["events"]()]
+
+        ada = AgentProfile(id="ada", name="Ada", agent_id="calm-river", system_prompt="You weigh both sides before you answer.", temperature=0.2, enable_memory=remembers)
+        bo = AgentProfile(id="bo", name="Bo", agent_id="still-lake", enable_memory=remembers)
+        profiles = MagicMock(get_profile={"ada": ada, "bo": bo}.get, list_profiles=lambda: [ada, bo], get_profile_by_name={"Bo": bo}.get, get_profile_by_agent_id={"still-lake": bo}.get)
+        project = {"id": "ws_1", "name": "Committee", "description": "", "instructions": "Always name the chair.", "allow_shell": False}
+        body = {"message": "Who chairs?", "session_id": self.CONVERSATION, "agent_profile_id": "ada", **body}
+        with ExitStack() as stack, patch.object(chat_jobs, "_update_job") as update:
+            if not isinstance(views._persist_exchange, MagicMock):  # never into a real transcript
+                stack.enter_context(patch.object(views, "_persist_exchange", return_value=True))
+            for stand_in in (
+                patch.object(views, "_bg_user_id", return_value="somebody"),
+                patch.object(model, "stream", stream),
+                patch.object(Agent, "resolve_model", lambda agent: (model, "m", None)),
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles),
+                patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()),
+                patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"),
+                patch.object(repository, "get_conversation_workspace", return_value="ws_1"),
+                patch.object(repository, "get_workspace", return_value=project),
+                patch.object(repository, "list_documents", return_value=[]),
+                patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=lambda events, **about: run.update(events=events, about=about) or "run-1"),
+            ):
+                stack.enter_context(stand_in)
+            if job:
+                chat_jobs._run_job({**self._queued(**body), "job_id": "job-1", "agent_chosen": "1" if chosen else "0"})
+            else:
+                asyncio.run(views.agent_chat_stream(RequestFactory().post("/api/agent/chat/stream", data=json.dumps(body), content_type="application/json")))
+                asyncio.run(asyncio.wait_for(drain(), 60))
+        return sent, dict(update.call_args.kwargs) if job else run["about"]
+
+    @staticmethod
+    def _queued(**body) -> dict[str, Any]:
+        """The record of a message sent to the background: through the endpoint, into a stand-in for Redis."""
+        from django.test import Client
+
+        with patch("agentx_ai.background.chat_jobs._redis") as redis, override_settings(AGENTX_AUTH_ENABLED=False):
+            response = Client().post("/api/chat/background", data=json.dumps(body), content_type="application/json")
+        assert response.status_code == 202, response.content
+        return redis.return_value.pipeline.return_value.hset.call_args.kwargs["mapping"]
+
+    def test_its_model_is_sent_what_a_chat_sends(self) -> None:
+        in_chat, about = self._turn(job=False)
+        self.assertEqual(about, {"user_id": "somebody", "message": "Who chairs?", "session_id": self.CONVERSATION})
+        in_background, recorded = self._turn(job=True)
+        self.assertEqual(in_background, in_chat)
+        # And that is Ada's own turn, in the project of the conversation.
+        told = "\n".join(content for role, content in in_background["messages"] if role == "system")
+        for line in ("Your name is Ada", "You weigh both sides", "Committee", "Always name the chair."):
+            self.assertIn(line, told)
+        self.assertEqual((in_background["temperature"], bool(in_background["tools"])), (0.2, True))
+        self.assertEqual((recorded["status"], recorded["response"], recorded["error"], recorded["session_id"]), ("done", "Ada does.", "", self.CONVERSATION))
+        self.assertGreater(int(recorded["total_tokens"]), 0)
+        self.assertGreater(float(recorded["total_time_ms"]), 0)
+
+    def test_done_says_that_the_turn_is_in_its_conversation(self) -> None:
+        import time
+
+        from agentx_ai.agent.core import Agent
+
+        stored = []
+
+        def store(memory, conversation, turns, **_):
+            time.sleep(0.3)
+            stored.append((conversation, [(turn.role, turn.content) for turn in turns], turns[-1].metadata["agent_name"]))
+            return True
+
+        with patch.object(Agent, "memory", MagicMock(recall=MagicMock(return_value=None))), patch("agentx_ai.views._persist_exchange", side_effect=store):
+            _, recorded = self._turn(job=True, remembers=True)
+        self.assertEqual(recorded["status"], "done")
+        self.assertEqual(stored, [(self.CONVERSATION, [("user", "Who chairs?"), ("assistant", "Ada does.")], "Ada")])
+
+    def test_a_turn_that_fails_is_recorded_as_failed(self) -> None:
+        with self.assertLogs("agentx_ai", "WARNING"):
+            _, recorded = self._turn(job=True, reply=RuntimeError("the provider refused"))
+        self.assertEqual((recorded["status"], recorded["error"], recorded["response"], recorded["session_id"]), ("failed", "the provider refused", "", self.CONVERSATION))
+        # One that cannot even start is no different.
+        with patch("agentx_ai.views.chat_turn", side_effect=KeyError("message")), self.assertLogs("agentx_ai", "WARNING"):
+            _, recorded = self._turn(job=True)
+        self.assertEqual((recorded["status"], recorded["error"], recorded["session_id"]), ("failed", "'message'", self.CONVERSATION))
+        # Nor is one that is cancelled: the worker's thread goes on to the next job.
+        with patch("agentx_ai.background.chat_jobs._play", side_effect=asyncio.CancelledError()), self.assertLogs("agentx_ai", "WARNING"):
+            _, recorded = self._turn(job=True)
+        self.assertEqual((recorded["status"], recorded["error"]), ("failed", "CancelledError"))
+
+    def test_a_turn_that_breaks_off_or_is_not_stored_is_not_done(self) -> None:
+        with patch("agentx_ai.views._persist_exchange", return_value=True), self.assertLogs("agentx_ai", "WARNING"):
+            _, recorded = self._turn(job=True, reply=["Ada ", RuntimeError("the line went dead")])
+        self.assertEqual((recorded["status"], recorded["response"].startswith("Ada")), ("failed", True))
+        self.assertEqual(recorded["error"], "The model failed before the turn was complete. What there is of it is in the conversation.")
+        with self.assertLogs("agentx_ai", "WARNING"):  # sent without memory: nothing is stored
+            _, recorded = self._turn(job=True, use_memory=False, reply=["Ada ", RuntimeError("the line went dead")])
+        self.assertEqual((recorded["status"], recorded["error"]), ("failed", "The model failed before the turn was complete."))
+        with patch("agentx_ai.views._persist_exchange", return_value=False), self.assertLogs("agentx_ai", "WARNING"):
+            _, recorded = self._turn(job=True)
+        self.assertEqual((recorded["status"], recorded["response"]), ("failed", "Ada does."))
+        self.assertIn("could not be stored", recorded["error"])
+
+    def test_an_agent_without_memory_leaves_its_answer_in_the_conversation(self) -> None:
+        """Nobody watched, so the exchange is kept in the transcript, out of memory's reach."""
+        from agentx_ai.streaming.persistence import TranscriptOnly
+
+        for job, options, kept in ((True, {}, True), (True, {"use_memory": False}, False), (False, {}, False)):
+            with self.subTest(job=job, **options), patch("agentx_ai.views._persist_exchange", return_value=True) as persist:
+                _, recorded = self._turn(job=job, **options)
+                self.assertEqual(persist.called, kept)
+                self.assertEqual(recorded.get("status"), "done" if job else None)
+                if kept:
+                    store, conversation, turns = persist.call_args.args
+                    self.assertIsInstance(store, TranscriptOnly)
+                    self.assertEqual((store.user_id, store.channel, conversation), ("default", "_project_ws_1", self.CONVERSATION))
+                    self.assertEqual([turn.content for turn in turns], ["Who chairs?", "Ada does."])
+
+    def test_a_chosen_agent_answers_whoever_the_message_names(self) -> None:
+        for chosen, name in ((True, "Ada"), (False, "Bo")):
+            with self.subTest(chosen=chosen), patch("agentx_ai.views._persist_exchange", return_value=True):
+                sent, _ = self._turn(job=True, chosen=chosen, message="Sum up what @Bo wrote.")
+                self.assertIn(f"Your name is {name}", "\n".join(content for role, content in sent["messages"] if role == "system"))
+
+    def test_the_ambassador_chooses_the_agent(self) -> None:
+        from django.test import Client
+
+        ada = MagicMock(id="ada")
+        for path, body in (("relay", {"conversation_id": self.CONVERSATION, "text": "Ask @Bo."}), ("dispatch", {"agent_id": "calm-river", "text": "Ask @Bo."})):
+            with self.subTest(path), override_settings(AGENTX_AUTH_ENABLED=False), \
+                 patch("agentx_ai.background.enqueue_background_chat", return_value="job-1") as enqueue, \
+                 patch("agentx_ai.agent.conversation_history.load_recent_labeled_turns", return_value=[{}]), \
+                 patch("agentx_ai.agent.conversation_history.latest_agent_name", return_value="Ada"), \
+                 patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock(get_profile_by_name=lambda _: ada, get_profile_by_agent_id=lambda _: ada)):
+                response = Client().post(f"/api/agent/ambassador/{path}", data=json.dumps(body), content_type="application/json")
+                self.assertEqual((response.status_code, enqueue.call_args.kwargs["agent_chosen"], enqueue.call_args.kwargs["agent_profile_id"]), (200, True, "ada"))
+
+    def test_a_record_can_hold_whatever_a_model_writes(self) -> None:
+        from agentx_ai.background import chat_jobs
+
+        with patch.object(chat_jobs, "_redis") as redis:
+            chat_jobs._update_job("job-1", response="half a \ud83d character")
+        written = redis.return_value.hset.call_args.kwargs["mapping"]["response"]
+        self.assertEqual(written.encode("utf-8").decode("utf-8"), "half a \ufffd character")
+
+    def test_it_carries_what_was_chosen_for_the_message(self) -> None:
+        from agentx_ai.background.chat_jobs import _request
+
+        chosen = {"message": "Who chairs?", "session_id": self.CONVERSATION, "profile_id": "plain", "agent_profile_id": "ada", "workflow_id": "wf_1", "workspace_id": "ws_1",
+                  "model": "openrouter:acme/model", "thinking_pattern": "step_back", "use_memory": False, "disable_delegation": True, "research_mode": True}
+        self.assertEqual(_request(self._queued(**chosen)), chosen)
+        nothing = {**dict.fromkeys(chosen), "message": "Who chairs?", "use_memory": True, "disable_delegation": False, "research_mode": False}
+        self.assertEqual(_request(self._queued(message="Who chairs?")), nothing)
+        # A job queued by the version before has no more than it knew.
+        self.assertEqual(_request({"job_id": "job-1", "message": "Who chairs?", "use_memory": "1"}), nothing)
+
+
 class AgentToolSettingsTest(TestCase):
     """A profile's tool settings hold wherever its agent works, in what a model is sent and in what it is told."""
 
@@ -11540,13 +11732,25 @@ class AgentToolSettingsTest(TestCase):
         with patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=lambda events, **_: run.update(events=events) or "run-1"), \
              patch.object(Agent, "resolve_model", lambda agent: (model, "m", None)), \
              patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
-             patch("agentx_ai.views._adhoc_delegation_enabled", return_value=True), \
+             patch("agentx_ai.views._adhoc_delegation_enabled", side_effect=lambda settings, solo: not solo), \
              patch("agentx_ai.alloy.prompts.build_adhoc_roster_prompt", return_value="THE OTHER AGENTS"), \
              patch("agentx_ai.agent.user_message_storage.store_user_message", return_value="key-1"), \
              patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
             asyncio.run(views.agent_chat_stream(request))
             asyncio.run(asyncio.wait_for(drain(), 60))
         return self._names(model.sent["tools"]), self._text(model.sent["messages"], "system"), self._text(model.sent["messages"], "user")
+
+    def test_what_was_chosen_for_the_message_shapes_the_turn(self) -> None:
+        plain, system, _ = self._sent(message="Who chairs, and why?")
+        self.assertLessEqual(self.DELEGATION, plain)
+        solo, told, _ = self._sent(message="Who chairs, and why?", body={"disable_delegation": True})
+        self.assertEqual((plain - solo, "THE OTHER AGENTS" in told), (self.DELEGATION, False))
+        with patch("agentx_ai.views._research_active", side_effect=lambda asked: asked):
+            for research in (True, False):
+                _, told, _ = self._sent(message="Who chairs, and why?", body={"research_mode": research})
+                self.assertEqual(told != system, research)
+        _, told, _ = self._sent(message="Who chairs, and why?", body={"thinking_pattern": "cot"})
+        self.assertNotEqual(told, system)
 
     def test_an_agent_with_its_tools_on(self) -> None:
         from agentx_ai.prompts.layers import NO_TOOLS
@@ -11649,7 +11853,7 @@ class AgentToolSettingsTest(TestCase):
     CASES = (("with tools", {}, True, True), ("switched off", {"enable_tools": False}, True, False),
              ("a model without tools", {}, False, False), ("direct mode", {"direct_mode": True}, True, False))
 
-    def test_a_job_goes_by_the_same_rules(self) -> None:
+    def test_the_chat_that_does_not_stream_goes_by_the_same_rules(self) -> None:
         from agentx_ai.agent.core import Agent, AgentConfig
         from agentx_ai.prompts.layers import NO_TOOLS
 
@@ -25353,6 +25557,13 @@ class ChatStreamConversationIdTest(_ConversationIdViewMixin, TestCase):
                 asyncio.run(drain())
         return response, start, agent, captured.get("session_key")
 
+    def test_a_turn_takes_a_message_a_picture_or_a_sound(self) -> None:
+        ref = [{"workspace_id": "ws_home_default", "doc_id": "doc_9", "media_type": "image/png"}]
+        for body, status in (({"message": ""}, 400), ({"message": None}, 400), ({"message": "", "images": ref}, 200), ({"message": "", "audio": ref}, 200)):
+            with self.subTest(**body):
+                response, start, _, _ = self._run(body)
+                self.assertEqual((response.status_code, start.called), (status, status == 200))
+
     def test_an_id_that_is_no_uuid_is_refused_before_the_run_starts(self) -> None:
         for value in _NOT_CONVERSATION_IDS:
             with self.subTest(value=value):
@@ -25593,13 +25804,13 @@ class AmbassadorDispatchConversationIdTest(_ConversationIdViewMixin, TestCase):
 
 class AnsweredSessionIdTest(TestCase):
     """The `session_id` the non-streaming chat answers, and the one a background job
-    records, is the conversation `Agent.chat` stored the turns under: with no id given,
-    the UUID of the session it made. Sending it back is accepted and reaches that session.
+    records, is the conversation the turns are stored under: with no id given, the UUID of
+    the session it made. Sending it back is accepted and reaches that session.
 
-    `Agent.chat` runs for real on a fresh session manager, for a turn that completes
-    (the model call is stubbed at `_complete_with_tools`) and for one that fails
-    (`resolve_model` raises, which `chat` answers as a failed turn after the user's
-    turn is in the session)."""
+    Both run for real on a fresh session manager, for a turn that completes (`Agent.chat`
+    with the model call stubbed at `_complete_with_tools`, a job on a stand-in provider)
+    and for one that fails (`resolve_model` raises, after the user's turn is in the
+    session)."""
 
     MESSAGE = "Weigh the two readings of the minutes."
 
@@ -25677,6 +25888,9 @@ class AnsweredSessionIdTest(TestCase):
         self._assert_one_session_with_both_turns(sessions, first["session_id"])
 
     def _background_round_trip(self, *, completes: bool) -> None:
+        from contextlib import nullcontext
+
+        from agentx_ai.agent.core import Agent
         from agentx_ai.agent.session import SessionManager
         from agentx_ai.background import chat_jobs
         from agentx_ai.utils.responses import refuse_conversation_id
@@ -25689,13 +25903,15 @@ class AnsweredSessionIdTest(TestCase):
             }
             with patch.object(chat_jobs, "_update_job") as update:
                 chat_jobs._run_job(record)
-            done = update.call_args_list[-1].kwargs
-            self.assertEqual(done["status"], "done", update.call_args_list)
-            return done["session_id"]
+            ended = update.call_args_list[-1].kwargs
+            self.assertEqual(ended["status"], "done" if completes else "failed", update.call_args_list)
+            return ended["session_id"]
 
         sessions = SessionManager()
-        with self._patches(sessions, completes=completes), \
-                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()):
+        model = patch.object(Agent, "resolve_model", return_value=(AgentToolSettingsTest._model(), "m", None))
+        with self._patches(sessions, completes=completes), model if completes else nullcontext(), \
+                patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock(get_profile=lambda _: None)):
             recorded = run("job-1")
             # The recorded id is accepted where a job is queued.
             self.assertIsNone(refuse_conversation_id(recorded, "session_id"))

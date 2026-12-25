@@ -17,13 +17,29 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..kit.agent_memory.models import Turn
 
 
 def _turn_id(conv_id: str, suffix: str) -> str:
     # A turn's id is its key in the transcript and in memory, so it carries a
     # whole random UUID: no two turns of a conversation share one.
     return f"{conv_id}-{uuid.uuid4().hex}-{suffix}"
+
+
+class TranscriptOnly:
+    """Where the exchange of an agent whose memory is off is stored: in the conversation's
+    transcript, and nowhere in memory. Stands in for `AgentMemory` where turns are stored."""
+
+    def __init__(self, user_id: str, channel: str) -> None:
+        self.user_id, self.channel = user_id, channel
+
+    def store_turns(self, turns: list[Turn]) -> list[Turn]:
+        from ..kit.agent_memory.memory.backend import episodic_memory
+
+        return episodic_memory().store_transcript(turns, user_id=self.user_id, channel=self.channel)
 
 
 def build_user_turn(

@@ -26,7 +26,8 @@ entities, and procedural memory suggests approaches that succeeded on similar ta
 Memory is enabled by default. The **Memory** toggle in the [Relay](chat.md) controls it per
 conversation and **locks once the conversation starts**, so a chat can't switch memory models
 mid-stream. With memory off, the agent still works — it just won't store the exchange or recall
-anything beyond the current session. Recall is always **best-effort**: if the memory databases
+anything beyond the current session. An agent whose own memory is off still leaves what it did in the
+background in the conversation, for you to read, and learns nothing from it. Recall is always **best-effort**: if the memory databases
 are unavailable, chat keeps working, quietly, without it.
 
 ## Channels & Projects

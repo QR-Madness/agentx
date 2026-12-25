@@ -768,7 +768,10 @@ Body: `{ "session_id": str, "agent_profile_id"?: str, "model"?: str, "temperatur
 
 ## Background Chat
 
-Long-running conversations can be queued and polled instead of streamed.
+A message can be answered in the background and polled for, instead of streamed. The turn is the
+one that `/agent/chat/stream` runs, so the agent has the same prompt, tools, memory and project. One
+thing differs: an agent whose own memory is off still leaves the exchange in the conversation's
+transcript, because nobody watched it. Memory neither recalls nor learns from that.
 
 ```
 POST /api/chat/background
@@ -777,7 +780,7 @@ GET  /api/chat/background/{job_id}     # fetch one job
 DELETE /api/chat/background/{job_id}   # dismiss from the inbox
 ```
 
-**Request (POST):** `message` is required; the rest mirror `/agent/chat`. With no `model`, the job
+**Request (POST):** `message` is required; the rest mirror `/agent/chat/stream`. With no `model`, the job
 runs on the agent profile's model, then the Global Default Model, then the LM Studio floor. A
 `session_id`, when given, must be a UUID, as on `/agent/chat`; one that is not is refused with `400`
 before the job is queued.
@@ -787,8 +790,12 @@ before the job is queued.
   "session_id": "550e8400-e29b-41d4-a716-446655440000",
   "agent_profile_id": "optional",
   "workflow_id": "optional",
+  "workspace_id": "optional",
   "model": "optional",
-  "use_memory": true
+  "thinking_pattern": "optional",
+  "use_memory": true,
+  "disable_delegation": false,
+  "research_mode": false
 }
 ```
 
@@ -797,7 +804,7 @@ before the job is queued.
 { "job_id": "a1b2c3d4", "status": "queued" }
 ```
 
-Poll `GET /api/chat/background/{job_id}` for the job record (status + result once complete; its `session_id` is the conversation the job's turns are stored under — the one queued with; for a job queued with no id, an empty string until the job is done, then the UUID of the session it made (a job that fails before a session exists keeps the empty string) — and a non-empty value is accepted back as `session_id`);
+Poll `GET /api/chat/background/{job_id}` for the job record (`status` is `queued`, `running`, `done` or `failed`. `done` says that the turn can be read in its conversation, and `response` holds the answer. With `failed`, `error` says why, and `response` holds what there is of an answer. With `use_memory: false` nothing is stored, and the answer is in `response` alone; its `session_id` is the conversation the job's turns are stored under — the one queued with; for a job queued with no id, an empty string until the job is done, then the UUID of the session it made (a job that fails before a session exists keeps the empty string) — and a non-empty value is accepted back as `session_id`);
 `404` if unknown.
 
 ---

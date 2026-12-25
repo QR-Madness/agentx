@@ -15,11 +15,13 @@ Storage keys:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
 import time
 import uuid
+from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, Any, cast
 
@@ -31,6 +33,7 @@ logger = logging.getLogger(__name__)
 STREAM_KEY = "background_chat_jobs"
 JOB_TTL_SECONDS = 24 * 60 * 60
 MAX_INDEX = 50
+STORING_SECONDS = 60  # how long a job waits for its turn to be stored
 CONSUMER_GROUP = "bg_chat_workers"
 CONSUMER_NAME = "bg_chat_worker_1"
 
@@ -56,10 +59,17 @@ def enqueue_background_chat(
     profile_id: str | None = None,
     agent_profile_id: str | None = None,
     workflow_id: str | None = None,
+    workspace_id: str | None = None,
     model: str | None = None,
+    thinking_pattern: str | None = None,
     use_memory: bool = True,
+    disable_delegation: bool = False,
+    research_mode: bool = False,
+    agent_chosen: bool = False,
 ) -> str:
-    """Enqueue a background chat run. Returns the new job_id."""
+    """Enqueue a background chat run. Returns the new job_id. The rest of the arguments
+    are those of a chat request, and mean what they mean there; `agent_chosen` is that of
+    ``views.chat_turn``."""
     job_id = uuid.uuid4().hex[:16]
     now = datetime.now(UTC).isoformat()
     now_ms = int(time.time() * 1000)
@@ -72,8 +82,13 @@ def enqueue_background_chat(
         "profile_id": profile_id or "",
         "agent_profile_id": agent_profile_id or "",
         "workflow_id": workflow_id or "",
+        "workspace_id": workspace_id or "",
         "model": model or "",
+        "thinking_pattern": thinking_pattern or "",
         "use_memory": "1" if use_memory else "0",
+        "disable_delegation": "1" if disable_delegation else "0",
+        "research_mode": "1" if research_mode else "0",
+        "agent_chosen": "1" if agent_chosen else "0",
         "status": "queued",
         "created_at": now,
         "response": "",
@@ -134,14 +149,43 @@ def dismiss_background_chat(job_id: str, *, user_id: str) -> bool:
 
 
 def _update_job(job_id: str, **fields: str) -> None:
+    from ..kit.agent_memory.models import storable_text
+
     redis = _redis()
-    mapping: dict[FieldT, EncodableT] = {**fields}  # hset's mapping keys are FieldT (invariant)
+    # hset's mapping keys are FieldT (invariant). A model can write half a character, which has no encoding.
+    mapping: dict[FieldT, EncodableT] = {name: storable_text(value) for name, value in fields.items()}
     redis.hset(_job_key(job_id), mapping=mapping)
     redis.expire(_job_key(job_id), JOB_TTL_SECONDS)
 
 
+def _request(job: dict[str, Any]) -> dict[str, Any]:
+    """The body of the chat request that a job stands for."""
+    names = ("message", "session_id", "profile_id", "agent_profile_id", "workflow_id", "workspace_id", "model", "thinking_pattern")
+    return {
+        **{name: job.get(name) or None for name in names},
+        "use_memory": job.get("use_memory") != "0",
+        "disable_delegation": job.get("disable_delegation") == "1",
+        "research_mode": job.get("research_mode") == "1",
+    }
+
+
+async def _play(turn: Callable[[], AsyncGenerator[str]]) -> str | None:
+    """Run a chat turn to its end. Returns why it failed, or None: a turn says so in an event."""
+    failure = None
+    async for event in turn():
+        if event.startswith("event: error\n"):
+            failure = str(json.loads(event.partition("data: ")[2]).get("error") or "the turn failed")
+    return failure
+
+
 def _run_job(job: dict[str, Any]) -> None:
-    """Execute a single chat job and persist the result."""
+    """Run a job's message as a chat turn that nobody follows, and record how it ended.
+
+    It is the chat endpoint's own turn, so the agent works as it does in a chat: with its
+    name, prompt, model, tools and memory, in the conversation's project. The turn is stored
+    in the conversation too, and "done" says that it can be read there. A job that ends in
+    any other way is "failed", with the reason, and with what there is of an answer.
+    """
     job_id = job["job_id"]
     _update_job(
         job_id,
@@ -149,58 +193,39 @@ def _run_job(job: dict[str, Any]) -> None:
         started_at=datetime.now(UTC).isoformat(),
     )
 
+    outcome: dict[str, Any] = {}
     try:
-        from ..agent import Agent, AgentConfig, resolve_agent_model, tool_settings
-        from ..agent.profiles import get_profile_manager
+        from ..views import chat_turn
 
-        config_kwargs: dict[str, Any] = {
-            "enable_memory": job.get("use_memory") != "0",
-        }
+        turn = chat_turn(_request(job), outcome, agent_chosen=job.get("agent_chosen") == "1")
+        failure = asyncio.run(_play(turn))
+        if "storing" in outcome:
+            outcome["storing"].join(STORING_SECONDS)
+        if failure is None and outcome.get("stored") is False:
+            failure = "The answer could not be stored in its conversation."
+        if failure is None and outcome.get("finish_reason") == "error":
+            failure = "The model failed before the turn was complete."
+            if outcome.get("stored"):
+                failure += " What there is of it is in the conversation."
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 — worker must not crash
+        logger.exception(f"Background chat job {job_id} raised")
+        failure = str(exc) or type(exc).__name__
 
-        # Resolve the agent profile so the job runs on the same model/prompt
-        # profile as a foreground send would.
-        agent_profile = None
-        agent_profile_id = job.get("agent_profile_id") or None
-        if agent_profile_id:
-            agent_profile = get_profile_manager().get_profile(agent_profile_id)
-
-        # Model: job > profile > global default (Settings) > the floor, the chain
-        # every agent builder shares. It used to stop at the profile, so with LM
-        # Studio connected a job with no model ran on the floor even when a global
-        # default was set.
-        resolved_model = resolve_agent_model(job.get("model"), agent_profile)
-        if resolved_model:
-            config_kwargs["default_model"] = resolved_model
-        if agent_profile and agent_profile.prompt_profile_id:
-            config_kwargs["prompt_profile_id"] = agent_profile.prompt_profile_id
-        config_kwargs.update(tool_settings(agent_profile))
-
-        agent = Agent(AgentConfig(**config_kwargs))
-        result = agent.chat(
-            job["message"],
-            session_id=job.get("session_id") or None,
-            profile_id=job.get("profile_id") or None,
-        )
-
-        _update_job(
-            job_id,
-            status="done",
-            completed_at=datetime.now(UTC).isoformat(),
-            response=result.answer or "",
-            # The conversation the job's turns are stored under.
-            session_id=result.session_id or job.get("session_id") or "",
-            total_tokens=str(getattr(result, "total_tokens", 0) or 0),
-            total_time_ms=str(getattr(result, "total_time_ms", 0) or 0),
-        )
+    if failure is None:
         logger.info(f"Background chat job {job_id} completed")
-    except Exception as exc:  # noqa: BLE001 — worker must not crash
-        logger.exception(f"Background chat job {job_id} failed: {exc}")
-        _update_job(
-            job_id,
-            status="failed",
-            completed_at=datetime.now(UTC).isoformat(),
-            error=str(exc)[:1000],
-        )
+    else:
+        logger.warning(f"Background chat job {job_id} failed: {failure}")
+    _update_job(
+        job_id,
+        status="done" if failure is None else "failed",
+        error=(failure or "")[:1000],
+        response=outcome.get("answer") or "",
+        total_tokens=str(outcome.get("tokens") or 0),
+        total_time_ms=str(outcome.get("time_ms") or 0),
+        completed_at=datetime.now(UTC).isoformat(),
+        # The conversation the job's turns are stored under.
+        session_id=outcome.get("session_id") or job.get("session_id") or "",
+    )
 
 
 _worker_thread: threading.Thread | None = None

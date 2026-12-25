@@ -218,6 +218,23 @@ class EpisodicMemory:
                 )
         return turns
 
+    def store_transcript(
+        self, turns: Sequence[Turn], user_id: str | None = None, channel: str = "_global",
+    ) -> list[Turn]:
+        """Store the turns of one conversation in the transcript alone, at places
+        allocated as in `store_turns`: whoever opens the conversation reads them, and
+        memory, which holds no copy, neither recalls them nor learns from them."""
+        user = require_user(user_id)
+        turns = list(turns)
+        if not turns:
+            return []
+        conversation = {"conversation_id": turns[0].conversation_id}
+        with user_scope(user) as session:
+            return turn_log.append(
+                session, turns, user_id=user, channel=channel,
+                floor=lambda: session.execute(_HIGHEST_POSITION, conversation).scalar(),
+            )
+
     def store_turn(
         self, turn: Turn, user_id: str | None = None, channel: str = "_global",
         agent_id: str | None = None,

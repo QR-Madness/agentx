@@ -2779,7 +2779,13 @@ paths:
     post:
       tags: [Background Chat]
       operationId: backgroundChatEnqueue
-      summary: Queue a background conversation
+      summary: Answer a message in the background
+      description: >-
+        The turn is the one that `/agent/chat/stream` runs, so the agent has the same
+        prompt, tools, memory and project; the options mean what they mean there.
+        An agent whose own memory is off still leaves the exchange in the conversation's
+        transcript; memory neither recalls nor learns from that. With `use_memory: false`
+        nothing is stored, and the answer is in the job's `response` alone.
       requestBody:
         required: true
         content:
@@ -2798,11 +2804,21 @@ paths:
                   type: string
                 workflow_id:
                   type: string
+                workspace_id:
+                  type: string
                 model:
+                  type: string
+                thinking_pattern:
                   type: string
                 use_memory:
                   type: boolean
                   default: true
+                disable_delegation:
+                  type: boolean
+                  default: false
+                research_mode:
+                  type: boolean
+                  default: false
       responses:
         '202':
           description: Queued
@@ -6823,7 +6839,7 @@ components:
           type: string
         status:
           type: string
-          enum: [queued, running, complete, failed]
+          enum: [queued, running, done, failed]
         message:
           type: string
         session_id:
@@ -6837,11 +6853,19 @@ components:
             then the UUID of the session the job made; a job that fails before a session
             exists keeps the empty string. A non-empty value can be sent back as
             `session_id` to continue the conversation.
-        result:
-          type: object
-          nullable: true
-          additionalProperties: true
+        response:
+          type: string
+          description: The answer, once the job is done; what there is of one when it failed.
+        error:
+          type: string
+          description: Why the job failed. Empty for any other job.
         created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
           type: string
           format: date-time
 

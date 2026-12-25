@@ -25,7 +25,7 @@ def compaction_uses_state(cfg=None) -> bool:
     legacy prose summary.
 
     ONE definition shared by every compaction call site (streaming JIT backstop,
-    streaming post-turn pre-warm, background `Agent.chat`) so no two sites can
+    streaming post-turn pre-warm, `Agent.chat`) so no two sites can
     compact into different targets — the drift Decisions.md INV-CTX-1 rule (c)
     forbids.
     """
