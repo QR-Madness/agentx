@@ -47,7 +47,6 @@ class OpenAIProvider(ModelProvider):
 
     def __init__(self, config: ProviderConfig):
         super().__init__(config)
-        self._client: Any | None = None
         self._model_cache: list[str] = []
         self._cache_timestamp: float = 0
     
@@ -55,26 +54,28 @@ class OpenAIProvider(ModelProvider):
     def name(self) -> str:
         return "openai"
     
-    @property
-    def client(self) -> Any:
-        """Lazy-load the async OpenAI client."""
-        if self._client is None:
-            try:
-                from openai import AsyncOpenAI
-            except ImportError:
-                raise ImportError(
-                    "OpenAI package not installed. "
-                    "Install with: pip install openai"
-                ) from None
+    def _get_client(self) -> Any:
+        """A fresh AsyncOpenAI per request, for the caller to close.
 
-            self._client = AsyncOpenAI(
-                api_key=self.config.api_key,
-                base_url=self.config.base_url,
-                timeout=self.config.timeout or 60.0,
-                max_retries=self.config.max_retries,
-            )
-        return self._client
-    
+        A client keeps connections open, and they belong to the event loop that opened
+        them. Every turn runs in a loop of its own, so with a kept client the next turn
+        fails on what the last one left open ("Event loop is closed").
+        """
+        try:
+            from openai import AsyncOpenAI
+        except ImportError:
+            raise ImportError(
+                "OpenAI package not installed. "
+                "Install with: pip install openai"
+            ) from None
+
+        return AsyncOpenAI(
+            api_key=self.config.api_key,
+            base_url=self.config.base_url,
+            timeout=self.config.timeout or 60.0,
+            max_retries=self.config.max_retries,
+        )
+
     async def complete(
         self,
         messages: list[Message],
@@ -109,7 +110,11 @@ class OpenAIProvider(ModelProvider):
         logger.debug(f"OpenAI request: model={model}, messages={len(messages)}")
         log_llm_request("OpenAI", request_params)
 
-        response = await self.client.chat.completions.create(**request_params)
+        client = self._get_client()
+        try:
+            response = await client.chat.completions.create(**request_params)
+        finally:
+            await client.close()
 
         choice = response.choices[0]
         tool_calls = None
@@ -172,64 +177,68 @@ class OpenAIProvider(ModelProvider):
         logger.debug(f"OpenAI stream: model={model}, messages={len(messages)}")
         log_llm_request("OpenAI (stream)", request_params)
 
-        stream = await self.client.chat.completions.create(**request_params)
-        pending_tool_calls: dict[int, dict[str, Any]] = {}
-        in_reasoning = False
-        usage_payload: dict[str, Any] | None = None
+        client = self._get_client()
+        try:
+            stream = await client.chat.completions.create(**request_params)
+            pending_tool_calls: dict[int, dict[str, Any]] = {}
+            in_reasoning = False
+            usage_payload: dict[str, Any] | None = None
 
-        async for chunk in stream:
-            # Usage rides a trailing chunk with EMPTY `choices` — read it before
-            # the choices guard skips that chunk entirely.
-            if getattr(chunk, "usage", None) is not None:
-                usage_payload = normalize_openai_usage(chunk.usage)
-            if not chunk.choices:
-                continue
+            async for chunk in stream:
+                # Usage rides a trailing chunk with EMPTY `choices` — read it before
+                # the choices guard skips that chunk entirely.
+                if getattr(chunk, "usage", None) is not None:
+                    usage_payload = normalize_openai_usage(chunk.usage)
+                if not chunk.choices:
+                    continue
 
-            choice = chunk.choices[0]
-            delta = choice.delta
-            finish_reason = choice.finish_reason
+                choice = chunk.choices[0]
+                delta = choice.delta
+                finish_reason = choice.finish_reason
 
-            # Accumulate tool call deltas (using shared helper)
-            if delta.tool_calls:
-                for tc_delta in delta.tool_calls:
-                    # Convert SDK object to dict for shared helper
-                    tc_dict = {
-                        "index": tc_delta.index,
-                        "id": tc_delta.id,
-                        "function": {
-                            "name": tc_delta.function.name if tc_delta.function else None,
-                            "arguments": tc_delta.function.arguments if tc_delta.function else None,
-                        } if tc_delta.function else {},
-                    }
-                    accumulate_tool_call_delta(pending_tool_calls, tc_dict)
+                # Accumulate tool call deltas (using shared helper)
+                if delta.tool_calls:
+                    for tc_delta in delta.tool_calls:
+                        # Convert SDK object to dict for shared helper
+                        tc_dict = {
+                            "index": tc_delta.index,
+                            "id": tc_delta.id,
+                            "function": {
+                                "name": tc_delta.function.name if tc_delta.function else None,
+                                "arguments": tc_delta.function.arguments if tc_delta.function else None,
+                            } if tc_delta.function else {},
+                        }
+                        accumulate_tool_call_delta(pending_tool_calls, tc_dict)
 
-            # OpenAI-compatible servers configured via base_url (e.g. DeepSeek)
-            # stream thinking in `reasoning_content`; surface it as <think>.
-            reasoning = getattr(delta, "reasoning_content", None) or ""
-            content, in_reasoning = process_reasoning_delta(
-                reasoning, delta.content or "", in_reasoning
-            )
-            if content:
-                yield StreamChunk(content=content, finish_reason=finish_reason)
+                # OpenAI-compatible servers configured via base_url (e.g. DeepSeek)
+                # stream thinking in `reasoning_content`; surface it as <think>.
+                reasoning = getattr(delta, "reasoning_content", None) or ""
+                content, in_reasoning = process_reasoning_delta(
+                    reasoning, delta.content or "", in_reasoning
+                )
+                if content:
+                    yield StreamChunk(content=content, finish_reason=finish_reason)
 
-            # Handle stream end
-            if finish_reason:
-                if in_reasoning:
-                    # Close a reasoning block left open at stream end
-                    yield StreamChunk(content="</think>", finish_reason=None)
-                    in_reasoning = False
-                if finish_reason == "tool_calls" and pending_tool_calls:
-                    yield StreamChunk(
-                        content="",
-                        finish_reason="tool_calls",
-                        tool_calls=finalize_tool_calls(pending_tool_calls),
-                    )
-                    pending_tool_calls.clear()
-                elif finish_reason != "tool_calls":
-                    yield StreamChunk(content="", finish_reason=finish_reason)
+                # Handle stream end
+                if finish_reason:
+                    if in_reasoning:
+                        # Close a reasoning block left open at stream end
+                        yield StreamChunk(content="</think>", finish_reason=None)
+                        in_reasoning = False
+                    if finish_reason == "tool_calls" and pending_tool_calls:
+                        yield StreamChunk(
+                            content="",
+                            finish_reason="tool_calls",
+                            tool_calls=finalize_tool_calls(pending_tool_calls),
+                        )
+                        pending_tool_calls.clear()
+                    elif finish_reason != "tool_calls":
+                        yield StreamChunk(content="", finish_reason=finish_reason)
 
-        if usage_payload is not None:
-            yield StreamChunk(content="", usage=usage_payload)
+            if usage_payload is not None:
+                yield StreamChunk(content="", usage=usage_payload)
+        finally:
+            await client.close()
 
     def get_capabilities(self, model: str) -> ModelCapabilities:
         """Get capabilities for an OpenAI model.
@@ -250,12 +259,16 @@ class OpenAIProvider(ModelProvider):
             return self._model_cache
 
         try:
-            models = await self.client.models.list()
-            # Filter to chat models only (gpt-*, o1-*)
-            chat_models = [
-                m.id async for m in models
-                if m.id.startswith(("gpt-", "o1-", "o3-"))
-            ]
+            client = self._get_client()
+            try:
+                models = await client.models.list()
+                # Filter to chat models only (gpt-*, o1-*)
+                chat_models = [
+                    m.id async for m in models
+                    if m.id.startswith(("gpt-", "o1-", "o3-"))
+                ]
+            finally:
+                await client.close()
             self._model_cache = sorted(chat_models)
             self._cache_timestamp = now
             logger.info(f"Fetched {len(self._model_cache)} OpenAI models")
@@ -286,13 +299,3 @@ class OpenAIProvider(ModelProvider):
                 "status": "unhealthy",
                 "error": str(e),
             }
-
-    async def close(self) -> None:
-        """Close the cached AsyncOpenAI client and reset it for re-creation."""
-        if self._client is not None:
-            try:
-                await self._client.close()
-            except Exception as e:
-                logger.warning(f"Error closing OpenAI client: {e}")
-            finally:
-                self._client = None

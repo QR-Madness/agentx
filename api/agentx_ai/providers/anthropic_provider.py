@@ -120,7 +120,6 @@ class AnthropicProvider(ModelProvider):
     
     def __init__(self, config: ProviderConfig):
         super().__init__(config)
-        self._client: Any | None = None
         # Dynamic model catalog populated from /v1/models on first use and
         # whenever the cache TTL expires. Mirrors the OpenRouter pattern so
         # the providers_models endpoint and the dashboard health pill stay
@@ -132,28 +131,31 @@ class AnthropicProvider(ModelProvider):
     def name(self) -> str:
         return "anthropic"
     
-    @property
-    def client(self) -> Any:
-        """Lazy-load the async Anthropic client."""
-        if self._client is None:
-            try:
-                from anthropic import AsyncAnthropic
-            except ImportError:
-                raise ImportError(
-                    "Anthropic package not installed. "
-                    "Install with: pip install anthropic"
-                ) from None
+    def _get_client(self) -> Any:
+        """A fresh AsyncAnthropic per request, for the caller to close.
 
-            client_kwargs: dict[str, Any] = {
-                "api_key": self.config.api_key,
-                "timeout": self.config.timeout or 60.0,
-                "max_retries": self.config.max_retries,
-            }
-            if self.config.base_url:
-                client_kwargs["base_url"] = self.config.base_url
+        A client keeps connections open, and they belong to the event loop that opened
+        them. Every turn runs in a loop of its own, so with a kept client the next turn
+        first fails on what the last one left open, and the SDK tries again: later, and
+        twice at the server if the last request is less than a few seconds ago.
+        """
+        try:
+            from anthropic import AsyncAnthropic
+        except ImportError:
+            raise ImportError(
+                "Anthropic package not installed. "
+                "Install with: pip install anthropic"
+            ) from None
 
-            self._client = AsyncAnthropic(**client_kwargs)
-        return self._client
+        client_kwargs: dict[str, Any] = {
+            "api_key": self.config.api_key,
+            "timeout": self.config.timeout or 60.0,
+            "max_retries": self.config.max_retries,
+        }
+        if self.config.base_url:
+            client_kwargs["base_url"] = self.config.base_url
+
+        return AsyncAnthropic(**client_kwargs)
 
     def _convert_messages(
         self, messages: list[Message]
@@ -327,7 +329,11 @@ class AnthropicProvider(ModelProvider):
         logger.debug(f"Anthropic request: model={model}, messages={len(messages)}")
         log_llm_request("Anthropic", request_params)
 
-        response = await self.client.messages.create(**request_params)
+        client = self._get_client()
+        try:
+            response = await client.messages.create(**request_params)
+        finally:
+            await client.close()
 
         content = self._extract_text(response.content)
         tool_calls = self._parse_tool_calls(response.content)
@@ -381,21 +387,25 @@ class AnthropicProvider(ModelProvider):
         logger.debug(f"Anthropic stream: model={model}, messages={len(messages)}")
         log_llm_request("Anthropic (stream)", request_params)
 
-        async with self.client.messages.stream(**request_params) as stream:
-            async for text in stream.text_stream:
-                yield StreamChunk(content=text)
+        client = self._get_client()
+        try:
+            async with client.messages.stream(**request_params) as stream:
+                async for text in stream.text_stream:
+                    yield StreamChunk(content=text)
 
-            # Final chunk with finish reason, tool calls, and usage
-            response = await stream.get_final_message()
-            tool_calls = self._parse_tool_calls(response.content)
-            usage = _anthropic_usage(response.usage)
-            yield StreamChunk(
-                content="",
-                finish_reason=response.stop_reason,
-                tool_calls=tool_calls if tool_calls else None,
-                usage=usage,
-            )
-    
+                # Final chunk with finish reason, tool calls, and usage
+                response = await stream.get_final_message()
+                tool_calls = self._parse_tool_calls(response.content)
+                usage = _anthropic_usage(response.usage)
+                yield StreamChunk(
+                    content="",
+                    finish_reason=response.stop_reason,
+                    tool_calls=tool_calls if tool_calls else None,
+                    usage=usage,
+                )
+        finally:
+            await client.close()
+
     def get_capabilities(self, model: str) -> ModelCapabilities:
         """Get capabilities for an Anthropic model.
 
@@ -418,7 +428,11 @@ class AnthropicProvider(ModelProvider):
         if self._model_cache and (now - self._cache_timestamp) < MODEL_CACHE_TTL:
             return
 
-        page = await self.client.models.list(limit=1000)
+        client = self._get_client()
+        try:
+            page = await client.models.list(limit=1000)
+        finally:
+            await client.close()
         # SDK returns a CursorPage with .data: list[ModelInfo]. We keep id +
         # display_name + type + created_at — enough for picker / dashboard
         # and forward-compatible if Anthropic adds new tiers.
@@ -483,13 +497,3 @@ class AnthropicProvider(ModelProvider):
                 "status": "unhealthy",
                 "error": str(e),
             }
-
-    async def close(self) -> None:
-        """Close the cached AsyncAnthropic client and reset it for re-creation."""
-        if self._client is not None:
-            try:
-                await self._client.close()
-            except Exception as e:
-                logger.warning(f"Error closing Anthropic client: {e}")
-            finally:
-                self._client = None

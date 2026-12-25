@@ -709,8 +709,8 @@ class ModelProvider(ABC):
         """
         Release any long-lived resources (HTTP/SDK clients).
 
-        Default is a no-op: providers that create a fresh client per request
-        close it themselves. Providers holding a cached client (OpenAI,
-        Anthropic) override this to close and reset it.
+        A no-op for every built-in provider: each makes a fresh client per request
+        and closes it itself, because connections belong to the event loop that
+        opened them, and every turn has its own.
         """
         return None
