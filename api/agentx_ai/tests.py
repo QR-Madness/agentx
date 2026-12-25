@@ -11569,6 +11569,37 @@ class AgentToolSettingsTest(TestCase):
                 self.assertEqual((tools, user), (delegation, self.LONG))
                 self.assertEqual([layer in system for layer in (*self.LAYERS, "THE OTHER AGENTS", NO_TOOLS)], [False] * 4 + [bool(delegation), told])
 
+    def test_an_agent_whose_lists_leave_it_no_tool_is_told_so(self) -> None:
+        """As one with its switch off. Every built-in tool is blocked by one click in the editor."""
+        from agentx_ai.mcp.internal_tools import _INTERNAL_TOOLS
+        from agentx_ai.prompts.layers import NO_TOOLS
+
+        tools, system, user = self._sent(blocked_tools=[f"_internal.{name}" for name in _INTERNAL_TOOLS])
+        self.assertEqual((tools, NO_TOOLS in system, self.LAYERS[1] in system, user), (self.DELEGATION, True, False, self.LONG))
+
+    def test_a_step_of_a_plan_can_hand_work_on_if_the_model_takes_tools(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.agent.plan_executor import PlanExecutor
+
+        for title, settings, takes_tools, _ in self.CASES[:3]:
+            sent: list[set[str]] = []
+
+            async def loop(provider, model_id, messages, tools, agent, sent=sent, **kwargs):
+                sent.append(self._names(tools))
+                kwargs["result"].content = "done"
+                yield "event: chunk\ndata: {}\n\n"
+
+            async def run(executor, model):
+                return [event async for event in executor.execute_streaming(PlanMemoryChannelTest._plan(), model, "m", None)]
+
+            agent, model = Agent(AgentConfig(enable_memory=False, **settings)), self._model(takes_tools)
+            agent._active_alloy_executor = SimpleNamespace(workflow=None, delegator_agent_id="calm-river")  # type: ignore[attr-defined]
+            asyncio.run(model.fetch_models())
+            with self.subTest(title), patch.object(Agent, "resolve_model", return_value=(model, "m", None)), \
+                 patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
+                asyncio.run(run(PlanExecutor(agent, MagicMock(is_cancel_requested=lambda _: False)), model))
+                self.assertEqual(["delegate_to" in names for names in sent[:2]], [takes_tools] * 2)  # the two steps
+
     def test_direct_mode_sends_the_message_and_nothing_else(self) -> None:
         picture = {"images": [{"workspace_id": "ws_home_default", "doc_id": "doc_9", "media_type": "image/png"}]}
         self.assertIn("doc_9", self._sent(message="What is this?", body=picture)[2])

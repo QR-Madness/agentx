@@ -413,13 +413,13 @@ class Agent:
         """
         The tools this agent is offered, in OpenAI function-calling format.
 
-        Returns None when this agent has none (``has_tools``) or none are available,
-        which tells providers to skip tool-calling entirely.
+        Returns None when this agent has none (``has_tools``), which tells providers
+        to skip tool-calling entirely.
         """
         if not self.has_tools():
             logger.info(
                 f"[tool-gate] agent_id={getattr(self.config, 'agent_id', None)!r}: no tools (switched off, "
-                f"in direct mode, or {self.config.default_model!r} takes none)"
+                f"none left by its lists, direct mode, or {self.config.default_model!r} takes none)"
             )
             return None
         mcp = self.mcp_client
@@ -437,8 +437,6 @@ class Agent:
             f"[tool-gate] agent_id={agent_id!r} gate={server_gate}: {len(offered)} tools"
             + (f"; not offered, as another tool has the name: {', '.join(taken)}" if taken else "")
         )
-        if not offered:
-            return None
         return [
             {
                 "type": "function",
@@ -485,8 +483,12 @@ class Agent:
 
     def has_tools(self) -> bool:
         """Whether this agent's model is sent tools at all: not when its profile switches them
-        off, not in direct mode, and not when the model takes none. Delegation is apart."""
-        return self.config.enable_tools and not self.config.direct_mode and self._model_supports_tools()
+        off or its lists leave none, not in direct mode, and not when the model takes none.
+        Delegation is apart."""
+        if not self.config.enable_tools or self.config.direct_mode or not self._model_supports_tools():
+            return False
+        mcp = self.mcp_client
+        return mcp is not None and bool(self._offered_tools(mcp, self._server_gate(mcp))[0])
 
     def can_call(self, name: str) -> bool:
         """Whether this agent's model could call the tool, so that a note may tell it to."""

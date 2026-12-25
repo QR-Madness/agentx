@@ -80,6 +80,11 @@ export function ToolAccessSection({
   const allowedSet = useMemo(() => new Set(allowedTools ?? []), [allowedTools]);
   const blockedSet = useMemo(() => new Set(blockedTools), [blockedTools]);
   const allowlistActive = allowedTools !== null;
+  // A name has one tool: an allowed one goes before one that is only kept.
+  const allowedNames = useMemo(
+    () => new Set(tools.map(t => [`${t.server}.${t.name}`, t.name]).filter(([fq]) => allowedSet.has(fq) && !blockedSet.has(fq)).map(([, name]) => name)),
+    [tools, allowedSet, blockedSet],
+  );
 
   const toolState = (fq: string): ToolState => {
     if (blockedSet.has(fq)) return 'block';
@@ -202,7 +207,7 @@ export function ToolAccessSection({
               </div>
               {items.map(t => {
                 const state = toolState(t.fq);
-                const off = !effectiveOn(t.fq, t.kept);
+                const off = !effectiveOn(t.fq, t.kept && !allowedNames.has(t.name));
                 return (
                   <div
                     key={t.fq}

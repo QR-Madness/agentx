@@ -174,7 +174,7 @@ async def supports_reasoning_hardened(provider, model_id: str, caps) -> bool:
 
     A provider with a lazy model catalog (OpenRouter) reports
     ``supports_reasoning=False`` for an uncached model; warm it once and
-    re-check before concluding (mirrors ``Agent._model_supports_tools``).
+    re-check before concluding.
     Defaults to the cheap answer (False) on probe failure — the cost of a miss
     is only a scaffold that native thinking makes redundant, not a broken turn.
     """
