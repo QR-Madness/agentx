@@ -2,6 +2,7 @@
 
 from typing import Any, TYPE_CHECKING, cast
 import json
+import re
 
 from ..connections import RedisConnection
 from ..config import get_settings
@@ -41,6 +42,18 @@ class WorkingMemory:
         self.session_key = f"working:{user_id}:{channel}:{conversation_id or 'global'}"
         self.turns_key = f"{self.session_key}:turns"
         self.context_key = f"{self.session_key}:context"
+
+    @staticmethod
+    def forget(user_id: str, *, channel: str | None = None, conversation_id: str | None = None) -> int:
+        """Delete a user's working memory: in a channel, of a conversation (in every
+        channel), or all of it. Returns how many keys went."""
+        def literal(part: str | None) -> str:
+            return "*" if part is None else re.sub(r"([*?\[\]\\])", r"\\\1", part)
+
+        client = RedisConnection.get_client()
+        # The turns, and one key for each value of the context (see `__init__`).
+        keys = list(client.scan_iter(match=f"working:{literal(user_id)}:{literal(channel)}:{literal(conversation_id)}:*"))
+        return cast(int, client.delete(*keys)) if keys else 0
 
     def add_turn(self, turn) -> None:
         """
