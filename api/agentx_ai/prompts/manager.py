@@ -257,6 +257,7 @@ class PromptManager:
         structured_output: StructuredOutputConfig | None = None,
         agent_name: str | None = None,
         agent_system_prompt: str | None = None,
+        with_tools: bool = True,
     ) -> PromptConfig:
         """
         Compose a complete prompt configuration.
@@ -268,6 +269,8 @@ class PromptManager:
             structured_output: Structured output configuration
             agent_name: Agent name to inject as "Your name is {name}."
             agent_system_prompt: Agent-specific custom system prompt
+            with_tools: Whether the agent has tools; without, the layers on using them are left
+                out, and the prompt ends by saying so
 
         Returns:
             Complete PromptConfig ready for use
@@ -277,8 +280,10 @@ class PromptManager:
         # Global content now comes from the durable, layered prompt stack
         # (built-in defaults overlaid with the user's persisted overrides),
         # not the in-memory _global_prompt. See prompts/layers.py.
-        from .layers import get_layer_store
-        stack = get_layer_store().compose()
+        from .layers import NO_TOOLS, get_layer_store
+        stack = get_layer_store().compose(with_tools=with_tools)
+        if not with_tools:
+            additional_context = f"{additional_context}\n\n{NO_TOOLS}" if additional_context else NO_TOOLS
         global_prompt = GlobalPrompt(content=stack, enabled=bool(stack.strip()))
 
         # Prompt-profile sections only attach for an explicit, non-default
@@ -312,6 +317,7 @@ class PromptManager:
         additional_context: str | None = None,
         agent_name: str | None = None,
         agent_system_prompt: str | None = None,
+        with_tools: bool = True,
     ) -> str:
         """
         Get the composed system prompt string.
@@ -324,6 +330,7 @@ class PromptManager:
             additional_context: Additional context to append
             agent_name: Agent name to inject as "Your name is {name}."
             agent_system_prompt: Agent-specific custom system prompt
+            with_tools: Whether the agent has tools
         """
         config = self.compose_prompt(
             profile_id=profile_id,
@@ -331,6 +338,7 @@ class PromptManager:
             additional_context=additional_context,
             agent_name=agent_name,
             agent_system_prompt=agent_system_prompt,
+            with_tools=with_tools,
         )
         return config.compose_system_prompt()
 

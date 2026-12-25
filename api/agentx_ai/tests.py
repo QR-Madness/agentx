@@ -987,7 +987,6 @@ class SkillsTest(TestCase):
             with patch("agentx_ai.agent.skills.get_skills_manager", return_value=m):
                 agent = MagicMock()
                 agent.config.agent_id = "agent-a"
-                agent.config.enable_tools = True
                 blocks = _skills_block(agent)
                 self.assertEqual(len(blocks), 1)
                 self.assertEqual(blocks[0].key, "skills_index")
@@ -996,11 +995,12 @@ class SkillsTest(TestCase):
                 self.assertIn("use_skill", blocks[0].content)
                 # The capability nudge rides the index header.
                 self.assertIn("what you can do", blocks[0].content)
-                # Tools off → no index (the agent couldn't act on it).
-                agent.config.enable_tools = False
+                agent.can_call.assert_called_with("use_skill")
+                # It can't call `use_skill` → no index (the agent couldn't act on it).
+                agent.can_call.return_value = False
                 self.assertEqual(_skills_block(agent), [])
                 # No skills at all → no block.
-                agent.config.enable_tools = True
+                agent.can_call.return_value = True
                 for s in m.list_skills():
                     m.delete_skill(s.id)
                 self.assertEqual(_skills_block(agent), [])
@@ -1580,16 +1580,28 @@ class DependencyInjectionTest(TestCase):
         agent, _ = self._agent_with_caps(supports_tools=False)
         self.assertFalse(agent._model_supports_tools())
 
-    def test_model_supports_tools_warms_catalog_before_disabling(self) -> None:
-        # Cold lazy catalog reports False first; after a warm it reports True → keep tools.
+    def test_model_supports_tools_only_reads_the_catalog(self) -> None:
+        """A turn has loaded it by then. Asked again, a fetch would hold up the event loop."""
         from unittest.mock import AsyncMock
 
-        agent, provider = self._agent_with_caps(
-            supports_tools=[False, True], fetch_models=AsyncMock(return_value=[]),
-        )
-        with patch("agentx_ai.utils.async_bridge.run_coro_sync", return_value=[]):
-            self.assertTrue(agent._model_supports_tools())
-        self.assertEqual(provider.get_capabilities.call_count, 2)  # re-checked after warm
+        agent, provider = self._agent_with_caps(supports_tools=False, fetch_models=AsyncMock(return_value=[]))
+        self.assertFalse(agent._model_supports_tools())
+        provider.fetch_models.assert_not_called()
+
+    def test_an_empty_catalog_takes_no_model_for_one_without_tools(self) -> None:
+        """Its fetch may have failed: a capable model keeps its tools."""
+        from agentx_ai.providers.anthropic_provider import AnthropicProvider
+        from agentx_ai.providers.base import ProviderConfig
+        from agentx_ai.providers.lmstudio_provider import LMStudioProvider
+        from agentx_ai.providers.openai_compatible_provider import OpenAICompatibleProvider
+        from agentx_ai.providers.openai_provider import OpenAIProvider
+        from agentx_ai.providers.openrouter_provider import OpenRouterProvider
+        from agentx_ai.providers.vercel_provider import VercelProvider
+
+        for kind in (AnthropicProvider, LMStudioProvider, OpenAICompatibleProvider, OpenAIProvider, OpenRouterProvider, VercelProvider):
+            with self.subTest(kind.__name__):
+                provider = kind(ProviderConfig(api_key="k", base_url="http://nowhere.invalid"))
+                self.assertTrue(provider.get_capabilities("a-model-nobody-listed").supports_tools)
 
     def test_model_supports_tools_defaults_true_on_probe_error(self) -> None:
         from agentx_ai.agent.core import Agent, AgentConfig
@@ -2323,7 +2335,7 @@ class AgentToolUsageRecordingTest(TestCase):
         executor = AlloyExecutor(supervisor, SimpleNamespace(id="sess"), workflow=workflow, max_delegation_depth=3)
         profile = SimpleNamespace(
             name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
-            enable_memory=False, enable_tools=True, temperature=0.5, system_prompt=None,
+            enable_memory=False, enable_tools=True, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
         )
         with patch("agentx_ai.alloy.executor.get_profile_manager",
                    return_value=SimpleNamespace(list_profiles=lambda: [profile])), \
@@ -9000,10 +9012,11 @@ class AlloyDelegationMetricsTest(TestCase):
 
         profile = SimpleNamespace(
             name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
-            enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
+            enable_memory=False, enable_tools=False, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
         )
         fake_provider = SimpleNamespace(get_capabilities=lambda mid: object())
         fake_specialist = SimpleNamespace(
+            has_tools=lambda: False,
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(get_provider_for_model=lambda m: (fake_provider, "m"),
                                      resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
@@ -9047,10 +9060,11 @@ class AlloyDelegationMetricsTest(TestCase):
         executor = self._make_executor()
         profile = SimpleNamespace(
             name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
-            enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
+            enable_memory=False, enable_tools=False, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
         )
         fake_provider = SimpleNamespace(get_capabilities=lambda mid: object())
         fake_specialist = SimpleNamespace(
+            has_tools=lambda: False,
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(get_provider_for_model=lambda m: (fake_provider, "m"),
                                      resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
@@ -9089,12 +9103,13 @@ class AlloyDelegationMetricsTest(TestCase):
         executor = self._make_executor()
         profile = SimpleNamespace(
             name="Pic", default_model="img", agent_id="spec", prompt_profile_id=None,
-            enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
+            enable_memory=False, enable_tools=False, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
             direct_mode=True,
         )
         caps = SimpleNamespace(output_modalities=["image"])  # image-output-only
         fake_provider = SimpleNamespace(get_capabilities=lambda mid: caps)
         fake_specialist = SimpleNamespace(
+            has_tools=lambda: False,
             config=SimpleNamespace(default_model="img", max_tool_rounds=3),
             registry=SimpleNamespace(
                 resolve_with_fallback=lambda m, **kw: (fake_provider, "img", None)),
@@ -9152,7 +9167,7 @@ class AlloyDelegationMetricsTest(TestCase):
         profile = SimpleNamespace(
             name="Kim", prompt_profile_id=None, system_prompt="", enable_memory=False,
         )
-        specialist = SimpleNamespace(memory=None, config=SimpleNamespace())
+        specialist = SimpleNamespace(memory=None, config=SimpleNamespace(), has_tools=lambda: True)
 
         with patch("agentx_ai.prompts.get_prompt_manager",
                    return_value=SimpleNamespace(get_system_prompt=lambda **k: "BASE")), \
@@ -9180,7 +9195,7 @@ class AlloyDelegationMetricsTest(TestCase):
         profile = SimpleNamespace(
             name="Kim", prompt_profile_id=None, system_prompt="", enable_memory=False,
         )
-        specialist = SimpleNamespace(memory=None, config=SimpleNamespace())
+        specialist = SimpleNamespace(memory=None, config=SimpleNamespace(), has_tools=lambda: True)
 
         with patch("agentx_ai.prompts.get_prompt_manager",
                    return_value=SimpleNamespace(get_system_prompt=lambda **k: "BASE")), \
@@ -10007,6 +10022,7 @@ class DelegatableProfileTest(TestCase):
         agent = SimpleNamespace(
             config=SimpleNamespace(agent_id="lead-cc-dd"),
             _active_alloy_executor=None,  # Solo turn: no ad-hoc executor attached
+            _model_supports_tools=lambda: True,
         )
         profiles = [SimpleNamespace(agent_id="spec-aa-bb", name="Spec", delegation_hint=None)]
         with patch(
@@ -10515,24 +10531,28 @@ class AdhocRosterPromptTest(TestCase):
         self.assertIn("Logician", roster)
 
     def test_roster_block_helper_gating(self):
-        """views helper: no roster inside a workflow or without an attached
-        ad-hoc executor; present when the executor is attached outside one."""
+        """views helper: no roster inside a workflow, without an attached
+        ad-hoc executor, or for a model that takes no tools; present when the
+        executor is attached outside one."""
         from types import SimpleNamespace
         from agentx_ai.views import _build_delegation_roster_block
 
         cfg = SimpleNamespace(agent_id="self-aa-bb")
         with self._patched():
             # Workflow active → supervisor block owns the framing.
-            agent = SimpleNamespace(config=cfg, _active_alloy_executor=object())
+            agent = SimpleNamespace(config=cfg, _active_alloy_executor=object(), _model_supports_tools=lambda: True)
             self.assertIsNone(_build_delegation_roster_block(agent, object()))
             # No executor attached (config gate off / solo / no peers).
-            agent = SimpleNamespace(config=cfg, _active_alloy_executor=None)
+            agent = SimpleNamespace(config=cfg, _active_alloy_executor=None, _model_supports_tools=lambda: True)
             self.assertIsNone(_build_delegation_roster_block(agent, None))
             # Ad-hoc executor attached, no workflow → roster present.
-            agent = SimpleNamespace(config=cfg, _active_alloy_executor=object())
+            agent = SimpleNamespace(config=cfg, _active_alloy_executor=object(), _model_supports_tools=lambda: True)
             roster = _build_delegation_roster_block(agent, None)
             assert roster is not None
             self.assertIn("Logician", roster)
+            # The same, for a model that could not call `delegate_to`.
+            agent = SimpleNamespace(config=cfg, _active_alloy_executor=object(), _model_supports_tools=lambda: False)
+            self.assertIsNone(_build_delegation_roster_block(agent, None))
 
 
 class ExplicitAgentRoutingTest(TestCase):
@@ -10802,10 +10822,11 @@ class AdhocDelegationTest(TestCase):
         ex = self._make_executor()
         profile = SimpleNamespace(
             name="Beta", default_model="m", agent_id="beta-agent", prompt_profile_id=None,
-            enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
+            enable_memory=False, enable_tools=False, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
         )
         fake_provider = SimpleNamespace(get_capabilities=lambda mid: object())
         fake_specialist = SimpleNamespace(
+            has_tools=lambda: False,
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(get_provider_for_model=lambda m: (fake_provider, "m"),
                                      resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
@@ -10843,10 +10864,11 @@ class AdhocDelegationTest(TestCase):
         profile = SimpleNamespace(
             name="Beta", default_model="m", agent_id="beta-agent", prompt_profile_id=None,
             enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
-            **(profile_extra or {}),
+            **{"allowed_tools": None, "blocked_tools": [], **(profile_extra or {})},
         )
         fake_provider = SimpleNamespace(get_capabilities=lambda mid: object(), name="fake")
         fake_specialist = SimpleNamespace(
+            has_tools=lambda: False,
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
             _get_tools_for_provider=lambda: None,
@@ -11459,6 +11481,270 @@ class ToolResultInTheChatTest(TestCase):
         self.assertEqual(attribution(), (None, None))
 
 
+class AgentToolSettingsTest(TestCase):
+    """A profile's tool settings hold wherever its agent works, in what a model is sent and in what it is told."""
+
+    LONG = "x" * 9000
+    LAYERS = ("Your reasoning vs. what's kept", "Using your memory tools well", "Projects:\n", "Searching the web well")
+    DELEGATION = {"delegate_to", "delegate_start"}
+
+    @staticmethod
+    def _model(takes_tools: bool = True):
+        """A provider whose catalog is still empty, as after a start or a saved setting: until it is
+        loaded, every model seems to take tools. Its `sent` is what the model got."""
+        from agentx_ai.providers.base import ProviderConfig, StreamChunk
+        from agentx_ai.providers.openrouter_provider import OpenRouterProvider
+
+        class Model(OpenRouterProvider):
+            sent: dict[str, Any] = {}
+
+            async def fetch_models(self):
+                self._model_cache["m"] = {"id": "m", "context_length": 100_000, "supported_parameters": ["tools"] if takes_tools else ["temperature"]}
+                return []
+
+            async def stream(self, messages, model, **kwargs):  # pyright: ignore[reportIncompatibleMethodOverride]
+                self.sent.update(messages=messages, tools=kwargs.get("tools"))
+                yield StreamChunk(content="hello", finish_reason="stop")
+
+        model = Model(ProviderConfig(api_key="k"))
+        model.sent = {}
+        return model
+
+    @staticmethod
+    def _names(tools) -> set[str]:
+        return {t["function"]["name"] for t in tools or []}
+
+    @staticmethod
+    def _text(messages, role: str) -> str:
+        return "\n".join(m.content for m in messages if m.role.value == role)
+
+    def _sent(self, *, takes_tools=True, message=LONG, body=None, **settings):
+        """A chat turn up to the model, beside a second agent: the names of the tools it is sent, the system text, and the user's message."""
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.models import AgentProfile
+
+        model, run = self._model(takes_tools), {}
+        ada = AgentProfile(id="ada", name="Ada", agent_id="calm-river", enable_memory=False, **settings)
+        profiles = MagicMock()
+        profiles.get_profile.return_value = profiles.get_default_profile.return_value = ada
+        profiles.list_profiles.return_value = [ada, AgentProfile(id="bo", name="Bo", agent_id="still-lake")]
+        request = RequestFactory().post("/api/agent/chat/stream", content_type="application/json",
+                                        data=json.dumps({"message": message, "agent_profile_id": "ada", "use_memory": False, **(body or {})}))
+
+        async def drain():
+            return [event async for event in run["events"]()]
+
+        with patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=lambda events, **_: run.update(events=events) or "run-1"), \
+             patch.object(Agent, "resolve_model", lambda agent: (model, "m", None)), \
+             patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
+             patch("agentx_ai.views._adhoc_delegation_enabled", return_value=True), \
+             patch("agentx_ai.alloy.prompts.build_adhoc_roster_prompt", return_value="THE OTHER AGENTS"), \
+             patch("agentx_ai.agent.user_message_storage.store_user_message", return_value="key-1"), \
+             patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
+            asyncio.run(views.agent_chat_stream(request))
+            asyncio.run(asyncio.wait_for(drain(), 60))
+        return self._names(model.sent["tools"]), self._text(model.sent["messages"], "system"), self._text(model.sent["messages"], "user")
+
+    def test_an_agent_with_its_tools_on(self) -> None:
+        from agentx_ai.prompts.layers import NO_TOOLS
+
+        tools, system, user = self._sent()
+        self.assertLessEqual({"read_user_message", "checkpoint", *self.DELEGATION}, tools)
+        self.assertEqual([layer in system for layer in (*self.LAYERS, "THE OTHER AGENTS", NO_TOOLS)], [True] * 5 + [False])
+        self.assertIn('read_user_message(key="key-1")', user)
+        self.assertLess(len(user), 3000)
+
+    def test_an_agent_that_is_sent_no_tools_is_told_so(self) -> None:
+        """Its message comes whole, since it could not read the rest. To hand work on is a switch of its own, but it takes a model with tools too."""
+        from agentx_ai.prompts.layers import NO_TOOLS
+
+        for title, settings, delegation, told in (("switched off", {"enable_tools": False}, self.DELEGATION, True),
+                                                  ("a model without tools", {"takes_tools": False}, set(), True),
+                                                  ("direct mode", {"direct_mode": True}, set(), False)):
+            with self.subTest(title):
+                tools, system, user = self._sent(**settings)
+                self.assertEqual((tools, user), (delegation, self.LONG))
+                self.assertEqual([layer in system for layer in (*self.LAYERS, "THE OTHER AGENTS", NO_TOOLS)], [False] * 4 + [bool(delegation), told])
+
+    def test_direct_mode_sends_the_message_and_nothing_else(self) -> None:
+        picture = {"images": [{"workspace_id": "ws_home_default", "doc_id": "doc_9", "media_type": "image/png"}]}
+        self.assertIn("doc_9", self._sent(message="What is this?", body=picture)[2])
+        self.assertEqual(self._sent(message="What is this?", body=picture, direct_mode=True)[1:], ("", "What is this?"))
+
+    def test_an_agent_that_may_not_read_the_rest_gets_the_whole_message(self) -> None:
+        tools, _, user = self._sent(blocked_tools=["_internal.read_user_message"])
+        self.assertNotIn("read_user_message", tools)
+        self.assertEqual(user, self.LONG)
+
+    def test_an_allow_list_offers_what_the_platform_names(self) -> None:
+        from agentx_ai.mcp.internal_tools import NAMED_IN_MESSAGES
+
+        tools, _, user = self._sent(allowed_tools=["_internal.checkpoint"], blocked_tools=["_internal.view_image"])
+        self.assertEqual(tools - self.DELEGATION, {"checkpoint", *NAMED_IN_MESSAGES} - {"view_image"})
+        self.assertIn('read_user_message(key="key-1")', user)
+
+    def test_every_builder_takes_the_settings_from_the_profile(self) -> None:
+        from agentx_ai import views
+        from agentx_ai.agent.core import tool_settings
+        from agentx_ai.agent.models import AgentProfile
+
+        self.assertEqual(tool_settings(None), {})
+        chat, model = ViewAgentChannelTest(), AgentModelChainTest()
+        for settings in ({"enable_tools": False}, {"allowed_tools": ["mail.read"], "blocked_tools": ["mail.send"]}, {}):
+            profile = AgentProfile(id="ada", name="Ada", agent_id="calm-river", default_model="openrouter:acme/model", **settings)
+            expected = {"enable_tools": True, "agent_id": "calm-river", **settings}
+            self.assertEqual(tool_settings(profile), expected)
+            profiles = MagicMock()
+            profiles.get_profile.return_value = profile
+            in_a_job, _ = model._run_background_job(model._cfg(), profile)
+            configs = {
+                "a chat": chat._built_config(
+                    lambda: views.agent_chat_stream(chat._post("/api/agent/chat/stream", {"message": "Who chairs the committee?", "agent_profile_id": "ada"})),
+                    patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles),
+                    patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)),
+                    patch("agentx_ai.kit.workspaces.repository.get_conversation_workspace", return_value=None)),
+                "a job": in_a_job.config,
+            }
+            resumed = views._resume_config_kwargs(PlanMemoryChannelTest._plan("committee"), chat.CONV, profile, model="m", use_memory=False)
+            configs["a resumed plan"] = SimpleNamespace(**{"blocked_tools": None, "allowed_tools": None, **resumed})
+            for title, config in configs.items():
+                with self.subTest(title, **settings):
+                    self.assertEqual({k: getattr(config, k) for k in expected}, expected)
+
+    # Whether an agent's tools are on, and whether its model takes any.
+    CASES = (("with tools", {}, True, True), ("switched off", {"enable_tools": False}, True, False),
+             ("a model without tools", {}, False, False), ("direct mode", {"direct_mode": True}, True, False))
+
+    def test_a_job_goes_by_the_same_rules(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.prompts.layers import NO_TOOLS
+
+        for title, settings, takes_tools, has in self.CASES:
+            agent, model, sent = Agent(AgentConfig(enable_memory=False, **settings)), self._model(takes_tools), {}
+
+            def answer(provider, model, messages, tools, sent=sent, **_):
+                sent.update(messages=messages, tools=tools)
+                return SimpleNamespace(content="hello", usage=None), []
+
+            with self.subTest(title), patch.object(Agent, "resolve_model", return_value=(model, "m", None)), \
+                 patch.object(agent, "_complete_with_tools", side_effect=answer), \
+                 patch("agentx_ai.agent.user_message_storage.store_user_message", return_value="key-1"), \
+                 patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
+                agent.chat(self.LONG)
+                self.assertEqual((bool(sent["tools"]), sent["messages"][-1].content == self.LONG), (has, not has))
+                self.assertEqual([text in sent["messages"][0].content for text in (*self.LAYERS, NO_TOOLS)], [has] * 4 + [not has])
+
+    def test_a_delegated_run_goes_by_the_same_rules(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.agent.models import AgentProfile
+        from agentx_ai.alloy.executor import AlloyExecutor
+        from agentx_ai.alloy.models import MemberRole, Workflow, WorkflowMember
+        from agentx_ai.prompts.layers import NO_TOOLS
+
+        team = Workflow(id="wf", name="Committee", supervisor_agent_id="calm-river", members=[
+            WorkflowMember(agent_id="calm-river", role=MemberRole.SUPERVISOR), WorkflowMember(agent_id="still-lake", role=MemberRole.SPECIALIST)])
+        its_own_team = {"name": "delegate_to", "description": "", "input_schema": {}}
+        for title, settings, takes_tools, has in self.CASES:
+            model, sent = self._model(takes_tools), {}
+
+            async def loop(provider, model_id, messages, tools, specialist, sent=sent, **kwargs):
+                sent.update(messages=messages, tools=tools, specialist=specialist)
+                kwargs["result"].content = "the premises hold"
+                yield 'event: chunk\ndata: {"content": "the premises hold"}\n\n'
+
+            bo = AgentProfile(id="bo", name="Bo", agent_id="still-lake", enable_memory=False, default_model="m", **settings)
+            executor = AlloyExecutor(Agent(AgentConfig(enable_memory=False)), SimpleNamespace(id="sess"), workflow=team)  # type: ignore[arg-type]
+            with self.subTest(title), patch("agentx_ai.alloy.executor.get_profile_manager", return_value=MagicMock(list_profiles=lambda bo=bo: [bo])), \
+                 patch("agentx_ai.agent.core.get_registry", return_value=SimpleNamespace(resolve_with_fallback=lambda *_, model=model, **__: (model, "m", None))), \
+                 patch.object(AlloyExecutor, "_chain_nesting_for", return_value=(its_own_team, None)), \
+                 patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop):
+                asyncio.run(AlloyDelegationMetricsTest._drain(executor.delegate("still-lake", "weigh both sides", tool_call_id="t1")))
+                names = self._names(sent["tools"])
+                self.assertEqual(("read_stored_output" in names, "delegate_to" in names), (has, takes_tools))
+                self.assertEqual([text in sent["messages"][0].content for text in (*self.LAYERS, NO_TOOLS)], [has] * 4 + [not has])
+                self.assertEqual(sent["specialist"].runs("checkpoint"), "enable_tools" not in settings and "direct_mode" not in settings)
+
+    def test_a_resumed_plan_goes_by_the_same_rules(self) -> None:
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.models import AgentProfile
+        from agentx_ai.agent.plan_executor import PlanExecutor
+        from agentx_ai.agent.plan_state import PlanStateStore
+
+        for title, settings, takes_tools, has in self.CASES[:3]:  # a plan is not run in direct mode
+            model, run, sent = self._model(takes_tools), {}, {}
+            profiles = MagicMock()
+            profiles.get_profile.return_value = AgentProfile(id="ada", name="Ada", **settings)
+
+            async def steps(executor, plan, provider, model_id, tools, sent=sent, **_):
+                sent.update(tools=tools)
+                yield "event: plan_complete\ndata: {}\n\n"
+
+            async def drain(run=run):
+                return [event async for event in run["events"]()]
+
+            request = RequestFactory().post("/api/agent/plans/p1/resume", content_type="application/json",
+                                            data=json.dumps({"session_id": ViewAgentChannelTest.CONV, "agent_profile_id": "ada", "use_memory": False}))
+            with self.subTest(title), patch.object(PlanStateStore, "load_plan", return_value=PlanMemoryChannelTest._plan()), \
+                 patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=lambda events, run=run, **_: run.update(events=events) or "run-1"), \
+                 patch.object(Agent, "resolve_model", return_value=(model, "m", None)), patch.object(PlanExecutor, "execute_streaming", steps), \
+                 patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
+                 patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
+                asyncio.run(views.agent_plan_resume(request, "p1"))
+                asyncio.run(asyncio.wait_for(drain(), 60))
+                self.assertEqual("read_stored_output" in self._names(sent["tools"]), has)
+
+    def test_a_call_in_direct_mode_runs_nothing(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+        from agentx_ai.providers.base import ToolCall
+
+        for settings in ({"direct_mode": True}, {"enable_tools": False}):
+            with self.subTest(**settings):
+                (told,) = Agent(AgentConfig(enable_memory=False, **settings))._execute_tool_calls([ToolCall(id="t1", name="checkpoint", arguments={})])
+                self.assertEqual(json.loads(told.content), {"error": "Tools are not enabled"})
+
+    def test_a_long_message_is_cut_for_an_agent_that_can_read_the_rest(self) -> None:
+        from agentx_ai.agent.core import Agent, AgentConfig
+
+        agent = Agent(AgentConfig(enable_memory=False))
+        with patch.object(Agent, "can_call", return_value=True), patch("agentx_ai.agent.user_message_storage.store_user_message", return_value="key-1") as store:
+            told = agent.message_for_model("@ada " + self.LONG, "conv-1")
+            self.assertTrue(told.startswith("@ada xxx"))
+            self.assertIn("Full message (9,005 chars) stored", told)
+            self.assertEqual(store.call_args.kwargs["content"], "@ada " + self.LONG)
+            self.assertEqual(agent.message_for_model("@ada hello", "conv-1"), "@ada hello")
+            store.return_value = None  # it could not be stored
+            self.assertEqual(agent.message_for_model(self.LONG, "conv-1"), self.LONG)
+
+    def test_a_long_result_is_put_away_only_for_an_agent_that_can_read_on(self) -> None:
+        """Another one, such as an agent without tools that handed work on, gets as much of the report as fits."""
+        from agentx_ai.agent.core import Agent, AgentConfig
+
+        for settings, reads_on in (({}, True), ({"blocked_tools": ["_internal.read_stored_output"]}, False), ({"enable_tools": False}, False), ({"direct_mode": True}, False)):
+            agent = Agent(AgentConfig(enable_memory=False, compress_tool_outputs=False, **settings))
+            with self.subTest(**settings), patch("agentx_ai.agent.core.store_tool_output", return_value="key-1") as store, \
+                 patch.object(Agent, "_model_supports_tools", return_value=True):
+                shown = agent.handle_oversized_tool_output(tool_call_id="t1", tool_name="delegate_to", content="y" * 20000)
+                self.assertEqual((store.called, "read_stored_output(" in shown, shown.count("y") > 11000), (reads_on, reads_on, not reads_on))
+                self.assertIn("20,000 chars total", shown)
+
+    def test_the_tools_endpoint_marks_what_an_allow_list_keeps(self) -> None:
+        from agentx_ai.mcp.internal_tools import NAMED_IN_MESSAGES
+        from agentx_ai.mcp.tool_executor import ToolInfo
+
+        listed = [ToolInfo(name=name, description="", input_schema={}, server_name=server)
+                  for server, name in (("_internal", "use_skill"), ("_internal", "checkpoint"), ("mail", "use_skill"))]
+        with override_settings(AGENTX_AUTH_ENABLED=False), patch("agentx_ai.views.get_mcp_manager", return_value=MagicMock(list_tools=lambda server: listed)):
+            tools = self.client.get("/api/mcp/tools").json()["tools"]
+        self.assertIn("use_skill", NAMED_IN_MESSAGES)
+        self.assertEqual([t["always_allowed"] for t in tools], [True, False, False])
+
+
 class OfferedToolRunsTest(TestCase):
     """A call names a tool and no server: it runs the one this agent is offered under that name."""
 
@@ -11555,14 +11841,25 @@ class OfferedToolRunsTest(TestCase):
         for name in NAMED_IN_MESSAGES:
             with self.subTest(name):
                 agent = self._agent(built_in=tuple(NAMED_IN_MESSAGES), allowed=["files.read_file"])
-                self.assertEqual(self._offered(agent), {"read_file": "files"})
+                self.assertEqual(self._offered(agent), {"read_file": "files", **dict.fromkeys(NAMED_IN_MESSAGES, "_internal")})
                 self.assertEqual(self._call(agent, name)[0], f"_internal.{name}")
                 agent.config.blocked_tools = [f"_internal.{name}"]
+                self.assertNotIn(name, self._offered(agent))
                 self.assertIsNone(self._call(agent, name)[0])
                 theirs = self._agent(servers={"mail": (name,)}, built_in=())  # a server's tool of that name is any other tool
                 self.assertEqual(self._offered(theirs), {name: "mail"})
                 theirs.config.allowed_tools = ["files.read_file"]
                 self.assertIsNone(self._call(theirs, name)[0])
+
+    def test_an_allow_list_that_names_a_servers_tool_means_that_one(self) -> None:
+        """Beside it, the built-in tool of the same name is only kept."""
+        theirs, ours = "gallery.view_image", "_internal.view_image"
+        for lists, whose in (({}, "_internal"), ({"allowed": [theirs]}, "gallery"), ({"allowed": [theirs, ours]}, "_internal"),
+                             ({"allowed": ["mail.send"]}, "_internal"), ({"allowed": [theirs], "blocked": [theirs]}, "_internal")):
+            with self.subTest(**lists):
+                agent = self._agent(servers={"gallery": ("view_image",)}, built_in=("view_image",), **lists)
+                self.assertEqual(self._offered(agent), {"view_image": whose})
+                self.assertEqual(self._call(agent, "view_image")[0], f"{whose}.view_image")
 
     def test_only_a_built_in_tool_has_former_names(self) -> None:
         servers = {"mail": ("project_search", "workspace_search")}
@@ -13104,10 +13401,11 @@ class NestedLeadDelegationTest(TestCase):
         ex = self._executor(delegator="alpha-agent")
         profile = SimpleNamespace(
             name="Beta", default_model="m", agent_id="beta-agent", prompt_profile_id=None,
-            enable_memory=False, enable_tools=False, temperature=0.5, system_prompt=None,
+            enable_memory=False, enable_tools=False, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
         )
         fake_provider = SimpleNamespace(get_capabilities=lambda mid: object())
         fake_specialist = SimpleNamespace(
+            has_tools=lambda: False,
             config=SimpleNamespace(default_model="m", max_tool_rounds=3),
             registry=SimpleNamespace(resolve_with_fallback=lambda m, **kw: (fake_provider, "m", None)),
             _get_tools_for_provider=lambda: None,
@@ -24699,7 +24997,7 @@ class DelegationSpecialistMemoryTest(TestCase):
 
         profile = SimpleNamespace(
             name="Spec", default_model="m", agent_id="spec", prompt_profile_id=None,
-            enable_memory=True, enable_tools=False, temperature=0.5, system_prompt=None,
+            enable_memory=True, enable_tools=False, allowed_tools=None, blocked_tools=[], temperature=0.5, system_prompt=None,
         )
         with patch("agentx_ai.alloy.executor.get_profile_manager",
                    return_value=SimpleNamespace(list_profiles=lambda: [profile])), \

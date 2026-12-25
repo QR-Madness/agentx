@@ -85,6 +85,25 @@ def resolve_agent_model(
     )
 
 
+def tool_settings(profile: AgentProfile | None) -> dict[str, Any]:
+    """The ``AgentConfig`` arguments that say which tools an agent may use, from its profile.
+
+    Streaming chat, plan resume, background chat jobs and a delegated run all take
+    them from here, so that an agent has the same tools wherever it works. The agent
+    id is one of them: a server's whitelist goes by it.
+    """
+    if profile is None:
+        return {}
+    settings: dict[str, Any] = {"enable_tools": bool(profile.enable_tools)}
+    if profile.allowed_tools is not None:
+        settings["allowed_tools"] = list(profile.allowed_tools)
+    if profile.blocked_tools:
+        settings["blocked_tools"] = list(profile.blocked_tools)
+    if profile.agent_id:
+        settings["agent_id"] = profile.agent_id
+    return settings
+
+
 class AgentStatus(str, Enum):
     """Status of an agent task."""
     IDLE = "idle"
@@ -290,7 +309,7 @@ class Agent:
         reference to any of them: each agent records its own tool usage in
         ``_execute_tool_calls``.
         """
-        if self._mcp_client is None and self.config.enable_tools:
+        if self._mcp_client is None and self.config.enable_tools and not self.config.direct_mode:
             from ..mcp import get_mcp_manager
             self._mcp_client = get_mcp_manager()
 
@@ -339,59 +358,71 @@ class Agent:
             logger.warning(f"Failed to build server gate: {e}")
         return gate
 
-    def _may_use(self, tool: ToolInfo, server_gate: dict[str, bool], *, called: bool = False) -> bool:
+    def _may_use(self, tool: ToolInfo, server_gate: dict[str, bool]) -> bool:
         """Whether this agent may use a tool: its server's whitelist, then the profile's
-        block and allow lists. A tool that is ``called`` may also be one that the platform's
-        own messages name (``NAMED_IN_MESSAGES``), unless it is blocked."""
-        # Servers that are not in the registry are allowed (the internal tools' "_internal").
-        if server_gate.get(tool.server_name) is False:
-            return False
-        # The lists are keyed by the fully-qualified `{server_name}.{tool_name}`, since two
-        # servers may have a tool of one name; tools without a server fall back to the bare
-        # name. A renamed built-in tool (workspace_search → project_search) also matches
-        # its former names, so lists written before the rename hold.
-        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, NAMED_IN_MESSAGES, legacy_names_for
+        block and allow lists. An allow-list does not leave out a tool that the platform's
+        own messages name (``NAMED_IN_MESSAGES``); a block does."""
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, NAMED_IN_MESSAGES
 
-        names, built_in = {tool.name}, tool.server_name == INTERNAL_SERVER_NAME
-        if built_in:
-            names.update(legacy_names_for(tool.name))
-        candidates = {f"{tool.server_name}.{n}" for n in names} if tool.server_name else names
-        if not candidates.isdisjoint(self.config.blocked_tools or ()):
+        # Servers that are not in the registry are allowed (the internal tools' "_internal").
+        if server_gate.get(tool.server_name) is False or self._listed(tool, self.config.blocked_tools):
             return False
-        if called and built_in and tool.name in NAMED_IN_MESSAGES:
-            return True
-        return not self.config.allowed_tools or not candidates.isdisjoint(self.config.allowed_tools)
+        return self._chosen(tool) or (tool.server_name == INTERNAL_SERVER_NAME and tool.name in NAMED_IN_MESSAGES)
+
+    def _chosen(self, tool: ToolInfo) -> bool:
+        """Whether the profile itself leaves the tool in: it has no allow-list, or the list names it."""
+        return not self.config.allowed_tools or self._listed(tool, self.config.allowed_tools)
+
+    @staticmethod
+    def _listed(tool: ToolInfo, entries: list[str] | None) -> bool:
+        """Whether a profile's list names the tool.
+
+        The lists are keyed by the fully-qualified `{server_name}.{tool_name}`, since two
+        servers may have a tool of one name; tools without a server fall back to the bare
+        name. A renamed built-in tool (workspace_search → project_search) also matches its
+        former names, so lists written before the rename hold.
+        """
+        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, legacy_names_for
+
+        names = {tool.name}
+        if tool.server_name == INTERNAL_SERVER_NAME:
+            names.update(legacy_names_for(tool.name))
+        keys = {f"{tool.server_name}.{n}" for n in names} if tool.server_name else names
+        return not keys.isdisjoint(entries or ())
 
     def _offered_tools(self, mcp: MCPClientManager, server_gate: dict[str, bool]) -> tuple[dict[str, ToolInfo], list[str]]:
         """The tools this agent is offered now, by name, and those it could use whose name is
         taken.
 
         A call names no server, so there is one tool per name: a built-in one before a
-        server's, and that of the server that connected first before another's. A built-in
-        tool that is not offered (blocked for this agent, or switched off) leaves its name
-        to a server.
+        server's, and that of the server that connected first before another's. A server's
+        tool gets the name when the built-in one is not offered (blocked for this agent, or
+        switched off), and when an allow-list names the server's and only keeps the built-in
+        one.
         """
         from ..mcp.internal_tools import INTERNAL_SERVER_NAME
 
         usable = [t for t in mcp.list_tools() if self._may_use(t, server_gate)]
-        built_in = {t.name for t in usable if t.server_name == INTERNAL_SERVER_NAME}
-        offered: dict[str, ToolInfo] = {}
-        taken: list[str] = []
-        for t in usable:
-            if t.name in offered or (t.name in built_in and t.server_name != INTERNAL_SERVER_NAME):
-                taken.append(f"{t.server_name}.{t.name}")
-            else:
-                offered[t.name] = t
-        return offered, taken
+        first: dict[str, ToolInfo] = {}
+        for t in sorted(usable, key=lambda t: (not self._chosen(t), t.server_name != INTERNAL_SERVER_NAME)):
+            first.setdefault(t.name, t)
+        offered = {t.name: t for t in usable if first[t.name] is t}
+        return offered, [f"{t.server_name}.{t.name}" for t in usable if first[t.name] is not t]
 
     def _get_tools_for_provider(self) -> list[dict[str, Any]] | None:
         """
         The tools this agent is offered, in OpenAI function-calling format.
 
-        Returns None when tools are disabled or no tools are available,
+        Returns None when this agent has none (``has_tools``) or none are available,
         which tells providers to skip tool-calling entirely.
         """
-        mcp = self.mcp_client if self.config.enable_tools else None
+        if not self.has_tools():
+            logger.info(
+                f"[tool-gate] agent_id={getattr(self.config, 'agent_id', None)!r}: no tools (switched off, "
+                f"in direct mode, or {self.config.default_model!r} takes none)"
+            )
+            return None
+        mcp = self.mcp_client
         if mcp is None:
             return None
 
@@ -408,17 +439,6 @@ class Agent:
         )
         if not offered:
             return None
-
-        # Don't send tools to a model that can't use them — OpenRouter 404s
-        # ("no endpoints support tool use") rather than ignoring them. Gate on the
-        # resolved model's capability, but only disable when *confirmed* tool-less:
-        # a provider with a lazy model catalog (OpenRouter) reports tools=False for an
-        # uncached model, so warm the catalog once and re-check before stripping tools.
-        if not self._model_supports_tools():
-            logger.info(
-                f"[tool-gate] model {self.config.default_model!r} has no tool support — sending no tools"
-            )
-            return None
         return [
             {
                 "type": "function",
@@ -432,24 +452,17 @@ class Agent:
         ]
 
     def _model_supports_tools(self) -> bool:
-        """Whether the agent's chat model supports tool/function calling. Defaults to
-        True on any uncertainty (never strip tools from a capable model on a probe miss).
+        """Whether the agent's chat model takes tools, by its provider's catalog. A provider
+        may refuse a request with tools for a model that takes none (OpenRouter: "no
+        endpoints support tool use").
 
-        Deliberately NOT on ``providers.capabilities.probe_model_capability``: this
-        gate is sync (bridged warm) and fails OPEN, the shared probe is async and
-        fails closed — opposite polarity, opposite failure cost."""
+        This only reads. A turn loads the catalog before it asks (``warm_catalog_for``): an
+        empty one answers with the provider's defaults, which say yes. True as well when the
+        question fails: a capable model never loses its tools over that, unlike in
+        ``probe_model_capability``."""
         try:
             provider, model_id, _ = self.resolve_model()
-            caps = provider.get_capabilities(model_id)
-            if caps.supports_tools:
-                return True
-            # Possibly a cold lazy catalog → warm it once, then re-check authoritatively.
-            warm = getattr(provider, "fetch_models", None)
-            if warm is not None:
-                from ..utils.async_bridge import run_coro_sync
-                run_coro_sync(warm(), timeout=15.0)
-                caps = provider.get_capabilities(model_id)
-            return bool(caps.supports_tools)
+            return bool(provider.get_capabilities(model_id).supports_tools)
         except Exception as e:  # noqa: BLE001 — never block tools on a capability-probe failure
             logger.debug(f"[tool-gate] capability probe failed, assuming tools ok: {e}")
             return True
@@ -463,12 +476,47 @@ class Agent:
         # A name that was not offered can still be a built-in tool's, by a former name or
         # switched off: the call is made, and its answer says what is switched off.
         tool = self._offered.get(name) or find_internal_tool(name)
-        return tool if tool is not None and self._may_use(tool, server_gate, called=True) else None
+        return tool if tool is not None and self._may_use(tool, server_gate) else None
 
     def runs(self, name: str) -> bool:
         """Whether a call by this name would run a tool. For what is shown before the call is made."""
         mcp = self.mcp_client
         return mcp is not None and self._tool_for(name, mcp, self._server_gate(mcp)) is not None
+
+    def has_tools(self) -> bool:
+        """Whether this agent's model is sent tools at all: not when its profile switches them
+        off, not in direct mode, and not when the model takes none. Delegation is apart."""
+        return self.config.enable_tools and not self.config.direct_mode and self._model_supports_tools()
+
+    def can_call(self, name: str) -> bool:
+        """Whether this agent's model could call the tool, so that a note may tell it to."""
+        return self.has_tools() and self.runs(name)
+
+    def message_for_model(self, message: str, session_id: str | None) -> str:
+        """The user's message as the model gets it.
+
+        A long one is stored and cut short, with a note on how to read the rest, but only
+        for an agent that can (``can_call``). Any other gets it whole.
+        """
+        if len(message) <= self.config.user_message_cache_threshold or not self.can_call("read_user_message"):
+            return message
+        from .user_message_storage import store_user_message
+
+        key = store_user_message(
+            message_id=str(uuid.uuid4())[:8],
+            content=message,
+            session_id=session_id,
+            ttl_seconds=self.config.user_message_cache_ttl,
+        )
+        if not key:
+            return message
+        logger.info(f"Cached large user message: {key} ({len(message):,} chars)")
+        return (
+            f"{message[:self.config.user_message_preview_chars]}\n\n"
+            f"[USER MESSAGE CACHED - key: {key}]\n"
+            f"Full message ({len(message):,} chars) stored in cache. "
+            f"Use read_user_message(key=\"{key}\") to retrieve full content."
+        )
 
     def _execute_tool_calls(self, tool_calls: list[ToolCall], task_context: str = "") -> list[Message]:
         """
@@ -589,7 +637,8 @@ class Agent:
         """
         Apply storage + compression to a tool result if it exceeds the
         size threshold, returning the (possibly summarized) content with
-        a retrieval hint pointing to the stored key.
+        a retrieval hint pointing to the stored key. An agent that cannot
+        call the retrieval tools gets the result itself, up to the threshold.
 
         Used by both ``_execute_tool_calls`` (regular tool path) and the
         Agent Alloy delegation path so the supervisor sees the same
@@ -601,7 +650,7 @@ class Agent:
         if original_len <= max_chars:
             return content
 
-        if self.config.store_oversized_results:
+        if self.config.store_oversized_results and self.can_call("read_stored_output"):
             storage_key = store_tool_output(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
@@ -655,7 +704,7 @@ class Agent:
                 )
                 return body
 
-        # Fall back to truncation (Redis unavailable or storage disabled)
+        # Fall back to truncation (Redis unavailable, storage disabled, or no way to read on)
         truncated_content = content[:max_chars]
         logger.info(f"Truncated tool result for '{tool_name}': {original_len:,} -> {max_chars:,} chars")
         return (
@@ -797,30 +846,6 @@ class Agent:
         if self.memory:
             self.memory.conversation_id = conversation_id
 
-        # Cache large user messages in Redis to save context
-        message_for_context = message  # Version sent to LLM (may be truncated)
-        if len(message) > self.config.user_message_cache_threshold:
-            from .user_message_storage import store_user_message
-
-            message_id = str(uuid.uuid4())[:8]
-            cached_message_key = store_user_message(
-                message_id=message_id,
-                content=message,
-                session_id=session_id,
-                ttl_seconds=self.config.user_message_cache_ttl,
-            )
-
-            if cached_message_key:
-                # Create truncated version with cache hint for context
-                preview_chars = self.config.user_message_preview_chars
-                message_for_context = (
-                    f"{message[:preview_chars]}\n\n"
-                    f"[USER MESSAGE CACHED - key: {cached_message_key}]\n"
-                    f"Full message ({len(message):,} chars) stored in cache. "
-                    f"Use read_user_message(key=\"{cached_message_key}\") to retrieve full content."
-                )
-                logger.info(f"Cached large user message: {cached_message_key} ({len(message):,} chars)")
-
         # Add user message to session (full message for history)
         user_message = Message(role=MessageRole.USER, content=message)
         session.add_message(user_message)
@@ -853,13 +878,6 @@ class Agent:
         try:
             provider, model_id, _ = self.resolve_model()
 
-            # Get system prompt from prompt manager
-            from ..prompts import get_prompt_manager
-            prompt_manager = get_prompt_manager()
-            system_prompt = prompt_manager.get_system_prompt(
-                profile_id=profile_id or self.config.prompt_profile_id
-            )
-
             # Budget-fit assembly (window-aware): this path previously dumped
             # the ENTIRE rehydrated session into the prompt — a long resumed
             # conversation could exceed the provider window outright. Resolve
@@ -872,7 +890,7 @@ class Agent:
 
             # Warm first, as the streaming path does: a registry reload leaves
             # the catalog empty, and a cold read is the provider's fallback
-            # window (8192 for a 1M model), not the model's.
+            # window (8192 for a 1M model) and tool support, not the model's.
             try:
                 run_coro_sync(
                     warm_catalog_for(provider, model_id),
@@ -884,6 +902,14 @@ class Agent:
             overrides = get_context_limit_overrides(model_id, provider.name)
             context_window = overrides.get("context_window") or caps.context_window
             max_tokens = kwargs.get("max_tokens", 2000)
+
+            # Get system prompt from prompt manager
+            from ..prompts import get_prompt_manager
+            prompt_manager = get_prompt_manager()
+            system_prompt = prompt_manager.get_system_prompt(
+                profile_id=profile_id or self.config.prompt_profile_id,
+                with_tools=self.has_tools(),
+            )
 
             system_blocks = [Message(
                 role=MessageRole.SYSTEM,
@@ -911,7 +937,7 @@ class Agent:
             messages = self._context_manager.assemble_turn_context(
                 system_blocks=system_blocks,
                 history=context,
-                new_message=Message(role=MessageRole.USER, content=message_for_context),
+                new_message=Message(role=MessageRole.USER, content=self.message_for_model(message, session_id)),
                 context_window=context_window,
                 reserved_tokens=max_tokens + 2000,
                 verbatim_ratio=float(cfg_mgr.get("context.verbatim_budget_ratio", 0.9)),

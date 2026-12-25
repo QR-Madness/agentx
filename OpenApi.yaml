@@ -6428,11 +6428,16 @@ components:
           type: string
         description:
           type: string
-        server:
+        server_name:
           type: string
         input_schema:
           type: object
           additionalProperties: true
+        always_allowed:
+          type: boolean
+          description: >-
+            A built-in tool that AgentX itself tells agents to use. An agent's
+            allow-list does not leave it out; a block does.
 
     McpResource:
       type: object

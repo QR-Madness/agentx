@@ -349,25 +349,18 @@ class AlloyExecutor:
                 logger.warning(f"Failed to create delegation goal: {e}")
 
         # ------- build specialist agent -------
-        from ..agent.core import Agent, AgentConfig
+        from ..agent.core import Agent, AgentConfig, tool_settings
         from ..streaming.tool_loop import streaming_tool_loop, ToolLoopResult
 
-        profile_allowed = getattr(profile, "allowed_tools", None)
-        profile_blocked = getattr(profile, "blocked_tools", None)
         specialist_config = AgentConfig(
             name=profile.name,
             user_id=self.supervisor.config.user_id,
             default_model=profile.default_model or self.supervisor.config.default_model,
-            agent_id=profile.agent_id,
             prompt_profile_id=profile.prompt_profile_id,
             memory_channel=self.channel,
             enable_memory=profile.enable_memory,
-            enable_tools=profile.enable_tools,
             max_tool_rounds=self.supervisor.config.max_tool_rounds,
-            # Phase 18.2 parity: the specialist's own per-profile tool gating
-            # applies inside a delegation too (previously dropped here).
-            allowed_tools=list(profile_allowed) if profile_allowed is not None else None,
-            blocked_tools=list(profile_blocked) if profile_blocked else None,
+            **tool_settings(profile),
             # Parity with the direct chat path: a direct-mode specialist behaves the
             # same inside a delegation (image-only routing below is capability-driven
             # and doesn't depend on this flag, but keep the two paths aligned).
@@ -408,13 +401,17 @@ class AlloyExecutor:
             workspace_id=_octx.workspace_id if _octx else None,
         )
 
-        # ------- compose specialist messages -------
-        messages = self._build_specialist_messages(profile, task, specialist)
-
-        # ------- pick provider + tool list -------
+        # ------- pick provider -------
+        # Its catalog is loaded first: the messages and the tool list below depend on
+        # what the model takes.
+        from ..providers.capabilities import warm_catalog_for
         provider, model_id, _ = specialist.registry.resolve_with_fallback(
             specialist.config.default_model
         )
+        await warm_catalog_for(provider, model_id)
+
+        # ------- compose specialist messages -------
+        messages = self._build_specialist_messages(profile, task, specialist)
 
         # ------- capability-gate the media onto the specialist's first message ----
         # The exact chat-turn gates (media_input): vision refs ride only a seeing
@@ -460,14 +457,13 @@ class AlloyExecutor:
         # path uses so the delegated image actually renders. Never raises.
         from ..agent.image_gen import model_outputs_image
         image_only = await model_outputs_image(provider, model_id)
-        tools = None if image_only else (
-            specialist._get_tools_for_provider() if profile.enable_tools else None
-        )
+        tools = None if image_only else specialist._get_tools_for_provider()
         # Chain nesting: offer the members-scoped delegate_to even when the
         # lead-specialist's other tools are off (parity with the main chat
         # path, which appends delegation descriptors independently of
-        # enable_tools). Image-only specialists never delegate.
-        if not image_only and nested_descriptor is not None:
+        # enable_tools). Image-only specialists never delegate, and neither
+        # does a model that takes no tools.
+        if not image_only and nested_descriptor is not None and specialist._model_supports_tools():
             tools = list(tools or []) + [{
                 "type": "function",
                 "function": {
@@ -764,6 +760,7 @@ class AlloyExecutor:
             profile_id=profile.prompt_profile_id,
             agent_name=profile.name,
             agent_system_prompt=profile.system_prompt,
+            with_tools=specialist.has_tools(),
         )
 
         messages: list[Message] = [
