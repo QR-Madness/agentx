@@ -2904,7 +2904,7 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **Default:** `5` · **Range:** 0 to 20, procedures · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The most procedures that go into the prompt by themselves.
+**What it is.** At most this many procedures are added to the prompt automatically.
 
 **How it works.** Those confirmed most often fill the places. The rest are kept, and listed in the Memory drawer, but the agent does not see them.
 
@@ -2976,7 +2976,7 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **What it is.** Key facts are the facts that matter most, and beside them the people and things that matter most. With the key procedures they are the agent's always-on memory: part of the prompt whatever your message is about, rather than looked up.
 
-**How it works.** Chosen afresh for every message by salience, a measure from 0 to 1 of how much something matters, and not by a search. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need.
+**How it works.** Chosen afresh for every message by salience, a measure from 0 to 1 of how much something matters, and not by a search. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need. A fact has to be marked for this: choose Remember on it in the Memory drawer.
 
 **When to change it.** Leave it on. It is what stops the agent needing a successful retrieval before it can behave as though it knows you.
 
@@ -2988,11 +2988,11 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **Default:** `8` · **Range:** 0 to 10, facts · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The most facts that go into the prompt by themselves, and as many people and things beside them.
+**What it is.** At most this many facts are added to the prompt automatically, and at most as many people and things.
 
 **How it works.** Filled by salience, highest first.
 
-**When to change it.** Raise it if the agent keeps failing to recall things that ought to be obvious about you. Lower it, or set 0, to reclaim per-turn prompt space.
+**When to change it.** Raise it when you have marked more facts than fit. Lower it, or set 0, to reclaim per-turn prompt space.
 
 **Managing it.** Default 8, capped at 10 to match the renderer's own limit — values above that would be silently ignored, so the cap is honest rather than arbitrary.
 
@@ -3008,7 +3008,7 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **When to change it.** Raise it if the key facts are filling with things that are true but unimportant. Lower it to 0.5 to let in facts that nobody has marked.
 
-**Managing it.** Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you choose Remember on it in the Memory drawer, or ask the agent to remember it, which sets 0.9. People and things start at how sure the agent was of them, so many of them pass the bar by themselves.
+**Managing it.** Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you choose Remember on it in the Memory drawer, which sets 0.9. People and things start at how sure the agent was of them, so many of them pass the bar by themselves.
 
 ### `semantic_duplicate_threshold`
 

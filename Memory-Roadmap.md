@@ -235,14 +235,14 @@ sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`a
   shrinking then dropping under pressure. Ships `shrink_tail` / `shrink_lines_newest_n` (checkpoints
   → newest N) / `shrink_memory_to_facts` (memory bundle → facts-only). `assemble_turn_context` is now
   a thin **wrapper** (all-mandatory blocks) so the other callers stay byte-identical.
-- ✅ **Foundation #3 landed here**: the stable high-salience core (`AgentMemory.get_salient_core` →
+- ✅ **Foundation #3 landed here**: the key facts (`AgentMemory.get_salient_core` →
   cheap non-vector `ORDER BY salience`, maintained-not-searched) is a high-priority persistent block
-  (prio 70, with the reflex procedures); query-specific `recall` is a lower-priority (30),
-  droppable supplement that now yields to the transcript. Recall is deduped against the core by id.
+  (prio 70, with the key procedures); query-specific `recall` is a lower-priority (30),
+  droppable supplement that now yields to the transcript. Recall is deduped against the key facts by id.
 - ✅ **Context Inspector** seam: `LedgerResult.allocations` carries per-block requested/granted/status
   + budget/used totals (logged today; a UI view is the remaining follow-up).
 - ✅ Superseded (`superseded_at`) / forgotten (`forgotten_at`) facts are excluded
-  from the core at the query; the allocator reads the configurable `context.verbatim_budget_ratio`
+  from the key facts at the query; the allocator reads the configurable `context.verbatim_budget_ratio`
   (no hardcoded "70%" in the path).
 - ⏭ **Follow-ups:** migrate `agent/core.py` + `alloy/executor.py` to native ledger blocks (they keep
   the wrapper for now); build the **workspace manifest** (Todo §⭐ Workspaces) *as a ledger block from
@@ -570,7 +570,7 @@ the ledger `shrink_fn` degradation shape.
 
 ### 3.8 Reflexion loop: score the key procedures `[REFINES: shipped Procedural Loop 3]`
 Every chat gets the top-strength procedures; nothing measures whether they *work*.
-Close it: a reflex procedure in-prompt + a steer matching its trigger in the same turn ⇒
+Close it: a key procedure in-prompt + a steer matching its trigger in the same turn ⇒
 log `procedure_violation`; repeated violations auto-flag for re-distillation or demotion.
 Steer-free turns with a matched trigger ⇒ reinforce. This is also the missing piece of the
 **activation nerve** (Loop 3 remaining): the situation-descriptor matcher needs a

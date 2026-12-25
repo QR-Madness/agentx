@@ -946,7 +946,7 @@ memory:
   reflex_core_limit:
     summary: How many key procedures every chat gets.
     what: >-
-      The most procedures that go into the prompt by themselves.
+      At most this many procedures are added to the prompt automatically.
     how: >-
       Those confirmed most often fill the places. The rest are kept, and listed in the
       Memory drawer, but the agent does not see them.
@@ -969,7 +969,8 @@ memory:
       Chosen afresh for every message by salience, a measure from 0 to 1 of how much
       something matters, and not by a search. These are the things it would be absurd
       for the agent to have to look up — who you are, what you are working on — rather
-      than things it might need.
+      than things it might need. A fact has to be marked for this: choose Remember on it
+      in the Memory drawer.
     why: >-
       Leave it on. It is what stops the agent needing a successful retrieval
       before it can behave as though it knows you.
@@ -979,13 +980,13 @@ memory:
   salient_core_limit:
     summary: How many key facts every chat gets.
     what: >-
-      The most facts that go into the prompt by themselves, and as many people and
-      things beside them.
+      At most this many facts are added to the prompt automatically, and at most as
+      many people and things.
     how: >-
       Filled by salience, highest first.
     why: >-
-      Raise it if the agent keeps failing to recall things that ought to be
-      obvious about you. Lower it, or set 0, to reclaim per-turn prompt space.
+      Raise it when you have marked more facts than fit. Lower it, or set 0, to
+      reclaim per-turn prompt space.
     manage: >-
       Default 8, capped at 10 to match the renderer's own limit — values above
       that would be silently ignored, so the cap is honest rather than arbitrary.
@@ -1003,9 +1004,9 @@ memory:
       unimportant. Lower it to 0.5 to let in facts that nobody has marked.
     manage: >-
       Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you
-      choose Remember on it in the Memory drawer, or ask the agent to remember it, which
-      sets 0.9. People and things start at how sure the agent was of them, so many of
-      them pass the bar by themselves.
+      choose Remember on it in the Memory drawer, which sets 0.9. People and things
+      start at how sure the agent was of them, so many of them pass the bar by
+      themselves.
 
   # ── Entity linking (backfill) ──────────────────────────────────────────
   entity_linking_enabled:

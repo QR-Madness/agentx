@@ -863,8 +863,8 @@ One word for each thing, in prose as in the interface. Where code or a setting k
 | **Supersede, forget** | A newer fact takes an older one's place (`superseded_at`); a person retires a fact from recall (`forgotten_at`). Neither deletes it. |
 | **Promotion** | A fact or an entity that has proved itself in another channel is copied to `_global`. |
 | **Recall** | The search of memory for what a message is about. |
-| **Always-on memory** | What a chat's prompt carries whatever the message is about, while memory is on and the budget allows: the key facts and the key procedures. In the code it is the prompt block `stable_core`; when that does not fit, it is cut down to the facts. |
-| **Key facts** | The most salient current facts, and beside them the most salient entities (`get_salient_core`, the `salient_core_*` settings). A fact starts at 0.5, below the default bar of 0.6, so it becomes key when somebody marks it ("Remember", `remember_this`). |
+| **Always-on memory** | What a chat's prompt carries whatever the message is about, while memory is on and the budget allows: the key facts and the key procedures, together the prompt block `stable_core`. When that does not fit, the key procedures go first. A delegated specialist and `Agent.chat` get the key procedures only, direct mode neither. |
+| **Key facts** | The most salient current facts, and beside them the most salient entities (`get_salient_core`, the `salient_core_*` settings). A fact starts at 0.5, below the default bar of 0.6, so it becomes key when somebody marks it ("Remember" in the Memory drawer). |
 | **Key procedures** | Rules about how the user likes work done, learned from corrections and stated rules, those confirmed most often first (`get_reflex_procedures`, the `reflex_core_*` settings). |
 | **Conversation leads** | Pointers to past conversations that the agent may read (`read_conversation`). |
 | **Memory Core** | One or more channels as a file, by export or Extract. |
