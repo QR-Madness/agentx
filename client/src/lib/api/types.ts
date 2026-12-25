@@ -481,14 +481,19 @@ export interface PlanResumeRequest {
   use_memory?: boolean;
 }
 
+/** A message to answer in the background: the turn is the chat's own, with the same options. */
 export interface BackgroundChatRequest {
   message: string;
   session_id?: string;
   profile_id?: string;
   agent_profile_id?: string;
   workflow_id?: string;
+  workspace_id?: string;
   model?: string;
   use_memory?: boolean;
+  disable_delegation?: boolean;
+  research_mode?: boolean;
+  thinking_pattern?: string;
 }
 
 export type BackgroundChatStatus = 'queued' | 'running' | 'done' | 'failed';

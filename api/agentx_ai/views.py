@@ -4,6 +4,7 @@ import binascii
 import json
 import logging
 import re
+from collections.abc import AsyncGenerator, Callable
 from typing import Any, cast
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -2557,65 +2558,52 @@ async def _resolve_model_budget(provider, model_id: str):
     return caps, context_window, max_output_override, max_output_tokens
 
 
-@csrf_exempt
-async def agent_chat_stream(request):
+def chat_turn(
+    data: dict[str, Any], outcome: dict[str, Any] | None = None, *, agent_chosen: bool = False,
+) -> Callable[[], AsyncGenerator[str]]:
+    """One chat turn, as the events of its stream. `data` is the body of a chat request.
+
+    Whatever runs a turn takes it from here: the chat endpoint, whose client follows the
+    events, and a background job, which nobody follows. A turn asks nothing of the request,
+    stores itself, and plays to its end whoever listens.
+
+    `outcome` is for a turn that nobody follows. It receives the conversation the turn is
+    stored under, and at the end its answer, tokens, time and `finish_reason`, the thread
+    that stores it (`storing`) and whether that worked (`stored`). Such a turn is kept in
+    the transcript even if its agent's memory is off: it can be read nowhere else.
+
+    `agent_chosen`: somebody gave the message to this agent, so an @name in it is about
+    whom it names, and not to them.
     """
-    Handle a streaming conversational message with the agent.
-
-    Returns Server-Sent Events (SSE) for real-time token streaming.
-    """
-    if request.method == 'OPTIONS':
-        response = JsonResponse({}, status=200)
-        response['Access-Control-Allow-Headers'] = 'Content-Type'
-        return response
-
-    if request.method != 'POST':
-        return JsonResponse({'error': 'Only POST requests allowed'}, status=405)
-
-    try:
-        data = json.loads(request.body.decode('utf-8'))
-        message = data.get("message")
-        # Vision input: refs to already-uploaded images (workspace_id/doc_id/media_type).
-        # Parsed into ImageRef objects below; an image-only turn may carry an empty message.
-        raw_images = data.get("images") or []
-        # Audio input: refs to already-uploaded clips (same shape, plus an optional
-        # cached `transcript` from a prior turn's STT fallback).
-        raw_audio = data.get("audio") or []
-        if not message and not raw_images and not raw_audio:
-            return JsonResponse({'error': 'Missing required field: message'}, status=400)
-        message = message or ""
-
-        session_id = data.get("session_id")
-        model = data.get("model")
-        profile_id = data.get("profile_id")  # Prompt profile
-        agent_profile_id = data.get("agent_profile_id")  # Agent profile (by profile id)
-        target_agent_id = data.get("target_agent_id")  # Route by Docker-style agent_id (16.2)
-        temperature = data.get("temperature")  # None if not specified
-        use_memory = data.get("use_memory", True)
-        workflow_id = data.get("workflow_id")  # Optional Agent Alloy workflow
-        workspace_id = data.get("workspace_id")  # Optional attached document workspace
-        # Per-conversation Solo mode: suppress ad-hoc delegation for this turn
-        # (tool + roster). Ignored under a workflow — a team run IS delegation.
-        disable_delegation = bool(data.get("disable_delegation", False))
-        # Per-conversation Research Mode: elevated search budget + rigorous,
-        # evidence-grounded, self-reviewing research prompt (gated by research.enabled).
-        research_mode = bool(data.get("research_mode", False))
-        # Per-turn thinking-pattern override (Thinking Patterns): one of the
-        # chat patterns / legacy strategy values, or None ⇒ profile/auto chain.
-        thinking_pattern_req = (str(data.get("thinking_pattern") or "").strip() or None)
-
-    except json.JSONDecodeError as e:
-        return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
-
-    # The session id is the conversation id the turns are stored under: one that
-    # is no UUID is refused here, before the run starts.
-    refused = refuse_conversation_id(session_id, "session_id")
-    if refused is not None:
-        return refused
-
-    # Effective Research Mode for this turn (requested AND enabled in config).
-    # Computed once here; read-only inside generate_sse (closure capture).
-    research_active = _research_active(research_mode)
+    ended: dict[str, Any] = {} if outcome is None else outcome
+    message = data.get("message") or ""
+    # Vision input: refs to already-uploaded images (workspace_id/doc_id/media_type).
+    # Parsed into ImageRef objects below; an image-only turn may carry an empty message.
+    raw_images = data.get("images") or []
+    # Audio input: refs to already-uploaded clips (same shape, plus an optional
+    # cached `transcript` from a prior turn's STT fallback).
+    raw_audio = data.get("audio") or []
+    session_id = data.get("session_id")
+    model = data.get("model")
+    profile_id = data.get("profile_id")  # Prompt profile
+    agent_profile_id = data.get("agent_profile_id")  # Agent profile (by profile id)
+    target_agent_id = data.get("target_agent_id")  # Route by Docker-style agent_id (16.2)
+    temperature = data.get("temperature")  # None if not specified
+    use_memory = data.get("use_memory", True)
+    kept_unread = outcome is not None and bool(use_memory)
+    workflow_id = data.get("workflow_id")  # Optional Agent Alloy workflow
+    workspace_id = data.get("workspace_id")  # Optional attached document workspace
+    # Per-conversation Solo mode: suppress ad-hoc delegation for this turn
+    # (tool + roster). Ignored under a workflow — a team run IS delegation.
+    disable_delegation = bool(data.get("disable_delegation", False))
+    # Per-turn thinking-pattern override (Thinking Patterns): one of the
+    # chat patterns / legacy strategy values, or None ⇒ profile/auto chain.
+    thinking_pattern_req = (str(data.get("thinking_pattern") or "").strip() or None)
+    # Per-conversation Research Mode: elevated search budget + rigorous,
+    # evidence-grounded, self-reviewing research prompt (gated by research.enabled).
+    # Effective for this turn when requested AND enabled in config; computed once
+    # here, read-only inside generate_sse (closure capture).
+    research_active = _research_active(bool(data.get("research_mode", False)))
 
     async def generate_sse():
         """Async generator that yields SSE events."""
@@ -2665,8 +2653,9 @@ async def agent_chat_stream(request):
         # in the message verbatim — it reads as natural addressing ("@Mobius, how
         # are you?") and the agent knows its own identity from the system prompt;
         # stripping it would leave a dangling fragment. Suppressed for workflow
-        # runs. Unmatched @tokens are plain text — never an error.
-        if not workflow_id:
+        # runs, and where somebody chose the agent. Unmatched @tokens are plain
+        # text — never an error.
+        if not workflow_id and not agent_chosen:
             from .agent.mentions import resolve_first_mention
 
             def _resolve_mention(tok):
@@ -2856,7 +2845,7 @@ async def agent_chat_stream(request):
         # Resolve conversation ID — must match session.id exactly so the
         # value we return to the client (`done.session_id`) round-trips back
         # into the same Session on the next request.
-        conv_id = session.id
+        conv_id = ended["session_id"] = session.id
         if use_memory and agent.memory:
             agent.memory.conversation_id = conv_id
 
@@ -3358,13 +3347,14 @@ async def agent_chat_stream(request):
                 def _run():
                     try:
                         mem = agent.memory
-                        if mem is None:
+                        if mem is None and not kept_unread:
                             return
                         from .streaming.persistence import (
-                            build_user_turn, build_tool_turns,
+                            TranscriptOnly, build_user_turn, build_tool_turns,
                             build_steer_turns, build_assistant_turn,
                             build_work_order_report_turns,
                         )
+                        store = mem or TranscriptOnly(agent.config.user_id or "default", agent.config.memory_channel)
 
                         # The turns are numbered from 0 to say their order within the
                         # exchange: the store allocates their positions.
@@ -3413,11 +3403,14 @@ async def agent_chat_stream(request):
                         # #5), keyed by the assistant turn's allocated position so the
                         # history backfill upserts the same row (no double-count). It
                         # mirrors the cost already written into that turn's metadata.
-                        if _persist_exchange(
-                            mem, conv_id, turns, asst=asst, asst_metadata=asst_metadata,
+                        ended["stored"] = _persist_exchange(
+                            store, conv_id, turns, asst=asst, asst_metadata=asst_metadata,
                             model=model, agent_id=agent_id,
-                        ):
-                            logger.debug(f"Stored {len(turns)} turns in memory for conversation {conv_id}")
+                        )
+                        if ended["stored"]:
+                            logger.debug(f"Stored {len(turns)} turns for conversation {conv_id}")
+                        if mem is None:
+                            return
 
                         # Procedural memory — encode loop (Slice 0): stage the
                         # highest-signal candidates from this turn. Corrections
@@ -3454,7 +3447,8 @@ async def agent_chat_stream(request):
                         logger.warning(f"Failed to store turns in memory: {mem_err}")
 
                 import threading
-                threading.Thread(target=_run, daemon=True).start()
+                ended.update(stored=False, storing=threading.Thread(target=_run, daemon=True))
+                ended["storing"].start()
 
             # In-turn context ceiling for the tool loop — the trajectory-compression
             # trigger base AND the hard truncation fallback. Derived from the model's
@@ -3631,6 +3625,11 @@ async def agent_chat_stream(request):
             final_finish_reason = loop_result.finish_reason if loop_result else None
             was_truncated = final_finish_reason == 'length'
 
+            ended.update(
+                answer=parsed.content, tokens=estimated_input + estimated_output, time_ms=total_time,
+                finish_reason=final_finish_reason,
+            )
+
             # Send completion event with enhanced metadata
             done_data = {
                 'task_id': task_id,
@@ -3681,7 +3680,7 @@ async def agent_chat_stream(request):
             logger.debug("Close event sent, stream should terminate now")
 
             # Persist the completed turn (background thread; closes the stream now).
-            if use_memory and agent.memory:
+            if (use_memory and agent.memory) or kept_unread:
                 asst_metadata = {
                     "model": model_id,
                     "provider": provider.name,
@@ -3806,18 +3805,49 @@ async def agent_chat_stream(request):
             except Exception:
                 pass
 
-    # Run the generator detached from this connection: a daemon thread drives
-    # it to completion (persisting turns regardless of whether a client is
-    # listening) while we merely *tail* the resulting Redis event stream. If the
-    # client disconnects (tab close/switch), the run keeps going and can be
-    # re-attached via /api/agent/chat/stream/attach. `generate_sse` references
-    # no `request` state after parsing, so handing it over as-is is safe.
+    return generate_sse
+
+
+@csrf_exempt
+async def agent_chat_stream(request):
+    """
+    Handle a streaming conversational message with the agent.
+
+    Returns Server-Sent Events (SSE) for real-time token streaming.
+    """
+    if request.method == 'OPTIONS':
+        response = JsonResponse({}, status=200)
+        response['Access-Control-Allow-Headers'] = 'Content-Type'
+        return response
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Only POST requests allowed'}, status=405)
+
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except json.JSONDecodeError as e:
+        return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
+    if not data.get("message") and not data.get("images") and not data.get("audio"):
+        return JsonResponse({'error': 'Missing required field: message'}, status=400)
+
+    # The session id is the conversation id the turns are stored under: one that
+    # is no UUID is refused here, before the run starts.
+    session_id = data.get("session_id")
+    refused = refuse_conversation_id(session_id, "session_id")
+    if refused is not None:
+        return refused
+
+    # Run the turn detached from this connection: a daemon thread drives it to
+    # completion (persisting turns regardless of whether a client is listening)
+    # while we merely *tail* the resulting Redis event stream. If the client
+    # disconnects (tab close/switch), the run keeps going and can be re-attached
+    # via /api/agent/chat/stream/attach.
     from .streaming.chat_run import start_chat_run, tail_chat_run
 
     run_id = start_chat_run(
-        generate_sse,
+        chat_turn(data),
         user_id=_bg_user_id(request),
-        message=message,
+        message=data.get("message") or "",
         session_id=session_id,
     )
 
@@ -4033,6 +4063,7 @@ def ambassador_relay(request):
         message=text,
         session_id=conversation_id,
         agent_profile_id=getattr(profile, "id", None),
+        agent_chosen=True,
     )
     return JsonResponse({"ok": True, "job_id": job_id})
 
@@ -4097,6 +4128,7 @@ def ambassador_dispatch(request):
         message=text,
         session_id=conversation_id,
         agent_profile_id=getattr(profile, "id", None),
+        agent_chosen=True,
     )
     return JsonResponse({"ok": True, "conversation_id": conversation_id, "job_id": job_id})
 
@@ -5070,8 +5102,12 @@ def chat_background(request):
         profile_id=data.get("profile_id"),
         agent_profile_id=data.get("agent_profile_id"),
         workflow_id=data.get("workflow_id"),
+        workspace_id=data.get("workspace_id"),
         model=data.get("model"),
+        thinking_pattern=data.get("thinking_pattern"),
         use_memory=bool(data.get("use_memory", True)),
+        disable_delegation=bool(data.get("disable_delegation", False)),
+        research_mode=bool(data.get("research_mode", False)),
     )
     return JsonResponse({"job_id": job_id, "status": "queued"}, status=202)
 

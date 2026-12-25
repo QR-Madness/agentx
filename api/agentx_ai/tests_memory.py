@@ -10164,6 +10164,25 @@ class EpisodicContractTest(TestCase):
             metadata={"agent_name": agent_name} if agent_name else {},
         )
 
+    def test_a_transcript_alone_is_read_and_not_remembered(self):
+        """For an agent whose memory is off: the turns are in their conversation, after the
+        turns memory holds, and memory has no copy of them."""
+        from agentx_ai.streaming.persistence import TranscriptOnly
+
+        user = str(uuid4())
+        self.addCleanup(forget_test_user, user, self.conversation)
+        self.episodic.store_turns([self._turn(0, "When does the committee meet?")], user_id=user, channel="minutes")
+        kept = TranscriptOnly(user, "minutes").store_turns([self._turn(0, "Who chairs it?"), self._turn(1, "Ada does.", role="assistant")])
+        self.assertEqual([turn.index for turn in kept], [1, 2])
+        said = self._rows(user, "SELECT turn_index, role, content, channel FROM conversation_logs WHERE conversation_id = :c ORDER BY turn_index", c=self.conversation)
+        self.assertEqual(said, [
+            (0, "user", "When does the committee meet?", "minutes"), (1, "user", "Who chairs it?", "minutes"), (2, "assistant", "Ada does.", "minutes"),
+        ])
+        self.assertEqual(self._rows(user, "SELECT turn_index FROM memory_turns WHERE conversation_id = :c", c=self.conversation), [(0,)])
+        self.assertEqual(self.episodic.store_transcript([], user_id=user), [])
+        with self.assertRaises(ValueError):
+            self.episodic.store_transcript([self._turn(0, "Whose is this?")])
+
     def _store_three(self, user: str | None = None, channel: str = "minutes") -> list[Turn]:
         turns = [
             self._turn(0, "When does the committee meet?"),

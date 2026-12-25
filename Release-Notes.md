@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.353 -->
+<!-- release-version: 0.21.354 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -24,7 +24,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **Memory lives in PostgreSQL alone; Neo4j is gone** — memory starts empty after updating (transcripts stay): export before, import after, as the self-hosting guide shows.
 - **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; built-in tools show plain names; emphasis marks what is selected, running or wrong.
 - **Settings that explain themselves** — search jumps to any setting, **Overview** says what to set up first.
-- **Model Providers, rebuilt** — link OpenRouter in one click (balance and spend on the card) or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
+- **Model Providers, rebuilt** — link OpenRouter in one click or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
 - **The whole organization on one chart** — **Open Organization** charts managers, teams and independents; drag to arrange, edit teams and roles in place.
 - **Extract: move memory out, safely** — evict a channel to the server vault: export → verify → wipe → receipt.
 - **Agents read the web more cheaply** — `web_extract` returns only the passages your query needs; per-turn budgets cap *calls and dollars*.
@@ -33,7 +33,8 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 
 ### Fixes
 
+- **An agent is the same wherever it works** — background and delegated work keeps its prompt, tools and project.
 - **Claude works again via Anthropic** — no temperature is sent to models that reject it.
 - **Turns and plans are recorded reliably** — a turn is saved once its transcript row is written; delegating no longer overwrites earlier turns; a plan closes its own goal.
-- **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists save; no false "100% context" after a change.
-- **Security updates** — a critical DOMPurify bypass; Tauri, torch, Django, PyJWT and MCP OAuth fixes; manager image pinned, CLI on PATH.
+- **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists save.
+- **Security updates** — a critical DOMPurify bypass; Tauri, torch, Django, PyJWT and MCP OAuth fixes.

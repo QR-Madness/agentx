@@ -112,7 +112,7 @@ For long jobs where you don't need live tokens, queue the turn instead and poll:
 
 ```
 POST /api/chat/background            → { "job_id": "…", "status": "queued" }
-GET  /api/chat/background/{job_id}    → status + result once complete
+GET  /api/chat/background/{job_id}    → status, then the response or the error
 ```
 
 See [API Endpoints: Background Chat](../api/endpoints.md#background-chat) for the full reference.

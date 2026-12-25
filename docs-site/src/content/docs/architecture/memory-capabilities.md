@@ -15,6 +15,7 @@ each one and how it feeds the others.
 | Capability | Layer | Status | Entrypoint (code) | Channel scope |
 |------------|-------|--------|-------------------|---------------|
 | Conversation capture | episodic | shipped | `AgentMemory.store_turns` / `store_turn` (`memory/interface.py`); transcript row via `memory/turn_log.py`, then the projection (`memory/episodic.py`) | active (+ `agent_id` on assistant turns) |
+| Transcript without memory | episodic | shipped | `EpisodicMemory.store_transcript`, for a background turn of an agent whose memory is off (`streaming/persistence.py::TranscriptOnly`) | active |
 | Semantic facts & entities | semantic | shipped | `learn_fact`, `upsert_entity` (`memory/semantic.py`) | per subject |
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
 | Procedural distillation + key procedures | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
@@ -127,8 +128,9 @@ budget after the preamble blocks): a post-turn pre-warm (`context.summary_trigge
 0.85 — pays the summarizer call in idle time) and a just-in-time backstop right before
 assembly (within `context.verbatim_budget_ratio`, 0.9). One pass runs per over-budget turn
 (state compaction by default; the legacy prose summary is the flag-off fallback — no
-double-compression). Every compaction call site — streaming, post-turn, background chat —
-routes through one shared target gate, so they can never compact into different objects.
+double-compression). Every compaction call site — before a streamed turn, after it, and in the
+chat that does not stream — routes through one shared target gate, so they can never compact into
+different objects.
 
 **Why rolling, not per-conversation.** Re-summarizing only the newly-aged-out turns (rather
 than re-summarizing the whole window at a checkpoint) keeps compaction incremental, and —

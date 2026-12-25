@@ -953,7 +953,11 @@ export function ChatPanel() {
         agent_profile_id: tabProfile?.id,
         model: activeTab.modelOverride || undefined,
         use_memory: useMemory,
+        disable_delegation: soloMode || undefined,
+        research_mode: researchMode || undefined,
+        thinking_pattern: thinkingPattern || undefined,
         workflow_id: activeTab.workflowId || undefined,
+        workspace_id: getMeta(activeTab.sessionId ?? activeTab.id).workspaceId || undefined,
       });
       setHasUnreadBgJobs(true);
     } catch (err) {
