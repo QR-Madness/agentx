@@ -162,7 +162,7 @@ double-compress the same content).
 
 ### Storage layers
 
-Every layer but working memory lives in PostgreSQL with pgvector; the ten memory tables force
+Every layer but working memory lives in PostgreSQL with pgvector; the memory tables force
 row-level security by user. Working memory is in Redis. The tables are listed in
 [Memory Architecture](./memory.md#database-schemas).
 

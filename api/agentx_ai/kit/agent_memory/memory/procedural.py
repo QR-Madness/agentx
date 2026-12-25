@@ -1,14 +1,12 @@
-"""Procedural memory: ``memory_procedures``, ``memory_strategies``, ``memory_tools``
-and ``memory_tool_invocations``.
+"""Procedural memory: ``memory_procedures``, ``memory_strategies`` and
+``memory_tool_invocations``.
 
 - **Every call names a user**, the reflex core included.
-- **A tool's statistics belong to a user.**
 - **A tool call in a conversation's first turn is recorded.** The conversation's
   row is made here if it is missing, which it is until that turn is stored.
 - **The call is recorded once**, whole: its input, output, outcome and latency are
   one row of ``memory_tool_invocations``.
-- **A strategy's tools are its own list.** There are no links from a strategy to
-  the tools' rows, so the statistics read the list.
+- **A strategy's tools are its own list**, by name.
 - **A strategy comes back with its channel**, and rows without their vector.
 
 ``stage_candidate``, ``count_candidates`` and ``mark_candidates`` work on the
@@ -75,20 +73,6 @@ _RECORD_INVOCATION = text("""
     VALUES
         (:user_id, :conversation_id, :turn_index, :tool_name, CAST(:tool_input AS jsonb),
          CAST(:tool_output AS jsonb), :success, :latency_ms, :channel)
-""")
-
-# A running mean: each call moves the average by its share of the calls so far.
-# Every right-hand side reads the row as it was before this call.
-_COUNT_TOOL_USE = text("""
-    INSERT INTO memory_tools (user_id, name, usage_count, success_count, avg_latency_ms)
-    VALUES (:user_id, :tool_name, 1, :succeeded, :latency_ms)
-    ON CONFLICT (user_id, name) DO UPDATE
-       SET avg_latency_ms = COALESCE(memory_tools.avg_latency_ms, EXCLUDED.avg_latency_ms)
-                            + (EXCLUDED.avg_latency_ms
-                               - COALESCE(memory_tools.avg_latency_ms, EXCLUDED.avg_latency_ms))
-                              / (memory_tools.usage_count + 1),
-           usage_count = memory_tools.usage_count + 1,
-           success_count = memory_tools.success_count + EXCLUDED.success_count
 """)
 
 _INSERT_PROCEDURE = text("""
@@ -278,8 +262,8 @@ class ProceduralMemory:
         turn_index: int | None = None,
         user_id: str | None = None,
     ) -> None:
-        """Record one tool call in a conversation of the user's and count it in
-        that user's statistics for the tool. `turn_id` is accepted and not stored."""
+        """Record one tool call in a conversation of the user's. `turn_id` is accepted
+        and not stored."""
         user = require_user(user_id)
         # What the call was given and gave back is JSON here, which holds no NUL.
         tool_input, tool_output = storable_json(tool_input), storable_json(tool_output)
@@ -298,65 +282,6 @@ class ProceduralMemory:
                 "latency_ms": int(latency_ms),
                 "channel": channel,
             })
-            session.execute(_COUNT_TOOL_USE, {
-                "user_id": user,
-                "tool_name": tool_name,
-                "succeeded": 1 if success else 0,
-                "latency_ms": float(latency_ms),
-            })
-
-    def get_tool_stats(
-        self,
-        task_type: str | None = None,
-        user_id: str | None = None,
-        channel: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """How the tools in the user's strategies have done, for strategies in
-        reach of `channel` and, with `task_type`, those whose context mentions it.
-        A tool counts once per strategy that uses it, and only once the user has
-        called it. With a task type the rows are ``tool``, ``successes``,
-        ``failures``, ``success_rate`` and ``avg_latency``, most successful first;
-        without, ``tool``, ``usage_count``, ``success_count``, ``success_rate``
-        and ``avg_latency``, most used first."""
-        scoped, params = channel_clause(channel, column="s.channel")
-        if task_type:
-            scoped += " AND strpos(s.context_pattern, :task_type) > 0"
-            params["task_type"] = task_type
-        totals = text(f"""
-            SELECT tool.name AS tool,
-                   CAST(sum(s.success_count) AS integer) AS successes,
-                   CAST(sum(s.failure_count) AS integer) AS failures,
-                   stats.avg_latency_ms AS avg_latency
-              FROM memory_strategies s
-             CROSS JOIN LATERAL (
-                 SELECT DISTINCT used.name FROM unnest(s.tool_sequence) AS used(name)
-             ) AS tool
-              JOIN memory_tools stats ON stats.user_id = s.user_id AND stats.name = tool.name
-             WHERE TRUE {scoped}
-             GROUP BY tool.name, stats.avg_latency_ms
-        """)  # noqa: S608 — constant fragments; values are bound
-        with user_scope(require_user(user_id)) as session:
-            tools = [dict(row) for row in session.execute(totals, params).mappings()]
-        for tool in tools:
-            tried = tool["successes"] + tool["failures"]
-            tool["success_rate"] = tool["successes"] / tried if tried else 0.5
-        if task_type:
-            tools.sort(key=lambda tool: (-tool["success_rate"], tool["tool"]))
-            return [
-                {key: tool[key] for key in ("tool", "successes", "failures", "success_rate", "avg_latency")}
-                for tool in tools
-            ]
-        tools.sort(key=lambda tool: (-(tool["successes"] + tool["failures"]), tool["tool"]))
-        return [
-            {
-                "tool": tool["tool"],
-                "usage_count": tool["successes"] + tool["failures"],
-                "success_count": tool["successes"],
-                "success_rate": tool["success_rate"],
-                "avg_latency": tool["avg_latency"],
-            }
-            for tool in tools
-        ]
 
     # -- procedures ---------------------------------------------------------
 

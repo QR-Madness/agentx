@@ -94,13 +94,11 @@ class ProceduralMemory:
                        from_conversation_id, success, user_id, channel) -> Strategy
     def find_strategies(task_description, top_k, user_id, channel) -> List[Strategy]
     def reinforce_strategy(strategy_id, success, user_id, channel) -> bool
-    def get_tool_stats(task_type, user_id, channel) -> List[Dict]
 ```
 
 **Storage:**
 - `memory_strategies` and `memory_procedures`, each row with its channel and its vector
 - `memory_tool_invocations`: every tool call, with its input, output, outcome and latency
-- `memory_tools`: a user's running statistics for each tool, which outlive the conversations
 
 **Learning Mechanism:**
 - Tracks success/failure counts for strategies
@@ -271,7 +269,7 @@ default).
 
 ### Memory Tables
 
-Ten tables hold memory. Every row has an owner: `user_id` is never empty, and it leads the primary
+These tables hold memory. Every row has an owner: `user_id` is never empty, and it leads the primary
 key of every table but `memory_tool_invocations`, whose rows are numbered. Foreign keys carry it, so
 a reference cannot leave its user. `embedder` names the model that made a row's vector. The columns
 below are the main ones.
@@ -436,17 +434,8 @@ CREATE TABLE memory_procedures (
 );
 ```
 
-#### memory_tools and memory_tool_invocations
+#### memory_tool_invocations
 ```sql
-CREATE TABLE memory_tools (
-    user_id             TEXT        NOT NULL,
-    name                TEXT        NOT NULL,
-    usage_count         INTEGER     NOT NULL DEFAULT 0,
-    success_count       INTEGER     NOT NULL DEFAULT 0,
-    avg_latency_ms      DOUBLE PRECISION,
-    PRIMARY KEY (user_id, name)
-);
-
 CREATE TABLE memory_tool_invocations (
     id                  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id             TEXT        NOT NULL,

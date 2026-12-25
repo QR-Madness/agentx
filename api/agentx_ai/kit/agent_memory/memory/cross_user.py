@@ -72,7 +72,7 @@ _NODE_TABLES = tuple(table for table in MEMORY_TABLES if table != "memory_edges"
 # The tables a user's memory can begin in.
 _OWNED = (
     "memory_conversations", "memory_entities", "memory_facts", "memory_goals",
-    "memory_strategies", "memory_procedures", "memory_tools",
+    "memory_strategies", "memory_procedures",
 )
 # The tables a channel's rows live in, and the name each goes by in a count.
 _CHANNEL_FAMILIES = (

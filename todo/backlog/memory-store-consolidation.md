@@ -521,8 +521,8 @@ job ran the suite against both backends.
         to compare (compares any two sets of runs since v0.21.343); Extract's refusal of a channel whose
         conversations continue elsewhere (open question 7), lifted (below); the per-tool statistics
         (`memory_tools`), which no envelope carries, so an import brings tool calls back
-        without them (not rebuilt: nothing in the product reads them, `get_tool_stats` has no
-        caller but its tests, so the question is whether to keep them); `/api/health` sent
+        without them (nothing in the product read them; the table and its code are gone since v0.21.352,
+        Alembic `0017`); `/api/health` sent
         `postgres_size_mb` as text and the other sizes as numbers (all numbers since v0.21.342);
         a full test pass leaves rows in the audit log.
 - [x] **After the cut — the names** (2026-12-24). The classes lost the `Pg` prefix and their
@@ -596,7 +596,7 @@ a row maps onto the pydantic models without a translation table; the two excepti
 | `memory_goals` | Goals | `parent_goal_id` is a foreign key that clears when the parent goes. Vector stored, not searched, so no index |
 | `memory_strategies` | Strategies | HNSW. `tool_sequence` is the array; there are no `USES_TOOL` rows |
 | `memory_procedures` | Procedures | HNSW |
-| `memory_tools` | A user's running statistics for a tool | Per user; the graph's `Tool` nodes were shared by every user |
+| `memory_tools` | A user's running statistics for a tool | Per user; the graph's `Tool` nodes were shared by every user. Gone since Alembic `0017`: nothing read them |
 | `memory_tool_invocations` | Tool calls | Cascades with its conversation. Carries the audit table's columns so `tool_invocations` can retire at the cut |
 | `memory_edges` | Many-to-many relationships | `(src_type, src_id, rel, predicate, dst_type, dst_id)`, with `confidence`, `props` and an optional `channel` (`predicate` was `label` until `0012`) |
 

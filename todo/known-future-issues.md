@@ -20,7 +20,7 @@ model download moved to the explicit `warmup_embeddings` step run only when the 
 open groundskeeping.
 
 **The transcript is not yet scoped by user in the database** — before Phase 19.4 (shared multi-tenant stack)
-- Memory itself is scoped by the database: each of the ten memory tables forces row-level security,
+- Memory itself is scoped by the database: every memory table forces row-level security,
   and a query sees the rows of the user it named and nothing if it named nobody (Decisions.md ADR-21).
 - The transcript (`conversation_logs`) is read and written by conversation and by channel. Its rows
   name their user since Alembic `0015`; row-level security on it is part of the multi-user track.
