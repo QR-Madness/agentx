@@ -1860,7 +1860,10 @@ class ForgettingWorkingMemoryTest(TestCase):
                                    ({"conversation_id": "c1"}, "working:ada:*:c1:*"), ({"channel": "a*[b]?"}, r"working:ada:a\*\[b\]\?:*:*")):
                 with self.subTest(**scope):
                     self.assertEqual(WorkingMemory.forget("ada", **scope), 0)
-                    get_client.return_value.scan_iter.assert_called_with(match=pattern)
+                    get_client.return_value.scan_iter.assert_called_with(match=pattern, count=1000)
+            for nobody in (None, "", " "):
+                with self.subTest(nobody=nobody), self.assertRaises(ValueError):
+                    WorkingMemory.forget(nobody, channel="study")
             get_client.return_value.delete.assert_not_called()
 
 
@@ -5225,9 +5228,11 @@ class OwnChannelGuardTest(TestCase):
     @staticmethod
     def _names(channel: Any, shared: tuple[Any, ...]) -> bool:
         """Whether `channel` (the argument as written) is one of `shared`, or a list
-        that holds one."""
+        that holds one. An empty list names none, as None does."""
         import ast
 
+        if isinstance(channel, ast.List | ast.Tuple) and not channel.elts:
+            return None in shared
         named = channel.elts if isinstance(channel, ast.List | ast.Tuple) else [channel]
         return any(isinstance(one, ast.Constant) and one.value in shared for one in named)
 
@@ -5248,8 +5253,9 @@ class OwnChannelGuardTest(TestCase):
             # one the wipe takes the channels the file names, which can be every one: they
             # are read here if the file is written out in the call.
             channel = keywords.get("channel")
-            if channel is None and call.args and isinstance(call.args[0], ast.Call):
-                channel = next((keyword.value for keyword in call.args[0].keywords if keyword.arg == "channels"), None)
+            file = call.args[0] if call.args else None
+            if channel is None and isinstance(file, ast.Call) and getattr(file.func, "id", None) == "MemoryExport":
+                channel = next((keyword.value for keyword in file.keywords if keyword.arg == "channels"), None)
             if channel is None or self._names(channel, self.SHARED):
                 shared.append(call.lineno)
         self.assertGreater(checked, 0, "no replace import was found: has the call's shape changed?")

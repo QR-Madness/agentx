@@ -6,6 +6,7 @@ import re
 
 from ..connections import RedisConnection
 from ..config import get_settings
+from .sql import require_user
 
 if TYPE_CHECKING:
     from ..audit import MemoryAuditLogger
@@ -44,15 +45,16 @@ class WorkingMemory:
         self.context_key = f"{self.session_key}:context"
 
     @staticmethod
-    def forget(user_id: str, *, channel: str | None = None, conversation_id: str | None = None) -> int:
+    def forget(user_id: str | None, *, channel: str | None = None, conversation_id: str | None = None) -> int:
         """Delete a user's working memory: in a channel, of a conversation (in every
-        channel), or all of it. Returns how many keys went."""
+        channel), or all of it. Returns how many keys went. Refuses a call without a user."""
         def literal(part: str | None) -> str:
             return "*" if part is None else re.sub(r"([*?\[\]\\])", r"\\\1", part)
 
         client = RedisConnection.get_client()
         # The turns, and one key for each value of the context (see `__init__`).
-        keys = list(client.scan_iter(match=f"working:{literal(user_id)}:{literal(channel)}:{literal(conversation_id)}:*"))
+        pattern = f"working:{literal(require_user(user_id))}:{literal(channel)}:{literal(conversation_id)}:*"
+        keys = list(client.scan_iter(match=pattern, count=1000))  # keys looked at in one round trip
         return cast(int, client.delete(*keys)) if keys else 0
 
     def add_turn(self, turn) -> None:
