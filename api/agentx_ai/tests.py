@@ -16906,7 +16906,7 @@ class ContextLedgerTest(TestCase):
 
 
 class SalientCoreTest(TestCase):
-    """Foundation #3 — stable high-salience core memory method."""
+    """Foundation #3 — the key facts."""
 
     def test_get_salient_facts_maps_and_orders(self):
         from agentx_ai.kit.agent_memory.memory import semantic as sem_mod

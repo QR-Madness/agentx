@@ -1,7 +1,7 @@
 """Semantic memory: ``memory_entities``, ``memory_facts`` and the ``memory_edges``
 that join them.
 
-- **Every call names a user**, the salient core included, and runs in that user's
+- **Every call names a user**, the key facts included, and runs in that user's
   row-level-security scope.
 - **An id belongs to its user.** An id is looked up among the user's own rows, and
   a link joins two of them.
@@ -722,7 +722,7 @@ class SemanticMemory:
 
     def forget_fact(self, fact_id: str, user_id: str, channel: str = "_global") -> dict[str, Any] | None:
         """Retire the user's fact from recall and keep it on record: it is no
-        longer searched or part of the salient core, and is still listed and
+        longer searched or among the key facts, and is still listed and
         readable by its id. Nothing about it changes but ``forgotten_at``, and a
         second call leaves the first time standing. Returns the fact, or None
         when the user has none by that id."""
@@ -925,9 +925,9 @@ class SemanticMemory:
         min_confidence: float = 0.0,
         user_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """The user's most salient current facts in `channels`: the stable core
-        that rides every turn. Superseded and forgotten facts and facts about the
-        past are left out."""
+        """The user's most salient current facts in `channels`: the key facts that
+        ride every turn. Superseded and forgotten facts and facts about the past
+        are left out."""
         if not channels:
             return []
         with user_scope(require_user(user_id)) as session:

@@ -2,7 +2,7 @@
 
 The shipped ``assemble_turn_context`` fits only the verbatim transcript and keeps
 *every* system block by fiat. As the preamble grows (checkpoints, scratchpad,
-summary, memory, participants, reflex core, the stable salient core, soon the
+summary, memory, participants, key procedures, key facts, soon the
 workspace manifest) those blocks silently crowd out the transcript.
 
 The ledger fixes that: each contributor registers a :class:`LedgerBlock` with a

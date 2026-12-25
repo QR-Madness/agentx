@@ -1,7 +1,7 @@
 """Procedural memory: ``memory_procedures``, ``memory_strategies`` and
 ``memory_tool_invocations``.
 
-- **Every call names a user**, the reflex core included.
+- **Every call names a user**, the key procedures included.
 - **A tool call in a conversation's first turn is recorded.** The conversation's
   row is made here if it is missing, which it is until that turn is stored.
 - **The call is recorded once**, whole: its input, output, outcome and latency are
@@ -422,7 +422,7 @@ class ProceduralMemory:
         limit: int = 5,
         user_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """The user's strongest procedures in `channels`: the reflex core that
+        """The user's strongest procedures in `channels`: the key procedures that
         rides every turn. Each is ``trigger``, ``body``, ``channel`` and
         ``strength``, with ``scope`` repeating the channel for the client that
         still reads it."""

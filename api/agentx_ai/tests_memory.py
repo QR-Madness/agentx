@@ -6136,7 +6136,7 @@ class BackfillAgentAttributionRenameTest(TestCase):
 
 
 class ProcedureReflexRenderTest(TestCase):
-    """Reflex core: distilled procedures render into the prompt context (Fix ③)."""
+    """Key procedures: distilled procedures render into the prompt context (Fix ③)."""
 
     def test_to_context_string_renders_procedures(self) -> None:
         from agentx_ai.kit.agent_memory.models import MemoryBundle

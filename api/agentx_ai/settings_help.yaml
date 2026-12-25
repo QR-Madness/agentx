@@ -923,26 +923,26 @@ memory:
       Default 100. Read together with the run interval below: the two decide how
       quickly a backlog clears.
 
-  # ── Always-on cores ────────────────────────────────────────────────────
+  # ── Always-on memory ───────────────────────────────────────────────────
   reflex_core_enabled:
-    summary: Put the most important procedures in every prompt.
+    summary: Put the key procedures in every prompt.
     what: >-
-      A small set of distilled procedures injected into the system prompt on
-      every turn, rather than retrieved when they happen to match.
+      The key procedures are the strongest of what the agent has distilled about how
+      you like work done. They are part of every prompt, rather than retrieved when
+      they happen to match.
     how: >-
-      Maintained, not searched: the core is chosen in the background and simply
-      *is there*, so a rule about how you like work done applies even when
-      nothing in your message would have retrieved it.
+      Maintained, not searched: the strongest ones simply *are there*, so a rule
+      applies even when nothing in your message would have retrieved it.
     why: >-
       Leave it on. Rules about working style are precisely the ones that never
       match a query — you do not ask about them, you expect them to be followed.
       Retrieval cannot deliver that; only always-on can.
     manage: >-
-      Everything in the core costs prompt tokens on every turn. That is the trade:
+      Key procedures cost prompt tokens on every turn. That is the trade:
       reliability for a small permanent overhead.
 
   reflex_core_limit:
-    summary: How many procedures ride in every prompt.
+    summary: How many key procedures ride in every prompt.
     what: >-
       The size of the always-on procedure set.
     how: >-
@@ -950,18 +950,19 @@ memory:
       but not automatic.
     why: >-
       Raise it if the agent follows your stated preferences inconsistently — the
-      relevant rule may simply be outside the core. Lower it to reclaim prompt
-      space; 0 disables the core without disabling distillation.
+      relevant rule may simply not be among them. Lower it to reclaim prompt
+      space; 0 leaves them out without turning distillation off.
     manage: >-
       Default 5. This is a per-turn cost on every conversation, so a large
       number here is one of the few settings that quietly raises the price of
       everything.
 
   salient_core_enabled:
-    summary: Put the most important *facts* in every prompt.
+    summary: Put the key facts in every prompt.
     what: >-
-      The fact-and-entity counterpart to the reflex core: a small set of
-      high-salience items always present rather than retrieved.
+      The key facts are the most important of what the agent knows, with the people
+      and things they are about. They are part of every prompt, as the key procedures
+      are, rather than retrieved.
     how: >-
       Also maintained rather than searched. These are the things it would be
       absurd for the agent to have to look up — who you are, what you are working
@@ -970,10 +971,10 @@ memory:
       Leave it on. It is what stops the agent needing a successful retrieval
       before it can behave as though it knows you.
     manage: >-
-      As with the reflex core, everything here is paid for on every turn.
+      As with the key procedures, everything here is paid for on every turn.
 
   salient_core_limit:
-    summary: How many facts ride in every prompt.
+    summary: How many key facts ride in every prompt.
     what: >-
       The size of the always-on fact set.
     how: >-
@@ -986,19 +987,19 @@ memory:
       that would be silently ignored, so the cap is honest rather than arbitrary.
 
   salient_core_min_salience:
-    summary: How important a fact must be to earn a permanent slot.
+    summary: How important a fact must be to become a key fact.
     what: >-
       A floor on salience for inclusion in the always-on set.
     how: >-
       Facts below the bar are excluded even when slots are free, so a thin
-      memory does not pad the core with trivia.
+      memory does not pad the prompt with trivia.
     why: >-
-      Raise it if the core is filling with things that are true but unimportant.
-      Lower it on a young install where nothing has accumulated enough salience
-      to qualify and the core sits empty.
+      Raise it if the key facts are filling with things that are true but
+      unimportant. Lower it on a young install where nothing has accumulated
+      enough salience to qualify.
     manage: >-
-      Default 0.6. Salience grows with reinforcement, so an empty core on a new
-      install is expected and usually resolves itself rather than needing this
+      Default 0.6. Salience grows with reinforcement, so having no key facts on a
+      new install is expected and usually resolves itself rather than needing this
       lowered.
 
   # ── Entity linking (backfill) ──────────────────────────────────────────

@@ -11,8 +11,16 @@
  * opened the config file.
  */
 
+/** Keys that keep an older name, and what they are called today. */
+const RENAMED: [key: string, name: string][] = [
+  ['salient_core', 'key_facts'],
+  ['reflex_core', 'key_procedures'],
+];
+
 function titleCase(segment: string): string {
-  return segment.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase());
+  return RENAMED.reduce((text, [key, name]) => text.replace(key, name), segment)
+    .replace(/_/g, ' ')
+    .replace(/^\w/, c => c.toUpperCase());
 }
 
 /** `search.max_results` → "Search · Max results". */

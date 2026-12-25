@@ -334,7 +334,7 @@ class MemoryBundle(BaseModel):
             )
             sections.append(f"## Active Goals\n{goals_text}")
 
-        # Reflex core (Slice 1): the always-on "how we work here" procedures — the
+        # Key procedures (Slice 1): the always-on "how we work here" procedures — the
         # delta a general model wouldn't already do by default. Maintained, not
         # searched, so it's injected every turn (see ProceduralMemory.get_reflex_procedures).
         if self.procedures:

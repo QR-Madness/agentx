@@ -2886,21 +2886,21 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `reflex_core_enabled`
 
-*Put the most important procedures in every prompt.*
+*Put the key procedures in every prompt.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** A small set of distilled procedures injected into the system prompt on every turn, rather than retrieved when they happen to match.
+**What it is.** The key procedures are the strongest of what the agent has distilled about how you like work done. They are part of every prompt, rather than retrieved when they happen to match.
 
-**How it works.** Maintained, not searched: the core is chosen in the background and simply *is there*, so a rule about how you like work done applies even when nothing in your message would have retrieved it.
+**How it works.** Maintained, not searched: the strongest ones simply *are there*, so a rule applies even when nothing in your message would have retrieved it.
 
 **When to change it.** Leave it on. Rules about working style are precisely the ones that never match a query — you do not ask about them, you expect them to be followed. Retrieval cannot deliver that; only always-on can.
 
-**Managing it.** Everything in the core costs prompt tokens on every turn. That is the trade: reliability for a small permanent overhead.
+**Managing it.** Key procedures cost prompt tokens on every turn. That is the trade: reliability for a small permanent overhead.
 
 ### `reflex_core_limit`
 
-*How many procedures ride in every prompt.*
+*How many key procedures ride in every prompt.*
 
 **Default:** `5` · **Range:** 0 to 20, procedures · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
@@ -2908,7 +2908,7 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **How it works.** The highest-ranked procedures fill the slots; the rest remain retrievable but not automatic.
 
-**When to change it.** Raise it if the agent follows your stated preferences inconsistently — the relevant rule may simply be outside the core. Lower it to reclaim prompt space; 0 disables the core without disabling distillation.
+**When to change it.** Raise it if the agent follows your stated preferences inconsistently — the relevant rule may simply not be among them. Lower it to reclaim prompt space; 0 leaves them out without turning distillation off.
 
 **Managing it.** Default 5. This is a per-turn cost on every conversation, so a large number here is one of the few settings that quietly raises the price of everything.
 
@@ -2970,21 +2970,21 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `salient_core_enabled`
 
-*Put the most important *facts* in every prompt.*
+*Put the key facts in every prompt.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** The fact-and-entity counterpart to the reflex core: a small set of high-salience items always present rather than retrieved.
+**What it is.** The key facts are the most important of what the agent knows, with the people and things they are about. They are part of every prompt, as the key procedures are, rather than retrieved.
 
 **How it works.** Also maintained rather than searched. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need.
 
 **When to change it.** Leave it on. It is what stops the agent needing a successful retrieval before it can behave as though it knows you.
 
-**Managing it.** As with the reflex core, everything here is paid for on every turn.
+**Managing it.** As with the key procedures, everything here is paid for on every turn.
 
 ### `salient_core_limit`
 
-*How many facts ride in every prompt.*
+*How many key facts ride in every prompt.*
 
 **Default:** `8` · **Range:** 0 to 10, facts · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
@@ -2998,17 +2998,17 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `salient_core_min_salience`
 
-*How important a fact must be to earn a permanent slot.*
+*How important a fact must be to become a key fact.*
 
 **Default:** `0.6` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
 **What it is.** A floor on salience for inclusion in the always-on set.
 
-**How it works.** Facts below the bar are excluded even when slots are free, so a thin memory does not pad the core with trivia.
+**How it works.** Facts below the bar are excluded even when slots are free, so a thin memory does not pad the prompt with trivia.
 
-**When to change it.** Raise it if the core is filling with things that are true but unimportant. Lower it on a young install where nothing has accumulated enough salience to qualify and the core sits empty.
+**When to change it.** Raise it if the key facts are filling with things that are true but unimportant. Lower it on a young install where nothing has accumulated enough salience to qualify.
 
-**Managing it.** Default 0.6. Salience grows with reinforcement, so an empty core on a new install is expected and usually resolves itself rather than needing this lowered.
+**Managing it.** Default 0.6. Salience grows with reinforcement, so having no key facts on a new install is expected and usually resolves itself rather than needing this lowered.
 
 ### `semantic_duplicate_threshold`
 
