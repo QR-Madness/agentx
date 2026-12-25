@@ -7253,7 +7253,7 @@ class EvalRecallSeedAndArmTest(MemoryTestBase):
         self.assertEqual((left(f"{uid}_main"), left(lookalike)), (1, 1))
 
         with _patch.multiple(ec, EVAL_USER=uid, CHANNEL_PREFIX=uid):
-            ec.Command()._cleanup([])
+            ec.Command()._cleanup()
         self.assertEqual((left(f"{uid}_main"), left(lookalike)), (0, 1))
 
     def test_settings_unpinned_after_arm_exception(self) -> None:
@@ -9899,7 +9899,7 @@ class StoreCallersTest(TestCase):
                 with self.assertRaises(ValueError):
                     harness.wipe_channel_prefix(prefix)
                 with self.assertRaises(ValueError):
-                    harness.wipe_eval_run(prefix, "eval-user", ["search"])
+                    harness.wipe_eval_run(prefix, "eval-user")
         across_users.assert_not_called()
 
     def test_every_kind_of_edge_memory_is_built_from_is_one_an_import_refuses(self):
@@ -12295,7 +12295,7 @@ class ProceduralContractTest(TestCase):
 
     def _wipe(self, user_id: str) -> None:
         with self.scope.user_scope(user_id) as session:  # the user's own rows; edges and calls go with them
-            for table in ("memory_procedures", "memory_strategies", "memory_tools", "memory_conversations"):
+            for table in ("memory_procedures", "memory_strategies", "memory_conversations"):
                 session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
 
     def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
@@ -12447,39 +12447,6 @@ class ProceduralContractTest(TestCase):
         self.assertIsInstance(rows[0]["last_used"], str)
         self.assertEqual(self.procedural.list_strategies(self.ada, channel="_global"), ([], 0))
 
-    def test_tool_calls_are_counted_and_show_in_the_statistics_of_strategies(self):
-        search, summarise = f"search-{self.tag}", f"summarise-{self.tag}"
-        conversation = str(uuid4())
-        for tool, worked, took in ((search, True, 100), (search, False, 300), (summarise, True, 40)):
-            self.procedural.record_invocation(
-                conversation_id=conversation, turn_id=None, tool_name=tool, tool_input={"about": "sources"},
-                tool_output={"found": 3}, success=worked, latency_ms=took, channel=self.channel, turn_index=0,
-                user_id=self.ada,
-            )
-        self._strategy("compare two sources before answering", axis=30, tools=(search, summarise, search))
-        self._strategy("ask the user to choose a source", axis=31, tools=(search,), success=False)
-
-        stats = {row["tool"]: row for row in self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)}
-        self.assertEqual(set(stats), {search, summarise})
-        self.assertEqual(
-            set(stats[search]), {"tool", "usage_count", "success_count", "success_rate", "avg_latency"},
-        )
-        # A tool counts once per strategy that uses it; its latency is the mean of its calls.
-        self.assertEqual(
-            (stats[search]["usage_count"], stats[search]["success_count"], stats[search]["success_rate"]),
-            (2, 1, 0.5),
-        )
-        self.assertAlmostEqual(stats[search]["avg_latency"], 200.0, places=3)
-        self.assertEqual((stats[summarise]["usage_count"], stats[summarise]["success_rate"]), (1, 1.0))
-        self.assertAlmostEqual(stats[summarise]["avg_latency"], 40.0, places=3)
-
-        by_task = self.procedural.get_tool_stats(task_type="comparing", user_id=self.ada, channel=self.channel)
-        self.assertEqual([row["tool"] for row in by_task], [summarise, search])  # most successful first
-        self.assertEqual(
-            set(by_task[0]), {"tool", "successes", "failures", "success_rate", "avg_latency"},
-        )
-        self.assertEqual(self.procedural.get_tool_stats(task_type="gardening", user_id=self.ada, channel=self.channel), [])
-
     def test_a_tool_call_whose_input_or_output_holds_a_nul_character_is_recorded(self):
         # What a call was given and gave back is kept as JSON in PostgreSQL, which holds no NUL and
         # has no word for an infinity.
@@ -12494,17 +12461,12 @@ class ProceduralContractTest(TestCase):
             self._recorded(tool),
             [({"path": "ab"}, {"read": ["firstsecond"], "score": None, "cut": "x\ufffd"})],
         )
-        self._strategy("read the file before quoting it", axis=32, tools=(tool,))
-        (stats,) = self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)
-        self.assertEqual((stats["tool"], stats["usage_count"]), (tool, 1))
-        self.assertAlmostEqual(stats["avg_latency"], 70.0, places=3)
 
     def test_every_call_names_a_user(self):
         self.placed.place("t\nb", 20)
         self.placed.place("d", 30)
         calls = (
             lambda: self.procedural.record_invocation("c", None, "tool", {}, None, True, 5),
-            lambda: self.procedural.get_tool_stats(),
             lambda: self.procedural.learn_procedure(trigger="t", body="b"),
             lambda: self.procedural.reinforce_procedure("p"),
             lambda: self.procedural.find_procedures("t\nb"),
@@ -12541,21 +12503,6 @@ class ProceduralContractTest(TestCase):
             [("search", 0, {"about": "sources"}, {"found": 3}, True, 120, self.channel),
              ("search", None, {"about": "more"}, None, False, 80, self.channel)],
         )
-        self.assertEqual(
-            self._rows(self.ada, "SELECT name, usage_count, success_count, avg_latency_ms FROM memory_tools"),
-            [("search", 2, 1, 100.0)],
-        )
-
-    def test_a_tools_statistics_are_the_users_own(self):
-        for user, took in ((self.ada, 100), (self.grace, 900), (self.grace, 700)):
-            self.procedural.record_invocation(
-                str(uuid4()), None, "search", {}, "ok", True, took, channel=self.channel, user_id=user,
-            )
-        self._strategy("compare two sources before answering", axis=30, tools=("search",))
-        stats = self.procedural.get_tool_stats(user_id=self.ada, channel=self.channel)
-        # Another user's slow calls do not move this user's average.
-        self.assertEqual([(row["tool"], row["avg_latency"]) for row in stats], [("search", 100.0)])
-        self.assertEqual(self.procedural.get_tool_stats(user_id=self.grace, channel=self.channel), [])
 
     def test_the_reflex_core_the_search_and_the_count_are_the_users_own(self):
         mine = self._procedure("when presenting a recommendation", "give the options", axis=20)
@@ -13568,7 +13515,7 @@ class CrossUserContractTest(TestCase):
     def _wipe(self, user_id: str) -> None:
         with self.scope.user_scope(user_id) as session:
             for table in ("memory_facts", "memory_entities", "memory_strategies", "memory_procedures",
-                          "memory_tools", "memory_conversations"):
+                          "memory_conversations"):
                 session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
 
     def _rows(self, user_id: str, sql: str, **params) -> list[tuple]:
@@ -14555,8 +14502,8 @@ class CrossUserContractTest(TestCase):
 
         for refused in ("", "_", self.channel):  # a run is named by the prefix of its eval channels
             with self.assertRaises(ValueError):
-                harness.wipe_eval_run(refused, self.ada, [tool])
-        harness.wipe_eval_run(prefix, self.ada, [tool])
+                harness.wipe_eval_run(refused, self.ada)
+        harness.wipe_eval_run(prefix, self.ada)
         self.assertEqual(harness.channel_contents(channel), ([], [], []))
         self.assertIsNone(harness.learned_strategy(channel))
 
@@ -15171,7 +15118,7 @@ class CrossUserContractTest(TestCase):
             [(kept.claim, [room.name, chair.name])],  # by name
         )
 
-    def test_a_run_wipe_takes_every_row_of_the_eval_user_and_no_tool_of_anothers(self):
+    def test_a_run_wipe_takes_every_row_of_the_eval_user_and_the_runs_channels_of_another(self):
         harness = self.store.eval_harness()
         prefix = f"_eval{self.tag}_"
         channel, tool = prefix + "case", f"notes-{self.tag}"
@@ -15190,23 +15137,19 @@ class CrossUserContractTest(TestCase):
         beside = self._entity(f"Beside {self.tag}", user=self.grace)
         self._edge(self.grace, outside.id, "said in the run", beside.id, channel=channel)
 
-        harness.wipe_eval_run(prefix, self.ada, [tool])
+        harness.wipe_eval_run(prefix, self.ada)
 
         left = {}
         for table in self.scope.MEMORY_TABLES:
             ((count,),) = self._rows(self.ada, f"SELECT count(*) FROM {table}")  # noqa: S608 — constants
             if count:
                 left[table] = count
-        self.assertEqual(left, {})  # whatever the channel: the promoted copy and the tool's statistics too
+        self.assertEqual(left, {})  # whatever the channel: the promoted copy too
         for entity in (promoted, elsewhere):
             self.assertEqual(self._get(self.ada, "entity", entity.id, "name"), (None,))
-        # The other user: out of the run's channels, with the rest and the tool's statistics kept.
+        # The other user: out of the run's channels, with the rest kept.
         for entity in (outside, beside):
             self.assertEqual(self._get(self.grace, "entity", entity.id, "name"), (entity.name,))
-        self.assertEqual(
-            self._everyone("SELECT user_id, usage_count FROM memory_tools WHERE name = :tool", tool=tool),
-            [(self.grace, 2)],
-        )
         # A row goes with the channel it carries. The conversation in the run went with its turns and
         # its call; the one elsewhere stays with its turns, and loses the call recorded in the run.
         self.assertEqual(

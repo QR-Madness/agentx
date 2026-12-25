@@ -45,7 +45,6 @@ MEMORY_TABLES: tuple[str, ...] = (
     "memory_goals",
     "memory_strategies",
     "memory_procedures",
-    "memory_tools",
     "memory_tool_invocations",
     "memory_edges",
 )

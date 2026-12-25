@@ -19,9 +19,8 @@ app calls this class.
 - **A live fact is one that is neither superseded nor forgotten.**
 - **A conversation has one outcome.** It is two columns of the conversation, so
   seeding an outcome again replaces the one before.
-- **The eval user is its rows.** Every row has an owner, tool statistics included,
-  so the run's wipe removes every row the eval user owns and nothing of a run is
-  left behind.
+- **The eval user is its rows.** Every row has an owner, so the run's wipe removes
+  every row the eval user owns and nothing of a run is left behind.
 - **A wipe takes the rows that carry the channel,** relationships asserted in it
   included.
 - **A wipe by channel prefix reaches every user's rows,** so it takes only a prefix
@@ -230,11 +229,9 @@ class EvalHarness:
             found = session.execute(_LEARNED_STRATEGY, {"channel": channel}).mappings().first()
             return dict(found) if found is not None else None
 
-    def wipe_eval_run(self, prefix: str, user_id: str, tool_names: list[str]) -> None:
+    def wipe_eval_run(self, prefix: str, user_id: str) -> None:
         """DESTROY one consolidation eval run, in one transaction: every row in a
-        `prefix` channel, whoever owns it, and every row the eval user owns, its
-        tool statistics included. `tool_names` is unused here: the eval user's
-        tools go with the rest of its rows, and nobody else's are the run's. A
+        `prefix` channel, whoever owns it, and every row the eval user owns. A
         prefix that is not of eval channels is refused (``eval_prefix``)."""
         user = require_user(user_id)
         prefix = eval_prefix(prefix)

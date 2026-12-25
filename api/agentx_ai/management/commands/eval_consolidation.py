@@ -585,13 +585,12 @@ class Command(BaseCommand):
         return self._score_procedural_case(case) if case.is_procedural else self._score_case(case)
 
     # -- cleanup -------------------------------------------------------------
-    def _cleanup(self, cases):
+    def _cleanup(self):
         from agentx_ai.kit.agent_memory.connections import get_postgres_session
         from agentx_ai.kit.agent_memory.memory.backend import cross_user_store
         from sqlalchemy import text
-        # Every row the eval user owns goes, tool statistics included.
-        eval_tools = sorted({t for c in cases if c.is_procedural for t in c.tool_sequence})
-        cross_user_store().eval_harness().wipe_eval_run(CHANNEL_PREFIX, EVAL_USER, eval_tools)
+        # Every row the eval user owns goes.
+        cross_user_store().eval_harness().wipe_eval_run(CHANNEL_PREFIX, EVAL_USER)
         try:
             with get_postgres_session() as ses:
                 # starts_with, not LIKE: in a LIKE pattern each "_" of the prefix
@@ -686,7 +685,7 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(
                     f"\n--keep set: eval data left under channels '{CHANNEL_PREFIX}*'"))
             else:
-                self._cleanup(cases)
+                self._cleanup()
                 self.stdout.write("\ncleaned up seeded eval data")
 
     def _run_eval(self, cases, model, opts):

@@ -32,7 +32,7 @@ graph TB
 | `memory_conversations`, `memory_turns` | Conversations and turns as memory sees them, each turn with its vector |
 | `memory_entities`, `memory_facts`, `memory_edges` | What memory knows, and how it is related |
 | `memory_goals`, `memory_strategies`, `memory_procedures` | Goals, learned strategies and distilled procedures |
-| `memory_tools`, `memory_tool_invocations` | Tool calls, and each user's running statistics per tool |
+| `memory_tool_invocations` | Tool calls |
 | `procedure_candidates` | Corrections and rules waiting to be distilled into procedures |
 | `conversation_logs` | The transcript: every turn of every conversation |
 | `conversation_state`, `conversation_meta` | A conversation's working state, title and archive flag |
@@ -275,7 +275,7 @@ the library default, but pinning it means a future default can't change them.
 
 ### Row-Level Security
 
-Each of the ten memory tables forces row-level security. The API names the user at the start of each
+Every memory table forces row-level security. The API names the user at the start of each
 transaction, and the database then shows and accepts that user's rows only; a transaction that names
 nobody sees nothing. Maintenance that spans users (finding the
 conversations to consolidate, decay, cleanup) runs under a second role made for it.

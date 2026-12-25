@@ -37,7 +37,7 @@ Rules (enforced by scripts/check_alembic.py in `task docs:check`)
 
 Memory tables (0009 to 0013 — Decisions.md ADR-21)
 --------------------------------------------------
-The ten `memory_*` tables of 0009 force row-level security (0010): a transaction
+The `memory_*` tables of 0009 force row-level security (0010): a transaction
 sees the rows of the user it named with `SET LOCAL agentx.user_id`, and nothing
 if it named nobody. The app enters a scope only through
 `api/agentx_ai/kit/agent_memory/memory/scope.py`.
@@ -72,6 +72,9 @@ conversation keeps its two coarse marks.
 is on its row in `memory_turns`, the only place a search reads it. It also drops
 `tool_invocations` (a tool call is a row of `memory_tool_invocations`) and
 `memory_timeline`. A downgrade makes the column and the two tables again, empty.
+
+0017 drops `memory_tools`, a running count of each tool's calls. The calls stay in
+`memory_tool_invocations`. A downgrade makes the table again, empty.
 
 Under row-level security only a leakproof condition can be an index condition:
 equality is, `lower()`, `LIKE` and the text-search match are not. An index on an
