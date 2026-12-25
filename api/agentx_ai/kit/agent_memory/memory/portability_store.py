@@ -60,8 +60,10 @@ from sqlalchemy.exc import DBAPIError
 
 from ..connections import get_postgres_session
 from ..models import compute_claim_hash, storable_json, storable_text
+from . import turn_log
 from .scope import enter_user_scope, leave_scope, user_scope
 from .sql import embedder_name, require_user, vector_literal
+from .turn_log import THEIRS
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -172,9 +174,8 @@ _FAMILY_TABLES = (
     ("tool_invocations", "memory_tool_invocations"),
 )
 
-# The user's transcript rows and those that name nobody, and whether the user's memory
-# holds a row's conversation (asked in the user's scope, which sees no one else's).
-_THEIRS = "(user_id = :user_id OR user_id IS NULL)"
+# Whether the user's memory holds a transcript row's conversation (asked in the user's
+# scope, which sees no one else's).
 _IN_MEMORY = """EXISTS (SELECT 1 FROM memory_conversations held
                          WHERE held.id = CAST(conversation_logs.conversation_id AS text))"""
 
@@ -870,7 +871,7 @@ class PortabilityStore:
         out["pg_conversation_logs"] = _rows(session, f"""
             SELECT CAST(conversation_id AS text) AS conversation_id, turn_index, timestamp, role, content,
                    content_hash, token_count, model, channel, agent_id, metadata
-              FROM conversation_logs WHERE {scope()} AND {_THEIRS} AND {_IN_MEMORY}
+              FROM conversation_logs WHERE {scope()} AND {THEIRS} AND {_IN_MEMORY}
              ORDER BY conversation_id, turn_index
         """, {**params, "user_id": user_id})  # noqa: S608
         return out
@@ -892,7 +893,7 @@ class PortabilityStore:
             for family, select in _edge_selects(chans, include_global=False).items()
         ]
         parts.append(f"""
-            SELECT 'pg_conversation_logs', count(*) FROM conversation_logs WHERE {exact} AND {_THEIRS} AND {_IN_MEMORY}
+            SELECT 'pg_conversation_logs', count(*) FROM conversation_logs WHERE {exact} AND {THEIRS} AND {_IN_MEMORY}
         """)  # noqa: S608 — constants
         with user_scope(require_user(user_id)) as session:
             rows = session.execute(text(" UNION ALL ".join(parts)), params).all()
@@ -904,7 +905,7 @@ class PortabilityStore:
         Extract leaves them where they are."""
         outside = text(f"""
             SELECT count(*) FROM conversation_logs
-             WHERE {_scope('channel', channels, include_global=False)} AND {_THEIRS} AND NOT {_IN_MEMORY}
+             WHERE {_scope('channel', channels, include_global=False)} AND {THEIRS} AND NOT {_IN_MEMORY}
         """)  # noqa: S608 — the scope is this module's own text; values are bound
         with user_scope(require_user(user_id)) as session:
             return int(session.execute(outside, {"user_id": user_id, "channels": channels}).scalar_one())
@@ -948,6 +949,13 @@ class PortabilityStore:
                     raise
                 logger.info("Extract's wipe was overtaken by another write to its channels")
         raise ChannelsChanged("the channels were written to each time they were to be wiped")
+
+    def wipe_transcript(self, user_id: str | None, channel: str | list[str] | None) -> int:
+        """Delete the user's transcript in `channel` (exact match; None or ``_all`` is every
+        channel), and say how many turns went. Replace-mode import's: the memory of the
+        channels is wiped by `write_collections`."""
+        with get_postgres_session() as session:
+            return turn_log.remove(session, user_id=user_id, channels=_named(channel))
 
     def _wipe_scope(self, session: Session, channel: str | list[str] | None) -> dict[str, int]:
         """Delete the scope's rows in `channel` (exact match, no ``_global`` spill;

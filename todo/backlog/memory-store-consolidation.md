@@ -409,8 +409,8 @@ job ran the suite against both backends.
             flat error body before any work starts (`utils.responses.refuse_conversation_id`);
             a canonical UUID is used exactly as given, and no id is made by the server as
             before;
-          - a transcript wipe by user (a replace import and Extract clear a channel's
-            transcript rows whatever user they name): the multi-user track.
+          - a transcript wipe by user: done in v0.21.351 (`turn_log.remove`, for a replace import
+            and the two delete endpoints; Extract deletes the rows that its file holds).
 - [x] **Slice 4 — parity gate** (done 2026-12-24, v0.21.339). `eval_recall` on both stores over
       the golden set (52 queries; the nine arms that need no language model), each store seeded
       from the same corpus by the same embedder, in alternating runs, compared with
@@ -1048,9 +1048,8 @@ graph's order; and the decay test would have passed with every row in one pass.
   its keyword search; the twin adds the vector search, because the copy keeps its vector. A
   copy also does not follow its source when that is superseded or forgotten, on either store.
   Both belong to recall and to the semantic twin, and to Slice 4, where recall is measured.
-- *The channel delete endpoint* removes the requesting user's memory and every user's
-  transcript and working-memory rows for the channel. The same thing while the API has one
-  user; 3f gives the transcript its owner.
+- *The channel delete endpoint* removes the requesting user's memory, and since v0.21.351 only
+  that user's transcript and working memory of the channel.
 - *The storage endpoint* reports the memory tables under `neo4j_size_mb`, inside what
   `postgres_size_mb` already counts. The field is renamed at the cut.
 - *A reset* rewrites every marked turn in one statement, the cost the decay passes avoid. It is

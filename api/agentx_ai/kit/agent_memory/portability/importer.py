@@ -45,34 +45,6 @@ _IMPORT_EMBED_CHUNK = 128
 _IMPORT_EMBED_TIMEOUT_S = 600.0
 
 
-# The tables beside the memory store that an export carries and a wipe of its
-# channels empties: the transcript.
-TRANSCRIPT_TABLES = ("conversation_logs",)
-
-
-def wipe_transcript(channel: str | list[str] | None) -> dict[str, int]:
-    """Delete the rows of `TRANSCRIPT_TABLES` in `channel` (exact match).
-
-    The wipe is by channel alone, whatever user a row names, so None / "_all"
-    clears every row, as the memory store's wipe-all does.
-    Returns per-table deleted counts. Replace-mode import's; Extract deletes the rows
-    its artifact holds and no others (`PortabilityStore.wipe_channels`).
-    """
-    from ..query_utils import SQLFilterBuilder
-
-    chan: str | list[str] | None = None if channel in (None, "_all") else channel
-    counts: dict[str, int] = {}
-    with get_postgres_session() as session:
-        for table in TRANSCRIPT_TABLES:
-            builder = SQLFilterBuilder().add_channel_filter(chan, include_global=False)
-            where = builder.build()
-            result = session.execute(
-                text(f"DELETE FROM {table} {where}"), builder.params  # noqa: S608 — fixed table names, bound params
-            )
-            counts[f"pg_{table}"] = result.rowcount or 0  # pyright: ignore[reportAttributeAccessIssue]
-    return counts
-
-
 # -- The transcript's rows and their turns ---------------------------------
 
 # A transcript row is the file's at its place, with two exceptions: another user's
@@ -218,9 +190,13 @@ class MemoryImporter:
             self.user_id, export, replace=(mode == "replace"), channel=wipe_channel
         )
 
-        # Replace mode also clears the transcript of the wiped channel(s), so it
-        # holds what the store holds.
-        pg_wiped = wipe_transcript(wipe_channel) if mode == "replace" else None
+        # Replace mode also clears the user's transcript of the wiped channel(s). A place
+        # that another user's turn holds stays theirs: the file's turn is then in the store
+        # and not in the transcript, and the count of what was imported says so.
+        pg_wiped = (
+            {"pg_conversation_logs": portability_store().wipe_transcript(self.user_id, wipe_channel)}
+            if mode == "replace" else None
+        )
 
         pg_logs = self._import_pg_logs(export.pg_conversation_logs, export.turns)
 

@@ -6369,8 +6369,10 @@ def memory_conversation_delete(request, conversation_id):
 
     DELETE: Remove the conversation's turns from memory, the transcript, and Redis.
     """
-    from .kit.agent_memory.connections import PostgresConnection, RedisConnection
+    from .kit.agent_memory.connections import get_postgres_session
+    from .kit.agent_memory.memory import turn_log
     from .kit.agent_memory.memory.backend import episodic_memory
+    from .kit.agent_memory.memory.working import WorkingMemory
 
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
@@ -6394,30 +6396,18 @@ def memory_conversation_delete(request, conversation_id):
         except Exception as e:
             logger.warning(f"Error deleting conversation from the memory store: {e}")
 
-        # Delete from PostgreSQL
+        # Delete the user's turns from the transcript
         try:
-            pg_conn: Any = PostgresConnection.get_engine().raw_connection()
-            try:
-                with pg_conn.cursor() as cursor:
-                    cursor.execute(
-                        "DELETE FROM conversation_logs WHERE conversation_id = %s",
-                        (conversation_id,)
-                    )
-                    deleted_counts["postgres_rows"] += cursor.rowcount
-                    pg_conn.commit()
-            finally:
-                pg_conn.close()
+            with get_postgres_session() as session:
+                deleted_counts["postgres_rows"] += turn_log.remove(
+                    session, user_id=DEFAULT_USER_ID, conversation_id=conversation_id
+                )
         except Exception as e:
             logger.warning(f"Error deleting conversation from PostgreSQL: {e}")
 
         # Delete from Redis: working memory for this conversation
         try:
-            redis_client = RedisConnection.get_client()
-            pattern = f"working:*:*:{conversation_id}"
-            keys = cast(list, redis_client.keys(pattern))
-            if keys:
-                deleted_counts["redis_keys"] = len(keys)
-                redis_client.delete(*keys)
+            deleted_counts["redis_keys"] = WorkingMemory.forget(DEFAULT_USER_ID, conversation_id=conversation_id)
         except Exception as e:
             logger.warning(f"Error deleting conversation from Redis: {e}")
 
@@ -6514,8 +6504,10 @@ def memory_channel_delete(request, name):
 
     DELETE: Remove the channel and all associated data
     """
-    from .kit.agent_memory.connections import PostgresConnection, RedisConnection
+    from .kit.agent_memory.connections import get_postgres_session
+    from .kit.agent_memory.memory import turn_log
     from .kit.agent_memory.memory.backend import cross_user_store
+    from .kit.agent_memory.memory.working import WorkingMemory
 
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
@@ -6545,31 +6537,16 @@ def memory_channel_delete(request, name):
         # Delete from the memory store
         deleted_counts.update(cross_user_store().delete_channel(name, user_id=DEFAULT_USER_ID))
 
-        # Delete from PostgreSQL
+        # Delete the user's turns from the transcript
         try:
-            pg_conn: Any = PostgresConnection.get_engine().raw_connection()
-            try:
-                with pg_conn.cursor() as cursor:
-                    cursor.execute(
-                        "DELETE FROM conversation_logs WHERE channel = %s",
-                        (name,)
-                    )
-                    deleted_counts["postgres_rows"] += cursor.rowcount
-
-                    pg_conn.commit()
-            finally:
-                pg_conn.close()
+            with get_postgres_session() as session:
+                deleted_counts["postgres_rows"] += turn_log.remove(session, user_id=DEFAULT_USER_ID, channels=[name])
         except Exception as e:
             logger.warning(f"Error deleting from PostgreSQL: {e}")
 
         # Delete from Redis
         try:
-            redis_client = RedisConnection.get_client()
-            pattern = f"working:*:{name}:*"
-            keys = cast(list, redis_client.keys(pattern))
-            if keys:
-                deleted_counts["redis_keys"] = len(keys)
-                redis_client.delete(*keys)
+            deleted_counts["redis_keys"] = WorkingMemory.forget(DEFAULT_USER_ID, channel=name)
         except Exception as e:
             logger.warning(f"Error deleting from Redis: {e}")
 

@@ -418,7 +418,7 @@ the receipt). Three invariants make the verify meaningful:
    a tool call and a transcript row go by their own, and what the conversation holds and mentions
    elsewhere stays with it. An export holds the transcript of the conversations memory holds and of
    no other, so a log without a projection (ADR-6) is in no artifact: its rows stay, and the receipt
-   counts them. (Replace-mode import clears the channel in both, `wipe_transcript`.)
+   counts them. (Replace-mode import clears the user's part of the channel in both, `wipe_transcript`.)
 3. **Quiesce during.** A sweep skips the conversations of the channels being extracted (Redis
    `extract_freeze:{user}:{channel}`, fail-open, TTL-capped), so that it doesn't write to them between
    export and wipe and have the extract refused. It is a courtesy, not the safeguard: a write that

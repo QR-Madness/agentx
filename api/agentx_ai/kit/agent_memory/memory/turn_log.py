@@ -38,6 +38,10 @@ holds that turn as something else); and the same turn given twice in one call.
 
 **The transcript holds no vectors.** A turn's vector is derived from it and lives
 on its projection.
+
+``remove`` takes one user's rows out again, for whoever clears a channel or deletes
+a conversation. (Extract deletes the rows that its artifact holds:
+``PortabilityStore.wipe_channels``.)
 """
 
 from __future__ import annotations
@@ -50,6 +54,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..models import Turn
+from .sql import require_user
+
+# A user's rows, and those that name nobody: they were written before a row named its
+# user (Alembic ``0015``), when the app had one.
+THEIRS = "(user_id = :user_id OR user_id IS NULL)"
 
 # Held until the transaction ends, so the places a writer reads as free are still
 # free when its rows are inserted. The key is the conversation as the transcript
@@ -169,6 +178,30 @@ def append(
         turn.index = position
         session.execute(_APPEND, _row(turn, position, user_id, channel))
     return turns
+
+
+def remove(
+    session: Session,
+    *,
+    user_id: str | None,
+    channels: Sequence[str] | None = None,
+    conversation_id: str | None = None,
+) -> int:
+    """Delete `user_id`'s turns from the transcript, with those that name nobody: the
+    turns in `channels` (exact match), or of a conversation, or all of them when
+    neither is given. Another user's turns stay, in the same channel and in the same
+    conversation too. Returns how many went. The session is one outside a user's
+    scope: in it the transcript can be read and added to, and nothing else."""
+    where = [THEIRS]
+    params: dict[str, Any] = {"user_id": require_user(user_id)}
+    if channels is not None:
+        where.append("channel = ANY(CAST(:channels AS text[]))")
+        params["channels"] = list(channels)
+    if conversation_id is not None:
+        where.append("conversation_id = CAST(:conversation_id AS uuid)")
+        params["conversation_id"] = conversation_id
+    gone = session.execute(text(f"DELETE FROM conversation_logs WHERE {' AND '.join(where)}"), params)  # noqa: S608 — fixed conditions, bound values
+    return gone.rowcount or 0  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _held(

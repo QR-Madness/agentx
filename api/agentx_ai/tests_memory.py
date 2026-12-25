@@ -1764,6 +1764,144 @@ class WhatAConversationMadeTest(MemoryTestBase):
 
 
 @skipUnless(docker_services_running(), "Docker services not running")
+class ClearingATranscriptTest(MemoryTestBase):
+    """Whoever clears a channel or deletes a conversation takes their own turns out of the
+    transcript, and those that name nobody. Another user's stay, in the same place too."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.channel, self.conversation = f"chan_{uuid4().hex[:12]}", str(uuid4())
+        self.ada, self.bo = str(uuid4()), str(uuid4())
+        for user in (self.ada, self.bo):
+            self.addCleanup(forget_test_user, user, self.conversation)
+
+    def _write(self, *users: str | None, channel: str | None = None) -> None:
+        """A turn of each user's in the one conversation; None writes one as rows were before they named a user."""
+        from agentx_ai.kit.agent_memory.memory.turn_log import append
+
+        with get_postgres_session() as session:
+            for user in users:
+                turn = Turn(id=str(uuid4()), conversation_id=self.conversation, index=0, role="user", content="The committee meets on Tuesdays", timestamp=datetime.now(UTC))
+                append(session, [turn], user_id=user or "default", channel=channel or self.channel)
+                if user is None:
+                    session.execute(text("UPDATE conversation_logs SET user_id = NULL, turn_id = NULL WHERE turn_id = :t"), {"t": turn.id})
+
+    def _whose(self) -> list[str | None]:
+        with get_postgres_session() as session:
+            return list(session.execute(text("SELECT user_id FROM conversation_logs WHERE conversation_id = CAST(:c AS uuid) ORDER BY turn_index"),
+                                        {"c": self.conversation}).scalars())
+
+    def test_the_api_takes_the_turns_of_its_own_user(self) -> None:
+        for path in (f"/api/memory/channels/{self.channel}", f"/api/memory/conversations/{self.conversation}"):
+            with self.subTest(path.split("/")[3]), override_settings(AGENTX_AUTH_ENABLED=False):
+                self._write("default", self.bo, None)
+                response = self.client.delete(path)
+                self.assertEqual((response.status_code, response.json()["deleted"]["postgres_rows"]), (200, 2))
+                self.assertEqual(self._whose(), [self.bo])
+                self._write("default", channel=f"{self.channel}-next")  # in another channel
+                self.client.delete(f"/api/memory/channels/{self.channel}")
+                self.assertEqual(self._whose(), [self.bo, "default"])
+                with get_postgres_session() as session:
+                    session.execute(text("DELETE FROM conversation_logs WHERE conversation_id = CAST(:c AS uuid)"), {"c": self.conversation})
+
+    def test_the_api_forgets_the_working_memory_of_its_own_user(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.working import WorkingMemory
+
+        def remember(user: str, conversation: str, channel: str) -> WorkingMemory:
+            """What the app keeps of a conversation in Redis: its last turns and its context."""
+            memory = WorkingMemory(user, conversation, channel)
+            memory.add_turn(Turn(id=str(uuid4()), conversation_id=conversation, index=0, role="user", content="The committee meets on Tuesdays", timestamp=datetime.now(UTC)))
+            memory.set("chair", "Ada")
+            self.addCleanup(memory.redis.delete, memory.turns_key, f"{memory.context_key}:chair")
+            return memory
+
+        def held(memory: WorkingMemory) -> tuple[bool, str | None]:
+            return bool(memory.get_recent_turns()), memory.get("chair")
+
+        here, beside, other = (self.conversation, self.channel), (self.conversation, f"{self.channel}-next"), (str(uuid4()), self.channel)
+        for path, gone, kept in ((f"/api/memory/channels/{self.channel}", (here, other), beside),
+                                 (f"/api/memory/conversations/{self.conversation}", (here, beside), other)):
+            with self.subTest(path.split("/")[3]), override_settings(AGENTX_AUTH_ENABLED=False):
+                forgotten = [remember("default", *place) for place in gone]
+                stays = [remember("default", *kept), remember(self.bo, *here)]
+                self.assertEqual(self.client.delete(path).json()["deleted"]["redis_keys"], 4)
+                self.assertEqual([held(memory) for memory in forgotten + stays], [(False, None)] * 2 + [(True, "Ada")] * 2)
+
+    def test_a_replacing_import_takes_the_turns_of_its_own_user(self) -> None:
+        from agentx_ai.kit.agent_memory.portability.importer import MemoryImporter
+
+        for channel in (self.channel, [self.channel, f"{self.channel}-next"]):
+            with self.subTest(channel=type(channel).__name__):
+                self._write(self.ada, self.bo, None)
+                nothing = MemoryExport(user_id=self.ada, embedder=current_embedder_info())
+                summary = MemoryImporter(self.ada).import_export(nothing, mode="replace", channel=channel)
+                self.assertEqual(summary["pg_wiped"], {"pg_conversation_logs": 2})
+        self.assertEqual(self._whose(), [self.bo, self.bo])
+
+    def test_a_replacing_import_clears_the_channels_of_its_file(self) -> None:
+        """Without a channel in the call: the rest of the user's transcript stays."""
+        from agentx_ai.kit.agent_memory.portability.importer import MemoryImporter
+
+        self._write(self.ada)
+        self._write(self.ada, channel=f"{self.channel}-next")
+        summary = MemoryImporter(self.ada).import_export(MemoryExport(user_id=self.ada, channels=[self.channel], embedder=current_embedder_info()), mode="replace")
+        self.assertEqual((summary["pg_wiped"], self._whose()), ({"pg_conversation_logs": 1}, [self.ada]))
+
+
+class ForgettingWorkingMemoryTest(TestCase):
+    """`WorkingMemory.forget`, by the keys it asks for: a name is matched as it is written."""
+
+    def test_a_name_holds_no_wildcard(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.working import WorkingMemory
+
+        with patch("agentx_ai.kit.agent_memory.memory.working.RedisConnection.get_client") as get_client:
+            get_client.return_value.scan_iter.return_value = []
+            for scope, pattern in (({}, "working:ada:*:*:*"), ({"channel": "study"}, "working:ada:study:*:*"),
+                                   ({"conversation_id": "c1"}, "working:ada:*:c1:*"), ({"channel": "a*[b]?"}, r"working:ada:a\*\[b\]\?:*:*")):
+                with self.subTest(**scope):
+                    self.assertEqual(WorkingMemory.forget("ada", **scope), 0)
+                    get_client.return_value.scan_iter.assert_called_with(match=pattern, count=1000)
+            for nobody in (None, "", " "):
+                with self.subTest(nobody=nobody), self.assertRaises(ValueError):
+                    WorkingMemory.forget(nobody, channel="study")
+            get_client.return_value.delete.assert_not_called()
+
+
+class RemovingTurnsTest(TestCase):
+    """`turn_log.remove`, by the statement it sends: every channel is never tried on a real store."""
+
+    def _sent(self, **scope) -> tuple[str, dict]:
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = MagicMock()
+        session.execute.return_value.rowcount = 3
+        self.assertEqual(turn_log.remove(session, **scope), 3)
+        (statement, params), _ = session.execute.call_args
+        return " ".join(str(statement).split()), params
+
+    def test_it_always_names_the_user(self) -> None:
+        theirs = "DELETE FROM conversation_logs WHERE (user_id = :user_id OR user_id IS NULL)"
+        self.assertEqual(self._sent(user_id="ada"), (theirs, {"user_id": "ada"}))
+        self.assertEqual(self._sent(user_id="ada", channels=["study"]),
+                         (f"{theirs} AND channel = ANY(CAST(:channels AS text[]))", {"user_id": "ada", "channels": ["study"]}))
+        self.assertEqual(self._sent(user_id="ada", conversation_id="c1"),
+                         (f"{theirs} AND conversation_id = CAST(:conversation_id AS uuid)", {"user_id": "ada", "conversation_id": "c1"}))
+        for nobody in (None, "", " "):
+            with self.subTest(nobody=nobody), self.assertRaises(ValueError):
+                self._sent(user_id=nobody)
+
+    def test_a_replacing_import_names_channels_as_the_store_does(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
+
+        with patch("agentx_ai.kit.agent_memory.memory.portability_store.get_postgres_session"), \
+             patch("agentx_ai.kit.agent_memory.memory.turn_log.remove", return_value=0) as remove:
+            for channel, named in (("study", ["study"]), (["study", "hall"], ["study", "hall"]), (None, None), ("_all", None), ([], None), (["study", "_all"], None)):
+                with self.subTest(channel=channel):
+                    PortabilityStore().wipe_transcript("ada", channel)
+                    self.assertEqual((remove.call_args.kwargs["user_id"], remove.call_args.kwargs["channels"]), ("ada", named))
+
+
+@skipUnless(docker_services_running(), "Docker services not running")
 class ForgetTestUserTest(MemoryTestBase):
     """A live test's user is removed from every store it reached, and nobody else's is."""
 
@@ -5068,8 +5206,8 @@ class DedupeEntitiesAliasMergeTest(TestCase):
 
 
 class OwnChannelGuardTest(TestCase):
-    """A replace import and a channel delete clear their channel in the transcript as
-    well, whatever user a row there names, and Extract takes a user's rows out of it.
+    """A replace import and a channel delete clear the user's rows of their channel in the
+    transcript as well, with those that name nobody, and Extract takes a user's rows out of it.
     So a test that does one of them names a channel of the tests' own, never a shared one. These
     read this module and hold every such call to that, as far as the call itself says: a
     channel held in a variable is not followed."""
@@ -5090,9 +5228,11 @@ class OwnChannelGuardTest(TestCase):
     @staticmethod
     def _names(channel: Any, shared: tuple[Any, ...]) -> bool:
         """Whether `channel` (the argument as written) is one of `shared`, or a list
-        that holds one."""
+        that holds one. An empty list names none, as None does."""
         import ast
 
+        if isinstance(channel, ast.List | ast.Tuple) and not channel.elts:
+            return None in shared
         named = channel.elts if isinstance(channel, ast.List | ast.Tuple) else [channel]
         return any(isinstance(one, ast.Constant) and one.value in shared for one in named)
 
@@ -5110,8 +5250,12 @@ class OwnChannelGuardTest(TestCase):
                 continue
             checked += 1
             # The channel is named by keyword, so that it can be read here. Without
-            # one the wipe takes the channels the file names, which can be every one.
+            # one the wipe takes the channels the file names, which can be every one: they
+            # are read here if the file is written out in the call.
             channel = keywords.get("channel")
+            file = call.args[0] if call.args else None
+            if channel is None and isinstance(file, ast.Call) and getattr(file.func, "id", None) == "MemoryExport":
+                channel = next((keyword.value for keyword in file.keywords if keyword.arg == "channels"), None)
             if channel is None or self._names(channel, self.SHARED):
                 shared.append(call.lineno)
         self.assertGreater(checked, 0, "no replace import was found: has the call's shape changed?")
