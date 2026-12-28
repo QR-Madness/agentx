@@ -124,3 +124,19 @@ reached. AgX's own Rust uses glib only to downcast a webview permission
 request, never VariantStrIter. Clears when Tauri moves to GTK 4 bindings.
 """
 review_by = 2027-01-31
+
+[[advisory]]
+ecosystem = "crates"
+package = "zbus"
+ids = ["RUSTSEC-2026-0724", "GHSA-pw6x-mf6v-82h4"]
+projects = ["desktop"]
+reason = """
+A D-Bus message with an unknown header field makes the receiving connection
+stop reading (Linux only). Fixed in zbus 6.9; zbus 5 comes from
+tauri-plugin-opener, whose newest release (2.7.3) requires ^5.9. The plugin
+connects to the bus only to show a file in the file manager
+(reveal_item_in_dir.rs), with a connection made for that one call. AgX opens
+links with it (openUrl in client/src/platform/opener.tauri.ts) and nothing
+else, so it never makes that connection. Clears when the plugin takes zbus 6.
+"""
+review_by = 2027-01-31
