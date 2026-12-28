@@ -268,7 +268,7 @@ Set these once and most of the platform is configured. Change a role to move eve
 
 **Default:** *(empty)* · **Set via:** `/api/config/update`
 
-**What it is.** The role for the hardest background jobs — combined extraction is the notable member, because doing relevance and extraction in one pass is harder than either separately.
+**What it is.** The role for the hardest background jobs — above all, reading your messages and deciding what memory keeps.
 
 **How it works.** Same resolution as the other roles: members on `inherit` follow it, an explicit choice overrides it.
 
@@ -282,7 +282,7 @@ Set these once and most of the platform is configured. Change a role to move eve
 
 **Default:** *(empty)* · **Set via:** `/api/config/update`
 
-**What it is.** One of three workload roles. This one covers the high-volume background work: classification, relevance gating, entity resolution, short digests.
+**What it is.** One of three workload roles. This one covers the high-volume background work: classification, comparing facts, spotting corrections, short digests.
 
 **How it works.** Features left on `inherit` follow their role rather than naming a model. An explicit per-feature model always wins over the role.
 
@@ -1629,23 +1629,9 @@ Useful when you type quickly and want intent inferred. Turn it off when you need
 
 *Override the built-in prompts that features use internally.*
 
-The prompts behind extraction, relevance filtering, planning, and prompt enhancement. Each ships with a default; an override replaces it, and a diff shows exactly what you changed.
+The prompts behind planning and prompt enhancement. Each ships with a default; an override replaces it, and a diff shows exactly what you changed.
 
 Worth touching only when a feature misbehaves in a way you can trace to its wording. Left on their defaults, these improve when the defaults do — an override opts that key out of future improvements.
-
-### `extraction_system_prompt`
-
-*Replace the built-in instruction the extractor works from.*
-
-**Default:** *(empty)* · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The prompt that tells extraction what counts as a fact worth keeping, how to phrase it, and how to attribute it. Empty uses the shipped prompt, which is the normal state.
-
-**How it works.** An override replaces the built-in prompt entirely rather than adding to it, so anything the shipped prompt established — the output structure, the confidence calibration, the attribution rules — has to be restated or it is simply gone.
-
-**When to change it.** The last thing to reach for, not the first. If extraction is storing the wrong things, the model and the temperature are far more often the cause. A domain with genuinely unusual notions of what is worth remembering is the case that justifies an override.
-
-**Managing it.** Edited on **Prompts → Feature Prompts**, which shows a diff against the shipped prompt. Leaving it empty means extraction improves when the default does; an override opts out of that permanently.
 
 ### `planner.prompt_override`
 
@@ -1674,20 +1660,6 @@ Worth touching only when a feature misbehaves in a way you can trace to its word
 **When to change it.** Worth touching only if you want enhancement to follow house conventions — always ask for sources, always prefer a particular format. Otherwise the shipped prompt improves over time and an override opts out of that.
 
 **Managing it.** Test any override on a request whose exact wording you care about; the point of failure is a rewrite that quietly drops constraints.
-
-### `relevance_filter_prompt`
-
-*Replace the built-in instruction the relevance gate works from.*
-
-**Default:** *(empty)* · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The prompt behind the yes/no judgement on whether a turn is worth extracting. Empty uses the shipped prompt.
-
-**How it works.** As with extraction, an override replaces rather than extends — including the part that makes the answer parseable, so a rewrite that changes the output format silently breaks the gate.
-
-**When to change it.** Worth touching when your conversations carry value the default definition of "worth remembering" misses — a domain where short confirmations are meaningful, say. Otherwise leave it: this prompt runs on every turn, so a subtly worse one is a cost paid continuously.
-
-**Managing it.** Edited on **Prompts → Feature Prompts** with a diff against the default. Test any override by watching whether turns you expect to be stored still are — a broken gate fails quietly, by dropping things.
 
 ## Memory → Conversation Context
 
@@ -2012,7 +1984,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *The Hugging Face cross-encoder that re-scores candidates.*
 
-**Default:** `cross-encoder/ms-marco-MiniLM-L-6-v2` · **Set via:** `/api/memory/recall-settings`
+**Default:** `cross-encoder/ms-marco-MiniLM-L-6-v2` · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** A local sentence-transformers cross-encoder identifier, loaded on first recall.
 
@@ -2026,7 +1998,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *How many candidates the reranker gets to look at.*
 
-**Default:** `50` · **Range:** 10 to 200, candidates · **Set via:** `/api/memory/recall-settings`
+**Default:** `50` · **Range:** 10 to 200, candidates · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The size of the shortlist stage 1 hands to stage 2. Deliberately much larger than the number of facts that end up in the prompt.
 
@@ -2040,7 +2012,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *How far the reranker may push a candidate down — a hedge against its blind spots.*
 
-**Default:** `2` · **Range:** 0 to 20, places · **Set via:** `/api/memory/recall-settings`
+**Default:** `2` · **Range:** 0 to 20, places · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** A cap on the reranker's pessimism. It may promote a candidate as far as it likes, but it may only demote one this many positions below where fusion placed it.
 
@@ -2058,11 +2030,11 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 **What it is.** A retrieval path that goes through *things* rather than words. When a query names an entity the agent already knows, its facts are pulled directly from the graph.
 
-**How it works.** Entities are matched from the query above `recall_entity_similarity_threshold`, up to `recall_entity_max_entities` of them. Facts attached to those entities are collected, following relationships out to `recall_entity_graph_depth` hops.
+**How it works.** Entities are matched from the query above `recall_entity_similarity_threshold`, up to `recall_entity_max_entities` of them. Facts attached to those entities are collected.
 
 **When to change it.** Keep it on when the agent accumulates knowledge about recurring people, projects, or systems. It answers questions text search cannot — "what do we know about Redis" returns facts that never contain the word "Redis" but hang off that entity. The cost is a graph query per turn.
 
-**Managing it.** If it returns loosely-related material, raise `recall_entity_similarity_threshold` before reaching for graph depth. Depth is the expensive dial, not the threshold.
+**Managing it.** If it returns loosely-related material, raise `recall_entity_similarity_threshold`.
 
 ### `recall_enable_hybrid`
 
@@ -2120,25 +2092,11 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 **Managing it.** Keep temperature low (0.2) — this is extraction, not writing; creativity here means invented filters that silently exclude the right answer.
 
-### `recall_entity_graph_depth`
-
-*How many relationship hops out from a matched entity to gather facts.*
-
-**Default:** `1` · **Range:** 1 to 5, hops · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
-
-**What it is.** The traversal radius in the entity graph. Depth 1 means the entity's own facts; depth 2 also means facts about everything it is directly related to.
-
-**How it works.** Facts are collected breadth-first from each matched entity out to this many hops. Because real graphs are densely connected, each additional hop multiplies rather than adds to the set.
-
-**When to change it.** Keep it at 1 unless you have a specific reason. Depth 2 answers genuinely relational questions ("who else works on what she works on") and is the point where recall starts pulling in loosely-connected noise. Depth 3+ is rarely useful and reliably slow.
-
-**Managing it.** The most expensive dial in this section. If recall gets vague after raising it, that is the cause — lower it before adjusting anything else.
-
 ### `recall_entity_max_entities`
 
 *How many entities one query may pull facts from.*
 
-**Default:** `5` · **Range:** 1 to 20, entities · **Set via:** `/api/memory/recall-settings`
+**Default:** `5` · **Range:** 1 to 20, entities · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** A ceiling on entity fan-out per recall.
 
@@ -2146,13 +2104,13 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 **When to change it.** Raise it for questions that legitimately span many things ("how do our services talk to each other"). Lower it to keep recall tight and the prompt focused — each extra entity brings its whole fact set.
 
-**Managing it.** Interacts multiplicatively with `recall_entity_graph_depth`: 5 entities at depth 2 is a much wider sweep than the numbers suggest. Prefer raising this over raising depth.
+**Managing it.** Raise `recall_entity_similarity_threshold` first if the facts are about the wrong things; this only limits how many things there are.
 
 ### `recall_entity_similarity_threshold`
 
 *How confident the match must be before a query is linked to a known entity.*
 
-**Default:** `0.65` · **Range:** 0.3 to 0.95 · **Set via:** `/api/memory/recall-settings`
+**Default:** `0.65` · **Range:** 0.3 to 0.95 · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The minimum similarity for text in the query to be treated as naming an entity.
 
@@ -2160,13 +2118,13 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 **When to change it.** Raise it (towards 0.9) when the agent drags in facts about the wrong "Alex" or the wrong project — that is a threshold set too low. Lower it (towards 0.5) when entities are referred to loosely, by nickname or abbreviation, and are being missed.
 
-**Managing it.** The first dial to reach for on entity-recall problems, ahead of `recall_entity_max_entities` or graph depth. Below ~0.5 nearly everything matches something and the technique stops discriminating.
+**Managing it.** The first dial to reach for on entity-recall problems, ahead of `recall_entity_max_entities`. Below ~0.5 nearly everything matches something and the technique stops discriminating.
 
 ### `recall_expansion_max_variants`
 
 *How many alternative phrasings of the question to search with.*
 
-**Default:** `3` · **Range:** 1 to 10, variants · **Set via:** `/api/memory/recall-settings`
+**Default:** `3` · **Range:** 1 to 10, variants · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The cap on generated query variants per recall.
 
@@ -2208,7 +2166,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *How much keyword matching counts when fusing the two searches.*
 
-**Default:** `0.3` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings`
+**Default:** `0.3` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The weight given to the BM25 (exact-token) ranking during fusion.
 
@@ -2236,7 +2194,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *How much semantic similarity counts when fusing the two searches.*
 
-**Default:** `0.7` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings`
+**Default:** `0.7` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The weight given to the vector (meaning) ranking during fusion.
 
@@ -2250,7 +2208,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *Length cap on the hypothetical answer.*
 
-**Default:** `150` · **Range:** 50 to 2000, tokens · **Set via:** `/api/memory/recall-settings`
+**Default:** `150` · **Range:** 50 to 2000, tokens · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The token ceiling for the drafted answer before it is embedded.
 
@@ -2264,7 +2222,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *The model that drafts the hypothetical answer. Empty follows the Fast Utility role.*
 
-**Default:** `inherit` · **Set via:** `/api/memory/recall-settings`
+**Default:** `inherit` · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The small, fast model used to invent a plausible answer for HyDE to search with. Never writes anything the user sees.
 
@@ -2278,7 +2236,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *How varied the hypothetical answer is allowed to be.*
 
-**Default:** `0.7` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings`
+**Default:** `0.7` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** Sampling temperature for the HyDE draft.
 
@@ -2306,7 +2264,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *Length cap on the extracted filter set.*
 
-**Default:** `200` · **Range:** 50 to 2000, tokens · **Set via:** `/api/memory/recall-settings`
+**Default:** `200` · **Range:** 50 to 2000, tokens · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The token ceiling for the structured filter output.
 
@@ -2320,7 +2278,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *The model that extracts filters from the question. Empty follows the Fast Utility role.*
 
-**Default:** `inherit` · **Set via:** `/api/memory/recall-settings`
+**Default:** `inherit` · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** The small model that reads dates, names, and keywords out of natural language.
 
@@ -2334,7 +2292,7 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 *How deterministic filter extraction is. Keep it low.*
 
-**Default:** `0.2` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings`
+**Default:** `0.2` · **Range:** 0 to 1 · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
 
 **What it is.** Sampling temperature for the extraction call.
 
@@ -2350,49 +2308,49 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 The background pipeline that reads completed turns and keeps what's worth keeping: facts and their confidence, entities and the links between them, contradictions and corrections against what is already stored, and distilled "how we work" procedures.
 
-Raise the confidence thresholds when memory accumulates things that aren't true; lower them when it drops things you said plainly. The job intervals decide how quickly a conversation becomes memory at all.
+Turn learning off here, choose the model that reads your messages, or learn now instead of at the next run. Limits, thresholds, intervals and repairs are under Advanced.
 
 ### `combined_extraction_max_tokens`
 
-*How much the combined pass may return.*
+*How much one reading may return.*
 
 **Default:** `2000` · **Range:** 200 to 8000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The output budget for the merged call.
+**What it is.** The output budget of the call that reads your messages.
 
-**How it works.** It carries both the relevance verdict and the extracted facts, so it needs at least what extraction alone would.
+**How it works.** Your messages are read in groups, and a group always gets at least 3,000 tokens. A lower value counts only where messages are read one at a time: the agents' own, and yours when `extraction_windowing_enabled` is off. If the answer for a group is cut off, the group is split in two and each half is read once more. For a single message, whatever can be saved of the answer is kept.
 
-**When to change it.** Raise it if dense windows lose their later facts. Lower it only to control cost, accepting truncation.
+**When to change it.** Raise it above 3,000 if long, dense messages lose their later facts.
 
-**Managing it.** Default 2000, matching plain extraction.
+**Managing it.** Default 2000, which means 3,000 for a group.
 
 ### `combined_extraction_model`
 
-*Which model runs relevance and extraction as one call.*
+*Which model reads your messages and decides what memory keeps.*
 
 **Default:** `inherit` · **Set via:** `/api/memory/settings`
 
-**What it is.** A merged path that answers "is this worth storing" and "what is in it" in a single call rather than two.
+**What it is.** One call answers both questions about a group of messages: is anything here worth keeping, and what is it.
 
-**How it works.** `inherit` follows the bulk default, then the **Deep Reasoning** role — the only memory stage that does, because doing both jobs at once is harder than either alone and quality here pays for itself.
+**How it works.** Left inherited, it follows the **Deep Reasoning** role, then the default model for memory, then your default chat model.
 
-**When to change it.** Combining cuts memory's LLM calls by roughly three quarters, which is the single largest saving in the system. That is worth a better model than the individual stages would need.
+**When to change it.** What memory knows is only as good as what this model takes from your messages, and everything after builds on it. It runs in the background, so a slower, better model costs you no waiting.
 
-**Managing it.** This is the reason memory's cost does not scale the way the stage list suggests. If you point it at a weak model to save money you may lose more to bad extraction than you save on the call.
+**Managing it.** If memory misses things you said, or keeps things you didn't say, change this first.
 
 ### `combined_extraction_temperature`
 
-*How literally the combined pass reads.*
+*How literally the model reads your messages.*
 
 **Default:** `0.3` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** Sampling temperature for the merged relevance-plus-extraction call.
+**What it is.** The sampling temperature of the call that reads them.
 
-**How it works.** Slightly above the plain extraction default, because the combined call is doing a judgement as well as a reading.
+**How it works.** Low values stay with what is written; higher ones interpret more freely.
 
-**When to change it.** Keep it low. The same rule applies as for extraction: creativity here means facts nobody stated.
+**When to change it.** Keep it low. Creativity here means facts that nobody stated.
 
-**Managing it.** Default 0.3, against extraction's 0.2 — a deliberate difference, not drift.
+**Managing it.** Default 0.3.
 
 ### `contradiction_detection_enabled`
 
@@ -2430,7 +2388,7 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **What it is.** The output budget for the contradiction call.
 
-**How it works.** As with the relevance gate, the verdict is short but a reasoning model needs room to reach it. A model that runs out of room is asked once more, with twice as much and, where the provider can ask for that, without thinking.
+**How it works.** The verdict is short, but a reasoning model needs room to reach it. A model that runs out of room is asked once more, with twice as much and, where the provider can ask for that, without thinking.
 
 **When to change it.** Raise it if contradictions are going undetected on a reasoning model. Otherwise leave it alone.
 
@@ -2536,31 +2494,31 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `entity_linking_enabled`
 
-*Reconnect facts to the entities they are about, after the fact.*
+*Connect facts that have no connection yet.*
 
-**Default:** `true` · **Set via:** `/api/memory/settings`
+**Default:** `true` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** A background pass that finds facts whose subject was never linked to a real entity and attaches them where they belong.
+**What it is.** A background job. It looks for facts that are not connected to any person, place or thing, and connects them to the ones memory knows.
 
-**How it works.** Runs after consolidation, over history rather than just new material — which is how a person first mentioned in passing months ago gets their earlier facts attached once the system properly knows who they are.
+**How it works.** It looks for the names of what memory knows in the words of the fact. It asks no language model, goes through old facts as well as new ones, and also runs while learning is off.
 
-**When to change it.** Leave it on. Entity-centric recall — the technique that answers "what do we know about X" — can only return facts that are actually attached to X. An orphaned fact is invisible to it however true it is.
+**When to change it.** Leave it on. The search **Through people, places and things** finds only facts that are connected to one.
 
-**Managing it.** This is the repair pass, not the write path: facts are linked at write time too. It exists because write-time linking cannot know about an entity that does not exist yet.
+**Managing it.** A new fact is connected when it is learned, whatever this says. This job is for facts about something that memory did not know at the time.
 
 ### `entity_linking_max_facts`
 
-*How many orphaned facts one backfill run may examine.*
+*How many facts without a connection one run looks at.*
 
 **Default:** `5000` · **Range:** 100 to 100000, facts per run · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** A cap on the facts scanned per run, bounding both time and memory use.
+**What it is.** The limit for one run of the job that connects facts.
 
-**How it works.** The run stops at the cap; the remainder is picked up next time, so a large backlog drains across several runs.
+**How it works.** Every run starts at the same place: with the first of the facts that have no connection. A fact that gets one makes room for the next.
 
-**When to change it.** Raise it to clear a big history faster — most relevant just after enabling linking on an install with a lot of accumulated memory. Lower it if the backfill job is competing for resources with live work.
+**When to change it.** Raise it if you have more such facts than this, and many of them name nothing memory knows. Those keep their place, and the ones after them are not reached. Lower it if a run takes too long.
 
-**Managing it.** Default 5000. Read together with the run interval below: the two decide how long a backlog takes to clear.
+**Managing it.** Default 5000.
 
 ### `entity_linking_max_ngram`
 
@@ -2576,151 +2534,39 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **Managing it.** Default 4 words, which covers most personal and product names. The cost grows with the setting on every fact scanned, so raise it deliberately.
 
-### `entity_linking_model`
-
-*Which model resolves ambiguous entity matches.*
-
-**Default:** `inherit` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The model used when LLM disambiguation is on.
-
-**How it works.** `inherit` follows the bulk default, then the **Fast Utility** role. It does nothing unless disambiguation is enabled above.
-
-**When to change it.** Set it only if you have turned disambiguation on and it is choosing wrongly. Distinguishing two people with the same name from context is a real judgement and rewards a better model.
-
-**Managing it.** Leaving disambiguation off makes this setting inert — worth checking before concluding that a model change here did nothing.
-
-### `entity_linking_similarity_threshold`
-
-*How confident a match must be before it is even considered.*
-
-**Default:** `0.75` · **Range:** 0.3 to 1.0, cosine similarity · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The lower bound of the band in which a possible entity match is *recorded* but never acted on automatically.
-
-**How it works.** Matches at or above this bar, but below the separate auto-merge bar, are **logged only** — a grey zone kept as evidence for later adjudication, deliberately not merged. Below this bar, nothing is recorded at all.
-
-**When to change it.** Lower it to widen the grey zone and gather more borderline cases; raise it to keep the log clean. Neither direction causes a merge on its own, which is what makes this safe to move.
-
-**Managing it.** Default 0.75. The important property: this setting cannot cause two entities to be wrongly merged, because everything in its band is observation rather than action.
-
-### `entity_linking_use_llm_disambiguation`
-
-*Ask a model when the name is genuinely ambiguous.*
-
-**Default:** `false` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** Whether ambiguous matches — two plausible entities with the same name — get an LLM judgement rather than being left alone.
-
-**How it works.** Off by default. On, ambiguous cases cost a model call each during the backfill run.
-
-**When to change it.** Turn it on if you accumulate people or projects with similar names and facts keep landing on the wrong one. It ships off because the failure it prevents is rarer than the cost it adds on a large history.
-
-**Managing it.** Cost scales with how ambiguous your entity graph is, not with its size — an install with distinctive names will barely notice it.
-
-### `extraction_condense_facts`
-
-*Store atomic facts rather than whole sentences.*
-
-**Default:** `true` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** A post-step that reduces verbose statements to single, self-contained facts.
-
-**How it works.** "I think I mentioned that my sister Anna lives in Berlin now" becomes the fact rather than the sentence. Atomic facts retrieve better because each one matches on its own terms instead of being buried in context.
-
-**When to change it.** Leave it on. Retrieval works on units of meaning; a paragraph stored whole matches poorly and returns a lot of irrelevant text when it does match. Turn it off only if you specifically want the original phrasing preserved.
-
-**Managing it.** Condensing loses hedging and tone. If you rely on memory recording *how* something was said rather than what, this is the setting that removes it.
-
 ### `extraction_enabled`
 
-*Whether finished conversations become memory at all.*
+*Whether memory learns from your chats at all.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** The stage that reads completed turns and pulls out facts, entities and the relationships between them.
+**What it is.** The background jobs that read finished messages and take facts, entities, corrections and ways of working from them.
 
-**How it works.** Runs in the background on a schedule, not during your turn — nothing here slows a conversation down. By default it works over *windows* of several turns at once, so a person mentioned across three messages resolves to one entity rather than three.
+**How it works.** They run on a schedule, not during your turn, so nothing here slows a conversation down. They read several messages at once: a person mentioned in three messages becomes one entity, not three.
 
-**When to change it.** Leave it on; with it off, memory only ever contains what you stored by hand and recall has nothing to find. Turn it off to stop accumulating new memory without deleting what is already there — useful while diagnosing whether bad recall is a storage problem or a retrieval one.
+**When to change it.** Turn it off to learn nothing new without losing what is there: agents keep using what memory has. Messages you write meanwhile stay unread and are learned from when you turn it on again.
 
-**Managing it.** This is the head of the pipeline: with it off, contradiction detection, correction handling and entity linking have no new material to work on.
-
-### `extraction_max_tokens`
-
-*How much extracted material one pass may return.*
-
-**Default:** `2000` · **Range:** 200 to 8000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The output budget for a single extraction call.
-
-**How it works.** Extraction returns structured output; a budget too small truncates it, which loses whatever came last rather than failing outright.
-
-**When to change it.** Raise it if dense conversations seem to lose their tail — the later facts in a long window are the ones that go missing. Lower it only to control cost on an expensive extraction model.
-
-**Managing it.** Default 2000, sized for the shipped window. Reasoning models need noticeably more, since their thinking comes out of the same budget.
-
-### `extraction_model`
-
-*Which model reads conversations and pulls out the facts.*
-
-**Default:** `inherit` · **Set via:** `/api/memory/settings`
-
-**What it is.** The model used for the extraction pass — a structured reading task, not a creative one.
-
-**How it works.** `inherit` follows the chain: the bulk default above, then the **Fast Utility** role, then the default chat model. Fresh installs leave it on `inherit` so the role drives memory rather than a model chosen years ago.
-
-**When to change it.** Extraction quality is what everything downstream inherits: a fact recorded wrongly is retrieved wrongly forever. Point it at a stronger model if you find memory storing things you did not say; point it cheaper if volume is the concern and quality is already fine.
-
-**Managing it.** An existing install keeps whatever model it saved. **Adopt roles for all stages** clears concrete overrides back to `inherit` in one action, which is usually what you want after setting up model roles.
-
-### `extraction_temperature`
-
-*How literally the extractor reads.*
-
-**Default:** `0.2` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** Sampling temperature for the extraction call.
-
-**How it works.** Low values keep extraction close to what was actually said; higher values let the model paraphrase and infer more freely.
-
-**When to change it.** Keep it low. This is a reading task, and creativity here means invented facts — the most expensive kind of error memory can make, because nothing downstream can tell an invented fact from a real one.
-
-**Managing it.** Default 0.2. If memory contains plausible-sounding things nobody said, this is the first place to look, before the prompt or the model.
-
-### `fact_confidence_threshold`
-
-*How sure the extractor must be before a fact is kept.*
-
-**Default:** `0.7` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings`
-
-**What it is.** The confidence floor a newly extracted fact must clear to be stored at all.
-
-**How it works.** Extraction assigns each fact a calibrated confidence by how it was expressed: roughly 0.95 for something you stated outright, 0.85 for something strongly implied, 0.70 for a reasonable inference, and 0.50 for anything hedged or ambiguous.
-
-**When to change it.** Those numbers make the setting concrete. At the default of 0.7 memory keeps inferences but drops guesses. Raise it toward 0.85 to store only what was implied or said — a much stricter memory that forgets more. Lower it toward 0.5 to keep the guesses too, and accept that some of them are wrong.
-
-**Managing it.** The single most consequential number on this screen: it decides what memory contains, and everything downstream can only work with what got past it.
+**Managing it.** This is the switch for all chats. A run that has already begun still finishes. To keep one chat out of memory for good, turn off that chat's own memory before you start it.
 
 ### `feature_default_model`
 
-*One model for every memory stage, unless a stage says otherwise.*
+*One model for every step of memory, unless a step has its own.*
 
-**Default:** *(empty)* · **Set via:** `/api/memory/settings`
+**Default:** *(empty)* · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** A bulk default sitting between the individual stage models and the global default. Every stage below left on `inherit` resolves through here.
+**What it is.** The default for the models that read messages, compare facts, spot corrections and write procedures.
 
-**How it works.** The chain is: the stage's own setting → this → the default chat model. Set this and all of memory moves at once; override individual stages only where you want something different.
+**How it works.** A step uses its own model; without one, the model of its role; without that, this one; and without this one, your default chat model.
 
-**When to change it.** The single most useful setting on this screen. Memory work is high-volume and mostly mechanical, so pointing it all at one cheap, fast model is usually right — and doing it here is one edit instead of nine.
+**When to change it.** Memory's work is frequent and mostly mechanical, so one cheap, fast model for all of it is often right, and this sets it in one place.
 
-**Managing it.** Empty means each stage falls through to its role or the default chat model. Note that not every stage inherits the same way: most follow **Fast Utility**, combined extraction follows **Deep Reasoning** because quality there is worth more, and procedural distillation follows this setting.
+**Managing it.** Roles come first: reading messages and writing procedures follow **Deep Reasoning**, the others follow **Fast Utility**. **Use for every step** clears the steps' own models, not the roles.
 
 ### `job_consolidate_interval`
 
 *How often finished conversations are turned into memory.*
 
-**Default:** `15` · **Range:** 1 to 1440, minutes · **Set via:** `/api/memory/settings`
+**Default:** `15` · **Range:** 1 to 1440, minutes · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
 **What it is.** The gap between consolidation sweeps, in minutes.
 
@@ -2746,17 +2592,17 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `job_entity_linking_interval`
 
-*How often orphaned facts are reconnected to entities.*
+*How often facts without a connection are looked at.*
 
 **Default:** `30` · **Range:** 1 to 1440, minutes · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The gap between entity-linking backfill runs, in minutes.
+**What it is.** The time between two runs of the job that connects them, in minutes.
 
-**How it works.** Scheduled to follow consolidation, so newly extracted facts get their linking pass shortly after being written.
+**How it works.** The same job gives a vector to messages that were stored without one, so that search finds them. It does that even with the switch off.
 
-**When to change it.** Shorten it while clearing a backlog after enabling linking. Lengthen it once memory is steady — on an install with little new material, most runs find nothing to do.
+**When to change it.** Shorten it to connect many old facts sooner. Lengthen it when little is new: most runs then find nothing to do.
 
-**Managing it.** Default 30 minutes, twice the consolidation interval. Read with the per-run fact cap: interval times cap is how fast a backlog drains.
+**Managing it.** Default 30 minutes. A change applies when the server starts again.
 
 ### `job_promote_interval`
 
@@ -2774,17 +2620,17 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `link_autocreate_stub_entities`
 
-*Create a placeholder rather than orphan a fact about an unknown thing.*
+*Add an entity for a name that memory does not know.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** What happens when a fact mentions something memory has never heard of: a minimal placeholder entity is created so the fact has somewhere to attach.
+**What it is.** What happens when a fact names something memory has never heard of.
 
-**How it works.** Off, the fact is dropped unless an existing entity can be recovered — it is still counted in the metrics, but it is not stored.
+**How it works.** On, memory adds a small entity with that name, and the fact is connected to it. Off, the fact is stored all the same, without a connection.
 
-**When to change it.** Leave it on. A fact about a person the system has not met yet is exactly the kind of thing worth remembering, and the placeholder fills in the first time that name appears properly.
+**When to change it.** Leave it on. The search **Through people, places and things** finds only facts that are connected to one. The entity fills in when the name comes up again.
 
-**Managing it.** Turning it off keeps the entity graph tidier at the cost of losing early facts about anything new — usually the wrong trade for a memory system.
+**Managing it.** Off keeps the list of entities tidier. The job that connects facts picks such a fact up once memory knows the name.
 
 ### `procedural_dedupe_threshold`
 
@@ -2878,11 +2724,11 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **What it is.** The bar for promoting a fact out of the channel it was learned in, so other conversations can see it.
 
-**How it works.** Higher than the storage bar, because a fact crossing channels is asserted in contexts nobody checked it against.
+**How it works.** High, because a fact that is shared is stated in chats where nobody checked it.
 
 **When to change it.** Raise it if things learned in one project are turning up wrongly in another. Lower it if useful knowledge stays trapped in the conversation that produced it.
 
-**Managing it.** Default 0.85 against storage's 0.7 — a deliberate gap. Confidence is only one of the promotion conditions; access count and how many conversations a fact appears in also apply.
+**Managing it.** Default 0.85. Confidence is only one of the conditions: a fact must also have been used often enough.
 
 ### `reflex_core_enabled`
 
@@ -2911,62 +2757,6 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 **When to change it.** Raise it if the agent follows your stated preferences inconsistently — the relevant rule may simply not be among them. Lower it to reclaim prompt space; 0 leaves them out without turning distillation off.
 
 **Managing it.** Default 5. This is a per-turn cost on every conversation, so a large number here is one of the few settings that quietly raises the price of everything.
-
-### `relevance_filter_enabled`
-
-*Skip turns that contain nothing worth remembering.*
-
-**Default:** `true` · **Set via:** `/api/memory/settings`
-
-**What it is.** A cheap gate in front of extraction that answers one question: is there anything in this turn worth storing?
-
-**How it works.** A short yes/no call per turn. "Thanks", "ok", "try again" are filtered out before the much more expensive extraction pass ever runs.
-
-**When to change it.** Leave it on. Most turns in a real conversation carry nothing memorable, and this is what stops you paying extraction prices to discover that. Turning it off does not improve memory — it just extracts from turns that have nothing in them.
-
-**Managing it.** If it is filtering out turns you wanted stored, raise the extraction model's quality before disabling the gate: a filter that is wrong is usually a filter running on too weak a model.
-
-### `relevance_filter_max_tokens`
-
-*How much room the gate has to answer.*
-
-**Default:** `500` · **Range:** 100 to 4000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The output budget for the relevance call.
-
-**How it works.** The answer itself is a word, but a reasoning model spends tokens thinking before it gets there — and a reply truncated mid-thought is a lost verdict, not a fast one.
-
-**When to change it.** Raise it if you have pointed the filter at a reasoning model and turns are being dropped erratically. Otherwise leave it: the extra budget costs nothing when it goes unused.
-
-**Managing it.** Default 500, which looks generous for a yes/no and is not — that headroom exists precisely for reasoning models.
-
-### `relevance_filter_model`
-
-*Which model decides whether a turn is worth extracting.*
-
-**Default:** `inherit` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** The model used for the relevance gate — a binary judgement.
-
-**How it works.** `inherit` follows the bulk default, then the **Fast Utility** role. This is the highest-volume call in the whole memory system: it runs on every turn, where extraction runs only on the ones that pass.
-
-**When to change it.** Use the cheapest model that answers correctly. Because it runs on everything, a model choice here costs more in aggregate than anywhere else on this screen.
-
-**Managing it.** A model too weak to make the call reliably is worse than no filter, since it silently drops turns you wanted. If memory is missing obvious things, test by disabling the filter briefly rather than by guessing.
-
-### `relevance_filter_temperature`
-
-*How consistent the yes/no judgement is.*
-
-**Default:** `0.1` · **Range:** 0 to 1 · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
-
-**What it is.** Sampling temperature for the relevance gate.
-
-**How it works.** Near zero makes the same turn get the same verdict every time; higher values make the gate inconsistent between otherwise identical turns.
-
-**When to change it.** Keep it at or near the default. There is no upside to a creative yes/no — the only effect of raising it is that the same kind of message is sometimes stored and sometimes not.
-
-**Managing it.** Default 0.1, the lowest on this screen, deliberately.
 
 ### `salient_core_enabled`
 
@@ -3177,7 +2967,6 @@ Read-only plumbing, plus a few values set elsewhere in the app rather than on a 
 | `episodic_retention_days` | int | `90` | memory | read-only |
 | `extraction_registry_max_entities` | int | `15` | memory | read-only |
 | `extraction_registry_max_facts` | int | `20` | memory | read-only |
-| `extraction_timeout` | float | `30.0` | memory | read-only |
 | `extraction_window_max_output_tokens` | int | `3000` | memory | read-only |
 | `extraction_window_max_tokens` | int | `1200` | memory | read-only |
 | `extraction_window_max_turns` | int | `6` | memory | read-only |
@@ -3199,7 +2988,6 @@ Read-only plumbing, plus a few values set elsewhere in the app rather than on a 
 | `promotion_min_access_count` | int | `5` | memory | read-only |
 | `promotion_min_conversations` | int | `2` | memory | read-only |
 | `redis_uri` | str | *(secret)* | memory | read-only |
-| `relationship_types` | list | *(structured)* | memory | read-only |
 | `reranking_enabled` | bool | `true` | memory | read-only |
 | `retrieval_cache_enabled` | bool | `true` | memory | read-only |
 | `retrieval_cache_key_prefix` | str | *(secret)* | memory | read-only |

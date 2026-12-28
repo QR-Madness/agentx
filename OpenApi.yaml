@@ -4460,9 +4460,8 @@ paths:
       summary: Shipped defaults for the overridable feature prompts
       description: >-
         The built-in prompt text behind each overridable feature prompt
-        (extraction, relevance filter, planner decomposition, prompt
-        enhancement) — powers diff-vs-default and reset in the Feature
-        Prompts settings UI.
+        (planner decomposition, prompt enhancement) — powers
+        diff-vs-default and reset in the Feature Prompts settings UI.
       responses:
         '200':
           description: Default prompt texts
@@ -4471,10 +4470,6 @@ paths:
               schema:
                 type: object
                 properties:
-                  extraction_system_prompt:
-                    type: string
-                  relevance_filter_prompt:
-                    type: string
                   planner_prompt:
                     type: string
                   prompt_enhancement_prompt:
@@ -5367,6 +5362,11 @@ paths:
       tags: [Memory]
       operationId: memoryConsolidate
       summary: Trigger the consolidation pipeline
+      description: >-
+        Runs the named jobs, or consolidate, patterns, promote and
+        distill_procedures. `results` holds each job's counts, `skipped:
+        disabled` for one whose setting is off, and in `errors` what it could
+        not do while the rest went on.
       requestBody:
         required: false
         content:

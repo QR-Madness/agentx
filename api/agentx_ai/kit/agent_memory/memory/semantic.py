@@ -134,7 +134,7 @@ _FIND_ENTITY = text(f"""
 """)  # noqa: S608 — a constant fragment; the name is bound
 
 _ENTITY_NAME_ROWS = text("""
-    SELECT id, name, aliases, salience
+    SELECT id, name, type, aliases, salience
       FROM memory_entities
      WHERE channel = :channel OR channel = '_global'
      ORDER BY salience ASC, id
@@ -464,7 +464,7 @@ class SemanticMemory:
 
     def entity_name_rows(self, user_id: str, channel: str) -> list[dict[str, Any]]:
         """Every entity of the user in `channel` and ``_global`` as ``id``, ``name``,
-        ``aliases`` and ``salience``, least salient first (so a caller building a
+        ``type``, ``aliases`` and ``salience``, least salient first (so a caller building a
         name index lets the more salient entity overwrite the less)."""
         with user_scope(require_user(user_id)) as session:
             return [dict(row) for row in session.execute(_ENTITY_NAME_ROWS, {"channel": channel}).mappings()]

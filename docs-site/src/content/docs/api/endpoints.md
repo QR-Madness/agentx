@@ -1315,7 +1315,7 @@ Reusable prompt snippets with tags, plus an LLM-backed prompt enhancer.
 | `/api/prompts/templates/{template_id}/reset` | POST | Reset a template to its default |
 | `/api/prompts/enhance` | POST | Rewrite/enhance a prompt via the LLM |
 | `/api/prompts/title` | POST | Generate a concise conversation title (state + first/last message) via the LLM |
-| `/api/prompts/feature-defaults` | GET | Shipped defaults for the overridable feature prompts (extraction, relevance, planner, enhancement) |
+| `/api/prompts/feature-defaults` | GET | Shipped defaults for the overridable feature prompts (planner, enhancement) |
 
 ---
 
@@ -1539,11 +1539,11 @@ GET  /api/memory/settings
 POST /api/memory/settings
 ```
 
-**GET** — Returns consolidation settings (extraction, relevance filter, entity linking, quality thresholds) plus default prompts, and `settings_file_status` (`{path, exists, error}` — `error` is non-null when a corrupt overrides file forced the defaults fallback).
+**GET** — Returns consolidation settings (learning on or off, the model and limits of each step, thresholds, intervals) and `settings_file_status` (`{path, exists, error}` — `error` is non-null when a corrupt overrides file forced the defaults fallback).
 
 **POST** — Update consolidation settings. Accepts partial updates. Values are schema-validated, and against any bounds declared in `settings_registry.MEMORY_KEY_SPECS`: an invalid value rejects the whole update with `400 {"error", "errors": {key: message}}` (nothing persisted). Saved changes apply live — no API restart needed.
 
-Display-only fields returned by GET (`entity_types`, `relationship_types`, the `default_*_prompt` pair, `settings_file_status`) are not writable here.
+Display-only fields returned by GET (`entity_types`, `settings_file_status`) are not writable here.
 
 > **Retired:** `trajectory_compression_*` keys are no longer accepted. They used to be written through to `data/config.json` from this endpoint without validation and against a second copy of the defaults. Send them to `POST /api/config/update` under the `trajectory_compression` section instead — posting one here returns `400` naming the replacement route.
 
@@ -1571,7 +1571,9 @@ Manually triggers the consolidation pipeline.
 {"jobs": ["consolidate", "patterns", "promote"]}
 ```
 
-If no jobs specified, runs the default set: consolidate, patterns, promote.
+If no jobs specified, runs the default set: consolidate, patterns, promote, distill_procedures.
+
+**Response:** `{"success", "duration_ms", "results": {job: {…}}, "errors": [...]}`. Each job reports its own counts. `skipped: "disabled"` says that it did nothing because its setting is off (`extraction_enabled` for the jobs that learn). `errors` in a job's result lists what it could not do while the rest went on: a message that no model could read is named there and stays unread.
 
 ### Reset Consolidation
 

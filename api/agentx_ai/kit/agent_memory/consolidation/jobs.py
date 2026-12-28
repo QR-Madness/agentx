@@ -362,7 +362,6 @@ def _resolve_entity_semantic(
     Agent on either side — INV-3) decides:
 
       score >= entity_linking_auto_threshold  → return the match (auto-link)
-      score >= entity_linking_similarity_threshold → log-only gray zone
       below → None (mint new)
 
     Note: vector_search_entities bumps access_count as a side effect — one
@@ -392,13 +391,6 @@ def _resolve_entity_semantic(
                 f"({cand.get('id')}) score={score:.3f}"
             )
             return cand
-        if score >= get_settings().entity_linking_similarity_threshold:
-            # Gray zone: never auto-merge — log as adjudication corpus.
-            metrics.entities_semantic_candidates += 1
-            logger.info(
-                f"semantic-link gray zone (log-only): '{name}' ~ "
-                f"'{cand.get('name')}' ({cand.get('id')}) score={score:.3f}"
-            )
         return None  # top eligible candidate decides; weaker ones can't outrank it
     return None
 
@@ -504,7 +496,7 @@ def _resolve_and_prepare_entities(
             # 2.5) Semantic band: embedding similarity against stored entities
             # (catches "RAG" vs "Retrieval-Augmented Generation" — lexically
             # disjoint forms of the same thing). Auto-link only above the
-            # conservative threshold; gray zone is logged, never merged.
+            # conservative threshold.
             candidate_embedding: list[float] | None = None
             if not resolved and get_settings().semantic_entity_linking_enabled:
                 try:
@@ -610,7 +602,7 @@ def _resolve_relationship_endpoint(
     """Recover a relationship endpoint missing from the batch entity_map.
 
     Exact name/alias/slug lookup first, then the semantic auto-band only
-    (no gray-zone linking for endpoints — a wrong edge anchor is worse than a
+    (nothing less certain for endpoints — a wrong edge anchor is worse than a
     dropped edge). Successful resolutions are cached into entity_map so later
     rels in the same batch hit the fast path.
     """
@@ -1012,7 +1004,8 @@ class _ConvExtraction:
     facts: list[dict[str, Any]] = field(default_factory=list)
     relationships: list[dict[str, Any]] = field(default_factory=list)
     corrections_applied: int = 0
-    extraction_failed: bool = False
+    # Why, when a part of it could not be read (its turns stay unread).
+    extraction_failed: str = ""
     # Turn ids that were successfully poured over (window extracted cleanly,
     # relevant OR not; pleasantries too). These are marked ``t.consolidated`` so they are never
     # re-processed; turns of a *failed* window are omitted so they retry.
@@ -1029,18 +1022,18 @@ class _FactStoreResult:
     skipped_contradictions: int = 0
 
 
-def _outside_extracts(records: list[Any]) -> list[Any]:
-    """The conversations a sweep may take now: not those of a channel being extracted.
-    A sweep that wrote to one meanwhile would have the extract refused, as its file no
-    longer holds what the channel holds. Fail-open — Redis trouble never stalls
-    consolidation."""
+def _outside_extracts(records: list[Any], what: str = "conversation") -> list[Any]:
+    """The records a job may take now: not those of a channel being extracted.
+    A job that wrote to one meanwhile would have the extract refused, as its file no
+    longer holds what the channel holds. Each channel is asked for once. Fail-open:
+    Redis trouble never stalls the job."""
     from ..portability.extract import is_channel_frozen
 
-    kept = [r for r in records if not is_channel_frozen(r["user_id"], r["channel"])]
-    if len(kept) != len(records):
+    frozen = {scope for scope in {(r["user_id"], r["channel"]) for r in records} if is_channel_frozen(*scope)}
+    kept = [r for r in records if (r["user_id"], r["channel"]) not in frozen]
+    if frozen:
         logger.info(
-            "Consolidation: skipping %d conversation(s) in extract-frozen channels",
-            len(records) - len(kept),
+            "Consolidation: skipping %d %s(s) in extract-frozen channels", len(records) - len(kept), what,
         )
     return kept
 
@@ -1274,7 +1267,7 @@ async def _extract_windowed(
                 await _ingest(window[:mid], depth=1)
                 await _ingest(window[mid:], depth=1)
                 return
-            out.extraction_failed = True
+            out.extraction_failed = result.error or "no usable answer"
             logger.warning(f"Extraction failed for window in {conv_id}: {result.error}")
             return
         # The window extracted cleanly (relevant or not) → its turns are poured
@@ -1346,7 +1339,7 @@ async def _extract_per_turn(
 
         # Track extraction failures - don't mark conversation as consolidated
         if not combined_result.success:
-            out.extraction_failed = True
+            out.extraction_failed = combined_result.error or "no usable answer"
             logger.warning(f"Extraction failed for turn in {conv_id}: {combined_result.error}")
             continue  # Skip this turn but continue with others
 
@@ -1714,6 +1707,9 @@ async def _consolidate_user_conversation(
         turns, memory, store, extraction_service, user_id, channel,
         conv_id, metrics, errors, roster=roster, default_agent_id=agent_id,
     )
+    if extracted.extraction_failed:
+        # Said once a conversation, for whoever started the run. Those turns are tried again.
+        errors.append(f"extraction:{conv_id}:{extracted.extraction_failed}")
 
     def _finalize_turns() -> None:
         # Mark every successfully-poured-over turn (relevant or not) so it is
@@ -1730,8 +1726,6 @@ async def _consolidate_user_conversation(
 
     if not extracted.relevant_turns:
         logger.debug(f"No relevant turns in conversation {conv_id}, skipping extraction")
-        if extracted.extraction_failed:
-            logger.warning(f"Some windows in {conv_id} failed extraction; those turns will retry")
         # No storage on this path — safe to mark the poured-over (irrelevant) turns now.
         _finalize_turns()
         return
@@ -1830,6 +1824,7 @@ async def _consolidate_assistant_conversation(
     # a deterministic skip (no agent / too short) or a clean extraction; a failed
     # extraction is omitted so the turn retries next sweep.
     processed_ids: list[str] = []
+    unread = ""  # why, when an answer was not usable
 
     def _finalize_turns(turn_ids: list[str]) -> None:
         # Mark the processed assistant turns (never re-consolidated); a failed turn is
@@ -1890,6 +1885,7 @@ async def _consolidate_assistant_conversation(
             continue  # leave unmarked → retries next sweep
 
         if not result.success:
+            unread = result.error or "no usable answer"
             continue  # leave unmarked → retries next sweep
 
         # Extracted cleanly → this assistant turn is poured over exactly once.
@@ -1988,6 +1984,8 @@ async def _consolidate_assistant_conversation(
             except Exception as e:
                 logger.warning(f"Self-extraction relationship storage failed: {e}")
 
+    if unread:
+        errors.append(f"assistant_extraction:{conv_id}:{unread}")
     _finalize_turns(processed_ids)
 
 
@@ -2029,6 +2027,16 @@ def _second_chance(facts: list[dict[str, Any]], place: int, tried: set[int]) -> 
     return True
 
 
+def _learning_is_off() -> dict[str, Any] | None:
+    """What a job that learns from chats returns while the user has learning off
+    (``extraction_enabled``), else None. What it would have read waits: messages stay
+    unread and candidates pending, and are learned from when it is on again."""
+    if get_settings().extraction_enabled:
+        return None
+    logger.debug("Learning from chats is off")
+    return {"items_processed": 0, "skipped": "disabled"}
+
+
 async def consolidate_episodic_to_semantic(
     progress_callback: Callable | None = None,
     only_conversation_id: str | None = None,
@@ -2054,6 +2062,9 @@ async def consolidate_episodic_to_semantic(
     """
     from ..memory.backend import consolidation_store
     from ..memory.backend import cross_user_store
+
+    if off := _learning_is_off():
+        return off
 
     job_start = time.perf_counter()
     job_id = str(uuid4())[:8]
@@ -2207,6 +2218,9 @@ def detect_patterns() -> dict[str, Any]:
     """
     from ..memory.backend import cross_user_store
 
+    if off := _learning_is_off():
+        return off
+
     patterns_extracted = 0
     store = cross_user_store()
 
@@ -2290,6 +2304,9 @@ async def distill_procedures(progress_callback: Callable | None = None) -> dict[
     and counted as ``unowned``; where the lookup itself failed they stay pending.
     """
     from ..memory.backend import procedural_memory
+
+    if off := _learning_is_off():
+        return off
 
     procedural = procedural_memory()
     extraction_service = get_extraction_service()
@@ -2781,6 +2798,9 @@ def _build_entity_index(user_id: str, channel: str) -> dict[str, str]:
     Scoped to ``channel`` + ``_global`` and ranked by salience so a name shared by
     two entities resolves to the more salient one (mirrors the live resolver's
     ordering). Built once per channel and reused across that channel's facts.
+
+    One word names a person only where it is written with a capital, so it is a key as it
+    is written: "the user will call" is not about Will.
     """
     from ..memory.backend import semantic_memory
 
@@ -2788,8 +2808,12 @@ def _build_entity_index(user_id: str, channel: str) -> dict[str, str]:
     index: dict[str, str] = {}
     for r in semantic_memory().entity_name_rows(user_id, channel):
         names = [r["name"], *(r["aliases"] or [])]
+        person = str(r.get("type") or "").lower() == "person"
         for nm in names:
             if not nm:
+                continue
+            if person and len(nm.split()) == 1:
+                index[nm[0].upper() + nm[1:]] = r["id"]
                 continue
             index[nm.lower()] = r["id"]
             slug = _slug(nm)
@@ -2802,8 +2826,8 @@ def _claim_entity_candidates(claim: str, max_ngram: int) -> list[str]:
     """Contiguous 1..max_ngram-word n-grams from a claim, for entity-name matching.
 
     Punctuation is stripped per word; stopwords are dropped from the unigrams but
-    kept inside multi-word grams (e.g. "Bank of America"). Returns lowercased,
-    deduped candidates ordered longest-first so the most specific match wins.
+    kept inside multi-word grams (e.g. "Bank of America"). Returns deduped candidates
+    as they are written, longest first, so the most specific match wins.
     """
     words = [w.strip(".,;:!?\"'()[]{}").strip() for w in claim.split()]
     words = [w for w in words if w]
@@ -2813,12 +2837,13 @@ def _claim_entity_candidates(claim: str, max_ngram: int) -> list[str]:
         for i in range(len(words) - n + 1):
             gram = " ".join(words[i:i + n])
             low = gram.lower()
-            if low in seen:
+            same = gram if n == 1 else low  # "will" and "Will" can be two things
+            if same in seen:
                 continue
             # Drop a lone stopword / too-short unigram; keep multi-word grams.
             if n == 1 and (low in _BACKFILL_STOPWORDS or len(low) < 3):
                 continue
-            seen.add(low)
+            seen.add(same)
             candidates.append(gram)
     return candidates
 
@@ -3195,6 +3220,10 @@ def link_facts_to_entities() -> dict[str, Any]:
     (bounded per run) so the write-time semantic band and ``--semantic`` dedupe
     can see pre-Slice-1 entities.
 
+    It crosses users and learns nothing, so it runs with learning off too. A channel
+    being extracted is left for a later run, and a fact that fails keeps no other one
+    waiting.
+
     The job's cadence also carries the turn embedding backfill
     (``_backfill_turn_embeddings``): turns stored without a vector are given one,
     bounded per run. It is part of how a turn is stored, not of entity linking,
@@ -3238,7 +3267,7 @@ def link_facts_to_entities() -> dict[str, Any]:
     store = cross_user_store()
 
     # All orphan facts (no 7-day window) — bounded by a config cap.
-    facts_to_link = store.orphan_facts(settings.entity_linking_max_facts)
+    facts_to_link = _outside_extracts(store.orphan_facts(settings.entity_linking_max_facts), "fact")
     logger.info(f"Entity-link backfill: found {len(facts_to_link)} unlinked facts")
 
     # Cache one entity index per (user_id, channel) across the batch.
@@ -3261,7 +3290,7 @@ def link_facts_to_entities() -> dict[str, Any]:
             matched_ids: list[str] = []
             seen_ids: set = set()
             for phrase in _claim_entity_candidates(claim, max_ngram):
-                eid = index.get(phrase.lower()) or index.get(_slug(phrase))
+                eid = index.get(phrase) or index.get(phrase.lower()) or index.get(_slug(phrase))
                 if eid and eid not in seen_ids:
                     seen_ids.add(eid)
                     matched_ids.append(eid)

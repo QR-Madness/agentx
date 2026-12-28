@@ -136,6 +136,18 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
     expect(await screen.findByText(fact.claim)).toBeInTheDocument();
   });
 
+  it.each([
+    ['learning is off', { items_processed: 0, skipped: 'disabled' },
+      'Nothing new was learned: learning from chats is off. Turn it on in Settings, under Memory, Consolidation.'],
+    ['no model could read', { entities: 0, facts: 0, errors: ['extraction:c1:no model answers'] },
+      'Some messages could not be read. They are tried again at the next check. Reason: no model answers'],
+  ])('says so when %s', async (_case, consolidate, message) => {
+    api.consolidateNow.mockResolvedValue({ success: true, duration_ms: 1, errors: [], results: { consolidate } });
+    const user = await openWorkbench();
+    await user.click(screen.getByRole('button', { name: 'Consolidate' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it('reloads strategies and procedures from the header Refresh as well', async () => {
     const user = await openWorkbench();
     await user.click(areaTab('Strategies'));

@@ -16,8 +16,9 @@
  * essential — which is the failure mode of writing a judgement into markup.
  */
 
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { REVEAL_EVENT } from '../../../lib/scrollToAnchor';
 
 interface SettingsSectionProps {
   title: string;
@@ -40,6 +41,15 @@ export function SettingsSection({
   const [open, setOpen] = useState(defaultOpen);
   const bodyId = useId();
 
+  // A search that leads to a setting in here opens the block (see scrollToAnchor).
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const folded = body.current;
+    const reveal = () => setOpen(true);
+    folded?.addEventListener(REVEAL_EVENT, reveal);
+    return () => folded?.removeEventListener(REVEAL_EVENT, reveal);
+  }, [variant]);
+
   if (variant === 'disclosure') {
     return (
       <div className="settings-section settings-section--disclosure" id={id}>
@@ -61,7 +71,7 @@ export function SettingsSection({
           </button>
           {actions && <span className="settings-section-actions">{actions}</span>}
         </h3>
-        <div id={bodyId} hidden={!open}>
+        <div id={bodyId} ref={body} hidden={!open}>
           {description && <p className="settings-description">{description}</p>}
           {children}
         </div>

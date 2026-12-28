@@ -152,6 +152,7 @@ class Command(BaseCommand):
         from agentx_ai.providers.registry import reset_registry, get_registry
 
         override = get_settings().model_copy(update={
+            "extraction_enabled": True,
             "combined_extraction_model": model,
             "correction_model": model,
             "contradiction_model": model,

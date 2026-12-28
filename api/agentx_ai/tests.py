@@ -43,11 +43,6 @@ from agentx_ai.kit.agent_memory.events import (
     MemoryEventEmitter,
     TurnStoredPayload,
 )
-from agentx_ai.kit.agent_memory.extraction import (
-    extract_entities,
-    extract_facts,
-    extract_relationships,
-)
 from agentx_ai.kit.agent_memory.extraction.service import (
     ExtractionResult,
     get_extraction_service,
@@ -75,7 +70,6 @@ from agentx_ai.test_utils import (
     COMPRESSOR_CONFIG_DISABLED,
     MockRedisTestBase,
     docker_services_running,
-    has_configured_provider,
 )
 
 import agentx_ai.agent.tool_output_compressor as _compressor_mod
@@ -2427,31 +2421,6 @@ class AgentHookDispatchTest(TestCase):
 class ExtractionPipelineTest(TestCase):
     """Tests for the extraction pipeline."""
 
-    def test_extract_entities_empty_text(self) -> None:
-        """Empty text should return empty list."""
-        self.assertEqual(extract_entities(""), [])
-
-    def test_extract_entities_short_text(self) -> None:
-        """Very short text should return empty list."""
-        self.assertEqual(extract_entities("Hi there"), [])
-
-    def test_extract_facts_empty_text(self) -> None:
-        """Empty text should return empty list."""
-        self.assertEqual(extract_facts(""), [])
-
-    def test_extract_facts_short_text(self) -> None:
-        """Very short text should return empty list."""
-        self.assertEqual(extract_facts("OK"), [])
-
-    def test_extract_relationships_no_entities(self) -> None:
-        """Relationships extraction with no entities should return empty list."""
-        self.assertEqual(extract_relationships("Some text here", []), [])
-
-    def test_extract_relationships_empty_text(self) -> None:
-        """Relationships extraction with empty text should return empty list."""
-        entities = [{"name": "Test", "type": "Person"}]
-        self.assertEqual(extract_relationships("", entities), [])
-
     def test_extraction_service_singleton(self) -> None:
         """Extraction service should be a singleton."""
         reset_extraction_service()
@@ -2477,49 +2446,6 @@ class ExtractionPipelineTest(TestCase):
         self.assertEqual(len(result.facts), 1)
         self.assertEqual(result.success, True)
         self.assertEqual(result.tokens_used, 100)
-
-    def test_extraction_config_settings(self) -> None:
-        """Test extraction configuration is loaded."""
-        settings = get_settings()
-        self.assertTrue(hasattr(settings, 'extraction_enabled'))
-        self.assertTrue(hasattr(settings, 'extraction_model'))  # provider:model format
-        self.assertTrue(hasattr(settings, 'extraction_temperature'))
-        self.assertTrue(hasattr(settings, 'entity_types'))
-        self.assertTrue(hasattr(settings, 'relationship_types'))
-
-    @skipUnless(has_configured_provider(), "Extraction model provider not configured")
-    def test_extract_entities_real(self) -> None:
-        """Test real entity extraction with configured provider."""
-        text = """
-        User: I work at Anthropic in San Francisco as a software engineer.
-        Assistant: That's great! Anthropic is doing interesting AI safety research.
-        """
-        result = extract_entities(text)
-
-        # Should find at least one entity
-        self.assertIsInstance(result, list)
-        # Check structure of results
-        for entity in result:
-            self.assertIn("name", entity)
-            self.assertIn("type", entity)
-            self.assertIn("confidence", entity)
-
-    @skipUnless(has_configured_provider(), "Extraction model provider not configured")
-    def test_extract_facts_real(self) -> None:
-        """Test real fact extraction with configured provider."""
-        text = """
-        User: I prefer Python over JavaScript for backend development.
-        Assistant: Python is indeed very popular for backend work with Django and FastAPI.
-        """
-        result = extract_facts(text)
-
-        # Should return list
-        self.assertIsInstance(result, list)
-        # Check structure of results
-        for fact in result:
-            self.assertIn("claim", fact)
-            self.assertIn("confidence", fact)
-
 
 # =============================================================================
 # Phase 11.8: Memory System Unit Tests
@@ -7108,22 +7034,22 @@ class MemorySettingsEndpointTest(TestCase):
         with patch("agentx_ai.kit.agent_memory.config.save_memory_settings") as save:
             resp = self.client.post(
                 "/api/memory/settings",
-                data=json.dumps({"extraction_temperature": "warm",
+                data=json.dumps({"correction_temperature": "warm",
                                  "extraction_enabled": True}),
                 content_type="application/json",
             )
             self.assertEqual(resp.status_code, 400)
             body = resp.json()
             self.assertIn("error", body)
-            self.assertIn("extraction_temperature", body.get("errors", {}))
+            self.assertIn("correction_temperature", body.get("errors", {}))
             save.assert_not_called()
 
     def test_feature_prompt_defaults_shape(self) -> None:
         resp = self.client.get("/api/prompts/feature-defaults")
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
-        for key in ("extraction_system_prompt", "relevance_filter_prompt",
-                    "planner_prompt", "prompt_enhancement_prompt"):
+        self.assertEqual(set(body), {"planner_prompt", "prompt_enhancement_prompt"})
+        for key in body:
             self.assertIsInstance(body.get(key), str)
             self.assertTrue(body[key].strip(), f"{key} default is empty")
 
@@ -15208,10 +15134,10 @@ class ModelRolesTest(TestCase):
         with patch.object(type(svc), "settings", property(lambda s: s._settings)), \
              patch("agentx_ai.config.get_config_manager", return_value=cfg):
             # empty stage + member in a set role → the role beats the bulk default
-            self.assertEqual(svc._resolve_stage_model("", member="extraction"),
+            self.assertEqual(svc._resolve_stage_model("", member="correction"),
                              "openrouter:google/gemini-3.1-flash-lite")
             # explicit stage value still wins over the role
-            self.assertEqual(svc._resolve_stage_model("lmstudio:explicit", member="extraction"),
+            self.assertEqual(svc._resolve_stage_model("lmstudio:explicit", member="correction"),
                              "lmstudio:explicit")
             # member of an UNSET role → falls through to the bulk default
             self.assertEqual(svc._resolve_stage_model("", member="combined_extraction"),
@@ -15293,7 +15219,7 @@ class ModelFamilyCoverageTest(TestCase):
         }
         # Sanity: discovery actually found the known fields (guards against a
         # rename silently emptying the set and making the assert vacuous).
-        self.assertIn("extraction_model", memory_model_fields)
+        self.assertIn("combined_extraction_model", memory_model_fields)
         self.assertIn("embedding_model", memory_model_fields)
         unclassified = memory_model_fields - classified
         self.assertEqual(
@@ -15331,10 +15257,8 @@ class ModelFamilyCoverageTest(TestCase):
         from agentx_ai.kit.agent_memory.config import Settings
 
         defaults = Settings()
-        for field in ("extraction_model", "relevance_filter_model",
-                      "contradiction_model", "correction_model",
-                      "entity_linking_model", "combined_extraction_model",
-                      "procedural_distill_model"):
+        for field in ("contradiction_model", "correction_model",
+                      "combined_extraction_model", "procedural_distill_model"):
             self.assertEqual(
                 getattr(defaults, field), "inherit",
                 f"{field} default shadows its model role (should be 'inherit')")
@@ -15388,7 +15312,7 @@ class ModelRolesEndpointTest(TestCase):
             self.assertIn("label", meta)
             self.assertIn("model", meta)
         members = {m["member"]: m for m in body["members"]}
-        self.assertIn("extraction", members)
+        self.assertIn("combined_extraction", members)
         self.assertIn("compression", members)
         for m in members.values():
             self.assertIn(m["following"], ("explicit", "role", "fallback"))
@@ -15427,7 +15351,7 @@ class ModelRolesEndpointTest(TestCase):
             self.assertEqual(resp.status_code, 400, f"{bad!r} accepted")
 
     def test_adopt_resets_consolidation_stages_to_inherit(self):
-        """POST /api/models/roles/adopt clears the 7 consolidation stage models
+        """POST /api/models/roles/adopt clears the 4 consolidation stage models
         to 'inherit' via save_memory_settings — and touches nothing else."""
         with patch("agentx_ai.kit.agent_memory.config.save_memory_settings") as save:
             resp = self.client.post("/api/models/roles/adopt")
@@ -15436,8 +15360,7 @@ class ModelRolesEndpointTest(TestCase):
         self.assertTrue(body["success"])
         (saved,), _ = save.call_args
         self.assertEqual(set(saved.keys()), {
-            "extraction_model", "relevance_filter_model", "contradiction_model",
-            "correction_model", "entity_linking_model", "combined_extraction_model",
+            "contradiction_model", "correction_model", "combined_extraction_model",
             "procedural_distill_model"})
         self.assertTrue(all(v == "inherit" for v in saved.values()))
         # recall/workspace-summary members are NOT reset (keep their own defaults)
@@ -15462,10 +15385,10 @@ class SettingsManifestTest(TestCase):
         by_key = {e["key"]: e for e in m["entries"]}
         # Memory store: a stage model, routed to the right write endpoint,
         # linked to its model role.
-        ext = by_key["extraction_model"]
+        ext = by_key["correction_model"]
         self.assertEqual(ext["store"], "memory")
         self.assertEqual(ext["writable_via"], "/api/memory/settings")
-        self.assertEqual(ext["role_member"], "extraction")
+        self.assertEqual(ext["role_member"], "correction")
         self.assertEqual(ext["role"], "fast_utility")
         rec = by_key["recall_candidate_pool"]
         self.assertEqual(rec["writable_via"], "/api/memory/recall-settings")
@@ -15548,12 +15471,12 @@ class SettingsManifestEndpointTest(TestCase):
         pool = by_key["recall_candidate_pool"]
         self.assertEqual(pool["constraints"]["min"], 10)
         self.assertEqual(pool["constraints"]["max"], 200)
-        self.assertEqual(pool["tier"], "essential")
+        self.assertEqual(pool["tier"], "advanced")
         self.assertEqual(pool["ui_section"], "memory-recall")
         self.assertTrue(pool["help"]["summary"])
         self.assertTrue(pool["help"]["why"])
-        # A knob that only matters once you're tuning sits behind the disclosure.
-        self.assertEqual(by_key["recall_hybrid_rrf_k"]["tier"], "advanced")
+        # Whether to search this way is a choice; how is for whoever tunes it.
+        self.assertEqual(by_key["cross_encoder_enabled"]["tier"], "essential")
         self.assertEqual(by_key["recall_first_person_guard"]["tier"], "experimental")
 
         # An undeclared key carries none of the v2 axes.
@@ -15803,7 +15726,7 @@ class SettingsRegistryTest(TestCase):
         """Zero-friction guard: only keys that declare constraints validate."""
         from agentx_ai.settings_registry import check_declared_constraints
 
-        self.assertFalse(check_declared_constraints("memory", {"extraction_model": "anything"}))
+        self.assertFalse(check_declared_constraints("memory", {"correction_model": "anything"}))
         self.assertFalse(check_declared_constraints("config", {"reasoning.sc_k": 99999}))
 
     # --- (7) one secret classification ---------------------------------------
@@ -15939,6 +15862,38 @@ class SettingsHelpTest(TestCase):
             "Undocumented settings — write help in settings_help.yaml, then "
             "`task docs:gen:settings`:\n  " + "\n  ".join(missing),
         )
+
+    def test_every_memory_setting_has_its_control_and_advanced_ones_are_folded(self):
+        """The two memory pages show every setting that is declared for them, each once, and what
+        they fold away under Advanced is what the declaration calls advanced. A control that is
+        commented out is none."""
+        from pathlib import Path
+
+        def controls(source: str) -> list[str]:
+            return re.findall(r"\b(?:toggle|number|share|text|model|temperature)\('([a-z0-9_]+)'", source)
+
+        pages = Path(__file__).resolve().parents[2] / "client/src/components/memory-settings"
+        for section, panel in (("memory-consolidation", "ConsolidationSettingsPanel"), ("memory-recall", "RecallSettingsPanel")):
+            source = re.sub(r"/\*[\s\S]*?\*/|(?<!\S)//[^\n]*", "", (pages / f"{panel}.tsx").read_text(encoding="utf-8"))
+            start = source.index("{advanced(")
+            depth = 0
+            for end in range(start, len(source)):  # to the parenthesis that closes the call
+                depth += {"(": 1, ")": -1}.get(source[end], 0)
+                if source[end] == ")" and depth == 0:
+                    break
+            tiers = {e["key"]: e["tier"] for e in self._writable_entries() if e.get("ui_section") == section}
+            with self.subTest(section):
+                self.assertEqual(sorted(controls(source[start:end])), sorted(key for key, tier in tiers.items() if tier != "essential"))
+                self.assertEqual(sorted(controls(source[:start] + source[end:])), sorted(key for key, tier in tiers.items() if tier == "essential"))
+
+    def test_the_shipped_memory_settings_change_nothing(self):
+        """A new install starts from this file. A value in it that is not the default would show as
+        a change that nobody made."""
+        from pathlib import Path
+        from agentx_ai.kit.agent_memory.config import Settings
+
+        shipped = json.loads((Path(__file__).resolve().parents[1] / "defaults/memory_settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(shipped, {key: Settings.model_fields[key].default for key in shipped if key in Settings.model_fields})
 
     def test_undocumented_allowlist_is_empty(self):
         """The allowlist exists as an escape hatch and is not currently used.

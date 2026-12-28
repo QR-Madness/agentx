@@ -186,7 +186,8 @@ LLM-based extraction of entities, facts, and relationships from conversation tex
 - **Bulletproof entity linking** — A fact's mentioned entity names resolve to `ABOUT` edges from the fact to each entity via batch map → name/alias/slug lookup → auto-created stub entity, so facts are never silently orphaned from their entities (`fact_entity_links_recovered` / `fact_entity_stubs_created` metrics track recoveries/stubs).
 - **Contradiction detection** — One LLM call compares a new fact with the stored facts close to it. A repetition in nearly the same words is left out; a contradiction is resolved via prefer_new, prefer_old, or flag_review; anything else is stored next to them
 - **User correction handling** — Detects correction patterns ("actually...", "no, I meant..."); supersedes old facts, with a `SUPERSEDES` edge from the new fact to the old one
-- Uses `claude-3-5-haiku-latest` by default (configurable via `extraction_model` setting)
+- **Models** — Each step can have a model of its own (`combined_extraction_model` reads the messages). One without follows its [model role](../getting-started/settings-reference.md), then `feature_default_model`, then the default chat model
+- **Off switch** — With `extraction_enabled` off, the jobs that learn from chats do nothing. Messages stay unread and are learned from when it is on again
 
 #### Reinforcement Signals
 
@@ -208,6 +209,7 @@ class ConsolidationWorker:
         "decay": {"func": apply_memory_decay, "interval_minutes": 1440},
         "cleanup": {"func": cleanup_old_memories, "interval_minutes": 1440},
         "audit_partitions": {"func": manage_audit_partitions, "interval_minutes": 1440},
+        "entity_linking": {"func": link_facts_to_entities, "interval_minutes": 30},
         "distill_procedures": {"func": distill_procedures, "interval_minutes": 30},
     }
 ```
@@ -219,6 +221,7 @@ class ConsolidationWorker:
 - **cleanup_old_memories**: Archives old conversations, deletes low-salience entities
 - **promote_to_global**: Promotes prominent entities and facts from project channels to `_global`
 - **manage_audit_partitions**: Creates future partitions, drops old ones per retention policy
+- **link_facts_to_entities**: Connects facts that have no entity yet to the ones they name, except in a channel that is being extracted. Also gives messages and entities that were stored without a vector theirs. Asks no language model
 - **distill_procedures**: Distills staged corrections and rules into procedures
 
 ### 5. Audit Layer

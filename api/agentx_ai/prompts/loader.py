@@ -19,17 +19,13 @@ class SystemPromptLoader:
     Loads system prompts from YAML configuration with variable substitution.
 
     Prompts are stored in system_prompts.yaml with a nested structure that
-    maps to dot-notation keys (e.g., "extraction.system", "reasoning.cot.zero_shot").
+    maps to dot-notation keys (e.g., "extraction.correction", "reasoning.cot.zero_shot").
 
     Usage:
         loader = get_prompt_loader()
 
         # Get a prompt with variable substitution
-        prompt = loader.get("extraction.system",
-            entity_types="Person, Organization",
-            relationship_types="works_at, knows",
-            condense_instruction=""
-        )
+        prompt = loader.get("extraction.correction", text="No, it is on Tuesdays")
 
         # Get a list (constants, examples)
         skip_patterns = loader.get_list("constants.skip_patterns")
@@ -77,7 +73,7 @@ class SystemPromptLoader:
         Get a value from nested dict using dot notation.
 
         Args:
-            key: Dot-separated key (e.g., "extraction.system")
+            key: Dot-separated key (e.g., "extraction.correction")
 
         Returns:
             The value at the key path, or None if not found
@@ -104,19 +100,15 @@ class SystemPromptLoader:
         replaced with the provided keyword arguments.
 
         Args:
-            key: Dot-notation key (e.g., "extraction.system")
+            key: Dot-notation key (e.g., "extraction.correction")
             default: Default value if key not found
-            **variables: Variables to substitute (e.g., entity_types="...")
+            **variables: Variables to substitute (e.g., text="...")
 
         Returns:
             Rendered prompt string
 
         Example:
-            prompt = loader.get("extraction.system",
-                entity_types="Person, Organization",
-                relationship_types="works_at, knows",
-                condense_instruction=""
-            )
+            prompt = loader.get("extraction.correction", text="No, it is on Tuesdays")
         """
         template = self._get_nested(key)
 
@@ -139,7 +131,7 @@ class SystemPromptLoader:
         """
         Get a list value by key.
 
-        Useful for constants like skip_patterns, entity_types.
+        Useful for constants like skip_patterns.
 
         Args:
             key: Dot-notation key (e.g., "constants.skip_patterns")

@@ -56,8 +56,8 @@ const mockGetModelRoles = vi.fn().mockResolvedValue({
   },
   members: [
     {
-      member: 'extraction', label: 'Extraction', role: 'fast_utility',
-      kind: 'memory', source: 'extraction_model',
+      member: 'correction', label: 'Correction detection', role: 'fast_utility',
+      kind: 'memory', source: 'correction_model',
       explicit: 'lmstudio:google/gemma-3-4b',
       role_model: '', effective: 'lmstudio:google/gemma-3-4b', following: 'explicit',
     },
@@ -378,7 +378,7 @@ describe('SECTION_HIERARCHY (settings overhaul S4)', () => {
     expect(byKeyword('consolidation')).toContain('memory-consolidation');
     expect(byKeyword('summarizer')).toContain('model-roles');
     expect(byKeyword('template')).toContain('prompt-templates');
-    expect(byKeyword('extraction prompt')).toContain('feature-prompts');
+    expect(byKeyword('planner prompt')).toContain('feature-prompts');
     // The retired combined section is gone.
     expect(findSectionById('memory-settings')).toBeNull();
   });

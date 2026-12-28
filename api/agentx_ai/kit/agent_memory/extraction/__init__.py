@@ -1,12 +1,8 @@
-"""Extraction modules for entities, facts, and relationships from text."""
+"""What memory learns from a text: entities, facts and relationships."""
 
-from .entities import extract_entities
-from .facts import extract_facts
-from .relationships import extract_relationships
 from .service import (
     ExtractionService,
     ExtractionResult,
-    RelevanceResult,
     CorrectionResult,
     ContradictionResult,
     get_extraction_service,
@@ -14,12 +10,8 @@ from .service import (
 )
 
 __all__ = [
-    "extract_entities",
-    "extract_facts",
-    "extract_relationships",
     "ExtractionService",
     "ExtractionResult",
-    "RelevanceResult",
     "CorrectionResult",
     "ContradictionResult",
     "get_extraction_service",

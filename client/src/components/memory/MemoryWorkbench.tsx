@@ -28,6 +28,7 @@ import type { MemoryExport, MemoryFact, MemoryStrategy, MemoryProcedure } from '
 import { useNotify } from '../../contexts/NotificationContext';
 import { useEscapeToClose } from '../../contexts/ModalContext';
 import { downloadJson, readJsonFile, fileTimestamp } from '../../lib/fileTransfer';
+import { describeRun, learningIsOff } from '../../lib/learningRun';
 import { JobsPanel } from '../JobsPanel';
 import { EntityListView } from './EntityListView';
 import { FactListView } from './FactListView';
@@ -164,10 +165,12 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   const handleConsolidate = async () => {
     try {
       const result = await consolidate();
-      const e = result.results?.consolidate?.entities ?? 0;
-      const f = result.results?.consolidate?.facts ?? 0;
-      const r = result.results?.consolidate?.relationships ?? 0;
-      setConsolidateMessage({ type: 'success', text: `Extracted ${e} entities, ${f} facts, ${r} relationships` });
+      const learned = result.results?.consolidate;
+      const [e, f, r] = [learned?.entities, learned?.facts, learned?.relationships].map(n => Number(n ?? 0));
+      const { kind, message } = describeRun(result);
+      setConsolidateMessage(kind === 'success'
+        ? { type: 'success', text: `Extracted ${e} entities, ${f} facts, ${r} relationships` }
+        : { type: 'error', text: learningIsOff(learned) ? `${message} Turn it on in Settings, under Memory, Consolidation.` : message });
       setTimeout(() => setConsolidateMessage(null), 5000);
     } catch (err) {
       setConsolidateMessage({ type: 'error', text: `Consolidation failed: ${(err as Error).message}` });

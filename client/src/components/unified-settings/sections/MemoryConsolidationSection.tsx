@@ -12,7 +12,7 @@ export default function MemoryConsolidationSection() {
 
   return (
     <div className="settings-section fade-in">
-      <ConsolidationSettingsPanel onConsolidate={async jobs => { await consolidate(jobs); }} />
+      <ConsolidationSettingsPanel onConsolidate={consolidate} />
     </div>
   );
 }

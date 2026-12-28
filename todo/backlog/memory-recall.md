@@ -41,7 +41,7 @@ No graph database and no retrieval technique fixes a graph that has no edges.
 requests `relationships`, and `consolidation/jobs.py::_batch_store_relationships` MERGEs them. But
 that function **drops** any relationship whose endpoints fail to resolve, at `debug` level, into
 `metrics.relationships_dropped`. Endpoint resolution runs through semantic entity linking with
-`entity_linking_auto_threshold = 0.90` and a `0.75–0.90` **log-only gray zone** that never links.
+`entity_linking_auto_threshold = 0.90`; a likeness below that never links.
 
 Tested the obvious hypothesis — that strict linking fragments entities so endpoints miss — and it is
 **real but insufficient**: only ~14 near-duplicate pairs across 239 entities (~6%), several of which
@@ -61,7 +61,7 @@ indistinguishable.
 
 - **Next action — small and concrete:** surface `relationships_proposed` / `relationships_dropped`
   (consolidation metrics → `/metrics`), run a consolidation pass on a populated channel, read the
-  ratio. A high drop rate ⇒ loosen the gray zone / improve resolution. A low drop rate with few
+  ratio. A high drop rate ⇒ lower `entity_linking_auto_threshold` / improve resolution. A low drop rate with few
   proposals ⇒ the extraction prompt is the lever (§2.10).
 - **Consequence:** PPR waits behind **graph density**. The storage decision did not wait for it: it
   was taken on tenancy, search and operations (ADR-21).

@@ -2,7 +2,7 @@
 Django management command that runs the background memory consolidation worker.
 
 Runs the same ``ConsolidationWorker`` loop (consolidate, patterns, promote,
-decay, cleanup, audit partitions, distill_procedures) as a long-lived process —
+decay, cleanup, audit partitions, entity linking, distill_procedures) as a long-lived process —
 but under ``django.setup()``, so it inherits the project ``.env``, the shared
 ``ConfigManager``, and the ``logging_kit`` pipeline (its logs land in
 ``agentx.log`` / ``/api/logs`` / archives instead of vanishing to stdout).
