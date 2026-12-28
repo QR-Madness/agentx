@@ -282,7 +282,8 @@ conversations to consolidate, decay, cleanup) runs under a second role made for 
 
 ### Network Isolation
 
-The compose file publishes the database ports on every interface of the host. For production:
+The compose file publishes the database ports on the host itself (127.0.0.1), and `AGENTX_DB_BIND`
+changes that. If nothing on the host needs them, publish none:
 
 ```yaml
 # docker-compose.yml

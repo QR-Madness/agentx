@@ -21,6 +21,16 @@ The project includes two database services:
 | PostgreSQL | 5432 | Agent memory, transcripts and vector search (pgvector) |
 | Redis | 6379 | Caching and working memory |
 
+Both listen only on the computer they run on. To connect from another one, forward the port over SSH:
+
+```bash
+ssh -L 5432:127.0.0.1:5432 you@your-server
+```
+
+`AGENTX_DB_BIND=0.0.0.0` in `.env` opens both to your whole network instead. Redis has no password, so
+use that only where you trust every computer that can reach yours. Before version 28, Docker Engine
+lets other computers on the same network reach a port even when it is published on 127.0.0.1.
+
 ### PostgreSQL with pgvector
 
 Relational database with vector similarity search.

@@ -24881,6 +24881,23 @@ class WorkflowHygieneTest(TestCase):
         self.assertEqual(offenders, [], "Move the value into the step's or the job's `env:` and read it as a variable.")
 
 
+class DatabasePortsTest(TestCase):
+    """The databases answer on the computer they run on, unless an install says otherwise."""
+
+    def test_every_port_but_the_apis_is_published_on_this_computer_only(self) -> None:
+        import yaml
+
+        compose = (DatabaseImagePinTest._root() / "docker-compose.yml").read_text(encoding="utf-8")
+        services = yaml.safe_load(compose)["services"]
+        published = {name: service["ports"] for name, service in services.items() if service.get("ports")}
+        self.assertEqual(published.pop("api"), ["${API_PORT:-12319}:12319"])
+        self.assertEqual(set(published), {"postgres", "redis", "redis-commander"})
+        for name, ports in published.items():
+            for port in ports:
+                with self.subTest(name):
+                    self.assertTrue(port.startswith("${AGENTX_DB_BIND:-127.0.0.1}:"), port)
+
+
 class DatabaseImagePinTest(TestCase):
     """The PostgreSQL image decides which pgvector every database runs. Named by a
     floating tag, it moves under databases that already exist: `pg16` went to pgvector

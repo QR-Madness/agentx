@@ -102,6 +102,8 @@ POSTGRES_PORT=5432
 REDIS_PORT=6379
 ```
 
+The database ports are open to this host only, unless you set `AGENTX_DB_BIND`.
+
 ## Gateway (Nginx + Cloudflare)
 
 When `clusters/<name>/nginx.conf` is present, `cluster:up` layers in

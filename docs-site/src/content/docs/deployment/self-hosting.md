@@ -113,6 +113,10 @@ image) recreates whichever services actually changed. Dashboard **Up**/
 (idempotent — a warm boot finds nothing to apply, checks the vector columns and
 Redis, and reaches the API in seconds); config and data persist under `./data`.
 
+These steps update AgentX and keep the compose files you have. A change to those, such as
+which ports are open, arrives with the new bundle: copy its `docker-compose*.yml` files over
+yours before you run `up`.
+
 The compose file names the PostgreSQL image by version
 (`pgvector/pgvector:0.8.7-pg16`). A compose file from before v0.21.321 names the
 floating `pg16` tag instead, and `docker compose pull` moves that to whatever is
