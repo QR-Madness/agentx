@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.356 -->
+<!-- release-version: 0.21.357 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -25,9 +25,9 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; built-in tools show plain names.
 - **Settings that explain themselves** — search jumps to any setting, **Overview** says what to set up first.
 - **Model Providers, rebuilt** — link OpenRouter in one click or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
-- **The whole organization on one chart** — **Open Organization** charts managers, teams and independents; drag to arrange, edit teams and roles in place.
+- **The whole organization on one chart** — managers, teams and independents; drag to arrange, edit in place.
 - **Extract: move memory out, safely** — evict a channel to the server vault: export → verify → wipe → receipt.
-- **Agents read the web more cheaply** — `web_extract` returns only the passages your query needs; per-turn budgets cap *calls and dollars*.
+- **Agents read the web more cheaply** — only the passages a query needs; per-turn budgets cap *calls and dollars*.
 - **The server image is CPU-only, ~85% smaller** — GPU hosts use `latest-gpu`; `docker run --gpus` users must switch tags; external Redis needs 6+.
 - **Removed** — Translation (your chat model translates), `/api/agent/run`, drafting and offline reasoning.
 
@@ -38,4 +38,5 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **Turns and plans are recorded reliably** — delegating no longer overwrites earlier turns; a plan closes its own goal.
 - **Settings** — asks for a default model once a provider connects; audio, speech, Ambassador voice and Web Search lists save.
 - **Memory keeps up with older chats** — short replies in newer ones no longer hold it up.
+- **The databases listen locally only** — take the bundle's new compose file.
 - **Security updates** — a critical DOMPurify bypass; Tauri, torch, Django, PyJWT and MCP OAuth fixes.

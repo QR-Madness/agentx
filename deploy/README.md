@@ -195,6 +195,10 @@ image) recreates whichever services actually changed. Dashboard **Up**/
 Schema migrations re-apply automatically on boot (idempotent). Your config and
 data persist under `./data`.
 
+These steps update AgentX and keep the compose files you have. A change to those,
+such as which ports are open, arrives with the new bundle: copy its
+`docker-compose*.yml` files over yours before you run `up`.
+
 The compose file names the database image by its pgvector version. A database
 created from the floating `pg16` tag, pulled on or after 2026-12-08, holds a
 newer one (pgvector 1.0.0) and cannot run on the named image: the API stops at

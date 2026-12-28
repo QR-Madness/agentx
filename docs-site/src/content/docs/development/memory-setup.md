@@ -156,7 +156,7 @@ services:
     image: pgvector/pgvector:0.8.7-pg16
     container_name: agent-postgres
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       - POSTGRES_USER=agent
       - POSTGRES_PASSWORD=your_secure_password
@@ -173,7 +173,7 @@ services:
     image: redis:7-alpine
     container_name: agent-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     volumes:
       - ./data/redis:/data
@@ -188,7 +188,7 @@ services:
     image: rediscommander/redis-commander:latest
     container_name: agent-redis-gui
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
       - REDIS_HOSTS=local:redis:6379
     depends_on:

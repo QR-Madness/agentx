@@ -10,6 +10,8 @@
 #                       postgres/ and redis/ subdirs. (default: ./data)
 # - Both default to ./data so the dev stack keeps working unchanged.
 # - Ports are configurable via env vars for running multiple clusters.
+# - The databases listen on this computer only; AGENTX_DB_BIND changes that. The api service
+#   reaches them over the compose network either way.
 
 services:
   postgres:
@@ -22,7 +24,7 @@ services:
     image: ${AGENTX_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg16}
     container_name: ${AGENTX_CLUSTER_NAME:-agent}-postgres
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${AGENTX_DB_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-agent}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme}
@@ -52,7 +54,7 @@ services:
     image: redis:7-alpine
     container_name: ${AGENTX_CLUSTER_NAME:-agent}-redis
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "${AGENTX_DB_BIND:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
     volumes:
       - ${AGENTX_DB_DIR:-./data}/redis:/data
@@ -163,7 +165,7 @@ services:
     image: rediscommander/redis-commander:latest
     container_name: ${AGENTX_CLUSTER_NAME:-agent}-redis-gui
     ports:
-      - "${REDIS_COMMANDER_PORT:-8081}:8081"
+      - "${AGENTX_DB_BIND:-127.0.0.1}:${REDIS_COMMANDER_PORT:-8081}:8081"
     environment:
       - REDIS_HOSTS=local:redis:6379
     depends_on:
