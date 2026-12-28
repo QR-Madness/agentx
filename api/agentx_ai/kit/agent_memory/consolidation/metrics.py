@@ -74,7 +74,6 @@ class ConsolidationMetrics:
     window_retries: int = 0
     entities_deduped_in_batch: int = 0   # batch-local pending-index hits (Bug 2)
     entities_semantic_linked: int = 0    # auto-linked >= entity_linking_auto_threshold
-    entities_semantic_candidates: int = 0  # logged-only band (0.75–0.90 gray zone)
     relationships_dropped: int = 0       # both endpoints unresolvable (was silent)
     entity_embeddings_backfilled: int = 0
 
@@ -204,8 +203,7 @@ class ConsolidationMetrics:
             f"stored=[{self.entities_stored}e, {self.facts_stored}f, {self.relationships_stored}r], "
             f"rels=[dropped={self.relationships_dropped} "
             f"({self.relationship_drop_rate:.0%} of store-stage), "
-            f"yield={self.relationship_yield:.0%}, "
-            f"gray_zone={self.entities_semantic_candidates}], "
+            f"yield={self.relationship_yield:.0%}], "
             f"fact_links=[recovered={self.fact_entity_links_recovered}, stubs={self.fact_entity_stubs_created}], "
             f"latency={self.total_latency_ms}ms"
         )

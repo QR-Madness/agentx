@@ -273,7 +273,7 @@ Access → salience → rank → access entrenches early facts. Pick ≥2:
 ### 2.3 Empirical confidence calibration `[NEW]`
 `explicit=0.95/implied=0.85/inferred=0.70/uncertain=0.50` is static. The eval harness +
 persisted runs exist — fit per-extraction-model calibration (isotonic over adjudicated
-outcomes), stored in `memory_settings.json` keyed by `extraction_model`. Subsumes the
+outcomes), stored in `memory_settings.json` keyed by `combined_extraction_model`. Subsumes the
 Phase-11 deferred "Calibration factors: source, recency, corroboration, contradiction"
 (those become features of the fitted model, not more hand constants). **Invalidation key is
 §2.1's `pipeline_version`** (an extraction-*prompt* change invalidates the fit without touching
@@ -407,8 +407,8 @@ repaired-truncated multi-turn window re-runs split rather than silently losing t
 relationships array; per-fact `source_turn` → **`source_turn_id` provenance fixed for user
 facts**). Entity resolution: **within-batch pending index** (same name/alias/slug in one
 conversation can no longer mint twice), **write-time semantic band** (embed at store time;
-`vector_search_entities` after exact lookup misses — ≥0.90 auto-link+alias, 0.75–0.90 log-only
-gray zone, same-type/never-Agent guards), entity-**embedding backfill** rides the
+`vector_search_entities` after exact lookup misses — ≥0.90 auto-link+alias,
+same-type/never-Agent guards), entity-**embedding backfill** rides the
 `entity_linking` job, **relationship endpoint recovery** (exact → semantic; drops now counted,
 were silent), node-merge extracted to `maintenance/entity_merge.py` + `dedupe_entities
 --semantic` for existing damage. Eval: `eval_consolidation` gained aliases/cardinality/

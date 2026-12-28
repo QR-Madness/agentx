@@ -1,12 +1,8 @@
 /**
- * FeaturePromptsSection — every overridable feature prompt in one place
- * (prompts nav group): extraction, relevance filter, planner decomposition,
- * prompt enhancement.
- *
- * Two autosave scopes: the memory prompts persist via the consolidation
- * settings API; the agent-feature prompts persist under config keys
- * (`planner.prompt_override`, `prompt_enhancement.system_prompt`). Shipped
- * defaults come from `getFeaturePromptDefaults` and power Diff/reset.
+ * FeaturePromptsSection — the prompts of features that can be overridden (prompts nav
+ * group): planning and prompt enhancement, under the config keys `planner.prompt_override`
+ * and `prompt_enhancement.system_prompt`. Shipped defaults come from
+ * `getFeaturePromptDefaults` and power Diff/reset.
  */
 
 import { useCallback, useRef, useState } from 'react';
@@ -19,11 +15,6 @@ import { SectionHeader } from '../../ui';
 import { PromptField, SaveStatusChip, SettingsSection } from '../../settings/fields';
 import { bindSetting, useSettingsManifest } from '../SettingsManifestContext';
 
-interface MemoryPromptSettings extends Record<string, unknown> {
-  extraction_system_prompt: string;
-  relevance_filter_prompt: string;
-}
-
 interface ConfigPromptSettings extends Record<string, unknown> {
   planner_prompt: string;
   enhancement_prompt: string;
@@ -31,10 +22,7 @@ interface ConfigPromptSettings extends Record<string, unknown> {
 
 export default function FeaturePromptsSection() {
   const manifest = useSettingsManifest();
-  /** Four prompt bodies over two stores — each declares itself onto this screen
-   *  rather than inheriting the screen its config root would imply. */
-  const help = (store: 'config' | 'memory', key: string, value: string) =>
-    bindSetting(manifest, store, key, value);
+  const help = (key: string, value: string) => bindSetting(manifest, 'config', key, value);
   const { notifyError } = useNotify();
 
   // Shipped defaults — fetched once, shared by both autosave loads. The ref
@@ -51,22 +39,6 @@ export default function FeaturePromptsSection() {
     });
     return defaultsPromiseRef.current;
   }, []);
-
-  // Memory prompts — consolidation settings keys (empty = shipped default).
-  const memory = useSettingsAutosave<MemoryPromptSettings>({
-    load: async () => {
-      await loadDefaults();
-      const s = await api.getConsolidationSettings();
-      return {
-        extraction_system_prompt: s.extraction_system_prompt || '',
-        relevance_filter_prompt: s.relevance_filter_prompt || '',
-      };
-    },
-    save: async changed => {
-      await api.updateConsolidationSettings(changed);
-    },
-    onError: err => notifyError(err, 'Feature Prompts (memory)'),
-  });
 
   // Agent-feature prompts — config keys. The planner editor is seeded with the
   // shipped default when no override is saved; if the text still matches the
@@ -97,20 +69,18 @@ export default function FeaturePromptsSection() {
       }
       await api.updateConfig(payload);
     },
-    onError: err => notifyError(err, 'Feature Prompts (agent)'),
+    onError: err => notifyError(err, 'Feature Prompts'),
   });
 
-  const loading = memory.loading || config.loading || !memory.settings || !config.settings;
-  // One chip: surface whichever scope is doing something.
-  const status = memory.status !== 'idle' ? memory.status : config.status;
+  const loading = config.loading || !config.settings;
 
   return (
     <div className="settings-section fade-in">
       <SectionHeader
         icon={<FileText size={20} />}
         title="Feature Prompts"
-        description="Override the built-in prompts behind extraction, relevance filtering, planning, and prompt enhancement."
-        actions={<SaveStatusChip status={status} />}
+        description="Override the built-in prompts behind planning and prompt enhancement."
+        actions={<SaveStatusChip status={config.status} />}
       />
 
       {loading ? (
@@ -120,32 +90,6 @@ export default function FeaturePromptsSection() {
         </div>
       ) : (
         <div className="settings-content">
-          <SettingsSection
-            title="Memory extraction"
-            description="Prompts driving memory consolidation. Models, temperatures, and stage toggles live in Memory → Consolidation."
-          >
-            <PromptField
-              label="Extraction System Prompt"
-              value={memory.settings!.extraction_system_prompt}
-              onChange={extraction_system_prompt => memory.update({ extraction_system_prompt })}
-              onReset={() => memory.update({ extraction_system_prompt: '' })}
-              placeholder="Override the extraction system prompt (entities, facts, relationships)..."
-              rows={8}
-              defaultText={defaults?.extraction_system_prompt}
-              binding={help('memory', 'extraction_system_prompt', memory.settings!.extraction_system_prompt)}
-            />
-            <PromptField
-              label="Relevance Filter Prompt"
-              value={memory.settings!.relevance_filter_prompt}
-              onChange={relevance_filter_prompt => memory.update({ relevance_filter_prompt })}
-              onReset={() => memory.update({ relevance_filter_prompt: '' })}
-              placeholder="Override the relevance filter prompt (skip non-informative turns)..."
-              rows={6}
-              defaultText={defaults?.relevance_filter_prompt}
-              binding={help('memory', 'relevance_filter_prompt', memory.settings!.relevance_filter_prompt)}
-            />
-          </SettingsSection>
-
           <SettingsSection
             title="Agent features"
             description="Prompts behind task planning and prompt enhancement. Models and limits live in their own sections."
@@ -160,7 +104,7 @@ export default function FeaturePromptsSection() {
               placeholder="Override the planner's decomposition system prompt..."
               rows={10}
               defaultText={defaults?.planner_prompt}
-              binding={help('config', 'planner.prompt_override', config.settings!.planner_prompt)}
+              binding={help('planner.prompt_override', config.settings!.planner_prompt)}
             />
             <PromptField
               label="Enhancement System Prompt"
@@ -170,7 +114,7 @@ export default function FeaturePromptsSection() {
               placeholder="Enter custom instructions for the enhancement model..."
               rows={4}
               defaultText={defaults?.prompt_enhancement_prompt}
-              binding={help('config', 'prompt_enhancement.system_prompt', config.settings!.enhancement_prompt)}
+              binding={help('prompt_enhancement.system_prompt', config.settings!.enhancement_prompt)}
             />
           </SettingsSection>
         </div>

@@ -72,11 +72,9 @@ from agentx_ai.kit.agent_memory.memory.consolidation_store import ConsolidationS
 from agentx_ai.kit.agent_memory.extraction import (
     ContradictionResult,
     CorrectionResult,
-    extract_entities,
 )
 from agentx_ai.kit.agent_memory.extraction.service import (
     CombinedExtractionResult,
-    ExtractionResult,
     ExtractionService,
     get_extraction_service,
 )
@@ -1436,77 +1434,6 @@ class EntityNameNormalizationTest(TestCase):
             self.assertIsNotNone(entity_id, f"Should find entity for {source}")
 
 
-class ExtractionTimeoutTest(TestCase):
-    """Test extraction timeout fires after configured seconds."""
-
-    def test_extraction_times_out_after_config_seconds(self) -> None:
-        """extract_all() times out after extraction_timeout setting."""
-
-        settings = get_settings()
-        self.assertTrue(hasattr(settings, 'extraction_timeout'))
-        self.assertIsInstance(settings.extraction_timeout, (int, float))
-        self.assertGreater(settings.extraction_timeout, 0)
-
-    def test_timeout_returns_failure_result(self) -> None:
-        """Timeout should return ExtractionResult with success=False."""
-
-        # Simulate timeout result
-        result = ExtractionResult(
-            entities=[],
-            facts=[],
-            relationships=[],
-            success=False,
-            error="Extraction timed out after 30.0 seconds"
-        )
-
-        self.assertFalse(result.success)
-        self.assertIn("timed out", result.error)  # type: ignore[arg-type]
-
-    def test_timeout_value_comes_from_settings(self) -> None:
-        """Timeout uses settings.extraction_timeout value."""
-
-        # Shipped default, not this box's live config (bare Settings() skips
-        # the data/memory_settings.json layer that get_settings() applies).
-        settings = Settings()
-        # Default should be 30 seconds
-        self.assertEqual(settings.extraction_timeout, 30.0)
-
-
-class AsyncExtractionContextTest(TestCase):
-    """Test async extraction works from both sync and async contexts."""
-
-    def test_extract_all_works_from_async_context(self) -> None:
-        """extract_all() works when called from async function."""
-
-        service = get_extraction_service()
-
-        async def test_async():
-            # Should not raise when called from async context
-            # (Will return empty on short text)
-            result = service.extract_all("Short")
-            return result
-
-        # Run in event loop using asyncio.run() for Python 3.10+
-        result = asyncio.run(test_async())
-        self.assertIsNotNone(result)
-
-    def test_extract_entities_sync_wrapper_works(self) -> None:
-        """Sync extract_entities() wrapper works without event loop."""
-
-        # Should work without explicit async handling
-        result = extract_entities("Short text")
-        self.assertIsInstance(result, list)
-
-    def test_handles_nested_event_loop(self) -> None:
-        """Works correctly with nested async contexts."""
-        # The extraction service should handle cases where it's called
-        # from within an existing event loop
-
-        service = get_extraction_service()
-        # Just verify it exists and is callable
-        self.assertTrue(hasattr(service, 'extract_all'))
-
-
 # =============================================================================
 # Phase 11.8+: Performance Tests
 # =============================================================================
@@ -2740,6 +2667,46 @@ class EntityLinkBackfillTest(TestCase):
         self.assertEqual(result["facts_still_orphan"], 1)   # f2 unmatched
         cross_user.link_fact_to_entities.assert_called_once()
         self.assertEqual(cross_user.link_fact_to_entities.call_args.args[:2], ("f1", ["e1"]))
+
+    def test_one_word_names_a_person_only_with_its_capital(self) -> None:
+        """A wrong connection would stay: a connected fact is not looked at again."""
+        entities = [
+            {"id": "will", "name": "Will", "type": "Person", "aliases": [], "salience": 0.9},
+            {"id": "grace", "name": "Grace Reed", "type": "Person", "aliases": ["grace"], "salience": 0.8},
+            {"id": "chess", "name": "Chess", "type": "Topic", "aliases": [], "salience": 0.5},
+        ]
+        with patch("agentx_ai.kit.agent_memory.memory.semantic.SemanticMemory.entity_name_rows", return_value=entities):
+            index = _build_entity_index("u1", "_default")
+        for claim, about in (
+            ("The user will repaint the fence", []),
+            ("The user will call Will", ["will"]),
+            ("Will, who lives next door, likes tea", ["will"]),
+            ("User moves with grace", []),
+            ("User knows Grace from the choir", ["grace"]),
+            ("User met grace reed in the spring", ["grace"]),
+            ("User plays chess", ["chess"]),
+        ):
+            with self.subTest(claim):
+                backend, jobs = "agentx_ai.kit.agent_memory.memory.backend", consolidation_jobs_module
+                store = MagicMock()
+                store.orphan_facts.return_value = [{"fact_id": "f1", "claim": claim, "user_id": "u1", "channel": "_default"}]
+                with patch(f"{backend}.cross_user_store", return_value=store), patch.object(jobs, "_build_entity_index", return_value=index), \
+                     patch.object(jobs, "_backfill_entity_embeddings", return_value=0), patch.object(jobs, "_backfill_turn_embeddings", return_value=0):
+                    link_facts_to_entities()
+                linked = [entity for call in store.link_fact_to_entities.call_args_list for entity in call.args[1]]
+                self.assertEqual(linked, about)
+
+    def test_a_fact_that_fails_keeps_no_other_waiting(self) -> None:
+        backend, jobs = "agentx_ai.kit.agent_memory.memory.backend", consolidation_jobs_module
+        store, semantic = MagicMock(), MagicMock()
+        store.orphan_facts.return_value = [
+            {"fact_id": name, "claim": "Ada tends the garden", "user_id": "u1", "channel": "_default"} for name in ("f1", "f2", "f3")]
+        store.link_fact_to_entities.side_effect = [None, ValueError("odd"), None]
+        semantic.entity_name_rows.return_value = [{"id": "e1", "name": "Ada", "aliases": [], "salience": 0.9}]
+        with patch(f"{backend}.cross_user_store", return_value=store), patch(f"{backend}.semantic_memory", return_value=semantic), \
+             patch.object(jobs, "_backfill_entity_embeddings", return_value=0), patch.object(jobs, "_backfill_turn_embeddings", return_value=0):
+            result = link_facts_to_entities()
+        self.assertEqual((result["items_processed"], result["links_created"], result["errors"]), (3, 2, ["f2:odd"]))
 
 
 class SubjectRoutingTest(TestCase):
@@ -7620,7 +7587,7 @@ class StoreTimeEntityEmbeddingTest(TestCase):
 
 
 class SemanticBandLinkingTest(TestCase):
-    """_resolve_entity_semantic: auto-link / gray-zone log / mint bands + guards."""
+    """_resolve_entity_semantic: auto-link or mint, + guards."""
 
     def _resolve(self, dicts, candidates, flag=True):
         from agentx_ai.kit.agent_memory.consolidation import jobs as jobs_mod
@@ -7655,22 +7622,20 @@ class SemanticBandLinkingTest(TestCase):
         memory.semantic.merge_entity_aliases.assert_called_once()
         self.assertIn("RAG", memory.semantic.merge_entity_aliases.call_args.kwargs["aliases"])
 
-    def test_gray_zone_logs_only(self) -> None:
+    def test_a_likeness_below_the_bar_is_an_entity_of_its_own(self) -> None:
         cand = {"id": "e-1", "name": "Retrieval-Augmented Generation",
-                "type": "Concept", "score": 0.80}
+                "type": "Concept", "score": 0.89}
         stored, reused, _, metrics, _ = self._resolve(
             [{"name": "RAG", "type": "Concept"}], [cand])
         self.assertEqual(len(stored), 1)  # minted new — never merged
         self.assertEqual(reused, 0)
-        self.assertEqual(metrics.entities_semantic_candidates, 1)
         self.assertEqual(metrics.entities_semantic_linked, 0)
 
     def test_below_band_mints_with_embedding(self) -> None:
         cand = {"id": "e-1", "name": "Unrelated", "type": "Concept", "score": 0.60}
-        stored, _, _, metrics, _ = self._resolve(
+        stored, _, _, _, _ = self._resolve(
             [{"name": "RAG", "type": "Concept"}], [cand])
         self.assertEqual(len(stored), 1)
-        self.assertEqual(metrics.entities_semantic_candidates, 0)
         # Band-lookup vector is reused on the minted entity (embed once).
         self.assertIsNotNone(stored[0].embedding)
 
@@ -7802,7 +7767,6 @@ class RelationshipMetricsSurfaceTest(TestCase):
             m.log_summary()
         line = "\n".join(cm.output)
         self.assertIn("dropped=5", line)
-        self.assertIn("gray_zone=", line)
 
 
 class EntityEmbeddingBackfillTest(TestCase):
@@ -8462,7 +8426,6 @@ class WindowedExtractionServiceTest(TestCase):
     """check_relevance_and_extract_window: source_turn mapping + attribution."""
 
     def _run(self, response_json, turns=None, roster=None):
-        from agentx_ai.kit.agent_memory.extraction.service import get_extraction_service
         svc = get_extraction_service()
         provider = MagicMock()
         provider.complete = AsyncMock(return_value=MagicMock(
@@ -8553,6 +8516,19 @@ class ConsolidationWorkerTest(SimpleTestCase):
 
     def test_a_job_that_worked_in_between_is_tried_again_soon(self) -> None:
         self.assertEqual(self._ran_at(7, lambda minute: minute in (0, 1, 4)), [0, 1, 3, 4, 5, 6])
+
+
+    def test_the_worker_runs_every_job_there_is_at_its_interval(self) -> None:
+        """A job that only the registry knows runs when somebody starts it, and never by itself."""
+        from agentx_ai.kit.agent_memory.consolidation import registry, worker
+
+        intervals = {name: 100 + n for n, name in enumerate(Settings.model_fields) if name.startswith("job_")}
+        with patch.object(registry, "RedisConnection"), patch.object(registry, "MemoryAuditLogger"), \
+             patch.object(worker, "RedisConnection"), patch.object(worker, "MemoryAuditLogger"), \
+             patch.object(worker.signal, "signal"), pin_memory_settings(get_settings().model_copy(update=intervals)):
+            known = {name: (job.func, job.interval_minutes) for name, job in registry.JobRegistry()._jobs.items()}
+            scheduled = {name: (job["func"], job["interval_minutes"]) for name, job in worker.ConsolidationWorker().jobs.items()}
+        self.assertEqual(scheduled, known)
 
 
 class WindowedJobsFlowTest(TestCase):
@@ -8774,7 +8750,6 @@ class WindowTruncationRetryTest(TestCase):
     caller's split-retry fires; single-turn windows keep the salvage."""
 
     def _run(self, content, turns):
-        from agentx_ai.kit.agent_memory.extraction.service import get_extraction_service
         svc = get_extraction_service()
         provider = MagicMock()
         provider.complete = AsyncMock(return_value=MagicMock(
@@ -8816,11 +8791,6 @@ class PromptTemplateRenderTest(TestCase):
     runtime inside try/excepts; this catches it at test time)."""
 
     TEMPLATE_VARS = {
-        "extraction.relevance": {"text": "t"},
-        "extraction.combined": {
-            "text": "t", "known_entities": "(none)", "known_facts": "(none)",
-            "agent_roster": "(none)", "addressed_agent": "(none)",
-        },
         "extraction.combined_with_relevance": {
             "text": "t", "known_entities": "(none)", "known_facts": "(none)",
             "agent_roster": "(none)", "addressed_agent": "(none)",
@@ -11447,8 +11417,8 @@ class SemanticContractTest(TestCase):
             [(row["name"], row["salience"]) for row in rows],
             [("Lighthouse", 0.2), ("Committee", 0.5), ("East Room", 0.7), ("Ada Lovelace", 0.9)],
         )
-        self.assertEqual(set(rows[0]), {"id", "name", "aliases", "salience"})
-        self.assertEqual(rows[3]["aliases"], ["Ada"])
+        self.assertEqual(set(rows[0]), {"id", "name", "type", "aliases", "salience"})
+        self.assertEqual((rows[3]["type"], rows[3]["aliases"]), ("Person", ["Ada"]))
 
     def test_merging_adds_what_is_new_and_overwrites_nothing(self):
         self._cast()
@@ -13797,6 +13767,65 @@ class NothingSaidIsLostTest(LearningPassTestCase):
                 self._said(("user", "I'm vegan", {}))
                 self.assertEqual(self._learn(self.VEGAN, extraction_windowing_enabled=windowing), ["I'm vegan"])
                 self.assertEqual(list(self._facts()), ["Ada is vegan"])
+
+    def test_with_learning_off_nothing_is_learned_and_nothing_is_lost(self):
+        from agentx_ai.kit.agent_memory.config import pin_memory_settings
+        from agentx_ai.kit.agent_memory.consolidation.jobs import detect_patterns, distill_procedures
+
+        self._said(("user", "I'm vegan", {}))
+        shown, off = self._stand_in_model(self.VEGAN), {"items_processed": 0, "skipped": "disabled"}
+        self.assertEqual(self._sweep(extraction_enabled=False), off)
+        self.assertEqual((shown, self._facts(), self._unread()), ([], {}, 1))
+        with pin_memory_settings(get_settings().model_copy(update={"extraction_enabled": False})), \
+             patch("agentx_ai.kit.agent_memory.memory.backend.procedural_memory") as procedures, \
+             patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store") as conversations:
+            self.assertEqual((detect_patterns(), asyncio.run(distill_procedures())), (off, off))
+        procedures.assert_not_called()
+        conversations.assert_not_called()
+        self._learn(self.VEGAN)
+        self.assertEqual((list(self._facts()), self._unread()), (["Ada is vegan"], 0))
+
+    def test_what_no_model_could_read_is_said_and_stays_unread(self):
+        from agentx_ai.kit.agent_memory.extraction.service import CombinedExtractionResult
+
+        reply = "I went through the minutes of the last three meetings and found the same open question in each of them."
+        nothing = CombinedExtractionResult(success=False, error="no model answers")
+        for windowing in (True, False):
+            with self.subTest(windowing=windowing):
+                self._wipe(self.user)
+                self._said(("user", "I'm vegan", {}), ("assistant", reply, {}), ("user", "I live in Lisbon", {}), ("assistant", reply, {}))
+                self._stand_in_model({})
+                for reading in ("check_relevance_and_extract_window", "check_relevance_and_extract", "check_relevance_and_extract_assistant"):
+                    setattr(self.model, reading, AsyncMock(return_value=nothing))
+                result = self._sweep(extraction_windowing_enabled=windowing)
+                self.assertEqual(result["errors"], [  # once a conversation, however many of its messages failed
+                    f"extraction:{self.conversation}:no model answers", f"assistant_extraction:{self.conversation}:no model answers"])
+                self.assertEqual((result["facts"], self._unread()), (0, 2))
+
+    def test_facts_are_connected_with_learning_off_but_not_in_a_channel_being_extracted(self):
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+        from agentx_ai.kit.agent_memory.portability import extract
+
+        def run() -> set[str]:
+            with pin_memory_settings(get_settings().model_copy(update={"extraction_enabled": False})), \
+                 patch.object(CrossUserStore, "orphan_facts", lambda store, cap: [f for f in every(store, 100_000) if f["user_id"] == self.user]), \
+                 patch.object(consolidation_jobs_module, "_backfill_turn_embeddings", return_value=0), \
+                 patch.object(consolidation_jobs_module, "_backfill_entity_embeddings", return_value=0):
+                self.assertEqual(link_facts_to_entities()["errors"], [])
+            with user_scope(self.user) as session:
+                return set(session.execute(text(
+                    "SELECT f.channel FROM memory_facts f JOIN memory_edges e ON e.user_id = f.user_id AND e.src_id = f.id AND e.rel = 'ABOUT'")).scalars())
+
+        every, held = CrossUserStore.orphan_facts, f"held-{self.tag}"
+        self.memory.semantic.upsert_entity(Entity(name="Ada", type="Person"), user_id=self.user, channel="_global")
+        self._known("Ada tends the garden")
+        self._known("Ada keeps bees", channel=held)
+        extract.freeze_channels(self.user, [held])
+        self.addCleanup(extract.thaw_channels, self.user, [held])
+        self.assertEqual(run(), {self.channel})
+        extract.thaw_channels(self.user, [held])
+        self.assertEqual(run(), {self.channel, held})
 
     def test_without_an_embedder_nothing_is_read_and_no_model_is_asked(self):
         self._said(("user", "I'm vegan", {}), ("assistant", "I will keep that in mind.", {}))

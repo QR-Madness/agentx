@@ -6,96 +6,12 @@
 # Usage:
 #   from prompts.loader import get_prompt_loader
 #   loader = get_prompt_loader()
-#   prompt = loader.get("extraction.system", entity_types="Person, Org", ...)
+#   prompt = loader.get("extraction.correction", text="...")
 
 # =============================================================================
 # EXTRACTION PROMPTS
 # =============================================================================
 extraction:
-  # Main extraction system prompt
-  # Variables: {entity_types}, {relationship_types}, {condense_instruction}
-  system: |
-    You are an information extraction system. Extract entities and facts from what the USER stated.
-
-    EXTRACT BOTH:
-    1. ENTITIES: People, places, organizations, technologies, products mentioned by name
-    2. FACTS: Personal information, preferences, claims the user made about themselves
-
-    RULES:
-    - ONLY extract what the user explicitly said
-    - IGNORE assistant/AI responses completely
-    - IGNORE generic/common knowledge{condense_instruction}
-
-    ENTITY TYPES: {entity_types}
-    RELATIONSHIP TYPES: {relationship_types}
-
-    CONFIDENCE: 0.9+ explicit, 0.7-0.9 implied, below 0.7 don't extract
-
-    Return ONLY valid JSON. No markdown, no code fences, no explanation.
-
-  # Instruction to add when condensing facts is enabled
-  condense_instruction: |
-
-    - CONDENSE compound statements into SEPARATE atomic facts
-    - If user mentions N distinct things, extract N separate facts
-
-  # Relevance filter prompt
-  # Variables: {text}
-  relevance: |
-    Does this text contain ANY extractable information?
-
-    IMPORTANT: People often start with pleasantries then include valuable info.
-    "Thanks! I'm moving to Seattle next month" → YES (contains location + timeline)
-    "Sure, I work at Google" → YES (contains employer)
-    "Ok, my email is john@example.com" → YES (contains contact info)
-
-    Answer YES if there is ANY:
-    - Names (people, places, projects, products, companies)
-    - Personal info (preferences, opinions, goals, activities)
-    - Facts or claims about anything specific
-    - Technical details or descriptions
-
-    Answer NO ONLY if the ENTIRE message is just a pleasantry with no substance.
-    Examples of NO: "ok", "thanks", "sounds good", "got it", "yes", "no"
-
-    Text: "{text}"
-
-    Reply YES or NO:
-
-  # Combined extraction prompt with JSON schema
-  # Variables: {text}, {known_entities}, {known_facts}, {agent_roster}, {addressed_agent}
-  combined: |
-    Extract entities and facts from what the USER said:
-
-    TEXT:
-    """
-    {text}
-    """
-
-    ENTITY EXAMPLES (extract these as entities):
-    - App/project names → type: Product
-    - Company names → type: Organization
-    - People's names → type: Person
-    - Tool/framework names → type: Technology
-    - Place names → type: Location
-
-    JSON FORMAT:
-    {{
-      "entities": [
-        {{"name": "ExactName", "type": "Product|Organization|Person|Technology|Location|Event|Concept", "description": "what it is", "confidence": 0.9}}
-      ],
-      "facts": [
-        {{"claim": "User is building/uses/prefers X", "confidence": 0.9, "entity_names": ["ExactName"]}}
-      ],
-      "relationships": []
-    }}
-
-    RULES:
-    - ANY proper noun or named thing = entity
-    - Extract entities FIRST, then facts that reference them
-    - Link facts to entities via entity_names
-    - Empty arrays only if truly nothing to extract
-
   # Combined relevance check + extraction in a single call (~75% fewer LLM calls)
   # Variables: {text}, {known_entities}, {known_facts}
   # Stateful: callers pass scoped context so the LLM can mark mentions with
@@ -1210,27 +1126,6 @@ constants:
     - "아니요"
     - "감사합니다"
     - "고마워요"
-
-  # Default entity types
-  entity_types:
-    - Person
-    - Organization
-    - Location
-    - Concept
-    - Technology
-    - Product
-    - Event
-
-  # Default relationship types
-  relationship_types:
-    - works_at
-    - knows
-    - uses
-    - prefers
-    - related_to
-    - part_of
-    - created_by
-    - located_in
 
 # =============================================================================
 # COMPRESSION PROMPTS

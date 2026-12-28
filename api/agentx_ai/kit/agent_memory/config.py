@@ -105,7 +105,6 @@ class Settings(BaseSettings):
 
     # Memory settings
     episodic_retention_days: int = 90
-    fact_confidence_threshold: float = 0.7
     salience_decay_rate: float = 0.95  # Daily decay multiplier
     max_working_memory_items: int = 50
     user_recap_enabled: bool = True  # Refresh the cached cross-conversation recap during consolidation
@@ -153,9 +152,8 @@ class Settings(BaseSettings):
     recall_enable_self_query: bool = False  # LLM filter extraction (expensive LLM call)
 
     # --- General Recall Settings ---
-    # Minimum fact confidence applied to RecallLayer vector searches. Kept
-    # separate from fact_confidence_threshold (0.7) so recall can surface
-    # lower-confidence facts that ranking will still order appropriately.
+    # Minimum fact confidence applied to RecallLayer vector searches. Low enough
+    # that recall can surface facts that ranking will still order appropriately.
     recall_min_confidence: float = 0.5
 
     # --- Two-Stage Recall (§2.11) ---
@@ -193,19 +191,18 @@ class Settings(BaseSettings):
     # --- Entity-Centric Settings ---
     recall_entity_similarity_threshold: float = 0.65  # Min similarity to consider entity
     recall_entity_max_entities: int = 5  # Max entities to traverse
-    recall_entity_graph_depth: int = 1  # Graph traversal depth
 
     # --- Query Expansion Settings ---
     recall_expansion_max_variants: int = 3  # Max query variants to generate
 
     # --- HyDE Settings (only used if recall_enable_hyde=True) ---
     # Models use provider:model format (e.g., "lmstudio:google/gemma-3-4b")
-    recall_hyde_model: str = "inherit"  # → fast_utility role (see extraction_model)
+    recall_hyde_model: str = "inherit"  # → fast_utility role
     recall_hyde_temperature: float = 0.7
     recall_hyde_max_tokens: int = 150
 
     # --- Self-Query Settings (only used if recall_enable_self_query=True) ---
-    recall_self_query_model: str = "inherit"  # → fast_utility role (see extraction_model)
+    recall_self_query_model: str = "inherit"  # → fast_utility role
     recall_self_query_temperature: float = 0.2
     recall_self_query_max_tokens: int = 200
 
@@ -222,31 +219,14 @@ class Settings(BaseSettings):
     # only where they want to. Empty = inherit the default chat model.
     feature_default_model: str = ""
 
-    # --- Extraction (main fact/entity extraction) ---
+    # --- Learning ---
+    # Off: memory learns nothing new (consolidation/jobs.py::_learning_is_off). Messages
+    # stay unread, so they are learned from when it is on again.
     extraction_enabled: bool = True
-    # "inherit" → follows the model-family tier (fast_utility role) → feature_default_model
-    # → default chat model. Fresh installs let the role drive consolidation instead of
-    # assuming a specific local model. Existing memory_settings keep their saved value;
-    # use "Adopt roles for all stages" to clear a concrete override and inherit.
-    extraction_model: str = "inherit"
-    extraction_temperature: float = 0.2  # Lower for more consistent extraction
-    extraction_max_tokens: int = 2000
-    extraction_timeout: float = 30.0
-    extraction_condense_facts: bool = True  # Condense verbose statements to atomic facts
-    # Custom system prompt (empty = use default hardcoded prompt)
-    extraction_system_prompt: str = ""
-
-    # --- Relevance Filter (skip "thanks", "ok" turns) ---
-    relevance_filter_enabled: bool = True
-    relevance_filter_model: str = "inherit"  # → fast_utility role (see extraction_model)
-    relevance_filter_temperature: float = 0.1  # Low temp for consistent YES/NO
-    relevance_filter_max_tokens: int = 500  # Reasoning models need more tokens
-    # Custom relevance prompt (empty = use default hardcoded prompt)
-    relevance_filter_prompt: str = ""
 
     # --- Contradiction Detection (check new facts vs existing) ---
     contradiction_detection_enabled: bool = True  # Three-layer pipeline: fast gate → semantic search → LLM
-    contradiction_model: str = "inherit"  # → fast_utility role (see extraction_model)
+    contradiction_model: str = "inherit"  # → fast_utility role
     contradiction_temperature: float = 0.2
     contradiction_max_tokens: int = 2000  # A reasoning model thinks for about 1,000 of them
     # Layer 1: Semantic duplicate threshold (cosine similarity)
@@ -263,13 +243,13 @@ class Settings(BaseSettings):
 
     # --- User Correction Handling (detect "actually...", "no I meant...") ---
     correction_detection_enabled: bool = True  # Implicit corrections caught at extraction time
-    correction_model: str = "inherit"  # → fast_utility role (see extraction_model)
+    correction_model: str = "inherit"  # → fast_utility role
     correction_temperature: float = 0.2
     correction_max_tokens: int = 2000  # As for contradictions
 
     # --- Combined Relevance + Extraction (reduces LLM calls by ~75%) ---
     # "inherit" → deep_reasoning role (a reasoning model gives better quality here)
-    # → feature_default_model → default chat model. See extraction_model.
+    # → feature_default_model → default chat model.
     combined_extraction_model: str = "inherit"
     combined_extraction_temperature: float = 0.3  # Slightly higher for reasoning
     combined_extraction_max_tokens: int = 2000
@@ -303,12 +283,6 @@ class Settings(BaseSettings):
 
     # --- Entity Linking (backfill: link orphaned facts to existing entities) ---
     entity_linking_enabled: bool = True
-    # Lower bound of the write-time semantic band (§2.10 Slice 1): matches scoring
-    # >= this but < entity_linking_auto_threshold are LOGGED ONLY (gray zone —
-    # corpus for a later adjudicator), never auto-merged.
-    entity_linking_similarity_threshold: float = 0.75
-    entity_linking_use_llm_disambiguation: bool = False  # Use LLM when ambiguous
-    entity_linking_model: str = "inherit"  # → fast_utility role (see extraction_model)
     # Max orphan facts scanned per backfill run (full-history; bounds memory/time).
     entity_linking_max_facts: int = 5000
     # Longest entity name (in words) the claim n-gram matcher will consider.
@@ -350,12 +324,6 @@ class Settings(BaseSettings):
         # entity (canonical key in properties.agent_id). See consolidation
         # _ensure_agent_entities (Phase 16 multi-agent attribution).
         "Agent",
-    ]
-
-    # Relationship types to recognize
-    relationship_types: list = [
-        "works_at", "knows", "uses", "prefers", "created",
-        "located_in", "part_of", "related_to", "mentioned_with"
     ]
 
     # Audit logging settings
@@ -577,22 +545,10 @@ def get_consolidation_settings() -> dict[str, Any]:
         # Bulk default for all stage models (empty = inherit the default chat model).
         "feature_default_model": settings.feature_default_model,
 
-        # Extraction (model uses provider:model format, e.g., "lmstudio:google/gemma-3-4b")
+        # Learning on or off
         "extraction_enabled": settings.extraction_enabled,
-        "extraction_model": settings.extraction_model,
-        "extraction_temperature": settings.extraction_temperature,
-        "extraction_max_tokens": settings.extraction_max_tokens,
-        "extraction_condense_facts": settings.extraction_condense_facts,
-        "extraction_system_prompt": settings.extraction_system_prompt,
 
-        # Relevance filter
-        "relevance_filter_enabled": settings.relevance_filter_enabled,
-        "relevance_filter_model": settings.relevance_filter_model,
-        "relevance_filter_temperature": settings.relevance_filter_temperature,
-        "relevance_filter_max_tokens": settings.relevance_filter_max_tokens,
-        "relevance_filter_prompt": settings.relevance_filter_prompt,
-
-        # Combined relevance + extraction (handles ~75% of consolidation traffic)
+        # The model that reads the messages (provider:model format)
         "combined_extraction_model": settings.combined_extraction_model,
         "combined_extraction_temperature": settings.combined_extraction_temperature,
         "combined_extraction_max_tokens": settings.combined_extraction_max_tokens,
@@ -612,14 +568,10 @@ def get_consolidation_settings() -> dict[str, Any]:
 
         # Entity linking
         "entity_linking_enabled": settings.entity_linking_enabled,
-        "entity_linking_similarity_threshold": settings.entity_linking_similarity_threshold,
         "entity_linking_max_facts": settings.entity_linking_max_facts,
         "entity_linking_max_ngram": settings.entity_linking_max_ngram,
-        "entity_linking_use_llm_disambiguation": settings.entity_linking_use_llm_disambiguation,
-        "entity_linking_model": settings.entity_linking_model,
 
         # Quality thresholds
-        "fact_confidence_threshold": settings.fact_confidence_threshold,
         "promotion_min_confidence": settings.promotion_min_confidence,
 
         # Job intervals
@@ -642,9 +594,8 @@ def get_consolidation_settings() -> dict[str, Any]:
         "contradiction_similarity_threshold": settings.contradiction_similarity_threshold,
         "contradiction_max_candidates": settings.contradiction_max_candidates,
 
-        # Entity/relationship types (read-only display)
+        # Entity types (read-only display)
         "entity_types": settings.entity_types,
-        "relationship_types": settings.relationship_types,
     }
 
 
@@ -653,9 +604,6 @@ def get_consolidation_settings() -> dict[str, Any]:
 #: is stated once instead of being re-derived on each side.
 CONSOLIDATION_READONLY_KEYS: frozenset[str] = frozenset({
     "entity_types",
-    "relationship_types",
-    "default_extraction_prompt",
-    "default_relevance_prompt",
     "settings_file_status",
 })
 
@@ -712,7 +660,6 @@ def get_recall_settings() -> dict[str, Any]:
         # Entity-centric settings
         "recall_entity_similarity_threshold": settings.recall_entity_similarity_threshold,
         "recall_entity_max_entities": settings.recall_entity_max_entities,
-        "recall_entity_graph_depth": settings.recall_entity_graph_depth,
 
         # Query expansion settings
         "recall_expansion_max_variants": settings.recall_expansion_max_variants,

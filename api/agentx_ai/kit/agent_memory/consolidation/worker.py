@@ -19,6 +19,7 @@ from .jobs import (
     cleanup_old_memories,
     manage_audit_partitions,
     promote_to_global,
+    link_facts_to_entities,
     distill_procedures,
 )
 
@@ -65,6 +66,10 @@ class ConsolidationWorker:
             "audit_partitions": {
                 "func": manage_audit_partitions,
                 "interval_minutes": settings.job_audit_partitions_interval
+            },
+            "entity_linking": {
+                "func": link_facts_to_entities,
+                "interval_minutes": settings.job_entity_linking_interval
             },
             "distill_procedures": {
                 "func": distill_procedures,

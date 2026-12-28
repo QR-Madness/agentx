@@ -173,7 +173,7 @@ export const SECTION_HIERARCHY: SectionHierarchy = {
         label: 'Feature Prompts',
         icon: <FileText size={18} />,
         component: lazy(() => import('./FeaturePromptsSection')),
-        keywords: ['extraction prompt', 'relevance prompt', 'planner prompt', 'enhancement prompt', 'override', 'defaults', 'diff']
+        keywords: ['planner prompt', 'enhancement prompt', 'override', 'defaults', 'diff']
       },
     ]
   },

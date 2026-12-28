@@ -40,8 +40,7 @@ const NO_DEFAULT_ROW: ModelPickerDefaultRow = {
 // server's _CONSOLIDATION_STAGE_MODEL_KEYS). Used to decide whether to offer the
 // action — a fresh install has none pinned, so the button stays hidden.
 const CONSOLIDATION_MEMBER_KEYS = new Set([
-  'extraction', 'relevance_filter', 'contradiction', 'correction',
-  'entity_linking', 'combined_extraction', 'procedural_distill',
+  'combined_extraction', 'contradiction', 'correction', 'procedural_distill',
 ]);
 
 /** Human-readable tail of a provider:model id. */

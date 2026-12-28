@@ -384,7 +384,7 @@ class Command(BaseCommand):
         (covers every live read: jobs, extraction service, recall) in handle()."""
         from agentx_ai.kit.agent_memory.config import get_settings
 
-        update = {"combined_extraction_model": model}
+        update = {"combined_extraction_model": model, "extraction_enabled": True}
         if full:
             update.update(correction_model=model, contradiction_model=model)
         else:

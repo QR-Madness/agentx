@@ -60,14 +60,6 @@ ROLES: dict[str, dict[str, str]] = {
 # `role:<name>` explicitly).
 ROLE_MEMBERS: dict[str, dict[str, str]] = {
     # fast_utility
-    "extraction": {
-        "role": "fast_utility", "label": "Extraction",
-        "kind": "memory", "source": "extraction_model",
-    },
-    "relevance_filter": {
-        "role": "fast_utility", "label": "Relevance filter",
-        "kind": "memory", "source": "relevance_filter_model",
-    },
     "contradiction": {
         "role": "fast_utility", "label": "Contradiction check",
         "kind": "memory", "source": "contradiction_model",
@@ -75,10 +67,6 @@ ROLE_MEMBERS: dict[str, dict[str, str]] = {
     "correction": {
         "role": "fast_utility", "label": "Correction detection",
         "kind": "memory", "source": "correction_model",
-    },
-    "entity_linking": {
-        "role": "fast_utility", "label": "Entity linking",
-        "kind": "memory", "source": "entity_linking_model",
     },
     "recall_hyde": {
         "role": "fast_utility", "label": "Recall — HyDE",

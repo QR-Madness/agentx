@@ -16,6 +16,9 @@
 /** How long the flash class stays on. Matches the 1.4s animations in use. */
 const FLASH_MS = 1500;
 
+/** Sent from a target that is folded away, before the scroll: whoever hides it shows it. */
+export const REVEAL_EVENT = 'agentx:reveal';
+
 export interface ScrollToAnchorOptions {
   /** Search inside this element instead of the document. */
   within?: ParentNode | null;
@@ -60,9 +63,14 @@ export function scrollToAnchor(
     }
 
     target = el;
-    el.scrollIntoView({ behavior: 'smooth', block });
-    el.classList.add(flashClass);
-    timer = setTimeout(() => el.classList.remove(flashClass), FLASH_MS);
+    const land = () => {
+      el.scrollIntoView({ behavior: 'smooth', block });
+      el.classList.add(flashClass);
+      timer = setTimeout(() => el.classList.remove(flashClass), FLASH_MS);
+    };
+    if (!el.closest('[hidden]')) return land();
+    el.dispatchEvent(new CustomEvent(REVEAL_EVENT, { bubbles: true }));
+    frame = requestAnimationFrame(land);  // it has a place on the page once that is drawn
   };
 
   frame = requestAnimationFrame(() => attempt(retries));

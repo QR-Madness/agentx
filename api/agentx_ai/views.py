@@ -5818,17 +5818,13 @@ def prompts_feature_defaults(request):
         return JsonResponse({'error': 'GET only'}, status=405)
 
     try:
-        from .kit.agent_memory.extraction.service import ExtractionService
         from .prompts.loader import get_prompt_loader
 
-        service = ExtractionService()
         try:
             planner_default = get_prompt_loader().get("planner.decompose") or ""
         except Exception:
             planner_default = ""
         return JsonResponse({
-            "extraction_system_prompt": service._get_default_system_prompt(),
-            "relevance_filter_prompt": service._get_default_relevance_prompt(),
             "planner_prompt": planner_default,
             "prompt_enhancement_prompt": _DEFAULT_ENHANCEMENT_PROMPT,
         })
@@ -7289,8 +7285,8 @@ def memory_settings(request):
     GET /api/memory/settings - Get consolidation settings.
     POST /api/memory/settings - Update consolidation settings.
 
-    Returns/accepts settings for extraction, relevance filter, entity linking,
-    quality thresholds, and job scheduling.
+    Returns/accepts settings for learning, the model and limits of each step,
+    entity linking, thresholds, and job scheduling.
     """
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
@@ -7303,13 +7299,6 @@ def memory_settings(request):
             )
 
             settings = get_consolidation_settings()
-
-            # Also include the default prompts for display
-            # (so UI can show what the defaults are when custom is empty)
-            from .kit.agent_memory.extraction.service import ExtractionService
-            service = ExtractionService()
-            settings["default_extraction_prompt"] = service._get_default_system_prompt()
-            settings["default_relevance_prompt"] = service._get_default_relevance_prompt()
 
             # Overrides-file health: a corrupt file silently falls back to
             # defaults (INV-1), so the UI must be able to say so.
@@ -7594,7 +7583,7 @@ async def memory_consolidate(request):
     Request body (optional):
         {"jobs": ["consolidate", "patterns", "promote"]}
 
-    If no jobs specified, runs: consolidate, patterns, promote.
+    If no jobs specified, runs: consolidate, patterns, promote, distill_procedures.
 
     Returns combined results from all jobs.
     """
@@ -8107,11 +8096,8 @@ def models_roles(request):
 # "inherit" (mirrors ExtractionService._STAGE_MEMBERS). Recall/workspace-summary
 # members are intentionally NOT reset — those keep their own fast defaults.
 _CONSOLIDATION_STAGE_MODEL_KEYS: tuple[str, ...] = (
-    "extraction_model",
-    "relevance_filter_model",
     "contradiction_model",
     "correction_model",
-    "entity_linking_model",
     "combined_extraction_model",
     "procedural_distill_model",
 )

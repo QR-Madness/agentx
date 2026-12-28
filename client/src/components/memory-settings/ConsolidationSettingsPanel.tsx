@@ -1,28 +1,33 @@
+/**
+ * What memory learns from chats, and how. The page opens on the choices that decide what
+ * AgentX does; how it does it (models, limits, thresholds, intervals, repairs) is folded
+ * away under Advanced, whose title says how many of those were changed. Every setting that
+ * the manifest places on this page has its control here.
+ */
+
 import { useState, useEffect, useId } from 'react';
-import { RefreshCw, Zap, X, RotateCcw } from 'lucide-react';
+import { RefreshCw, X, RotateCcw } from 'lucide-react';
 import { useApi, useSettingsAutosave } from '../../lib/hooks';
-import { ConsolidationSettings, api, type ModelRoleMember, type ModelRoleName } from '../../lib/api';
-import { ModelPickerField } from '../common/ModelPickerField';
+import { ConsolidationSettings, api, type ConsolidateResult, type ModelRoleMember, type ModelRoleName } from '../../lib/api';
 import { useNotify } from '../../contexts/NotificationContext';
 import { Badge, Button, Checkbox, Label } from '../ui';
 import { useConfirm } from '../ui/ConfirmDialog';
-import {
-  SettingsSection,
-  SliderField,
-  TemperatureField,
-  NumberField,
-  ToggleField,
-  SaveStatusChip,
-} from '../settings/fields';
-import { bindSetting, useSettingsManifest } from '../unified-settings/SettingsManifestContext';
-
-const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
+import { SettingsSection, SaveStatusChip } from '../settings/fields';
+import { useSettingsManifest } from '../unified-settings/SettingsManifestContext';
+import { describeRun } from '../../lib/learningRun';
+import { SettingsPart, memoryFields } from './memoryFields';
 
 const CONSOLIDATE_JOBS: { id: string; label: string }[] = [
-  { id: 'consolidate', label: 'Extract (entities, facts, relationships)' },
-  { id: 'patterns', label: 'Patterns (procedural memory)' },
-  { id: 'promote', label: 'Promote (cross-channel)' },
+  { id: 'consolidate', label: 'Facts and entities' },
+  { id: 'patterns', label: 'Strategies that worked' },
+  { id: 'promote', label: 'Share lasting facts with all chats' },
 ];
+
+/** The stage models that follow their role, or the default above them, unless one is named.
+ *  (`trajectory_compression_model` is on Conversation Context: "use for all" must not reach it.) */
+const STAGE_MODELS = [
+  'combined_extraction_model', 'contradiction_model', 'correction_model', 'procedural_distill_model',
+] as const satisfies readonly (keyof ConsolidationSettings)[];
 
 const ROLE_LABELS: Record<ModelRoleName, string> = {
   fast_utility: 'Fast Utility',
@@ -60,7 +65,7 @@ function StageRoleChip({
           Following {ROLE_LABELS[m.role]} · {shortModel(m.effective)}
         </Badge>
       ) : (
-        <span>Using fallback chain</span>
+        <span>Follows the default model</span>
       )}
     </div>
   );
@@ -69,9 +74,9 @@ function StageRoleChip({
 export function ConsolidationSettingsPanel({
   onConsolidate,
 }: {
-  onConsolidate: (jobs?: string[]) => Promise<void>;
+  onConsolidate: (jobs?: string[]) => Promise<ConsolidateResult>;
 }) {
-  const { notifySuccess, notifyError } = useNotify();
+  const { notify, notifySuccess, notifyError } = useNotify();
   const confirm = useConfirm();
   const manifest = useSettingsManifest();
   const [consolidating, setConsolidating] = useState(false);
@@ -79,7 +84,7 @@ export function ConsolidationSettingsPanel({
   const [consolidateJobs, setConsolidateJobs] = useState<string[]>(['consolidate']);
   const jobIdPrefix = useId();
 
-  const { settings, loading, error, status, update, refresh } =
+  const { settings, loading, error, status, update, flush, refresh } =
     useSettingsAutosave<ConsolidationDraft>({
       load: async () => (await api.getConsolidationSettings()) as ConsolidationDraft,
       save: changed => api.updateConsolidationSettings(changed),
@@ -94,52 +99,13 @@ export function ConsolidationSettingsPanel({
     if (status === 'saved') void refreshModelRoles();
   }, [status, refreshModelRoles]);
 
-  const handleChange = <K extends keyof ConsolidationSettings>(
-    key: K,
-    value: ConsolidationSettings[K]
-  ) => {
-    update({ [key]: value } as Partial<ConsolidationDraft>);
-  };
-
-  /**
-   * Manifest chrome for one control: shipped default, declared bounds, authored
-   * help, and the `data-setting` anchor search lands on. Every key here is a
-   * flat field in the memory store, so the mapping is the key itself.
-   */
-  const bind = <K extends keyof ConsolidationSettings>(key: K) => {
-    const entry = bindSetting(manifest, 'memory', key as string, settings?.[key]);
-    return {
-      binding: entry,
-      onReset: entry
-        ? () => handleChange(key, entry.defaultValue as ConsolidationSettings[K])
-        : undefined,
-    };
-  };
-
-  // The stage models that inherit `feature_default_model` when left empty.
-  // (trajectory_compression_model moved to Settings → Conversation Context —
-  // "apply to all stages" must not reach across panels.)
-  const STAGE_MODEL_KEYS: (keyof ConsolidationSettings)[] = [
-    'extraction_model',
-    'relevance_filter_model',
-    'combined_extraction_model',
-    'entity_linking_model',
-    'contradiction_model',
-    'correction_model',
-  ];
-
-  // "Apply to all stages": clear every stage model so they all inherit the bulk
-  // default; the user can then override individual stages as needed.
-  const applyDefaultToAllStages = () => {
-    const patch: Record<string, unknown> = {};
-    for (const k of STAGE_MODEL_KEYS) patch[k as string] = '';
-    update(patch as Partial<ConsolidationDraft>);
-  };
-
   const handleConsolidate = async () => {
     setConsolidating(true);
     try {
-      await onConsolidate(consolidateJobs.length > 0 ? consolidateJobs : undefined);
+      // A choice made a moment ago counts for this run, so it is saved first.
+      if (await flush()) notify(describeRun(await onConsolidate(consolidateJobs)));
+    } catch (err) {
+      notifyError(err, 'Learning');
     } finally {
       setConsolidating(false);
     }
@@ -147,8 +113,8 @@ export function ConsolidationSettingsPanel({
 
   const handleReinitMemory = async () => {
     const proceed = await confirm({
-      title: 'Reset consolidation?',
-      body: 'This will reset consolidation for ALL conversations, allowing them to be reprocessed.',
+      title: 'Read every chat again?',
+      body: 'Every message counts as unread, and memory learns from all of them again. That takes model calls for every chat.',
       confirmLabel: 'Continue',
       danger: true,
     });
@@ -216,13 +182,43 @@ export function ConsolidationSettingsPanel({
     );
   }
 
+  const { value, toggle, number, share, model, temperature, advanced, reset } = memoryFields(
+    settings, patch => update(patch as Partial<ConsolidationDraft>), manifest,
+  );
+  const learning = value('extraction_enabled', true);
+
   return (
     <div className="settings-panel">
       <SettingsSection
-        title="Force Consolidate"
-        icon={<Zap size={18} />}
-        description="Run consolidation immediately to extract entities and facts from recent conversations."
+        title="Learning from chats"
+        description="After you write, AgentX reads the messages in the background and keeps what is worth knowing: facts, the people and things they are about, and how you like work done."
+        actions={<SaveStatusChip status={status} />}
       >
+        <div className="settings-grid">
+          {toggle('extraction_enabled', 'Learn from chats')}
+          {!learning && (
+            <p className="setting-hint">
+              Nothing new is learned while this is off. The choices in this section apply when it is on
+              again, also to what you wrote meanwhile.
+            </p>
+          )}
+          {toggle('contradiction_detection_enabled', 'Compare new facts with known ones', 'A fact is kept once, and a change replaces the old one')}
+          {toggle('correction_detection_enabled', 'Act on corrections', '“No, I meant…” fixes what was stored')}
+          <div className="setting-row">
+            {model('combined_extraction_model', 'Model that reads the messages')}
+            <StageRoleChip members={roleMembers} member="combined_extraction" />
+          </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title="In every chat">
+        <div className="settings-grid">
+          {toggle('salient_core_enabled', 'Key facts', 'The most important facts about you, whatever the question')}
+          {toggle('reflex_core_enabled', 'Key procedures', 'The most important rules about how you like work done')}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title="Learn now">
         <div className="consolidate-jobs">
           {CONSOLIDATE_JOBS.map(job => {
             const id = `${jobIdPrefix}-${job.id}`;
@@ -240,370 +236,105 @@ export function ConsolidationSettingsPanel({
         </div>
         <div className="consolidate-buttons">
           <Button
-            className="consolidate-now-btn"
+            variant="secondary"
             onClick={handleConsolidate}
             disabled={consolidating || consolidateJobs.length === 0}
+            aria-describedby={`${jobIdPrefix}-run`}
           >
-            {consolidating ? (
-              <><RefreshCw size={16} className="spin" /> Consolidating...</>
-            ) : (
-              <><Zap size={16} /> Run Now</>
-            )}
+            {consolidating ? <><RefreshCw size={16} className="spin" /> Learning…</> : 'Run now'}
           </Button>
-          <Button
-            variant="ghost"
-            className="reinit-btn"
-            onClick={handleReinitMemory}
-            disabled={resetting}
-            title="Reset all conversations for reprocessing"
-          >
-            {resetting ? (
-              <><RefreshCw size={16} className="spin" /> Resetting...</>
-            ) : (
-              <><RotateCcw size={16} /> Reinit Memory</>
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            className="clear-stuck-btn"
-            onClick={handleClearStuckJobs}
-            title="Clear any jobs stuck in 'running' state"
-          >
-            <X size={16} /> Clear Stuck
-          </Button>
+          <span className="setting-hint" id={`${jobIdPrefix}-run`}>
+            Run now instead of waiting for the next {value('job_consolidate_interval', 15)}-minute check.
+          </span>
         </div>
       </SettingsSection>
 
-      <SettingsSection title="Default model for all memory stages">
-        <div className="settings-grid">
+      {advanced(() => <>
+        <SettingsPart
+          title="Models"
+          hint="A step without a model of its own follows its role (Settings → Model Roles), then this default, then your default chat model."
+        >
+          {model('feature_default_model', 'Default model for memory', 'Your default chat model')}
+          <Button variant="secondary" onClick={() => reset(STAGE_MODELS)} title="Clear the model of every step">
+            Use for every step
+          </Button>
+        </SettingsPart>
+
+        <SettingsPart title="Reading the messages">
+          {temperature('combined_extraction_temperature', 'combined_extraction_model')}
+          {number('combined_extraction_max_tokens', 'Max tokens', 2000, 'A group of messages always gets at least 3,000')}
+        </SettingsPart>
+
+        <SettingsPart title="Comparing new facts with known ones">
           <div className="setting-row">
-            <ModelPickerField
-              label="Default model"
-              value={settings.feature_default_model || ''}
-              onChange={v => handleChange('feature_default_model', v)}
-              showDefault={false}
-              {...bind('feature_default_model')}
-            />
+            {model('contradiction_model', 'Model')}
+            <StageRoleChip members={roleMembers} member="contradiction" />
           </div>
-          <p className="setting-hint">
-            Stages left blank below inherit this model; if this is blank too, they inherit your
-            default chat model. Set it once to point all of memory at one model.
-          </p>
-          <p className="setting-hint">
-            Prefer Model Roles (Settings → Infrastructure → Model Roles) for workload-level
-            control — a stage&apos;s assigned role takes precedence over this bulk default, which
-            only applies to stages with no role model resolved.
-          </p>
-          <Button
-            variant="secondary"
-            onClick={applyDefaultToAllStages}
-            title="Clear every stage below so they all use this default"
-          >
-            Apply to all stages
-          </Button>
-        </div>
-      </SettingsSection>
+          {temperature('contradiction_temperature', 'contradiction_model')}
+          {number('contradiction_max_tokens', 'Max tokens', 2000)}
+          {share('semantic_duplicate_threshold', 'May be the same fact from a likeness of', { min: 0.5, step: 0.01 })}
+          {share('contradiction_similarity_threshold', 'Compare with facts from a likeness of', { min: 0.1 })}
+          {number('contradiction_max_candidates', 'Known facts to compare with, at most', 10)}
+        </SettingsPart>
 
-      <SettingsSection title="Extraction">
-        <div className="settings-grid">
+        <SettingsPart title="Corrections">
           <div className="setting-row">
-            <ModelPickerField
-              label="Model (blank = inherit default)"
-              value={settings.extraction_model || ''}
-              onChange={v => handleChange('extraction_model', v)}
-              showDefault={false}
-              {...bind('extraction_model')}
-            />
-            <StageRoleChip members={roleMembers} member="extraction" />
+            {model('correction_model', 'Model')}
+            <StageRoleChip members={roleMembers} member="correction" />
           </div>
-          <TemperatureField
-            model={settings.extraction_model || ''}
-            value={settings.extraction_temperature ?? 0.2}
-            min={0} max={1} step={0.05}
-            onChange={v => handleChange('extraction_temperature', v)}
-            {...bind('extraction_temperature')}
-          />
-          <NumberField
-            label="Max Tokens"
-            value={settings.extraction_max_tokens ?? 2000}
-            min={100} max={8000} fallback={2000}
-            onChange={v => handleChange('extraction_max_tokens', v)}
-            {...bind('extraction_max_tokens')}
-          />
-          <ToggleField
-            label="Condense facts into atomic statements"
-            checked={settings.extraction_condense_facts ?? true}
-            onChange={v => handleChange('extraction_condense_facts', v)}
-            {...bind('extraction_condense_facts')}
-          />
-        </div>
-        <p className="setting-hint">
-          The extraction system prompt now lives in Settings → Prompts → Feature Prompts.
-        </p>
-      </SettingsSection>
+          {temperature('correction_temperature', 'correction_model')}
+          {number('correction_max_tokens', 'Max tokens', 2000)}
+        </SettingsPart>
 
-      <SettingsSection title="Relevance Filter">
-        <div className="settings-grid">
-          <ToggleField
-            label="Enable relevance filter (skip non-informative turns)"
-            checked={settings.relevance_filter_enabled ?? true}
-            onChange={v => handleChange('relevance_filter_enabled', v)}
-            {...bind('relevance_filter_enabled')}
-          />
+        <SettingsPart title="Procedures">
           <div className="setting-row">
-            <ModelPickerField
-              label="Model"
-              value={settings.relevance_filter_model || ''}
-              onChange={v => handleChange('relevance_filter_model', v)}
-              showDefault={false}
-              {...bind('relevance_filter_model')}
-            />
-            <StageRoleChip members={roleMembers} member="relevance_filter" />
+            {model('procedural_distill_model', 'Model')}
+            <StageRoleChip members={roleMembers} member="procedural_distill" />
           </div>
-          <TemperatureField
-            model={settings.relevance_filter_model || ''}
-            value={settings.relevance_filter_temperature ?? 0.1}
-            min={0} max={1} step={0.05}
-            onChange={v => handleChange('relevance_filter_temperature', v)}
-            {...bind('relevance_filter_temperature')}
-          />
-          <NumberField
-            label="Max Tokens"
-            value={settings.relevance_filter_max_tokens ?? 500}
-            min={10} max={2000} fallback={500}
-            title="Reasoning models need more tokens (500+)"
-            onChange={v => handleChange('relevance_filter_max_tokens', v)}
-            {...bind('relevance_filter_max_tokens')}
-          />
-        </div>
-        <p className="setting-hint">
-          The relevance filter prompt now lives in Settings → Prompts → Feature Prompts.
-        </p>
-      </SettingsSection>
+          {temperature('procedural_distill_temperature', 'procedural_distill_model')}
+          {number('procedural_distill_max_tokens', 'Max tokens', 1000)}
+          {number('procedural_distill_timeout_s', 'Give up after, in seconds', 90)}
+          {number('procedural_distill_batch_limit', 'Corrections per run, at most', 100)}
+          {share('procedural_dedupe_threshold', 'The same procedure from a likeness of', { min: 0.5, step: 0.01 })}
+          {number('reflex_core_limit', 'Key procedures in a chat, at most', 0)}
+        </SettingsPart>
 
-      <SettingsSection
-        title="Combined Extraction"
-        description={
-          <>
-            Merges the separate <strong>Relevance Filter</strong> and{' '}
-            <strong>Extraction</strong> calls into a single LLM pass — roughly
-            75% fewer calls during consolidation. When a model is set here it{' '}
-            <strong>overrides</strong> those two stages for the turns it handles;
-            leave it empty to fall back to running them separately.
-          </>
-        }
-      >
-        <div className="settings-grid">
-          <div className="setting-row">
-            <ModelPickerField
-              label="Model"
-              value={settings.combined_extraction_model || ''}
-              onChange={v => handleChange('combined_extraction_model', v)}
-              showDefault={false}
-              {...bind('combined_extraction_model')}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              className="setting-reset-inline"
-              onClick={() => handleChange('combined_extraction_model', '')}
-              disabled={!settings.combined_extraction_model}
-              title="Reset to default (run Relevance + Extraction separately)"
-            >
-              <RotateCcw size={13} />
-              <span>Reset to default</span>
+        <SettingsPart title="Facts and entities">
+          {toggle('link_autocreate_stub_entities', 'Add an entity for a name that memory does not know')}
+          {share('promotion_min_confidence', 'Share a fact with all chats from a confidence of')}
+          {number('salient_core_limit', 'Key facts in a chat, at most', 0)}
+          {share('salient_core_min_salience', 'A key fact has an importance of at least')}
+        </SettingsPart>
+
+        <SettingsPart title="Facts without a connection">
+          {toggle('entity_linking_enabled', 'Connect facts that have no connection yet', 'To the people, places and things that memory knows')}
+          {number('job_entity_linking_interval', 'How often, in minutes', 30, 'A change applies when the server starts again')}
+          {number('entity_linking_max_facts', 'Facts to look at per run, at most', 5000)}
+          {number('entity_linking_max_ngram', 'Longest name to look for, in words', 4)}
+        </SettingsPart>
+
+        <SettingsPart title="How often, in minutes" hint="A change applies when the server starts again.">
+          <div className="settings-grid intervals">
+            {number('job_consolidate_interval', 'Learn from messages', 15)}
+            {number('job_distill_procedures_interval', 'Write procedures', 30)}
+            {number('job_promote_interval', 'Share facts with all chats', 60)}
+          </div>
+        </SettingsPart>
+
+        <SettingsPart
+          title="Repair"
+          hint="Reading every chat again takes a model call for each of them. You can keep what memory has or rebuild it from the chats. Stuck jobs are runs that still count as running after a crash."
+        >
+          <div className="consolidate-buttons">
+            <Button variant="ghost" className="reinit-btn" onClick={handleReinitMemory} disabled={resetting}>
+              {resetting ? <><RefreshCw size={16} className="spin" /> Resetting…</> : <><RotateCcw size={16} /> Read every chat again…</>}
             </Button>
-            <StageRoleChip members={roleMembers} member="combined_extraction" />
+            <Button variant="ghost" onClick={handleClearStuckJobs}>
+              <X size={16} /> Clear stuck jobs
+            </Button>
           </div>
-          <TemperatureField
-            model={settings.combined_extraction_model || ''}
-            value={settings.combined_extraction_temperature ?? 0.3}
-            min={0} max={1} step={0.05}
-            onChange={v => handleChange('combined_extraction_temperature', v)}
-            {...bind('combined_extraction_temperature')}
-          />
-          <NumberField
-            label="Max Tokens"
-            value={settings.combined_extraction_max_tokens ?? 2000}
-            min={100} max={8000} fallback={2000}
-            onChange={v => handleChange('combined_extraction_max_tokens', v)}
-            {...bind('combined_extraction_max_tokens')}
-          />
-        </div>
-      </SettingsSection>
-
-      {/* Trajectory compression moved to Settings → Memory → Conversation Context —
-          it is an in-conversation technique, not a consolidation stage. The
-          memory-settings write bridge (trajectory_compression_* keys) remains
-          accepted for back-compat. */}
-
-      <SettingsSection title="Entity Linking">
-        <div className="settings-grid">
-          <ToggleField
-            label="Enable entity linking (connect facts to entities)"
-            checked={settings.entity_linking_enabled ?? true}
-            onChange={v => handleChange('entity_linking_enabled', v)}
-            {...bind('entity_linking_enabled')}
-          />
-          <SliderField
-            label="Similarity Threshold"
-            value={settings.entity_linking_similarity_threshold ?? 0.75}
-            min={0.5} max={1} step={0.05}
-            format={pct}
-            onChange={v => handleChange('entity_linking_similarity_threshold', v)}
-            {...bind('entity_linking_similarity_threshold')}
-          />
-          <ToggleField
-            label="Use LLM for ambiguous matches"
-            checked={settings.entity_linking_use_llm_disambiguation ?? false}
-            onChange={v => handleChange('entity_linking_use_llm_disambiguation', v)}
-            {...bind('entity_linking_use_llm_disambiguation')}
-          />
-          {settings.entity_linking_use_llm_disambiguation && (
-            <div className="setting-row">
-              <ModelPickerField
-                label="Disambiguation Model"
-                value={settings.entity_linking_model || ''}
-                onChange={v => handleChange('entity_linking_model', v)}
-                showDefault={false}
-                {...bind('entity_linking_model')}
-              />
-              <StageRoleChip members={roleMembers} member="entity_linking" />
-            </div>
-          )}
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title="Quality Thresholds">
-        <div className="settings-grid">
-          <SliderField
-            label="Min Fact Confidence"
-            value={settings.fact_confidence_threshold ?? 0.7}
-            min={0} max={1} step={0.05}
-            format={pct}
-            onChange={v => handleChange('fact_confidence_threshold', v)}
-            {...bind('fact_confidence_threshold')}
-          />
-          <SliderField
-            label="Min Promotion Confidence"
-            value={settings.promotion_min_confidence ?? 0.85}
-            min={0} max={1} step={0.05}
-            format={pct}
-            onChange={v => handleChange('promotion_min_confidence', v)}
-            {...bind('promotion_min_confidence')}
-          />
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title="Job Intervals (minutes)">
-        <div className="settings-grid intervals">
-          <NumberField
-            label="Consolidation"
-            value={settings.job_consolidate_interval ?? 15}
-            min={1} fallback={15}
-            onChange={v => handleChange('job_consolidate_interval', v)}
-            {...bind('job_consolidate_interval')}
-          />
-          <NumberField
-            label="Promotion"
-            value={settings.job_promote_interval ?? 60}
-            min={1} fallback={60}
-            onChange={v => handleChange('job_promote_interval', v)}
-            {...bind('job_promote_interval')}
-          />
-          <NumberField
-            label="Entity Linking"
-            value={settings.job_entity_linking_interval ?? 30}
-            min={1} fallback={30}
-            onChange={v => handleChange('job_entity_linking_interval', v)}
-            {...bind('job_entity_linking_interval')}
-          />
-        </div>
-      </SettingsSection>
-
-      {/* Was a hand-rolled "Experimental" block. Both switches ship on, are read
-          on every consolidation pass, and are declared `essential` — the label
-          was stale, and the tier is the source of truth for how a setting is
-          framed. */}
-      <SettingsSection
-        title="Contradictions & Corrections"
-        description="Two checks that keep memory from accumulating things that are no longer true: one catches a new fact conflicting with a stored one, the other catches you correcting yourself in the same conversation."
-      >
-        <div className="settings-grid">
-          <ToggleField
-            label="Enable contradiction detection"
-            checked={settings.contradiction_detection_enabled ?? false}
-            onChange={v => handleChange('contradiction_detection_enabled', v)}
-            {...bind('contradiction_detection_enabled')}
-          />
-          {settings.contradiction_detection_enabled && (
-            <>
-              <div className="setting-row">
-                <ModelPickerField
-                  label="Contradiction Model"
-                  value={settings.contradiction_model || ''}
-                  onChange={v => handleChange('contradiction_model', v)}
-                  showDefault={false}
-                  {...bind('contradiction_model')}
-                />
-                <StageRoleChip members={roleMembers} member="contradiction" />
-              </div>
-              <TemperatureField
-                model={settings.contradiction_model || ''}
-                value={settings.contradiction_temperature ?? 0.2}
-                min={0} max={1} step={0.05}
-                onChange={v => handleChange('contradiction_temperature', v)}
-                {...bind('contradiction_temperature')}
-              />
-              <NumberField
-                label="Max Tokens"
-                value={settings.contradiction_max_tokens ?? 2000}
-                min={100} max={4000} fallback={2000}
-                onChange={v => handleChange('contradiction_max_tokens', v)}
-                {...bind('contradiction_max_tokens')}
-              />
-            </>
-          )}
-          <ToggleField
-            label="Enable user correction handling"
-            checked={settings.correction_detection_enabled ?? false}
-            onChange={v => handleChange('correction_detection_enabled', v)}
-            {...bind('correction_detection_enabled')}
-          />
-          {settings.correction_detection_enabled && (
-            <>
-              <div className="setting-row">
-                <ModelPickerField
-                  label="Correction Model"
-                  value={settings.correction_model || ''}
-                  onChange={v => handleChange('correction_model', v)}
-                  showDefault={false}
-                  {...bind('correction_model')}
-                />
-                <StageRoleChip members={roleMembers} member="correction" />
-              </div>
-              <TemperatureField
-                model={settings.correction_model || ''}
-                value={settings.correction_temperature ?? 0.2}
-                min={0} max={1} step={0.05}
-                onChange={v => handleChange('correction_temperature', v)}
-                {...bind('correction_temperature')}
-              />
-              <NumberField
-                label="Max Tokens"
-                value={settings.correction_max_tokens ?? 2000}
-                min={100} max={4000} fallback={2000}
-                onChange={v => handleChange('correction_max_tokens', v)}
-                {...bind('correction_max_tokens')}
-              />
-            </>
-          )}
-        </div>
-      </SettingsSection>
-
-      <div className="settings-actions">
-        <SaveStatusChip status={status} />
-      </div>
+        </SettingsPart>
+      </>)}
     </div>
   );
 }

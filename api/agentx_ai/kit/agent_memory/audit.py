@@ -171,7 +171,6 @@ class MemoryAuditLogger:
         s = self.settings
         return {
             "audit_log_level": s.audit_log_level,
-            "fact_confidence_threshold": s.fact_confidence_threshold,
             "salience_decay_rate": s.salience_decay_rate,
             "default_top_k": s.default_top_k,
             "reranking_enabled": s.reranking_enabled,

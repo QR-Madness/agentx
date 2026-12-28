@@ -41,7 +41,7 @@ each one and how it feeds the others.
 | Cross-channel promotion | lifecycle | shipped | `promote_to_global` | → `_global` |
 | Salience decay | lifecycle | shipped | decay job (`consolidation/`) | all |
 | Entity dedupe | lifecycle | shipped | `dedupe_entities` (mgmt cmd) | per/cross channel |
-| Deterministic link backfill | lifecycle | shipped | `link_facts_to_entities` (`entity_linking` job) | all |
+| Deterministic link backfill | lifecycle | shipped | `link_facts_to_entities` (`entity_linking` job, 30-min) | all |
 | Turn embedding backfill | lifecycle | shipped | `_backfill_turn_embeddings` (`entity_linking` job; `turns_missing_embeddings` / `set_turn_embeddings` / `mark_turns_refused`) | all |
 | Manual fact↔entity link | lifecycle | shipped | `link_fact_to_entity` / `unlink_fact_from_entity` (`memory/semantic.py`); `POST/DELETE /api/memory/facts/{id}/entities` | per fact |
 | Agent-attribution backfill | lifecycle | shipped | `backfill_agent_attribution` (mgmt cmd) | `_self_{agent_id}` |
@@ -203,6 +203,9 @@ row-level security by user. Working memory is in Redis. The tables are listed in
 - **Consolidation** (`consolidate_episodic_to_semantic`, every 15 min) sweeps unconsolidated
   turns through extraction → verification → storage. It is **global** (all pending
   conversations) — relevant when running the [debug harness](#debug-harness).
+- **Off switch** (`extraction_enabled`, **Learn from chats** in Settings): the jobs that learn from
+  chats, which are consolidation, strategies and procedures, do nothing. Messages stay unread and are
+  learned from when it is on again; recall, linking, decay and promotion go on.
 
 ### Attribution & identity (interconnect: extraction ↔ channels ↔ semantic)
 - **Subject-aware attribution** tags each fact `user | agent | third_party` and routes it to

@@ -1195,8 +1195,6 @@ export interface ModelRolesResponse {
 
 /** GET /api/prompts/feature-defaults — shipped defaults for overridable feature prompts. */
 export interface FeaturePromptDefaults {
-  extraction_system_prompt: string;
-  relevance_filter_prompt: string;
   planner_prompt: string;
   prompt_enhancement_prompt: string;
 }
@@ -1561,7 +1559,8 @@ export interface JobRunResult {
 export interface ConsolidateResult {
   success: boolean;
   duration_ms: number;
-  results: Record<string, Record<string, number>>;
+  /** What each job did, in numbers. `skipped` says why it did nothing, `errors` what went wrong. */
+  results: Record<string, Record<string, unknown>>;
   errors: string[];
 }
 
@@ -1640,22 +1639,10 @@ export interface ConsolidationSettings {
   // is empty too, stages inherit the global default chat model.
   feature_default_model: string;
 
-  // Extraction (model uses provider:model format)
+  /** Whether memory learns from chats at all. */
   extraction_enabled: boolean;
-  extraction_model: string;
-  extraction_temperature: number;
-  extraction_max_tokens: number;
-  extraction_condense_facts: boolean;
-  extraction_system_prompt: string;
 
-  // Relevance filter
-  relevance_filter_enabled: boolean;
-  relevance_filter_model: string;
-  relevance_filter_temperature: number;
-  relevance_filter_max_tokens: number;
-  relevance_filter_prompt: string;
-
-  // Combined relevance + extraction (handles ~75% of consolidation traffic)
+  // The step that reads the messages (model uses provider:model format)
   combined_extraction_model: string;
   combined_extraction_temperature: number;
   combined_extraction_max_tokens: number;
@@ -1683,14 +1670,9 @@ export interface ConsolidationSettings {
 
   // Entity linking
   entity_linking_enabled: boolean;
-  entity_linking_similarity_threshold: number;
   entity_linking_max_facts: number;
   entity_linking_max_ngram: number;
-  entity_linking_model: string;
-  entity_linking_use_llm_disambiguation: boolean;
 
-  // Quality thresholds
-  fact_confidence_threshold: number;
   promotion_min_confidence: number;
 
   // Job intervals
@@ -1715,9 +1697,6 @@ export interface ConsolidationSettings {
 
   // Read-only (from server)
   entity_types: string[];
-  relationship_types: string[];
-  default_extraction_prompt: string;
-  default_relevance_prompt: string;
   /** GET-only: health of the overrides file (a corrupt file silently falls back to defaults). */
   settings_file_status?: SettingsFileStatus;
 }
@@ -1846,7 +1825,6 @@ export interface RecallSettings {
   // Entity-centric settings
   recall_entity_similarity_threshold: number;
   recall_entity_max_entities: number;
-  recall_entity_graph_depth: number;
 
   // Query expansion settings
   recall_expansion_max_variants: number;

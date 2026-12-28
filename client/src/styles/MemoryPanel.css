@@ -1858,6 +1858,17 @@
   cursor: pointer;
 }
 
+/* Rows as high as the area a finger gets around a checkbox (Checkbox.css), so that none overlap. */
+@media (pointer: coarse) {
+  .consolidate-jobs {
+    row-gap: 0;
+  }
+
+  .job-checkbox {
+    min-height: 44px;
+  }
+}
+
 .job-checkbox input[type="checkbox"] {
   accent-color: var(--cosmic-violet);
   width: 16px;
@@ -1866,8 +1877,14 @@
 
 .consolidate-buttons {
   display: flex;
+  align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+/* Beside a button, not under a checkbox: no indent. */
+.consolidate-buttons .setting-hint {
+  margin-left: 0;
 }
 
 .consolidate-now-btn {
@@ -1906,7 +1923,9 @@
   gap: 6px;
 }
 
-.setting-row label {
+/* A slider's label is a span: the slider names itself. */
+.setting-row label,
+.setting-row .setting-label {
   font-size: 13px;
   color: var(--text-secondary);
 }
@@ -1933,6 +1952,26 @@
 .setting-row.checkbox > .setting-hint {
   flex: 1 1 0;
   min-width: 0;
+}
+
+/* No room for the two side by side on a phone: the hint goes below. */
+@media (max-width: 640px) {
+  .setting-row.checkbox {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .setting-row.checkbox > :first-child {
+    flex: 1 1 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .setting-row.checkbox > .setting-hint {
+    flex: 1 1 100%;
+    margin: 0 0 8px 24px;
+    font-size: 12px;
+  }
 }
 
 .setting-row.checkbox label {
@@ -2301,4 +2340,22 @@
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--text-secondary);
+}
+
+/* --- Parts inside a settings section ------------------------------------ */
+
+.settings-part {
+  margin: 20px 0 0;
+}
+
+.settings-part + .settings-part {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle, var(--border-color));
+}
+
+.settings-part-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RecallSettingsPanel } from './RecallSettingsPanel';
 import { SettingsManifestProvider } from '../unified-settings/SettingsManifestContext';
@@ -50,7 +50,6 @@ const SHIPPED = {
   recall_self_query_max_tokens: 200,
   recall_min_confidence: 0.5,
   recall_hybrid_rrf_k: 60,
-  recall_entity_graph_depth: 1,
   recall_first_person_guard: false,
   recall_first_person_penalty: 0.5,
 };
@@ -110,45 +109,46 @@ beforeEach(() => {
 });
 
 describe('RecallSettingsPanel', () => {
-  it('gives each technique its own knobs instead of splitting them', async () => {
-    // HyDE's model and temperature used to live under "HyDE Settings" while its
-    // token budget sat in "Advanced" — tuning one technique meant hunting in two
-    // places. Self-Query was split the same way. Each now renders exactly one
-    // Max Tokens, inside its own group.
+  it('opens on the ways to search, with their knobs folded away', async () => {
     renderPanel();
-    await screen.findByText('Retrieval Techniques');
-
-    expect(screen.getAllByRole('spinbutton', { name: 'Max Tokens' })).toHaveLength(2);
-
-    const advanced = screen.getByRole('button', { name: /Advanced/ });
+    const advanced = await screen.findByRole('button', { name: /^Advanced/ });
     expect(advanced).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getAllByRole('checkbox')).toHaveLength(6);
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    await userEvent.click(advanced);
+    expect(screen.getByRole('spinbutton', { name: 'Rank fusion k' })).toBeInTheDocument();
   });
 
-  it('gates the Advanced knobs behind a disclosure without losing them', async () => {
-    // "Gated, not lost": collapsed content is correctly out of the a11y tree
-    // (hence `hidden: true` to see it), and opening the disclosure brings it
-    // back as real, reachable controls.
+  it('keeps all the knobs of one way in one part, and only of the ways that are on', async () => {
+    mockGetRecall.mockResolvedValue({ ...SHIPPED, recall_enable_self_query: false });
     renderPanel();
-    await screen.findByText('Advanced');
+    await screen.findByRole('button', { name: /^Advanced/ });
+    const part = (title: string) => screen.queryAllByRole('heading', { name: title, level: 4, hidden: true })[0]?.parentElement;
+    expect(part('Take dates and names from the question')).toBeUndefined();
+    const answer = within(part('Imagine the answer first') as HTMLElement);
+    expect(answer.getByTestId('model-Model')).toBeInTheDocument();
+    expect(answer.getByRole('slider', { name: 'Temperature', hidden: true })).toBeInTheDocument();
+    expect(answer.getByRole('spinbutton', { name: 'Max tokens', hidden: true })).toBeInTheDocument();
+  });
 
-    const trigger = screen.getByRole('button', { name: /Advanced/ });
-    expect(trigger).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getByRole('spinbutton', { name: 'Hybrid RRF k', hidden: true }))
-      .toBeInTheDocument();
-
-    await userEvent.click(trigger);
-
-    expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('spinbutton', { name: 'Hybrid RRF k' })).toBeInTheDocument();
-    expect(screen.getByRole('spinbutton', { name: 'Entity Graph Depth' })).toBeInTheDocument();
+  it('counts the changed settings that Advanced shows, and no others', async () => {
+    const changed = { recall_candidate_pool: 120, recall_hyde_model: 'openrouter:a/b' };
+    mockGetRecall.mockResolvedValue({ ...SHIPPED, ...changed, recall_enable_hyde: false });
+    renderPanel();
+    const advanced = await screen.findByRole('button', { name: /^Advanced/ });
+    await waitFor(() => expect(advanced).toHaveTextContent('Advanced · 1 changed'));
+    cleanup();
+    mockGetRecall.mockResolvedValue({ ...SHIPPED, ...changed, recall_enable_hyde: true });
+    renderPanel();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Advanced/ })).toHaveTextContent('Advanced · 2 changed'));
   });
 
   it('takes bounds and help from the manifest, not from local literals', async () => {
     renderPanel();
-    const pool = await screen.findByRole('spinbutton', { name: 'Candidate Pool' });
+    const pool = await screen.findByRole('spinbutton', { name: 'Results to rank', hidden: true });
     expect(pool).toHaveAttribute('min', '10');
     expect(pool).toHaveAttribute('max', '200');
-    expect(screen.getByRole('button', { name: 'About Candidate Pool' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'About Results to rank', hidden: true })).toBeInTheDocument();
   });
 
   it('marks a changed setting and resets it to the shipped default', async () => {
@@ -156,16 +156,16 @@ describe('RecallSettingsPanel', () => {
     mockManifest.mockResolvedValue(manifestFor({ recall_candidate_pool: 120 }));
     renderPanel();
 
-    await screen.findByRole('spinbutton', { name: 'Candidate Pool' });
+    await screen.findByRole('spinbutton', { name: 'Results to rank', hidden: true });
     await waitFor(() =>
       expect(screen.getAllByLabelText('Changed from the default').length).toBeGreaterThan(0)
     );
 
     await userEvent.click(
-      screen.getByRole('button', { name: 'Reset Candidate Pool to default' })
+      screen.getByRole('button', { name: 'Reset Results to rank to default', hidden: true })
     );
     await waitFor(() =>
-      expect(screen.getByRole('spinbutton', { name: 'Candidate Pool' })).toHaveValue(50)
+      expect(screen.getByRole('spinbutton', { name: 'Results to rank', hidden: true })).toHaveValue(50)
     );
   });
 
@@ -180,7 +180,7 @@ describe('RecallSettingsPanel', () => {
     mockManifest.mockRejectedValue(new Error('no manifest'));
     renderPanel();
 
-    expect(await screen.findByRole('spinbutton', { name: 'Candidate Pool' })).toHaveValue(50);
+    expect(await screen.findByRole('spinbutton', { name: 'Results to rank', hidden: true })).toHaveValue(50);
     expect(screen.queryByRole('button', { name: /^About/ })).not.toBeInTheDocument();
   });
 
@@ -189,7 +189,7 @@ describe('RecallSettingsPanel', () => {
     // picker sat outside the field kit; search could find them and then drop
     // the user at the top of the section.
     const { container } = renderPanel();
-    await screen.findByRole('spinbutton', { name: 'Candidate Pool' });
+    await screen.findByRole('spinbutton', { name: 'Results to rank', hidden: true });
 
     for (const key of ['recall_hyde_model', 'recall_self_query_model']) {
       expect(container.querySelector(`[data-setting="memory:${key}"]`)).toBeInTheDocument();
@@ -207,7 +207,7 @@ describe('RecallSettingsPanel — temperature notes', () => {
       recall_self_query_model: 'openrouter:anthropic/claude-3.5-haiku',
     });
     renderPanel();
-    const [hyde, selfQuery] = await screen.findAllByRole('slider', { name: 'Temperature' });
+    const [hyde, selfQuery] = await screen.findAllByRole('slider', { name: 'Temperature', hidden: true });
     expect(hyde).toHaveAccessibleDescription(NOTE);
     expect(selfQuery).not.toHaveAccessibleDescription(NOTE);
   });
@@ -219,7 +219,7 @@ describe('RecallSettingsPanel — temperature notes', () => {
       recall_self_query_model: 'anthropic:claude-3-5-haiku-latest',
     });
     renderPanel();
-    const [hyde, selfQuery] = await screen.findAllByRole('slider', { name: 'Temperature' });
+    const [hyde, selfQuery] = await screen.findAllByRole('slider', { name: 'Temperature', hidden: true });
     expect(hyde).not.toHaveAccessibleDescription(NOTE);
     expect(selfQuery).toHaveAccessibleDescription(NOTE);
   });

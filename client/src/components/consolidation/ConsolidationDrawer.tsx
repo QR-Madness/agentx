@@ -10,9 +10,10 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Zap, CheckCircle, XCircle, Loader2, AlertTriangle, ChevronRight } from 'lucide-react';
+import { Zap, CheckCircle, XCircle, Loader2, AlertTriangle, ChevronRight, Pause } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { ConsolidationProgressEvent, JobHistory } from '../../lib/api/types';
+import { learningIsOff } from '../../lib/learningRun';
 import { useConsolidation } from '../../contexts/ConsolidationContext';
 import { ProgressBar } from '../ui/ProgressBar';
 import { nextMessage } from './consolidation-messages';
@@ -121,9 +122,13 @@ export function ConsolidationDrawer(_props: { onClose: () => void }) {
   const doneRels = num(cr?.relationships);
   const workTurns = num(crMetrics.turns_total) + num(crMetrics.assistant_turns_total);
   const didWork = workTurns > 0 || doneEntities > 0 || doneFacts > 0 || doneRels > 0;
-  const resultErrors = Array.isArray(result?.errors) ? (result!.errors as string[]) : [];
+  // What the run as a whole could not do, and what the learning step could not read or store.
+  const resultErrors = [result?.errors, cr?.errors].flatMap(e => (Array.isArray(e) ? (e as string[]) : []));
   const success = result?.success !== false;
-  const upToDate = !!result && !c.isStreaming && !didWork;
+  const allWell = success && resultErrors.length === 0;
+  // Another job can fail while learning is off. Then the failure is what counts.
+  const off = learningIsOff(cr) && allWell;
+  const upToDate = !didWork && allWell;
 
   return (
     <div className="flex h-full flex-col gap-4 p-4">
@@ -190,7 +195,19 @@ export function ConsolidationDrawer(_props: { onClose: () => void }) {
             You can close this — consolidation keeps running in the background.
           </p>
         </div>
-      ) : upToDate ? (
+      ) : result && off ? (
+        <div className="flex flex-col items-start gap-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-fg">
+            <Pause size={18} className="shrink-0" />
+            <span>Learning from chats is off</span>
+          </div>
+          <p className="text-xs text-fg-muted">
+            Nothing new was learned. Turn it on in Settings, under Memory, Consolidation. AgentX then also
+            learns from what you wrote meanwhile.
+          </p>
+          <StartButton onClick={() => c.trigger()} label="Run again" />
+        </div>
+      ) : result && upToDate ? (
         <div className="flex flex-col items-start gap-3">
           <div className="flex items-center gap-2 text-sm font-medium text-success">
             <CheckCircle size={18} className="shrink-0" />

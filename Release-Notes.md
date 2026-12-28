@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.363 -->
+<!-- release-version: 0.21.364 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -23,7 +23,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 
 - **Memory lives in PostgreSQL alone; Neo4j is gone** — memory starts empty after updating (transcripts stay): export before, import after, as the self-hosting guide shows.
 - **A calmer chat** — reasoning, memory and tool calls fold into quiet rows; built-in tools show plain names.
-- **Settings that explain themselves** — a gear opens them, search finds any, **Overview** says what's first.
+- **Settings that explain themselves** — a gear opens them, search finds any; learning from chats can be off.
 - **Model Providers, rebuilt** — link OpenRouter in one click or connect any OpenAI-compatible endpoint as `yourid:model`; a **supply line** shows where turns go.
 - **The whole organization on one chart** — managers, teams and independents; drag to arrange, edit in place.
 - **Extract: move memory out, safely** — evict a channel to the server vault: export → verify → wipe → receipt.

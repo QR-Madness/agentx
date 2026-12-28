@@ -30,6 +30,11 @@ anything beyond the current session. An agent whose own memory is off still leav
 background in the conversation, for you to read, and learns nothing from it. Recall is always **best-effort**: if the memory databases
 are unavailable, chat keeps working, quietly, without it.
 
+To stop learning from all chats, turn off **Learn from chats** in **Settings → Memory →
+Consolidation**. Agents keep using what memory has, and it learns nothing new. Messages you write
+meanwhile are learned from when you turn it on again; to keep one chat out for good, turn off that
+chat's own **Memory** before you start it.
+
 ## Channels & Projects
 
 Memory is organized into **channels** — scopes that group related memories so a work project
@@ -61,16 +66,16 @@ Recall is more than nearest-vector lookup. The **Recall Layer** runs several com
 techniques in parallel and fuses the results, so a query lands on relevant memory even when the
 wording is nothing alike:
 
-| Technique | What it adds |
-|-----------|--------------|
-| **Hybrid search** | Blends keyword (BM25) and vector similarity via Reciprocal Rank Fusion |
-| **Entity-centric** | Matches entities in the query, then brings in the facts about them |
-| **Query expansion** | Rewrites a question as a statement for a cleaner vector match |
-| **HyDE** | Drafts a hypothetical answer, then finds real memories like it |
-| **Self-query** | Pulls structured filters (time, entity type, channel) out of plain language |
+| Technique | In **Settings → Memory → Recall** | What it adds |
+|-----------|--------------|--------------|
+| **Hybrid search** | By words and by meaning | Blends keyword (BM25) and vector similarity via Reciprocal Rank Fusion |
+| **Entity-centric** | Through people, places and things | Matches entities in the query, then brings in the facts about them |
+| **Query expansion** | With other phrasings | Rewrites a question as a statement for a cleaner vector match |
+| **HyDE** | Imagine the answer first | Drafts a hypothetical answer, then finds real memories like it |
+| **Self-query** | Take dates and names from the question | Pulls structured filters (time, entity type, channel) out of plain language |
 
-Each technique is independently toggleable, and a cross-encoder rerank stage orders the final
-pool by relevance, salience, and recency. See the
+Each technique has its own switch, and a cross-encoder rerank stage (**Rank the results again**)
+orders the final pool by relevance, salience, and recency. See the
 [recall flow](../architecture/system-design.md#memory-recall) on the System Design page.
 
 ### Consolidation — turning talk into knowledge
@@ -145,8 +150,10 @@ take the places of the extracted ones, and an import that would have to move a m
 
 **Settings → Memory** governs the system without touching code:
 
-- **Consolidation** — cadence and thresholds for what gets extracted and promoted.
-- **Recall** — which retrieval techniques are active (the table above).
+- **Consolidation** — whether AgentX learns from your chats at all, which model reads them, and what
+  every chat gets. How often it learns, limits, thresholds and repairs are under **Advanced**.
+- **Recall** — which ways to search are on (the table above). Their weights and limits are under
+  **Advanced**.
 - **Conversation context** — the per-turn budget for how much recalled memory folds in.
 - **Audit level** — how much of each operation is logged: `off`, `writes` (the default),
   `reads`, or `verbose` full traces — all to a partitioned PostgreSQL table for traceability.

@@ -247,57 +247,6 @@ def clean_for_display(content: str) -> str:
     return content
 
 
-def extract_yes_no_answer(content: str) -> bool | None:
-    """
-    Extract a YES/NO answer from model output.
-
-    Handles reasoning models that output thinking before the answer.
-    Looks for YES/NO in various positions and formats.
-
-    Args:
-        content: Raw model output
-
-    Returns:
-        True for YES, False for NO, None if neither found
-    """
-    if not content:
-        return None
-
-    # First, strip any thinking tags
-    parsed = parse_output(content)
-    text = parsed.content.upper()
-
-    # Check for explicit answer markers first
-    answer_patterns = [
-        r'(?:ANSWER|RESPONSE|RESULT|CONCLUSION):\s*(YES|NO)\b',
-        r'(?:THEREFORE|THUS|SO|HENCE),?\s*(?:THE ANSWER IS\s*)?(YES|NO)\b',
-        r'\b(YES|NO)\s*[.!]?\s*$',  # YES/NO at end of response
-        r'^\s*(YES|NO)\b',  # YES/NO at start
-    ]
-
-    for pattern in answer_patterns:
-        match = re.search(pattern, text)
-        if match:
-            answer = match.group(1) if match.lastindex else match.group(0)
-            return answer.strip() == "YES"
-
-    # Fallback: count occurrences (last one wins for reasoning models)
-    yes_matches = list(re.finditer(r'\bYES\b', text))
-    no_matches = list(re.finditer(r'\bNO\b', text))
-
-    if yes_matches and no_matches:
-        # If both present, take the last occurring one (likely the conclusion)
-        last_yes = yes_matches[-1].start() if yes_matches else -1
-        last_no = no_matches[-1].start() if no_matches else -1
-        return last_yes > last_no
-    elif yes_matches:
-        return True
-    elif no_matches:
-        return False
-
-    return None
-
-
 def extract_json_from_reasoning(content: str) -> str | None:
     """
     Extract JSON from a response that may contain reasoning.

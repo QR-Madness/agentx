@@ -704,43 +704,41 @@ MEMORY_KEY_SPECS: dict[str, KeySpec] = {
 
     # -- Two-stage rerank ----------------------------------------------------
     "cross_encoder_enabled": KeySpec(tier="essential"),
-    "cross_encoder_model": KeySpec(tier="essential"),
+    "cross_encoder_model": KeySpec(tier="advanced"),
     "recall_candidate_pool": KeySpec(min=10, max=200, step=1, unit="candidates",
-                                     tier="essential"),
+                                     tier="advanced"),
     "recall_ce_max_demotion": KeySpec(min=0, max=20, step=1, unit="places",
-                                      tier="essential"),
+                                      tier="advanced"),
 
     # -- Hybrid search weights ----------------------------------------------
-    "recall_hybrid_bm25_weight": KeySpec(min=0, max=1, step=0.1, tier="essential"),
-    "recall_hybrid_vector_weight": KeySpec(min=0, max=1, step=0.1, tier="essential"),
+    "recall_hybrid_bm25_weight": KeySpec(min=0, max=1, step=0.1, tier="advanced"),
+    "recall_hybrid_vector_weight": KeySpec(min=0, max=1, step=0.1, tier="advanced"),
 
     # -- Entity-centric ------------------------------------------------------
     "recall_entity_similarity_threshold": KeySpec(min=0.3, max=0.95, step=0.05,
-                                                  tier="essential"),
+                                                  tier="advanced"),
     "recall_entity_max_entities": KeySpec(min=1, max=20, step=1, unit="entities",
-                                          tier="essential"),
+                                          tier="advanced"),
 
     # -- Query expansion -----------------------------------------------------
     "recall_expansion_max_variants": KeySpec(min=1, max=10, step=1, unit="variants",
-                                             tier="essential"),
+                                             tier="advanced"),
 
     # -- HyDE ----------------------------------------------------------------
-    "recall_hyde_model": KeySpec(empty_means="follow_role", tier="essential"),
-    "recall_hyde_temperature": KeySpec(min=0, max=1, step=0.1, tier="essential"),
+    "recall_hyde_model": KeySpec(empty_means="follow_role", tier="advanced"),
+    "recall_hyde_temperature": KeySpec(min=0, max=1, step=0.1, tier="advanced"),
     "recall_hyde_max_tokens": KeySpec(min=50, max=2000, step=10, unit="tokens",
-                                      tier="essential"),
+                                      tier="advanced"),
 
     # -- Self-query ----------------------------------------------------------
-    "recall_self_query_model": KeySpec(empty_means="follow_role", tier="essential"),
-    "recall_self_query_temperature": KeySpec(min=0, max=1, step=0.05, tier="essential"),
+    "recall_self_query_model": KeySpec(empty_means="follow_role", tier="advanced"),
+    "recall_self_query_temperature": KeySpec(min=0, max=1, step=0.05, tier="advanced"),
     "recall_self_query_max_tokens": KeySpec(min=50, max=2000, step=10, unit="tokens",
-                                            tier="essential"),
+                                            tier="advanced"),
 
     # -- Cross-technique tuning ---------------------------------------------
     "recall_min_confidence": KeySpec(min=0, max=1, step=0.05, tier="advanced"),
     "recall_hybrid_rrf_k": KeySpec(min=1, max=200, step=1, tier="advanced"),
-    "recall_entity_graph_depth": KeySpec(min=1, max=5, step=1, unit="hops",
-                                         tier="advanced"),
 
     # -- Experimental --------------------------------------------------------
     "recall_first_person_guard": KeySpec(tier="experimental"),
@@ -754,29 +752,10 @@ MEMORY_KEY_SPECS: dict[str, KeySpec] = {
 
     # -- The bulk default every stage falls back to --------------------------
     "feature_default_model": KeySpec(empty_means="follow_default_model",
-                                     tier="essential"),
+                                     tier="advanced"),
 
-    # -- Extraction ----------------------------------------------------------
+    # -- Learning ------------------------------------------------------------
     "extraction_enabled": KeySpec(tier="essential"),
-    "extraction_model": KeySpec(empty_means="inherit", tier="essential"),
-    "extraction_temperature": KeySpec(min=0, max=1, step=0.05, tier="advanced"),
-    "extraction_max_tokens": KeySpec(min=200, max=8000, step=50,
-                                     unit="tokens", tier="advanced"),
-    "extraction_condense_facts": KeySpec(tier="advanced"),
-    # Edited on Feature Prompts with the other feature prompts, not here.
-    "extraction_system_prompt": KeySpec(empty_means="built_in_prompt",
-                                        tier="advanced",
-                                        ui_section="feature-prompts"),
-
-    # -- Relevance filter ----------------------------------------------------
-    "relevance_filter_enabled": KeySpec(tier="essential"),
-    "relevance_filter_model": KeySpec(empty_means="inherit", tier="advanced"),
-    "relevance_filter_temperature": KeySpec(min=0, max=1, step=0.05, tier="advanced"),
-    "relevance_filter_max_tokens": KeySpec(min=100, max=4000, step=50,
-                                           unit="tokens", tier="advanced"),
-    "relevance_filter_prompt": KeySpec(empty_means="built_in_prompt",
-                                       tier="advanced",
-                                       ui_section="feature-prompts"),
 
     # -- Contradiction detection ---------------------------------------------
     "contradiction_detection_enabled": KeySpec(tier="essential"),
@@ -833,24 +812,18 @@ MEMORY_KEY_SPECS: dict[str, KeySpec] = {
     "salient_core_min_salience": KeySpec(min=0, max=1, step=0.05, tier="advanced"),
 
     # -- Entity linking backfill ---------------------------------------------
-    "entity_linking_enabled": KeySpec(tier="essential"),
-    "entity_linking_similarity_threshold": KeySpec(min=0.3, max=1.0, step=0.01,
-                                                   unit="cosine similarity",
-                                                   tier="advanced"),
-    "entity_linking_use_llm_disambiguation": KeySpec(tier="advanced"),
-    "entity_linking_model": KeySpec(empty_means="inherit", tier="advanced"),
+    "entity_linking_enabled": KeySpec(tier="advanced"),
     "entity_linking_max_facts": KeySpec(min=100, max=100_000, step=100,
                                         unit="facts per run", tier="advanced"),
     "entity_linking_max_ngram": KeySpec(min=1, max=8, step=1, unit="words",
                                         tier="advanced"),
 
     # -- Quality thresholds --------------------------------------------------
-    "fact_confidence_threshold": KeySpec(min=0, max=1, step=0.05, tier="essential"),
     "promotion_min_confidence": KeySpec(min=0, max=1, step=0.05, tier="advanced"),
 
     # -- Job intervals (minutes) ---------------------------------------------
     "job_consolidate_interval": KeySpec(min=1, max=1440, step=1, unit="minutes",
-                                        tier="essential"),
+                                        tier="advanced"),
     "job_promote_interval": KeySpec(min=1, max=1440, step=1, unit="minutes",
                                     tier="advanced"),
     "job_entity_linking_interval": KeySpec(min=1, max=1440, step=1, unit="minutes",
