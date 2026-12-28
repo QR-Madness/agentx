@@ -20,6 +20,7 @@ from .base import (
     ProviderConfig,
     StreamChunk,
     ToolCall,
+    health_failure,
     log_llm_request,
 )
 
@@ -486,14 +487,11 @@ class AnthropicProvider(ModelProvider):
 
         try:
             await self._fetch_models_if_stale()
-            return {
-                "status": "healthy",
-                "models_available": len(self._model_cache),
-                "models": list(self._model_cache.keys())[:20],
-            }
-        except Exception as e:
-            logger.error(f"Anthropic health check failed: {e}")
-            return {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+        except Exception as e:  # noqa: BLE001 — health never raises, it reports
+            if failure := health_failure("Anthropic", e):
+                return failure
+        return {
+            "status": "healthy",
+            "models_available": len(self._model_cache),
+            "models": list(self._model_cache.keys())[:20],  # First 20
+        }

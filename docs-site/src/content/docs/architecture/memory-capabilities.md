@@ -256,7 +256,8 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   up to a limit; superseded, forgotten and past facts are left out) in every chat turn, so durable
   knowledge no longer depends on the current message matching it. The query-driven RecallLayer rides along as a lower-priority **supplement** (deduped
   against the key facts); the **Context Ledger** (`agent/context_ledger.py`) budgets both — see
-  *Conversation Context* in `Development-Notes.md`.
+  *Conversation Context* in `Development-Notes.md`. If this block has to shrink, entities go
+  first, then facts, and the key procedures last.
 - Every knob named above is documented key-by-key — bounds, defaults, and when to move them — in
   the [Settings Reference](../getting-started/settings-reference.md), generated from the same
   declarations the settings screen reads.

@@ -27,6 +27,7 @@ from .base import (
     convert_messages_to_openai_format,
     extract_media_blocks,
     finalize_tool_calls,
+    health_failure,
     log_llm_request,
     normalize_openai_usage,
     parse_openai_tool_calls,
@@ -104,43 +105,46 @@ class OpenRouterProvider(ModelProvider):
         )
 
     async def _fetch_models_if_stale(self) -> None:
-        """Fetch model catalog from OpenRouter if cache is stale."""
+        """Refresh the model catalog if it is stale. If that fails, the old one stays in use."""
+        try:
+            await self._refresh_models()
+        except Exception as e:  # noqa: BLE001 — a listing failure must not break a turn
+            logger.error(f"Failed to fetch OpenRouter models: {e}")
+
+    async def _refresh_models(self) -> None:
+        """Fetch the model catalog from OpenRouter if the cache is stale. Raises when that fails."""
         now = time.time()
         if self._model_cache and (now - self._cache_timestamp) < MODEL_CACHE_TTL:
             return
 
-        try:
-            async with httpx.AsyncClient(timeout=30) as http_client:
-                # `/models/user` respects the account's own provider preferences,
-                # privacy/ZDR settings and guardrails — for an account with none
-                # set it returns exactly `/models`, so this is a strict
-                # improvement rather than a filter we impose.
+        async with httpx.AsyncClient(timeout=30) as http_client:
+            # `/models/user` respects the account's own provider preferences,
+            # privacy/ZDR settings and guardrails — for an account with none
+            # set it returns exactly `/models`, so this is a strict
+            # improvement rather than a filter we impose.
+            response = await http_client.get(
+                f"{self.config.base_url or OPENROUTER_BASE_URL}/models/user",
+                headers={"Authorization": f"Bearer {self.config.api_key}"},
+            )
+            if response.status_code >= 400:
+                logger.debug(
+                    "OpenRouter /models/user returned %s; falling back to /models",
+                    response.status_code,
+                )
                 response = await http_client.get(
-                    f"{self.config.base_url or OPENROUTER_BASE_URL}/models/user",
+                    f"{self.config.base_url or OPENROUTER_BASE_URL}/models",
                     headers={"Authorization": f"Bearer {self.config.api_key}"},
                 )
-                if response.status_code >= 400:
-                    logger.debug(
-                        "OpenRouter /models/user returned %s; falling back to /models",
-                        response.status_code,
-                    )
-                    response = await http_client.get(
-                        f"{self.config.base_url or OPENROUTER_BASE_URL}/models",
-                        headers={"Authorization": f"Bearer {self.config.api_key}"},
-                    )
-                response.raise_for_status()
-                data = response.json()
+            response.raise_for_status()
+            data = response.json()
 
-                # Build cache indexed by model ID
-                self._model_cache = {
-                    model["id"]: model
-                    for model in data.get("data", [])
-                }
-                self._cache_timestamp = now
-                logger.info(f"Fetched {len(self._model_cache)} models from OpenRouter")
-        except Exception as e:
-            logger.error(f"Failed to fetch OpenRouter models: {e}")
-            # Keep stale cache if available
+            # Build cache indexed by model ID
+            self._model_cache = {
+                model["id"]: model
+                for model in data.get("data", [])
+            }
+            self._cache_timestamp = now
+            logger.info(f"Fetched {len(self._model_cache)} models from OpenRouter")
 
     async def complete(
         self,
@@ -683,15 +687,12 @@ class OpenRouterProvider(ModelProvider):
             }
 
         try:
-            await self._fetch_models_if_stale()
-            return {
-                "status": "healthy",
-                "models_available": len(self._model_cache),
-                "models": list(self._model_cache.keys())[:20],  # First 20
-            }
-        except Exception as e:
-            logger.error(f"OpenRouter health check failed: {e}")
-            return {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+            await self._refresh_models()
+        except Exception as e:  # noqa: BLE001 — health never raises, it reports
+            if failure := health_failure("OpenRouter", e):
+                return failure
+        return {
+            "status": "healthy",
+            "models_available": len(self._model_cache),
+            "models": list(self._model_cache.keys())[:20],  # First 20
+        }

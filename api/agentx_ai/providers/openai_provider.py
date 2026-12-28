@@ -20,6 +20,7 @@ from .base import (
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
     finalize_tool_calls,
+    health_failure,
     log_llm_request,
     normalize_openai_usage,
     parse_openai_tool_calls,
@@ -253,31 +254,33 @@ class OpenAIProvider(ModelProvider):
         return self._model_cache.copy()
 
     async def fetch_models(self) -> list[str]:
-        """Fetch available models from OpenAI API and update cache."""
+        """The available models. If they can't be fetched, the old list stays in use."""
+        try:
+            await self._refresh_models()
+        except Exception as e:  # noqa: BLE001 — a listing failure must not break a turn
+            logger.error(f"Failed to fetch OpenAI models: {e}")
+        return self._model_cache
+
+    async def _refresh_models(self) -> None:
+        """Fetch the models from the OpenAI API if the cache is stale. Raises when that fails."""
         now = time.time()
         if self._model_cache and (now - self._cache_timestamp) < MODEL_CACHE_TTL:
-            return self._model_cache
+            return
 
+        client = self._get_client()
         try:
-            client = self._get_client()
-            try:
-                models = await client.models.list()
-                # Filter to chat models only (gpt-*, o1-*)
-                chat_models = [
-                    m.id async for m in models
-                    if m.id.startswith(("gpt-", "o1-", "o3-"))
-                ]
-            finally:
-                await client.close()
-            self._model_cache = sorted(chat_models)
-            self._cache_timestamp = now
-            logger.info(f"Fetched {len(self._model_cache)} OpenAI models")
-        except Exception as e:
-            logger.error(f"Failed to fetch OpenAI models: {e}")
-            # Keep stale cache if available
+            models = await client.models.list()
+            # Filter to chat models only (gpt-*, o1-*)
+            chat_models = [
+                m.id async for m in models
+                if m.id.startswith(("gpt-", "o1-", "o3-"))
+            ]
+        finally:
+            await client.close()
+        self._model_cache = sorted(chat_models)
+        self._cache_timestamp = now
+        logger.info(f"Fetched {len(self._model_cache)} OpenAI models")
 
-        return self._model_cache
-    
     async def health_check(self) -> dict[str, Any]:
         """Check if OpenAI API is reachable."""
         if not self.config.api_key:
@@ -287,15 +290,12 @@ class OpenAIProvider(ModelProvider):
             }
 
         try:
-            models = await self.fetch_models()
-            return {
-                "status": "healthy",
-                "models_available": len(models),
-                "models": models[:20],  # First 20
-            }
-        except Exception as e:
-            logger.error(f"OpenAI health check failed: {e}")
-            return {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+            await self._refresh_models()
+        except Exception as e:  # noqa: BLE001 — health never raises, it reports
+            if failure := health_failure("OpenAI", e):
+                return failure
+        return {
+            "status": "healthy",
+            "models_available": len(self._model_cache),
+            "models": self._model_cache[:20],  # First 20
+        }

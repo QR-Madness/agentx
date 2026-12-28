@@ -19,6 +19,7 @@ byte-identical. Allocation order is priority-driven; **emission** order preserve
 the caller's registration order so the rendered prompt looks the same.
 """
 
+import re
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -280,23 +281,36 @@ def shrink_lines_newest_n(content: str, target_tokens: int) -> str:
     return "\n".join([header, *kept])
 
 
-def shrink_memory_to_facts(content: str, target_tokens: int) -> str:
-    """Degrade a rendered memory bundle to its ``## Known Facts`` section only.
+# The sections of a memory bundle (`MemoryBundle.to_context_string`). A procedure or a fact can
+# have a line of its own that looks like a heading.
+_MEMORY_SECTION = re.compile(
+    r"(?m)^(?=## (?:Relevant Past Conversations|Known Facts|Relevant Entities|Active Goals|Learned Procedures)\b)")
+# Those that stay when it has to shrink. The last goes first.
+_MEMORY_KEEPS = ("## Learned Procedures", "## Known Facts")
 
-    Drops ``## Relevant Entities`` / ``## Active Goals`` / ``## Relevant Past
-    Conversations`` so the highest-signal facts survive budget pressure. If a
-    header line precedes the sections (e.g. "Stable context …:") it is preserved.
+
+def shrink_memory(content: str, target_tokens: int) -> str:
+    """Shrink a rendered memory bundle to its key procedures and its facts.
+
+    Entities, goals and past conversations go first. If the two don't fit either, facts go
+    from the end of the list, and the procedures last: they are few, and nothing else in the
+    prompt says how the user likes work done. A line before the first section (e.g. "Stable
+    context:") stays.
     """
-    if "## Known Facts" not in content:
+    prefix, *sections = _MEMORY_SECTION.split(content)
+    kept = [section.rstrip() for head in _MEMORY_KEEPS for section in sections if section.startswith(head)]
+    if not kept:
         return shrink_tail(content, target_tokens)
-    head, _, rest = content.partition("## Known Facts")
-    # Keep any leading wrapper line (before the first section) + the facts section
-    # up to the next "## " header.
-    facts_body = rest.split("\n## ", 1)[0]
-    prefix = head.split("##", 1)[0].rstrip()
-    facts = f"## Known Facts{facts_body}".rstrip()
-    out = f"{prefix}\n{facts}" if prefix else facts
+    out = f"{prefix.rstrip()}\n" * bool(prefix.strip()) + "\n\n".join(kept)
     return shrink_tail(out, target_tokens) if target_tokens > 0 else out
+
+
+def always_on_memory(core: str) -> LedgerBlock:
+    """The key facts and the key procedures as a block of the prompt. One short procedure is
+    worth its place, so the floor only keeps out a heading with nothing under it."""
+    return LedgerBlock(
+        key="stable_core", priority=70, content=f"Stable context:\n{core}", min_tokens=14, shrink_fn=shrink_memory,
+    )
 
 
 # --- Dedup ------------------------------------------------------------------

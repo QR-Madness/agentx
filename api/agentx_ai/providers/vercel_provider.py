@@ -22,6 +22,7 @@ from .base import (
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
     finalize_tool_calls,
+    health_failure,
     log_llm_request,
     normalize_openai_usage,
     parse_openai_tool_calls,
@@ -84,30 +85,33 @@ class VercelProvider(ModelProvider):
         )
 
     async def _fetch_models_if_stale(self) -> None:
-        """Fetch model catalog from Vercel AI Gateway if cache is stale."""
+        """Refresh the model catalog if it is stale. If that fails, the old one stays in use."""
+        try:
+            await self._refresh_models()
+        except Exception as e:  # noqa: BLE001 — a listing failure must not break a turn
+            logger.error(f"Failed to fetch Vercel AI Gateway models: {e}")
+
+    async def _refresh_models(self) -> None:
+        """Fetch the model catalog from Vercel AI Gateway if the cache is stale. Raises when that fails."""
         now = time.time()
         if self._model_cache and (now - self._cache_timestamp) < MODEL_CACHE_TTL:
             return
 
-        try:
-            # Vercel's /v1/models endpoint doesn't require auth
-            async with httpx.AsyncClient(timeout=30) as http_client:
-                response = await http_client.get(
-                    f"{self.config.base_url or VERCEL_GATEWAY_BASE_URL}/models",
-                )
-                response.raise_for_status()
-                data = response.json()
+        # Vercel's /v1/models endpoint doesn't require auth
+        async with httpx.AsyncClient(timeout=30) as http_client:
+            response = await http_client.get(
+                f"{self.config.base_url or VERCEL_GATEWAY_BASE_URL}/models",
+            )
+            response.raise_for_status()
+            data = response.json()
 
-                # Build cache indexed by model ID
-                self._model_cache = {
-                    model["id"]: model
-                    for model in data.get("data", [])
-                }
-                self._cache_timestamp = now
-                logger.info(f"Fetched {len(self._model_cache)} models from Vercel AI Gateway")
-        except Exception as e:
-            logger.error(f"Failed to fetch Vercel AI Gateway models: {e}")
-            # Keep stale cache if available
+            # Build cache indexed by model ID
+            self._model_cache = {
+                model["id"]: model
+                for model in data.get("data", [])
+            }
+            self._cache_timestamp = now
+            logger.info(f"Fetched {len(self._model_cache)} models from Vercel AI Gateway")
 
     async def complete(
         self,
@@ -330,15 +334,12 @@ class VercelProvider(ModelProvider):
             }
 
         try:
-            await self._fetch_models_if_stale()
-            return {
-                "status": "healthy",
-                "models_available": len(self._model_cache),
-                "models": list(self._model_cache.keys())[:20],  # First 20
-            }
-        except Exception as e:
-            logger.error(f"Vercel AI Gateway health check failed: {e}")
-            return {
-                "status": "unhealthy",
-                "error": str(e),
-            }
+            await self._refresh_models()
+        except Exception as e:  # noqa: BLE001 — health never raises, it reports
+            if failure := health_failure("Vercel AI Gateway", e):
+                return failure
+        return {
+            "status": "healthy",
+            "models_available": len(self._model_cache),
+            "models": list(self._model_cache.keys())[:20],  # First 20
+        }

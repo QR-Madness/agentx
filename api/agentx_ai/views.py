@@ -2980,10 +2980,11 @@ def chat_turn(
             # below (independent of priority), so the rendered prompt stays stable.
             from .agent.context_ledger import (
                 LedgerBlock,
+                always_on_memory,
                 assemble_ledger,
                 dedup_recall_against_core,
                 shrink_lines_newest_n,
-                shrink_memory_to_facts,
+                shrink_memory,
                 shrink_tail,
             )
 
@@ -3092,13 +3093,7 @@ def chat_turn(
 
                     core_context = core_bundle.to_context_string(max_turns=0)
                     if core_context:
-                        blocks.append(LedgerBlock(
-                            key="stable_core",
-                            priority=70,
-                            content=f"Stable context:\n{core_context}",
-                            min_tokens=40,
-                            shrink_fn=shrink_memory_to_facts,
-                        ))
+                        blocks.append(always_on_memory(core_context))
 
                     if memory_bundle is not None:
                         # Facts/entities only — the verbatim transcript is assembled
@@ -3115,7 +3110,7 @@ def chat_turn(
                                 key="recall",
                                 priority=30,
                                 content=f"Relevant information from memory:\n{recall_context}",
-                                shrink_fn=shrink_memory_to_facts,
+                                shrink_fn=shrink_memory,
                             ))
                     logger.debug(
                         "Memory blocks: core=%d facts/%d entities, recall=%d facts/%d entities",
