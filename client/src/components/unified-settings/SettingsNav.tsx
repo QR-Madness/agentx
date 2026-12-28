@@ -7,9 +7,9 @@
  */
 
 import { motion } from 'framer-motion';
-import { Search, X, CornerDownRight } from 'lucide-react';
+import { Search, X, CornerDownRight, ArrowUpRight, Plug } from 'lucide-react';
 import { SECTION_HIERARCHY, getAllSections } from './sections';
-import { useSettingsSearch } from './hooks/useSettingsSearch';
+import { TOOLS_ENTRY, useSettingsSearch } from './hooks/useSettingsSearch';
 import { useSettingsManifest } from './SettingsManifestContext';
 import { useSharedSettingsSearch } from './SettingsSearchContext';
 import { navVariants } from './animations/transitions';
@@ -19,12 +19,14 @@ interface SettingsNavProps {
   onSectionChange: (sectionId: string) => void;
   /** Navigate to a section and land on one of its settings. */
   onSettingSelect?: (sectionId: string, settingId: string) => void;
+  /** Open Connectors & Tools, a surface of its own that people look for here. */
+  onOpenTools?: () => void;
   isOpen?: boolean;
   onClose?: () => void;
 }
 
 export function SettingsNav({
-  activeSection, onSectionChange, onSettingSelect, isOpen, onClose,
+  activeSection, onSectionChange, onSettingSelect, onOpenTools, isOpen, onClose,
 }: SettingsNavProps) {
   const allSections = getAllSections();
   const manifest = useSettingsManifest();
@@ -33,9 +35,16 @@ export function SettingsNav({
   // the same null-safety contract the manifest context holds to.
   const local = useSettingsSearch(allSections, manifest?.entries.values());
   const {
-    query, setQuery, filtered, settingHits, isSearching, hasResults,
+    query, setQuery, filtered, settingHits, toolsMatch, isSearching, hasResults,
   } = useSharedSettingsSearch() ?? local;
   const sectionLabels = new Map(allSections.map(s => [s.id, s.label]));
+  const toolsEntry = onOpenTools && (!isSearching || toolsMatch) && (
+    <button className="nav-item" onClick={onOpenTools}>
+      <Plug size={18} />
+      <span>{TOOLS_ENTRY.label}</span>
+      <ArrowUpRight size={14} className="nav-item-leaves" aria-hidden="true" />
+    </button>
+  );
 
   return (
     <motion.nav
@@ -62,6 +71,8 @@ export function SettingsNav({
           onChange={(e) => setQuery(e.target.value)}
         />
       </div>
+
+      {isSearching && toolsEntry && <div className="nav-category">{toolsEntry}</div>}
 
       {/* Category groups */}
       {Object.entries(SECTION_HIERARCHY).map(([key, category]) => {
@@ -90,6 +101,7 @@ export function SettingsNav({
                 <span>{section.label}</span>
               </button>
             ))}
+            {key === 'home' && !isSearching && toolsEntry}
           </div>
         );
       })}

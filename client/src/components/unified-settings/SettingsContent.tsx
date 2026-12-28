@@ -29,6 +29,8 @@ interface SettingsContentProps {
   onNavigate?: (sectionId: string) => void;
   /** Same, but landing on a specific control. */
   onFocusSetting?: (sectionId: string, settingId: string) => void;
+  /** Opens Connectors & Tools, which the Overview offers as well. */
+  onOpenTools?: () => void;
   /** Setting to scroll to once this section has rendered (see SettingFocus). */
   focus?: SettingFocus;
 }
@@ -71,7 +73,7 @@ function SectionError({ label, error, reset }: {
 }
 
 export function SettingsContent({
-  activeSection, onNavigate, onFocusSetting, focus,
+  activeSection, onNavigate, onFocusSetting, onOpenTools, focus,
 }: SettingsContentProps) {
   const section = useMemo(() => findSectionById(activeSection), [activeSection]);
   // The content area that is mounted *now*, held in state through a callback
@@ -132,7 +134,7 @@ export function SettingsContent({
           )}
         >
           <Suspense fallback={<LoadingSpinner />}>
-            <Component onNavigate={onNavigate} onFocusSetting={onFocusSetting} />
+            <Component onNavigate={onNavigate} onFocusSetting={onFocusSetting} onOpenTools={onOpenTools} />
           </Suspense>
         </ErrorBoundary>
       </motion.div>

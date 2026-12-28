@@ -127,7 +127,12 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       needs one decision first: for thinking mode, memory, team and model, is the chip or the tile
       the control, and the other a shortcut to it?
 - [ ] **Surface titles in plain text** (item 5), and **Memory's header** (item 6).
-- [ ] **One search field in Settings** (item 7), and **one name for the chat page** (item 8).
+- [x] **One search field in Settings** (item 7): on a wide screen only the navigation's. A phone,
+      where the navigation is a page of its own, keeps the Overview's.
+- [ ] **One name for the chat page** (item 8).
+- [ ] **Keyboard focus and full-page surfaces.** Focus stays on the button that opened the surface,
+      behind it. Wanted: into the surface when it opens, back to that button when it closes. It
+      affects every surface of the shell.
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.

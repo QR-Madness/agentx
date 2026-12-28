@@ -311,11 +311,6 @@
   }
 }
 
-/* === Consolidation Trigger Container === */
-.consolidation-trigger-container {
-  position: relative;
-}
-
 /* === Logout (Danger) Button === */
 .toolbar-icon--danger:hover {
   background: var(--feedback-error-tint);
@@ -374,15 +369,49 @@
   .toolbar-search-pill { height: 36px; padding: 0 12px; }
 }
 
+/* === Giving way ===
+   Nothing in the bar may leave the window. As it gets narrower, the search pill becomes its
+   icon first, then the pills lose their labels. Measured with a plan running, the bar needs
+   1045px with every label, 930px with the search icon and 615px with icons only. The window
+   buttons of the desktop app take 126px more, so there both steps come that much earlier.
+   Whoever adds something to the bar measures again. */
+@media (max-width: 1059px) {
+  .toolbar-search-pill > :not(svg) { display: none; }
+}
+@media (max-width: 1185px) {
+  .top-bar--windowed .toolbar-search-pill > :not(svg) { display: none; }
+}
+@media (max-width: 944px) {
+  .nav-pill-label { display: none; }
+}
+@media (max-width: 1070px) {
+  .top-bar--windowed .nav-pill-label { display: none; }
+}
+/* Up to 640px every button is 44px wide for a finger (base.css), the active page 52px. A
+   phone's dock has five of them, and seven while a learning pass and a plan run. Then all
+   give way a little, to about 40px at 360px, instead of the last one leaving the dock. */
+@media (max-width: 640px) {
+  .top-bar-nav,
+  .top-bar-right {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  :is(.top-bar-nav, .top-bar-right) button {
+    flex-shrink: 1;
+    width: 44px;
+    min-width: 36px;
+    justify-content: center;
+  }
+  .top-bar-nav .nav-pill.active {
+    width: 52px;
+  }
+}
+
 /* === Responsive === */
 @media (max-width: 768px) {
   .top-bar {
     padding: 0 12px;
     gap: 8px;
-  }
-
-  .nav-pill span {
-    display: none;
   }
 
   .nav-pill {
@@ -419,25 +448,18 @@
     display: none;
   }
 
-  /* Hide secondary chrome (e.g. the logo button) to save room on mobile */
+  /* Hide secondary chrome (the logo button and its place) to save room on mobile */
   .toolbar-secondary {
     display: none !important;
   }
-
-  /* The ⌘K launcher collapses to a compact icon button so the dock never
-     overflows on narrow phones (the labeled "Search…" pill was the bulk; the
-     44px touch floor handles the rest). It keeps its field chrome and takes no
-     accent: tinted, it read as a second selected item beside the active page.
-     The label is hidden; the kbd hint is already mobile-suppressed in TSX.
-     Scoped to ≤600 so the 601–768 tablet pill keeps its label. */
-  .toolbar-search-pill {
-    padding: 0;
-    width: 44px;
-    justify-content: center;
-    color: var(--text-secondary);
-  }
-  .toolbar-search-pill-label {
+  .top-bar-left {
     display: none;
+  }
+
+  /* The search button keeps its field chrome and takes no accent: tinted, it read
+     as a second selected item beside the active page. */
+  .toolbar-search-pill {
+    color: var(--text-secondary);
   }
 }
 
@@ -497,8 +519,9 @@
 /* === Focus / Zen mode — slim the strip to the essentials === */
 .top-bar--focus .top-bar-nav,
 .top-bar--focus .top-bar-center,
-.top-bar--focus .consolidation-trigger-container,
+.top-bar--focus .toolbar-icon-lightning,
 .top-bar--focus .toolbar-icon-plans,
+.top-bar--focus .toolbar-settings,
 .top-bar--focus .toolbar-search-pill {
   display: none;
 }

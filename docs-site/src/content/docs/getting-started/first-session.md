@@ -9,8 +9,8 @@ fresh install.
 
 ## 1 · Connect a model provider
 
-AgentX doesn't come with a model; you bring your own. Open the command palette (`⌘K` / `Ctrl K`)
-and choose **Settings: Model Providers**. Open a provider, paste its API key and choose
+AgentX doesn't come with a model; you bring your own. Open **Settings** with the gear in the top bar
+and choose **Model Providers**. Open a provider, paste its API key and choose
 **Save to server**. For OpenRouter you can choose **Link account** instead, which signs you in once
 and gives AgentX its own key without any copying. **Test connection** checks that the provider
 answers.
@@ -23,8 +23,8 @@ if LM Studio runs on the same machine as the server, see [Troubleshooting](troub
 
 ## 2 · Choose your default model
 
-Next, tell AgentX which model to use when nothing else says otherwise. Open
-**Settings: Model Roles** and set the **Global Default Model**. Model Providers points you there
+Next, tell AgentX which model to use when nothing else says otherwise. In **Settings**, choose
+**Model Roles** and set the **Global Default Model**. Model Providers points you there
 too: once a provider is connected, it shows **Next, choose a Global Default Model**, and
 **Open Model Roles** takes you straight to the control. Every agent without a model of its own
 uses it, so a fast, inexpensive model is a sensible start; you can give particular agents stronger
@@ -63,8 +63,8 @@ A few things to notice:
 
 ## 4 · Make an agent your own
 
-Agents are defined by **profiles**. Open the command palette, choose **Agent profiles**, then
-**New Profile**. Give it a name, a one-line description and its **instructions**, the standing
+Agents are defined by **profiles**. Open the command palette (`⌘K` / `Ctrl K`), choose
+**Agent profiles**, then **New Profile**. Give it a name, a one-line description and its **instructions**, the standing
 guidance it follows in every conversation. You can also choose its model (or leave
 **System default**) and its thinking pattern. Then choose **Create Profile**.
 

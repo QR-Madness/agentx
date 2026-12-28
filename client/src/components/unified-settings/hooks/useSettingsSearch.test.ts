@@ -101,6 +101,15 @@ describe('useSettingsSearch', () => {
     expect(result.current.isSearching).toBe(false);
   });
 
+  it.each(['mcp', 'Skills', 'connectors & t', 'mcp server', 'add a tool', 'the tools'])('finds Connectors & Tools by "%s"', query => {
+    const r = search(query);
+    expect([r.current.toolsMatch, r.current.hasResults]).toEqual([true, true]);
+  });
+
+  it.each(['', 'a', 'temperature', 'web search tool'])('does not find Connectors & Tools by "%s"', query => {
+    expect(search(query).current.toolsMatch).toBe(false);
+  });
+
   it('reports no results only when neither a section nor a setting matches', () => {
     const r = search('zzzznothing');
     expect(r.current.hasResults).toBe(false);

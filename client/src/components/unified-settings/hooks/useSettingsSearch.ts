@@ -23,6 +23,25 @@ export interface SearchableSection {
   keywords?: string[];
 }
 
+/**
+ * Connectors & Tools is a surface of its own, not a section, but Settings is where
+ * people look for it. The nav and the Overview offer it, and a search finds it by these.
+ */
+export const TOOLS_ENTRY = {
+  label: 'Connectors & Tools',
+  summary: 'MCP servers, skills, and the tools your agents may use.',
+  keywords: ['mcp', 'servers', 'skills', 'toolkit', 'integrations', 'registry', 'catalog', 'add', 'connect'],
+};
+
+const TOOLS_WORDS = [...TOOLS_ENTRY.label.toLowerCase().split(' '), ...TOOLS_ENTRY.keywords];
+const SMALL_WORDS = new Set(['a', 'an', 'and', 'my', 'the', 'to', '&']);
+
+/** Every word of the query, small ones aside, begins a word of the entry: "add a tool". */
+function matchesTools(q: string): boolean {
+  const words = q.split(/\s+/).filter(word => word && !SMALL_WORDS.has(word));
+  return words.length > 0 && words.every(word => TOOLS_WORDS.some(known => known.startsWith(word)));
+}
+
 export interface SettingHit {
   /** `store:key` — the anchor the content area scrolls to. */
   id: string;
@@ -104,12 +123,16 @@ export function useSettingsSearch(
     return hits.slice(0, 40);
   }, [entries, trimmed]);
 
+  const toolsMatch = matchesTools(trimmed);
+
   return {
     query,
     setQuery,
     filtered,
     settingHits,
+    /** The query finds Connectors & Tools. */
+    toolsMatch,
     isSearching: Boolean(trimmed),
-    hasResults: filtered.length > 0 || settingHits.length > 0,
+    hasResults: filtered.length > 0 || settingHits.length > 0 || toolsMatch,
   };
 }
