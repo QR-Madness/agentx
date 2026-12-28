@@ -591,8 +591,8 @@ export function ConsolidationSettingsPanel({
               />
               <NumberField
                 label="Max Tokens"
-                value={settings.correction_max_tokens ?? 500}
-                min={100} max={4000} fallback={500}
+                value={settings.correction_max_tokens ?? 2000}
+                min={100} max={4000} fallback={2000}
                 onChange={v => handleChange('correction_max_tokens', v)}
                 {...bind('correction_max_tokens')}
               />

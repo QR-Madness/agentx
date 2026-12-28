@@ -782,11 +782,13 @@ memory:
     what: >-
       The output budget for the correction call.
     how: >-
-      Short answer, but reasoning models need room to reach it.
+      Short answer, but reasoning models need room to reach it. A model that runs
+      out of room is asked once more, with twice as much and, where the provider
+      can ask for that, without thinking.
     why: >-
       Raise it only if corrections are being missed on a reasoning model.
     manage: >-
-      Default 500.
+      Default 2000. Unused budget costs nothing.
 
   # ── Combined relevance + extraction ────────────────────────────────────
   combined_extraction_model:

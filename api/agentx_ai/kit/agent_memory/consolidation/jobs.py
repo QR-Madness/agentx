@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
 from typing import Any, NamedTuple, TYPE_CHECKING, cast
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from uuid import uuid4
 import logging
 import json
@@ -234,6 +234,8 @@ def _handle_user_correction(
 
     # Use the most recent match
     original_fact = matching_facts[0]
+    if compute_claim_hash(original_fact["claim"]) == compute_claim_hash(correction.corrected_claim or ""):
+        return False  # corrected already: the message is read a second time
     logger.info(f"Found fact to correct: {original_fact['claim'][:50]}...")
 
     # Create new fact with corrected claim
@@ -245,8 +247,7 @@ def _handle_user_correction(
         )
 
         # Generate embedding for new fact
-        embedder = get_embedder()
-        new_fact.embedding = embedder.embed_single(new_fact.claim)
+        new_fact.embedding = get_embedder().embed([new_fact.claim], timeout=_BG_EMBED_TIMEOUT_S)[0]
 
         # Supersede via semantic memory
         memory.semantic.supersede_fact(
@@ -258,6 +259,25 @@ def _handle_user_correction(
         )
         return True
 
+    return False
+
+
+def _apply_correction(
+    memory: AgentMemory, store: ConsolidationStore, correction, user_id: str, channel: str,
+    conv_id: str, metrics: ConsolidationMetrics, errors: list[str],
+) -> bool:
+    """`_handle_user_correction`, with a second try when it fails. Raises when the embedder is
+    silent: then the messages wait. One that fails twice fails for its own sake."""
+    failure: Exception | None = None
+    for _ in range(2):
+        try:
+            return _handle_user_correction(memory, store, correction, user_id, channel)
+        except Exception as e:  # noqa: BLE001
+            failure = e
+            _require_embedder()
+    logger.warning(f"Failed to apply a correction: {failure}")
+    metrics.storage_errors += 1
+    errors.append(f"correction:{conv_id}:{failure}")
     return False
 
 
@@ -1177,8 +1197,8 @@ async def _extract_windowed(
         metrics.turns_total += 1
         if extraction_service.is_heuristic_skip(turn.get("content") or ""):
             metrics.turns_skipped_heuristic += 1
-            # Read: a pleasantry, or under ten characters. Left unread, it would keep its
-            # conversation among the few that a sweep takes, in the place of another.
+            # Read, with nothing to learn. Left unread, it would keep its conversation among
+            # the few that a sweep takes, in the place of another.
             if turn.get("id"):
                 out.processed_turn_ids.append(turn["id"])
             continue
@@ -1190,7 +1210,7 @@ async def _extract_windowed(
             correction = await extraction_service.check_correction(turn["content"])
             metrics.correction_calls += 1
             if correction.is_correction:
-                if _handle_user_correction(memory, store, correction, user_id, channel):
+                if _apply_correction(memory, store, correction, user_id, channel, conv_id, metrics, errors):
                     out.corrections_applied += 1
                     metrics.corrections_applied += 1
                 # Still extract from the turn — it may have new info
@@ -1299,7 +1319,7 @@ async def _extract_per_turn(
             correction = await extraction_service.check_correction(content)
             metrics.correction_calls += 1
             if correction.is_correction:
-                if _handle_user_correction(memory, store, correction, user_id, channel):
+                if _apply_correction(memory, store, correction, user_id, channel, conv_id, metrics, errors):
                     out.corrections_applied += 1
                     metrics.corrections_applied += 1
                 # Still extract from the turn - it may have new info
@@ -1448,7 +1468,8 @@ async def _store_facts_with_verification(
     # channel. The active channel reuses the conversation's prebuilt map.
     entity_maps: dict[str, dict[str, str]] = {active_channel: entity_map}
 
-    for fact_dict in extracted_facts:
+    waiting, tried = list(extracted_facts), set()
+    for place, fact_dict in enumerate(waiting):
         try:
             # Validate required fields
             claim = fact_dict.get("claim")
@@ -1582,6 +1603,13 @@ async def _store_facts_with_verification(
             res.stored_fact_ids.append(fact.id)
 
         except Exception as e:
+            try:
+                if _second_chance(waiting, place, tried):
+                    continue
+            except _NotAnswering:  # the messages wait; what is stored of them keeps its conversation
+                if res.stored_fact_ids:
+                    store.link_facts_to_conversation(conv_id, res.stored_fact_ids, user_id=user_id)
+                raise
             logger.warning(f"Failed to store fact: {e}")
             metrics.storage_errors += 1
             errors.append(f"fact:{conv_id}:{e}")
@@ -1803,6 +1831,16 @@ async def _consolidate_assistant_conversation(
     # extraction is omitted so the turn retries next sweep.
     processed_ids: list[str] = []
 
+    def _finalize_turns(turn_ids: list[str]) -> None:
+        # Mark the processed assistant turns (never re-consolidated); a failed turn is
+        # omitted and retries next sweep. c.self_consolidated is a coarse last-touched
+        # marker, no longer the gate.
+        _mark_turns_consolidated(
+            store, turn_ids, "self_consolidated", user_id, read=_texts_read(a_turns),
+        )
+        if turn_ids:
+            store.mark_conversation_self_consolidated(conv_id, user_id=user_id)
+
     for turn in a_turns:
         content = turn["content"]
         turn_id = turn.get("id")
@@ -1900,7 +1938,8 @@ async def _consolidate_assistant_conversation(
                 pass  # cache warm only — learn_fact embeds lazily either way
 
         entity_maps: dict[str, dict[str, str]] = {self_channel: entity_map}
-        for fact_dict in result.facts:
+        waiting, tried = list(result.facts), set()
+        for place, fact_dict in enumerate(waiting):
             claim = fact_dict.get("claim")
             if not claim:
                 continue
@@ -1929,6 +1968,12 @@ async def _consolidate_assistant_conversation(
                 )
                 metrics.assistant_facts_stored += 1
             except Exception as e:
+                try:
+                    if _second_chance(waiting, place, tried):
+                        continue
+                except _NotAnswering:  # this message and those after it wait
+                    _finalize_turns([done for done in processed_ids if done != turn_id])
+                    raise
                 logger.warning(f"Self-extraction fact storage failed: {e}")
                 errors.append(f"self_fact:{conv_id}:{e}")
 
@@ -1943,14 +1988,7 @@ async def _consolidate_assistant_conversation(
             except Exception as e:
                 logger.warning(f"Self-extraction relationship storage failed: {e}")
 
-    # Mark the processed assistant turns (never re-consolidated); a failed turn is
-    # omitted and retries next sweep. c.self_consolidated is a coarse last-touched
-    # marker, no longer the gate.
-    _mark_turns_consolidated(
-        store, processed_ids, "self_consolidated", user_id, read=_texts_read(a_turns),
-    )
-    if processed_ids:
-        store.mark_conversation_self_consolidated(conv_id, user_id=user_id)
+    _finalize_turns(processed_ids)
 
 
 def _set_aside(record: Any, error: Exception, metrics: ConsolidationMetrics, errors: list[str]) -> None:
@@ -1960,6 +1998,35 @@ def _set_aside(record: Any, error: Exception, metrics: ConsolidationMetrics, err
     logger.exception(f"Consolidation of conversation {conv_id} failed; the sweep goes on with the next one")
     metrics.storage_errors += 1
     errors.append(f"conversation:{conv_id}:{error}")
+
+
+def _require_embedder() -> None:
+    """Raise `_NotAnswering` when the embedder makes no vector that the store takes. Without one
+    no fact can be stored, so nothing is read either: the messages wait, and no model call is
+    made for nothing."""
+    from ..memory.backend import cross_user_store
+
+    try:
+        made = len(get_embedder().embed([_probe_text()], timeout=_BG_EMBED_TIMEOUT_S)[0])
+    except Exception as e:
+        raise _NotAnswering(f"The embedding model does not answer, so the messages wait: {e!r}") from e
+    size = cross_user_store().turn_vector_size()
+    if size is not None and made != size:
+        raise _NotAnswering(
+            f"The embedding model makes vectors of {made} values and the store has {size}, so the messages wait"
+        )
+
+
+def _second_chance(facts: list[dict[str, Any]], place: int, tried: set[int]) -> bool:
+    """After a failure to store the fact at `place`: put it in line once more, and say whether.
+    A short silence is over by then; what fails twice fails for its own sake. Raises when the
+    embedder is silent: then the messages wait."""
+    _require_embedder()
+    if id(facts[place]) in tried:
+        return False
+    tried.add(id(facts[place]))
+    facts.insert(place + 1, facts[place])
+    return True
 
 
 async def consolidate_episodic_to_semantic(
@@ -2003,6 +2070,29 @@ async def consolidate_episodic_to_semantic(
     read = 0
     failure: Exception | None = None
 
+    async def read_each(records: list[Any], consolidate: Callable[[int, Any], Awaitable[None]]) -> None:
+        """Read the conversations one after the other. One that fails is set aside. When the
+        embedder is silent, before the first or in the middle, the rest waits as well."""
+        nonlocal read, failure
+        if not records or isinstance(failure, _NotAnswering):
+            return
+        try:
+            _require_embedder()
+            for i, record in enumerate(records):
+                try:
+                    await consolidate(i, record)
+                    read += 1
+                except _NotAnswering:
+                    raise
+                except Exception as e:
+                    failure = e
+                    _set_aside(record, e, metrics, errors)
+                    _require_embedder()
+        except _NotAnswering as e:
+            failure = e
+            logger.warning(str(e))
+            errors.append(f"embedder:{e}")
+
     # =========================================================================
     # Phase 1: User-turn consolidation into semantic memory
     # =========================================================================
@@ -2016,17 +2106,11 @@ async def consolidate_episodic_to_semantic(
             })
 
         extraction_service = get_extraction_service()
-        for conv_idx, record in enumerate(records):
-            try:
-                await _consolidate_user_conversation(
-                    record, conv_idx, len(records), store,
-                    memory_cache, extraction_service, metrics, errors,
-                    progress_callback,
-                )
-                read += 1
-            except Exception as e:
-                failure = e
-                _set_aside(record, e, metrics, errors)
+        await read_each(records, lambda conv_idx, record: _consolidate_user_conversation(
+            record, conv_idx, len(records), store,
+            memory_cache, extraction_service, metrics, errors,
+            progress_callback,
+        ))
 
     # Refresh the cached cross-conversation recap for each user/channel we just
     # consolidated, so recall_user_history has a warm summary to surface. Best
@@ -2058,16 +2142,9 @@ async def consolidate_episodic_to_semantic(
         logger.info(f"Self-extraction: {len(assistant_records)} conversations with assistant turns")
 
         extraction_service = get_extraction_service()
-
-        for record in assistant_records:
-            try:
-                await _consolidate_assistant_conversation(
-                    record, store, self_memory_cache, extraction_service, metrics, errors,
-                )
-                read += 1
-            except Exception as e:
-                failure = e
-                _set_aside(record, e, metrics, errors)
+        await read_each(assistant_records, lambda _, record: _consolidate_assistant_conversation(
+            record, store, self_memory_cache, extraction_service, metrics, errors,
+        ))
 
         if assistant_records:
             logger.info(
@@ -2105,7 +2182,7 @@ async def consolidate_episodic_to_semantic(
     if errors:
         logger.warning(f"Consolidation had {len(errors)} errors: {errors[:5]}")
     if failure is not None and not read:
-        raise failure  # not one conversation could be read: the store's or the model's failure
+        raise failure  # not one conversation could be read: the store's failure or a model's
 
     return {
         "items_processed": metrics.turns_total,

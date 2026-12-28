@@ -2496,15 +2496,15 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 *How much room correction detection has to answer.*
 
-**Default:** `500` · **Range:** 100 to 4000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
+**Default:** `2000` · **Range:** 100 to 4000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
 **What it is.** The output budget for the correction call.
 
-**How it works.** Short answer, but reasoning models need room to reach it.
+**How it works.** Short answer, but reasoning models need room to reach it. A model that runs out of room is asked once more, with twice as much and, where the provider can ask for that, without thinking.
 
 **When to change it.** Raise it only if corrections are being missed on a reasoning model.
 
-**Managing it.** Default 500.
+**Managing it.** Default 2000. Unused budget costs nothing.
 
 ### `correction_model`
 
