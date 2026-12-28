@@ -36,6 +36,7 @@ class ConsolidationWorker:
         self.started_at = datetime.now(UTC)
         self.jobs_run_count = 0
         self._last_heartbeat = datetime.now(UTC)
+        self._failures: dict[str, tuple[int, float]] = {}  # job: failures in a row, and when it last failed
 
         # Jobs with configurable intervals from settings (read at worker start;
         # an interval change applies on worker restart)
@@ -129,6 +130,9 @@ class ConsolidationWorker:
         """
         Check if job should run based on last run time.
 
+        A job that failed is tried again after a minute, then after two, four and so on,
+        up to its own interval: a run that fails may have made model calls all the same.
+
         Args:
             job_name: Name of the job
             interval_minutes: Interval in minutes
@@ -136,6 +140,10 @@ class ConsolidationWorker:
         Returns:
             True if job should run
         """
+        failures, failed_at = self._failures.get(job_name, (0, 0.0))
+        if failures and time.monotonic() - failed_at < 60 * min(interval_minutes, 2 ** (failures - 1)):
+            return False
+
         last_run_key = f"consolidation:last_run:{job_name}"
         last_run = self.redis.get(last_run_key)
 
@@ -198,11 +206,13 @@ class ConsolidationWorker:
                             items_processed = result["items_processed"]
 
                         self._mark_job_run(job_name)
+                        self._failures.pop(job_name, None)
                         self.jobs_run_count += 1
                         logger.info(f"Job completed: {job_name}")
                     except Exception as e:
                         success = False
                         error_msg = str(e)
+                        self._failures[job_name] = (self._failures.get(job_name, (0, 0.0))[0] + 1, time.monotonic())
                         logger.error(f"Job failed: {job_name} - {e}")
                     finally:
                         latency_ms = int((time.perf_counter() - start_time) * 1000)

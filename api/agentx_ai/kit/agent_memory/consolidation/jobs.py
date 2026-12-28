@@ -1022,7 +1022,7 @@ class _ConvExtraction:
     corrections_applied: int = 0
     extraction_failed: bool = False
     # Turn ids that were successfully poured over (window extracted cleanly,
-    # relevant OR not). These are marked ``t.consolidated`` so they are never
+    # relevant OR not; pleasantries too). These are marked ``t.consolidated`` so they are never
     # re-processed; turns of a *failed* window are omitted so they retry.
     processed_turn_ids: list[str] = field(default_factory=list)
 
@@ -1205,6 +1205,10 @@ async def _extract_windowed(
         metrics.turns_total += 1
         if extraction_service.is_heuristic_skip(turn.get("content") or ""):
             metrics.turns_skipped_heuristic += 1
+            # Read: a pleasantry, or under ten characters. Left unread, it would keep its
+            # conversation among the few that a sweep takes, in the place of another.
+            if turn.get("id"):
+                out.processed_turn_ids.append(turn["id"])
             continue
         kept.append(turn)
 
@@ -1997,6 +2001,15 @@ async def _consolidate_assistant_conversation(
         store.mark_conversation_self_consolidated(conv_id, user_id=user_id)
 
 
+def _set_aside(record: Any, error: Exception, metrics: ConsolidationMetrics, errors: list[str]) -> None:
+    """A conversation that could not be read: its turns stay unread and are tried again by the
+    next sweep, and the conversations after it do not wait for it."""
+    conv_id = record["conversation_id"]
+    logger.exception(f"Consolidation of conversation {conv_id} failed; the sweep goes on with the next one")
+    metrics.storage_errors += 1
+    errors.append(f"conversation:{conv_id}:{error}")
+
+
 async def consolidate_episodic_to_semantic(
     progress_callback: Callable | None = None,
     only_conversation_id: str | None = None,
@@ -2035,6 +2048,8 @@ async def consolidate_episodic_to_semantic(
         started_at=datetime.now(UTC),
     )
     errors: list[str] = []
+    read = 0
+    failure: Exception | None = None
 
     # =========================================================================
     # Phase 1: User-turn consolidation into semantic memory
@@ -2050,11 +2065,16 @@ async def consolidate_episodic_to_semantic(
 
         extraction_service = get_extraction_service()
         for conv_idx, record in enumerate(records):
-            await _consolidate_user_conversation(
-                record, conv_idx, len(records), store,
-                memory_cache, extraction_service, metrics, errors,
-                progress_callback,
-            )
+            try:
+                await _consolidate_user_conversation(
+                    record, conv_idx, len(records), store,
+                    memory_cache, extraction_service, metrics, errors,
+                    progress_callback,
+                )
+                read += 1
+            except Exception as e:
+                failure = e
+                _set_aside(record, e, metrics, errors)
 
     # Refresh the cached cross-conversation recap for each user/channel we just
     # consolidated, so recall_user_history has a warm summary to surface. Best
@@ -2088,9 +2108,14 @@ async def consolidate_episodic_to_semantic(
         extraction_service = get_extraction_service()
 
         for record in assistant_records:
-            await _consolidate_assistant_conversation(
-                record, store, self_memory_cache, extraction_service, metrics, errors,
-            )
+            try:
+                await _consolidate_assistant_conversation(
+                    record, store, self_memory_cache, extraction_service, metrics, errors,
+                )
+                read += 1
+            except Exception as e:
+                failure = e
+                _set_aside(record, e, metrics, errors)
 
         if assistant_records:
             logger.info(
@@ -2127,6 +2152,8 @@ async def consolidate_episodic_to_semantic(
 
     if errors:
         logger.warning(f"Consolidation had {len(errors)} errors: {errors[:5]}")
+    if failure is not None and not read:
+        raise failure  # not one conversation could be read: the store's or the model's failure
 
     return {
         "items_processed": metrics.turns_total,

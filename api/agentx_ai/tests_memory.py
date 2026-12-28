@@ -1244,6 +1244,29 @@ class ConsolidationPipelineTest(TestCase):
             }],
         }
 
+    def test_one_conversation_that_fails_does_not_end_the_sweep(self) -> None:
+        """Its turns stay unread for the next sweep; the conversations after it are read now."""
+        records = [{**self._user_record(), "conversation_id": conv} for conv in ("conv-bad", "conv-good")]
+        for half, arguments in (
+            ("_consolidate_user_conversation", {"user_records": records}),
+            ("_consolidate_assistant_conversation", {"assistant_records": records}),
+        ):
+            with self.subTest(half), self.assertLogs(consolidation_jobs_module.logger, "ERROR"), \
+                    patch.object(consolidation_jobs_module, half, AsyncMock(side_effect=[ValueError("odd"), None])) as read:
+                result, _store, _memory = self._run_job(**arguments)
+            self.assertEqual([call.args[0]["conversation_id"] for call in read.await_args_list], ["conv-bad", "conv-good"])
+            self.assertEqual(result["errors"], ["conversation:conv-bad:odd"])
+
+    def test_a_sweep_that_could_read_nothing_has_failed(self) -> None:
+        """Then the fault is the store's or the model's, and the job says so."""
+        with patch.object(consolidation_jobs_module, "_consolidate_user_conversation", AsyncMock(side_effect=ValueError("no store"))), \
+                self.assertLogs(consolidation_jobs_module.logger, "ERROR"):
+            with self.assertRaisesRegex(ValueError, "no store"):
+                self._run_job(user_records=[self._user_record()] * 2)
+            # One reply that could be read, and it is a sweep with errors.
+            result, _store, _memory = self._run_job(user_records=[self._user_record()], assistant_records=[self._assistant_record()])
+        self.assertEqual(result["errors"], ["conversation:conv-1:no store"])
+
     def test_happy_path_stores_and_marks_consolidated(self) -> None:
         """A relevant turn → entity + fact stored and conversation marked consolidated."""
         combined = self._combined(
@@ -3219,6 +3242,26 @@ class CombinedExtractionHeuristicTest(TestCase):
         self.assertTrue(result.success)
         self.assertEqual(result.entities, [])
         self.assertEqual(result.facts, [])
+
+    def test_what_has_no_name_is_left_out_and_the_rest_is_kept(self) -> None:
+        """A model's JSON can hold anything where a name was asked for: a number is one, null is not."""
+        def read(**answer):
+            return ExtractionService()._parse_combined_response(json.dumps({"is_relevant": True, **answer}))
+
+        self.assertEqual(read(entities=[
+            {"name": 42, "type": "Number"}, {"type": "Person"}, {"name": " "}, {"name": True}, "Ada", None,
+            {"name": "Ada", "aliases": [None, "A.", 7]}, {"name": "Lisbon", "aliases": None}, {"name": "Rome"},
+        ]).entities, [{"name": "42", "type": "Number"}, {"name": "Ada", "aliases": ["A.", "7"]}, {"name": "Lisbon", "aliases": []}, {"name": "Rome"}])
+        self.assertEqual(read(facts=[
+            {"claim": "Ada has room 42", "entity_names": ["Ada", 42, None], "confidence": 0.9}, {"claim": None}, {"claim": "Ada paints"}, 7,
+        ]).facts, [{"claim": "Ada has room 42", "entity_names": ["Ada", "42"], "confidence": 0.9}, {"claim": "Ada paints"}])
+        self.assertEqual(read(relationships=[
+            {"source": "Ada", "target": 42, "type": "has"}, {"source": "Ada", "target": None, "type": "has"}, {"source": "Ada", "target": "Rome"},
+        ]).relationships, [{"source": "Ada", "target": "42", "type": "has"}])
+        for nothing in (None, "none", {}):
+            with self.subTest(nothing=nothing):
+                empty = read(entities=nothing, facts=nothing, relationships=nothing)
+                self.assertEqual((empty.success, empty.entities, empty.facts, empty.relationships), (True, [], [], []))
 
     def test_heuristic_skip_common_phrases(self) -> None:
         """Common filler phrases should be skipped via heuristic."""
@@ -8386,6 +8429,44 @@ class WindowedExtractionServiceTest(TestCase):
         self.assertEqual(result.facts[0].get("subject_agent_id"), "ag-1")
 
 
+class ConsolidationWorkerTest(SimpleTestCase):
+    """When the worker's loop runs a job, minute by minute."""
+
+    def _ran_at(self, minutes: int, fails: Callable[[int], bool], interval: int = 15) -> list[int]:
+        """The minutes at which it starts a job that is always due, and fails in those that `fails` names."""
+        from agentx_ai.kit.agent_memory.consolidation import worker as module
+
+        now, ran = 0, []
+
+        def job() -> int:
+            ran.append(now)
+            if fails(now):
+                raise ValueError("no store")
+            return 0
+
+        def sleep(seconds: int) -> None:
+            nonlocal now
+            now += seconds // 60
+            worker.running = now < minutes
+
+        clock = MagicMock(sleep=sleep, monotonic=lambda: now * 60.0, perf_counter=lambda: 0.0)
+        with patch.object(module, "RedisConnection") as redis, patch.object(module.signal, "signal"), \
+                patch.object(module, "MemoryAuditLogger"), patch.object(module, "time", clock):
+            redis.get_client.return_value.get.return_value = None
+            worker = module.ConsolidationWorker()
+            worker.jobs = {"job": {"func": job, "interval_minutes": interval}}
+            worker.run()
+        return ran
+
+    def test_a_job_that_goes_on_failing_is_tried_less_and_less_often(self) -> None:
+        """Up to its own interval. When it works again, it runs as before."""
+        self.assertEqual(self._ran_at(33, lambda minute: minute < 20), [0, 1, 3, 7, 15, 30, 31, 32])
+        self.assertEqual(self._ran_at(9, lambda _: True, interval=1), list(range(9)))
+
+    def test_a_job_that_worked_in_between_is_tried_again_soon(self) -> None:
+        self.assertEqual(self._ran_at(7, lambda minute: minute in (0, 1, 4)), [0, 1, 3, 4, 5, 6])
+
+
 class WindowedJobsFlowTest(TestCase):
     """_extract_windowed: pre-filter, registry threading, split-retry, flag-off."""
 
@@ -8447,6 +8528,7 @@ class WindowedJobsFlowTest(TestCase):
         self.assertEqual(metrics.turns_total, 3)
         self.assertEqual(metrics.turns_skipped_heuristic, 1)
         self.assertEqual(metrics.extraction_windows, 2)
+        self.assertEqual(sorted(out.processed_turn_ids), ["turn-1", "turn-2", "turn-3"])  # each is read once
         # Window 2 receives window 1's extractions as registry context.
         second_call = ext.check_relevance_and_extract_window.call_args_list[1]
         reg_ents = second_call.kwargs["registry_entities"]
@@ -8468,6 +8550,11 @@ class WindowedJobsFlowTest(TestCase):
         turns = [self._turn(1, "Only one substantive turn here.")]
         out, metrics, _ = self._run(turns, [self._combined(success=False)])
         self.assertTrue(out.extraction_failed)
+
+    def test_a_pleasantry_is_read_whatever_becomes_of_the_rest(self) -> None:
+        turns = [self._turn(1, "thanks"), self._turn(2, "Only one substantive turn here.")]
+        out, _, _ = self._run(turns, [self._combined(success=False)])
+        self.assertEqual(out.processed_turn_ids, ["turn-1"])
 
     def test_flag_off_uses_per_turn_path(self) -> None:
         turns = [self._turn(1, "A substantive turn about chess strategy.")]
@@ -14136,6 +14223,27 @@ class CrossUserContractTest(TestCase):
         census = self.store.conversation_census()
         self.assertLessEqual(len(census), 20)
         self.assertTrue(all({"id", "consolidated", "turn_count"} <= set(dict(row)) for row in census))
+
+    def test_a_message_with_nothing_to_learn_is_read_once(self):
+        """A sweep takes the ten newest conversations with something left to read, so a "thanks"
+        that stayed unread would take the place of a conversation with something to learn."""
+        from agentx_ai.kit.agent_memory.config import get_settings, pin_memory_settings
+
+        for windowing in (True, False):
+            with self.subTest(windowing=windowing):
+                conversation, _turns = self._conversation("user", "user", agent=None)  # "Turn 0", "Turn 1"
+                self.assertEqual(len(self.store.pending_user_conversations(conversation)), 1)
+                extraction = MagicMock()
+                extraction.is_heuristic_skip.side_effect = ExtractionService.is_heuristic_skip
+                extraction.check_correction = AsyncMock(return_value=MagicMock(is_correction=False))
+                extraction.check_relevance_and_extract = ExtractionService().check_relevance_and_extract
+                extraction.check_relevance_and_extract_window = AsyncMock()
+                override = get_settings().model_copy(update={"extraction_windowing_enabled": windowing, "user_recap_enabled": False})
+                with pin_memory_settings(override), \
+                        patch.object(consolidation_jobs_module, "get_extraction_service", return_value=extraction):
+                    asyncio.run(consolidate_episodic_to_semantic(only_conversation_id=conversation))
+                self.assertEqual(self.store.pending_user_conversations(conversation), [])
+                extraction.check_relevance_and_extract_window.assert_not_awaited()
 
     def test_a_fact_about_the_agent_is_found_and_given_the_agents_name(self):
         agent = f"agent-{self.tag}"
