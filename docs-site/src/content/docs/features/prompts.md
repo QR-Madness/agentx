@@ -47,7 +47,8 @@ reorder them to shift emphasis:
 
 Because sections are durable and layered, you can keep a set of reusable building blocks and
 compose different agents from them. The **Prompt Library** is where you build and preview all of
-it — and **Enhance prompt** (in the [Relay](chat.md)) can draft or sharpen a section for you.
+it — and **Enhance**, in the editor of a prompt, can sharpen a section for you. For a chat message,
+the [Relay](chat.md) has **Rewrite draft**.
 
 ## Under the hood
 

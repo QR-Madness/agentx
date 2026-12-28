@@ -123,9 +123,10 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
 
 #### Next, in the order recommended
 
-- [ ] **The Relay, grouped** (item 4). The largest single reduction left on the chat page. It
-      needs one decision first: for thinking mode, memory, team and model, is the chip or the tile
-      the control, and the other a shortcut to it?
+- [x] **The Relay, grouped** (item 4). Rows in three groups instead of fourteen tiles. The
+      decision it needed: the chip is the control for thinking mode, memory, team and model, so
+      the menu has those four only on a phone, where the chips are hidden. An action that isn't
+      there yet says why.
 - [ ] **Surface titles in plain text** (item 5), and **Memory's header** (item 6).
 - [x] **One search field in Settings** (item 7): on a wide screen only the navigation's. A phone,
       where the navigation is a page of its own, keeps the Overview's.
@@ -136,11 +137,12 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.
-- [ ] **The Relay's empty "Background runs" section.** It is shown every time the menu opens, to
-      say there are none.
-- [ ] **One language for "on" between a chip and its Relay tile.** The Memory chip is plain when
-      memory is on and warns when it is off; its tile is filled when on. Part of the decision
-      item 4 needs. The Relay's wording, tile by tile, belongs to the same pass.
+- [x] **The Relay's empty "Background runs" section** is gone; runs are listed when there are some.
+      They arrive after the menu has opened, so they stand where they move no row: above the groups
+      in the popover, which grows upward, and below them in a phone's sheet, which scrolls.
+- [x] **One language for "on" between a chip and its Relay row.** Memory is plain when it is on and
+      warns when it is off, in both. A team that is on has the accent in both, and so has a model or
+      a thinking mode that was chosen for the chat.
 - [ ] **A pass on the same rule in the transcript:** tool-call cards, step groups and the metadata
       bar, with real traffic on screen. Not looked at here: the made-up data had no tool calls.
 - [ ] **Type scale.** Meta text is 11 px in several places. Worth a look on a phone, where it is

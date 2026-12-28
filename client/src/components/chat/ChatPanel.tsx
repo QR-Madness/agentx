@@ -45,7 +45,7 @@ import { MessageAudio } from './MessageAudio';
 import { AudioRecorder, RecordingError, isRecordingSupported } from '../../lib/audioRecorder';
 import { ConversationStateBadge } from './ConversationStateBadge';
 import { ComposerStatusLine } from './ComposerStatusLine';
-import { composerPlaceholder } from './composerText';
+import { backgroundBlocked, composerPlaceholder } from './composerText';
 import type { ChatAudioRef, ChatImageRef } from '../../lib/api/types';
 import { RelayMenu } from './relay/RelayMenu';
 import { MessageContent } from './MessageContent';
@@ -93,6 +93,7 @@ import { useOpenAmbassador } from '../../hooks/useOpenAmbassador';
 import { latestRun } from '../../lib/alloyTrace';
 import { useChatStream } from './useChatStream';
 import { attachWorkspaceOnce, getMeta, patchMeta, useConversationMeta } from '../../lib/conversationMeta';
+import { HOME_WORKSPACE_ID } from '../../lib/projectSync';
 import { WorkspaceBadge } from './WorkspaceBadge';
 import { WelcomeProjectRow } from './WelcomeProjectRow';
 import { fetchGlobalDefaultModel, fetchModelsOnce } from '../common/modelCatalog';
@@ -161,16 +162,18 @@ export function ChatPanel() {
   const attachedWorkspaceId = activeTab
     ? getMeta(activeTab.sessionId ?? activeTab.id).workspaceId
     : undefined;
+  // Home keeps the media of chats that are in no project, and is not one itself.
+  const projectId = attachedWorkspaceId === HOME_WORKSPACE_ID ? undefined : attachedWorkspaceId;
   // Resolve the project name for the Relay menu — only fetched when the
   // conversation actually belongs to a project (guarded by `enabled`).
   const { data: projectData } = useApi(
-    () => api.getWorkspace(attachedWorkspaceId as string),
-    [attachedWorkspaceId],
-    { enabled: !!attachedWorkspaceId },
+    () => api.getWorkspace(projectId as string),
+    [projectId],
+    { enabled: !!projectId },
   );
   // Gate on the live attachment: useApi keeps its last value when disabled, so
   // without this the name would linger for a beat after detaching.
-  const projectName = attachedWorkspaceId ? projectData?.workspace.name : undefined;
+  const projectName = projectId ? projectData?.workspace.name : undefined;
 
   // Stored media (a generated/uploaded image) falls back to the personal Home
   // workspace when the conversation has none — durably attach it, notifying once.
@@ -755,13 +758,15 @@ export function ChatPanel() {
 
   // Attach a document to this conversation's project (Document RAG). If the
   // conversation isn't in a project, create one and add it, so one click "just works".
+  // One that only has media in Home isn't in one: the server doesn't record Home as a
+  // conversation's place, so on another device its files would not be searched.
   const handlePickDocs = async (files: FileList | null) => {
     if (!files || files.length === 0 || !activeTab) return;
     const convKey = activeTab.sessionId ?? activeTab.id;
     setAttachingFile(true);
     try {
       let workspaceId = getMeta(convKey).workspaceId;
-      if (!workspaceId) {
+      if (!workspaceId || workspaceId === HOME_WORKSPACE_ID) {
         const name = (activeTab.title?.trim() || 'Conversation files').slice(0, 40);
         const { workspace } = await api.createWorkspace(name);
         workspaceId = workspace.id;
@@ -943,7 +948,7 @@ export function ChatPanel() {
   }, [activeTab?.id, relayMessage, registerRelay]);
 
   const handleSendBackground = async () => {
-    if (!input.trim() || !activeTab) return;
+    if (!activeTab) return;
     const messageText = input;
     setInput('');
     try {
@@ -962,6 +967,9 @@ export function ChatPanel() {
       setHasUnreadBgJobs(true);
     } catch (err) {
       console.error('Failed to enqueue background chat:', err);
+      // Not sent: the text and the switch are back, before what was written meanwhile.
+      setInput(current => (current ? `${messageText}\n${current}` : messageText));
+      setBgArmed(true);
       notifyError(err, 'Failed to queue background message');
     }
   };
@@ -1084,19 +1092,26 @@ export function ChatPanel() {
     closeMention();
   };
 
-  // Unified submit: steer while a turn streams, else background-queue when
-  // armed, else start a new streaming turn.
+  const media = pendingImages.length + pendingAudio.length;
+  const mediaComing = uploadingImages + uploadingAudio + (recording ? 1 : 0);
+  const bgBlocked = bgArmed
+    ? backgroundBlocked({ media: media + mediaComing, starting: isTyping && !activeTab?.sessionId })
+    : null;
+  // Media alone make a turn. Steering and the background take text.
+  const canSubmit = !bgBlocked && mediaComing === 0
+    && (!!input.trim() || (media > 0 && !isTyping && !bgArmed));
+
+  // Unified submit: to the background when that is on, also while a turn streams;
+  // else steer the streaming turn, else start a new one.
   const submit = () => {
-    // Allow a media-only turn (no text) when not steering; steering stays text-only.
-    if (!input.trim() && (isTyping || (pendingImages.length === 0 && pendingAudio.length === 0))) return;
-    if (uploadingImages > 0 || uploadingAudio > 0 || recording) return;
-    if (isTyping) {
-      handleSteer();
-    } else if (bgArmed) {
-      handleSendBackground();
+    if (!canSubmit) return;
+    if (bgArmed) {
+      void handleSendBackground();
       setBgArmed(false);
+    } else if (isTyping) {
+      handleSteer();
     } else {
-      handleSend();
+      void handleSend();
     }
   };
 
@@ -1532,7 +1547,7 @@ export function ChatPanel() {
         {bgArmed && (
           <div className="bg-armed-chip">
             <Box size={12} />
-            <span>Next message runs in the background</span>
+            <span>{bgBlocked ?? 'Next message runs in the background'}</span>
             <button
               onClick={() => setBgArmed(false)}
               aria-label="Cancel background mode"
@@ -1742,7 +1757,7 @@ export function ChatPanel() {
               setShowRelay(v => !v);
               if (!showRelay) setHasUnreadBgJobs(false);
             }}
-            title="Relay — attach, project, background & inbox"
+            title="Relay: attach, project, background runs"
             aria-label="Open Relay menu"
           >
             <Orbit size={18} />
@@ -1752,10 +1767,9 @@ export function ChatPanel() {
             isOpen={showRelay}
             onClose={() => setShowRelay(false)}
             anchorRef={relayButtonRef}
-            canEnhance={!!input.trim() && !isTyping}
+            enhanceBlocked={!input.trim() ? 'Write one first' : isTyping ? 'After this answer' : undefined}
             onEnhance={handleEnhancePrompt}
             isEnhancing={isEnhancing}
-            canArmBackground={!!input.trim() || bgArmed}
             backgroundArmed={bgArmed}
             onToggleBackground={() => setBgArmed(v => !v)}
             onJobsChanged={() => setHasUnreadBgJobs(false)}
@@ -1771,9 +1785,9 @@ export function ChatPanel() {
             audioEnabled={audioEnabled}
             onOpenProject={() => openModal(SURFACES.workspaces)}
             projectName={projectName}
-            hasProject={!!attachedWorkspaceId}
+            hasProject={!!projectId}
             onAutoTitle={handleAutoTitle}
-            canAutoTitle={(activeTab?.messages.length ?? 0) > 0}
+            titleBlocked={activeTab?.messages.length ? undefined : 'No messages yet'}
             titling={titling}
             thinkingMode={thinkingMode}
             onThinkingModeChange={setThinkingMode}
@@ -1788,8 +1802,6 @@ export function ChatPanel() {
             modelOverridden={!!activeTab?.modelOverride}
             onOpenModelPicker={() => setShowModelPicker(true)}
             contextChip={contextChip}
-            agentName={tabProfile?.name}
-            conversationId={activeTab?.sessionId ?? undefined}
             onOpenState={() =>
               openModal({ ...SURFACES.conversationState, props: { conversationId: activeTab?.sessionId } })
             }
@@ -1817,7 +1829,7 @@ export function ChatPanel() {
               }
             }}
             placeholder={composerPlaceholder({
-              running: isTyping,
+              running: isTyping && !bgArmed,
               expanded: composerExpanded,
               isMobile,
               projectName,
@@ -1834,40 +1846,26 @@ export function ChatPanel() {
             onPick={(p) => pickMention(p)}
             onClose={closeMention}
           />
-          {isTyping ? (
-            <>
-              <button
-                className="stop-button"
-                onClick={() => {
-                  stream.stop();
-                  setStreaming(false);
-                }}
-                title="Stop generating"
-              >
-                <Square size={16} />
-              </button>
-              <button
-                className="send-button steer"
-                onClick={submit}
-                disabled={!input.trim()}
-                title="Steer the running agent"
-              >
-                <Send size={18} />
-              </button>
-            </>
-          ) : (
+          {isTyping && (
             <button
-              className={`send-button ${bgArmed ? 'armed' : ''}`}
-              onClick={submit}
-              disabled={
-                (!input.trim() && pendingImages.length === 0 && pendingAudio.length === 0) ||
-                uploadingImages > 0 || uploadingAudio > 0 || recording
-              }
-              title={bgArmed ? 'Send to background' : 'Send'}
+              className="stop-button"
+              onClick={() => {
+                stream.stop();
+                setStreaming(false);
+              }}
+              title="Stop generating"
             >
-              {bgArmed ? <Box size={18} /> : <Send size={18} />}
+              <Square size={16} />
             </button>
           )}
+          <button
+            className={`send-button ${bgArmed ? 'armed' : isTyping ? 'steer' : ''}`}
+            onClick={submit}
+            disabled={!canSubmit}
+            title={bgBlocked ?? (bgArmed ? 'Send to background' : isTyping ? 'Steer the running agent' : 'Send')}
+          >
+            {bgArmed ? <Box size={18} /> : <Send size={18} />}
+          </button>
         </div>
         <ComposerStatusLine
           draftLength={input.length}

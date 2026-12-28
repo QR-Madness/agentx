@@ -30,7 +30,8 @@ For teammates you reach for now and then, with no setup ceremony:
 2. That's it. In any ordinary chat, your active agent now *sees* those teammates in its prompt
    and can hand one a subtask when it's clearly the better fit. It still handles most things
    itself — delegation is an option, not a reflex.
-3. Want a chat to stay single-agent? Flip the **Solo/Team** toggle in the Relay to **Solo**.
+3. Want a chat to stay single-agent? Click the **Team** chip above the message box: it turns to
+   **Solo**. On a phone, turn off **Team** in the Relay.
 
 AgentX ships two agents already on the roster — the **Researcher** and the **Deluxe Image
 Creator** — so "research this" or "make me an image of…" delegates out of the box.

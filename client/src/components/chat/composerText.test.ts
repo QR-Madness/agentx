@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { composerKeyHint, composerPlaceholder } from './composerText';
+import { backgroundBlocked, composerKeyHint, composerPlaceholder } from './composerText';
 
 const rest = { running: false, expanded: false, isMobile: false };
 
@@ -55,5 +55,13 @@ describe('composerKeyHint', () => {
   it('gives no hint on a phone, where the keyboard has its own return key', () => {
     expect(composerKeyHint({ draftLength: 12, expanded: false, isMobile: true })).toBeNull();
     expect(composerKeyHint({ draftLength: 12, expanded: true, isMobile: true })).toBeNull();
+  });
+});
+
+describe('backgroundBlocked', () => {
+  it('says why a message cannot go to the background', () => {
+    expect(backgroundBlocked({ media: 0, starting: false })).toBeNull();
+    expect(backgroundBlocked({ media: 1, starting: false })).toMatch(/Images and audio/);
+    expect(backgroundBlocked({ media: 0, starting: true })).toMatch(/still starting/);
   });
 });

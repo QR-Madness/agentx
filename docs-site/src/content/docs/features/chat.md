@@ -13,17 +13,23 @@ an answer.
 
 ### The Relay — the conversation's command center
 
-The **Relay** <span class="ax-icon ax-icon--orbit" aria-hidden="true"></span> — opened from the
-button beside the message box — is the control center for *this* conversation. It gathers
-everything that shapes the current chat in one place: the [thinking mode](reasoning.md) (the
-thinking patterns and Research Mode), **Memory** on or off, **Solo/Team**
-[delegation](multi-agent.md), the **model** and **project**, image and file attachments, prompt
-enhancement, and the **Background runs** inbox for detached work. Whatever you change here applies
-to this conversation only.
+The **Relay** <span class="ax-icon ax-icon--orbit" aria-hidden="true"></span>, opened from the
+button beside the message box, holds what you can do with *this* conversation:
+
+- **Attach or record:** an image, an audio clip, a voice note, or a file for the agent to search.
+  In a chat without a [project](workspaces.md), adding a file starts one.
+- **Conversation:** its project, its goals, decisions and threads, **Rewrite draft** for the
+  message you're writing, and **Generate chat title**.
+- **Background:** run the next message in the background, and collect the runs that have finished.
+
+The chips above the message box set how the chat runs: the agent, the **model**, **Memory** on or
+off, [delegation](multi-agent.md) (**Team** or **Solo**), and the [thinking mode](reasoning.md) (the
+thinking patterns and Research Mode). The agent you pick is the same in all your chats. The rest
+applies to this conversation only.
 
 !!! note "On mobile"
-    To save space, the composer's quick chips (model, thinking, and friends) tuck into the Relay —
-    open it from the button beside the message box to reach them.
+    There is no room for the chips on a phone, so the Relay has them there, as its first group:
+    **Chat controls**. The agent is the picture beside the message box.
 
 ## Reading a turn
 
@@ -55,8 +61,10 @@ Walked away from one? Any run still going shows up for you to **resume** — in 
 inbox and atop the conversation list — so you can jump straight back into it, live.
 
 !!! tip "Background sends"
-    Flip on **Background** in the Relay before you send, and the turn runs detached from the start
-    — fire off a long task, close the tab, and collect the result from the Relay later.
+    Turn on **Run next message in background** in the Relay before you send, and the turn runs
+    detached from the start — fire off a long task, close the tab, and collect the result from the
+    Relay later. It works while the agent is still answering, too: the message then runs on its own,
+    and doesn't wait for that answer or steer it. Only text can go to the background.
 
 ## Sessions & memory
 

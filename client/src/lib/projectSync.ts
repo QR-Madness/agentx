@@ -18,7 +18,7 @@ import { getActiveServerId } from './storage';
 const SYNC_KEY = (serverId: string) => `agentx:server:${serverId}:projectMembershipSynced`;
 
 /** Home is a personal media dump, not a project — never sync it. */
-const HOME_WORKSPACE_ID = 'ws_home';
+export const HOME_WORKSPACE_ID = 'ws_home';
 
 // Server conversation ids are UUIDs; live pre-session tab ids are not. Only
 // UUID-keyed entries are real conversations the server can link.
