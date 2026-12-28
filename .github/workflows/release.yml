@@ -496,20 +496,21 @@ jobs:
 
       - name: Assemble deployment bundle
         # Mirrors `task deploy:bundle`: the self-contained isolated-cluster bundle
-        # (image-based compose + gateway/tunnel/GPU overlays + gateway templates +
+        # (image-based compose + gateway/tunnel/GPU/manager overlays + gateway templates +
         # .env template + README) that the Docker Hub overview tells users to "grab
         # from the latest release". Attached below so that instruction is actually true.
-        # Keep this file list in sync with the deploy:bundle / deploy:bundle:check tasks.
+        # DeployBundleTest holds this file list to the deploy:bundle task's.
         run: |
           BUNDLE=agentx-deploy
           rm -rf "$BUNDLE" && mkdir -p "$BUNDLE/gateway/cloudflared"
           cp docker-compose.yml docker-compose.gpu.yml docker-compose.gateway.yml \
              docker-compose.gateway.expose.yml docker-compose.tunnel.yml \
-             docker-compose.tunnel.named.yml "$BUNDLE/"
+             docker-compose.tunnel.named.yml docker-compose.manager.yml "$BUNDLE/"
           cp clusters/template/nginx.conf.example "$BUNDLE/gateway/nginx.conf.example"
           cp clusters/template/cloudflared/config.yml.example "$BUNDLE/gateway/cloudflared/config.yml.example"
           cp deploy/.env.example "$BUNDLE/.env.example"
           cp deploy/README.md "$BUNDLE/README.md"
+          cp deploy/start-manager.bat "$BUNDLE/start-manager.bat"
           tar -czf agentx-deploy.tar.gz "$BUNDLE"
           echo "=== bundle ==="; ls -la agentx-deploy.tar.gz; tar -tzf agentx-deploy.tar.gz
 

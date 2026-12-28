@@ -101,7 +101,6 @@ Day-to-day, the [dashboard](manager.md) covers most of it. The rest:
 ### Updating
 
 ```bash
-# pin AGENTX_IMAGE to the new version in .env (recommended), or pull :latest
 docker compose pull
 docker compose exec manager agentx-manager up
 ```
@@ -357,6 +356,7 @@ docker-compose.tunnel.named.yml    #   … Cloudflare named tunnel
 docker-compose.gpu.yml             # optional NVIDIA GPU overlay
 gateway/                           # gateway config templates
 .env.example                       # configuration template
+start-manager.bat                  # starter for Windows
 README.md
 ```
 

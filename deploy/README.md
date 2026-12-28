@@ -180,7 +180,6 @@ https://agentx.thejpnet.net/docs/deployment/self-hosting/#going-public
 ## Updating
 
 ```bash
-# pin AGENTX_IMAGE to the new version in .env (recommended), or pull :latest
 docker compose pull
 docker compose exec manager agentx-manager up
 ```

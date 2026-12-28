@@ -24898,6 +24898,50 @@ class DatabasePortsTest(TestCase):
                     self.assertTrue(port.startswith("${AGENTX_DB_BIND:-127.0.0.1}:"), port)
 
 
+class DeployBundleTest(TestCase):
+    """The deployment bundle is put together in two places: by `task deploy:bundle`, and by the
+    workflow that attaches it to a release. Both must hold the files that its settings load and
+    its README lists, or its first `docker compose up -d` fails."""
+
+    def _copied(self, script: str, folder: str) -> set[str]:
+        """The files that a script copies into the bundle, by their path in it."""
+        import shlex
+
+        names: set[str] = set()
+        for line in script.replace("\\\n", " ").splitlines():
+            if line.strip().startswith("cp "):
+                *sources, target = shlex.split(line)[1:]
+                for source in sources:
+                    self.assertTrue((DatabaseImagePinTest._root() / source).is_file(), source)
+                into = target.removeprefix(f"{folder}/")
+                names.update([into] if into else [source.rsplit("/", 1)[-1] for source in sources])
+        return names
+
+    def test_the_bundle_of_a_release_holds_what_it_names(self) -> None:
+        import yaml
+
+        root = DatabaseImagePinTest._root()
+        workflow = yaml.safe_load((root / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+        step = next(
+            step for job in workflow["jobs"].values() for step in job.get("steps", [])
+            if step.get("name") == "Assemble deployment bundle"
+        )
+        released = self._copied(step["run"], "$BUNDLE")
+        task = yaml.safe_load((root / "Taskfile.yml").read_text(encoding="utf-8"))["tasks"]["deploy:bundle"]
+        built = self._copied("\n".join(cmd for cmd in task["cmds"] if isinstance(cmd, str)), "$OUT")
+        self.assertEqual(released, built)
+
+        example = (root / "deploy/.env.example").read_text(encoding="utf-8")
+        loaded = re.findall(r"(?m)^COMPOSE_FILE=(.+)$", example)
+        self.assertEqual(len(loaded), 1)
+        self.assertNotRegex(example, r"(?m)^AGENTX_IMAGE=")  # set, it overrides the GPU overlay's own
+        listed = re.findall(r"(?m)^\| `([^`]+)` \|", (root / "deploy/README.md").read_text(encoding="utf-8"))
+        self.assertIn("docker-compose.yml", listed)
+        for name in {*loaded[0].split(":"), *(name for name in listed if "." in name)}:
+            with self.subTest(name):
+                self.assertTrue(name in released or any(path.startswith(name.rstrip("/") + "/") for path in released), sorted(released))
+
+
 class DatabaseImagePinTest(TestCase):
     """The PostgreSQL image decides which pgvector every database runs. Named by a
     floating tag, it moves under databases that already exist: `pg16` went to pgvector
