@@ -99,7 +99,8 @@ graph TD
     EX --> EL[Entity Linking<br/>embedding-based entity resolution]
     EL --> CD[Contradiction Detection<br/>compare new facts against existing]
     CD --> |contradicts| RS[Resolution<br/>prefer_new / prefer_old / flag_review]
-    CD --> |no conflict| ST[Store<br/>upsert_entity + learn_fact]
+    CD --> |repeats| SK[Leave out]
+    CD --> |neither| ST[Store<br/>upsert_entity + learn_fact]
     RS --> ST
 ```
 

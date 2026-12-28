@@ -12,9 +12,10 @@ every user, so that lives in the cross-user store.
 - **Every call names the user** whose conversation is being consolidated, and runs
   in that user's row-level-security scope.
 - **The similarity checks rank the user's own facts** (``nearest_rows``).
-- **A forgotten fact stays forgotten.** The duplicate checks still find it, so the
-  same claim extracted again is not stored afresh. It is not offered as a fact a
-  new claim might contradict or correct, so it cannot veto one either.
+- **A forgotten fact stays forgotten.** The duplicate checks still find it: said
+  again in the same words it is not stored afresh, and in nearly the same words
+  only if the model's check takes it for something else. There is nothing in it to
+  contradict or correct, so it cannot veto a new fact either.
 - **A turn has one mark**, ``consolidated_at`` (Alembic ``0013``). The marker a
   caller names says whose turns it is marking: ``consolidated`` marks user turns
   and ``self_consolidated`` assistant turns, so neither can mark the other's.
@@ -232,23 +233,6 @@ class ConsolidationStore:
             )
             return found.first() is not None
 
-    def similar_fact_exists(
-        self, embedding: list[float], user_id: str, channel: str, threshold: float,
-    ) -> bool:
-        """Whether the user's nearest fact in reach scores above `threshold` against
-        `embedding`. Superseded facts are left out; a forgotten one still counts."""
-        with user_scope(require_user(user_id)) as session:
-            nearest = nearest_rows(
-                session,
-                table="memory_facts",
-                columns="id",
-                where=f" AND superseded_at IS NULL AND {_REACH.format(f='')}",
-                params={"channel": channel},
-                embedding=embedding,
-                limit=1,
-            )
-        return bool(nearest) and similarity(nearest[0]["distance"]) > threshold
-
     def facts_about_entities(
         self, entity_names: list[str], user_id: str, channel: str, limit: int,
     ) -> list[dict[str, Any]]:
@@ -263,26 +247,28 @@ class ConsolidationStore:
 
     def similar_facts(
         self, embedding: list[float], user_id: str, channel: str, threshold: float,
-        limit: int,
+        limit: int, *, forgotten: bool = False,
     ) -> list[dict[str, Any]]:
-        """Those of the user's `limit` nearest live facts in reach that score above
+        """Those of the user's `limit` nearest facts in reach that score above
         `threshold` against `embedding`, nearest first: ``id``, ``claim``,
-        ``confidence``, ``temporal_context``, ``similarity_score``."""
+        ``confidence``, ``temporal_context``, ``forgotten``, ``similarity_score``.
+        Superseded facts are left out, and forgotten ones unless `forgotten`."""
+        live = "superseded_at IS NULL" if forgotten else _LIVE.format(f="")
         with user_scope(require_user(user_id)) as session:
             nearest = nearest_rows(
                 session,
                 table="memory_facts",
-                columns="id, claim, confidence, temporal_context",
-                where=f" AND {_LIVE.format(f='')} AND {_REACH.format(f='')}",
+                columns="id, claim, confidence, temporal_context, forgotten_at",
+                where=f" AND {live} AND {_REACH.format(f='')}",
                 params={"channel": channel},
                 embedding=embedding,
                 limit=limit,
             )
         found = []
         for row in nearest:
-            score = similarity(row.pop("distance"))
+            score, forgotten_at = similarity(row.pop("distance")), row.pop("forgotten_at")
             if score > threshold:
-                found.append({**row, "similarity_score": score})
+                found.append({**row, "forgotten": forgotten_at is not None, "similarity_score": score})
         return found
 
     def recent_facts(self, user_id: str, channel: str, limit: int) -> list[dict[str, Any]]:

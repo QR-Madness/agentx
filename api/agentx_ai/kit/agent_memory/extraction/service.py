@@ -18,7 +18,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ....providers.base import Message, MessageRole
+from ....providers.base import NO_REASONING, Message, MessageRole
 from ....providers.registry import get_registry
 from ....utils.async_bridge import run_coro_sync
 from ....agent.output_parser import validate_json_output, parse_output, extract_yes_no_answer
@@ -56,7 +56,9 @@ class CorrectionResult(BaseModel):
 
 
 class ContradictionResult(BaseModel):
-    """Result of contradiction check."""
+    """What the check says of a new fact next to known ones: it repeats one of them,
+    contradicts one, or does neither."""
+    repeated_fact_id: str | None = None
     has_contradiction: bool = False
     contradicting_fact_id: str | None = None
     reason: str | None = None
@@ -446,7 +448,7 @@ class ExtractionService:
         new_confidence: float | None = None,
     ) -> ContradictionResult:
         """
-        Check if a new fact contradicts any existing facts.
+        Check if a new fact repeats or contradicts one of the existing facts.
 
         Args:
             new_claim: The new fact claim to check
@@ -456,7 +458,8 @@ class ExtractionService:
             new_confidence: Confidence score of the new fact
 
         Returns:
-            ContradictionResult indicating if contradiction was found
+            ContradictionResult. An id that names none of `existing_facts` is left out;
+            ``success`` is False when no answer could be had.
         """
         if not self.settings.contradiction_detection_enabled:
             return ContradictionResult(has_contradiction=False)
@@ -494,39 +497,45 @@ class ExtractionService:
         ]
 
         try:
-            result = await provider.complete(
-                messages,
-                model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            result = await provider.complete(messages, model_id, temperature=temperature, max_tokens=max_tokens)
+            if result.finish_reason in ("length", "max_tokens"):
+                # It thought past its room: once more with twice as much, and without thinking
+                # where the provider can ask for that.
+                result = await provider.complete(
+                    messages, model_id, temperature=temperature, max_tokens=2 * max_tokens, extra_body=NO_REASONING,
+                )
 
-            # Parse response
-            parsed = parse_output(result.content)
-            content = parsed.content
+            # Parse response: some models set the labels and the ids in Markdown
+            content = re.sub(r"[*`]", "", parse_output(result.content).content)
+            answers = {word.upper() for word in re.findall(r"\bCONTRADICTION\s*:\W*(YES|NO)", content, re.IGNORECASE)}
 
-            # Check for CONTRADICTION: YES/NO
-            if "CONTRADICTION: NO" in content.upper():
-                return ContradictionResult(has_contradiction=False)
+            def named(label: str) -> str | None:
+                """The first fact that the answer names on the line of `label`, of those the model was
+                shown. A line that begins with a no names none, whatever it goes on to say."""
+                shown = "|".join(re.escape(str(fact["id"])) for fact in existing_facts)
+                for line in re.findall(rf"\b{label}\s*:\W*(.*)", content, re.IGNORECASE):
+                    found = re.search(rf"(?<![\w-])({shown})(?![\w-])", line)
+                    if found and not re.match(r"(no|none|nothing|neither|n/a)\b", line, re.IGNORECASE):
+                        return found.group(1)
+                return None
 
-            if "CONTRADICTION: YES" not in content.upper():
-                logger.debug(f"Unclear contradiction response: {content[:100]}")
-                return ContradictionResult(has_contradiction=False)
+            if "YES" not in answers:
+                repeated = named("REPEATS")
+                if repeated is None and "NO" not in answers:
+                    logger.debug(f"Unclear contradiction response: {content[:100]}")
+                    return ContradictionResult(success=False, error="unclear answer")
+                return ContradictionResult(repeated_fact_id=repeated)
 
             # Extract FACT_ID, REASON, RESOLUTION
-            fact_id = None
+            fact_id = named("FACT_ID")
             reason = None
             resolution = "flag_review"
-
-            fact_id_match = re.search(r"FACT_ID:\s*\[?([^\]\n]+)\]?", content, re.IGNORECASE)
-            if fact_id_match:
-                fact_id = fact_id_match.group(1).strip()
 
             reason_match = re.search(r"REASON:\s*(.+?)(?:\n|RESOLUTION:|$)", content, re.IGNORECASE | re.DOTALL)
             if reason_match:
                 reason = reason_match.group(1).strip()
 
-            resolution_match = re.search(r"RESOLUTION:\s*(PREFER_NEW|PREFER_OLD|FLAG_REVIEW)", content, re.IGNORECASE)
+            resolution_match = re.search(r"RESOLUTION\s*:\W*(PREFER_NEW|PREFER_OLD|FLAG_REVIEW)", content, re.IGNORECASE)
             if resolution_match:
                 resolution = resolution_match.group(1).lower()
 

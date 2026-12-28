@@ -31,6 +31,7 @@ from typing import Any
 from unittest import skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
+from zlib import crc32
 
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -1215,7 +1216,7 @@ class ConsolidationPipelineTest(TestCase):
              patch.object(mod, '_batch_store_entities', return_value=1), \
              patch.object(mod, '_batch_store_relationships', return_value=0), \
              patch.object(mod, '_is_duplicate_fact', return_value=is_duplicate), \
-             patch.object(mod, '_is_semantic_duplicate', return_value=False), \
+             patch.object(mod, '_nearly_the_same', return_value=[]), \
              patch.object(mod, '_get_contradiction_candidates', return_value=[]):
             result = asyncio.run(consolidate_episodic_to_semantic())
 
@@ -2450,6 +2451,58 @@ class ContradictionDetectionTest(TestCase):
 
         result = asyncio.run(service.check_contradictions("User lives in Seattle", []))
         self.assertFalse(result.has_contradiction)
+
+    def test_a_new_fact_repeats_a_known_one_or_contradicts_it_or_neither(self) -> None:
+        """What the model may answer, and what it means. An id that was not shown to it names nothing."""
+        known = [{"id": "f-1", "claim": "The committee meets on Tuesdays"}, {"id": "f-2", "claim": "The archive is upstairs"}]
+
+        def check(answer: str) -> tuple:
+            service = ExtractionService()
+            provider = MagicMock(complete=AsyncMock(return_value=MagicMock(content=answer)))
+            with patch.object(service, "_get_provider_for_stage", return_value=(provider, "m", 0.2, 500)):
+                said = asyncio.run(service.check_contradictions("The committee meets on Mondays", known))
+            return said.success, said.repeated_fact_id, said.has_contradiction, said.contradicting_fact_id, said.resolution
+
+        clash = "CONTRADICTION: YES\nFACT_ID: {}\nREASON: Another day.\nRESOLUTION: PREFER_NEW"
+        for answer, expected in (
+            ("REPEATS: f-2", (True, "f-2", False, None, "flag_review")),
+            ("<think>Hm.</think>\nrepeats: [f-1]\n", (True, "f-1", False, None, "flag_review")),
+            ("REPEATS: f-1\nCONTRADICTION: NO", (True, "f-1", False, None, "flag_review")),
+            ("CONTRADICTION: NO", (True, None, False, None, "flag_review")),
+            ("REPEATS: none\nCONTRADICTION: NO", (True, None, False, None, "flag_review")),
+            (clash.format("f-1"), (True, None, True, "f-1", "prefer_new")),
+            (clash.format("[f-1]"), (True, None, True, "f-1", "prefer_new")),
+            ("**CONTRADICTION:** YES\n**FACT_ID:** `f-1` (on Tuesdays)\n**RESOLUTION:** PREFER_OLD", (True, None, True, "f-1", "prefer_old")),
+            ("**REPEATS**: `f-2`, the archive is upstairs", (True, "f-2", False, None, "flag_review")),
+            ("CONTRADICTION:\nNO", (True, None, False, None, "flag_review")),
+            ("CONTRADICTION: NONE", (True, None, False, None, "flag_review")),
+            ("REPEATS: NONE ([f-2] is about the archive)\nCONTRADICTION: NO", (True, None, False, None, "flag_review")),
+            ("CONTRADICTION: YES\nFACT_ID: [f-2], while [f-1] can stand beside it\nRESOLUTION: PREFER_NEW", (True, None, True, "f-2", "prefer_new")),
+            ("REPEATS: f-22", (False, None, False, None, "flag_review")),
+            (clash.format("f-9"), (True, None, True, None, "prefer_new")),
+            ("REPEATS: f-9", (False, None, False, None, "flag_review")),
+            ("It depends.", (False, None, False, None, "flag_review")),
+            ("", (False, None, False, None, "flag_review")),
+        ):
+            with self.subTest(answer):
+                self.assertEqual(check(answer), expected)
+
+    def test_a_model_that_thinks_past_its_room_is_asked_once_more_with_more_of_it(self) -> None:
+        from agentx_ai.providers.base import NO_REASONING
+
+        known = [{"id": "f-1", "claim": "The committee meets on Tuesdays"}]
+        for cut_off in ("length", "max_tokens"):
+            for second, repeated in (("REPEATS: f-1", "f-1"), ("", None)):
+                with self.subTest(cut_off=cut_off, second=second):
+                    provider = MagicMock(complete=AsyncMock(side_effect=[
+                        MagicMock(content="", finish_reason=cut_off), MagicMock(content=second, finish_reason="stop"),
+                    ]))
+                    service = ExtractionService()
+                    with patch.object(service, "_get_provider_for_stage", return_value=(provider, "m", 0.2, 500)):
+                        said = asyncio.run(service.check_contradictions("They meet on Tuesdays", known))
+                    self.assertEqual((said.repeated_fact_id, said.success), (repeated, repeated is not None))
+                    first, again = (call.kwargs for call in provider.complete.await_args_list)
+                    self.assertEqual((first["max_tokens"], again), (500, {**first, "max_tokens": 1000, "extra_body": NO_REASONING}))
 
     def test_contradiction_resolution_values(self) -> None:
         """ContradictionResult resolution accepts expected values."""
@@ -12954,24 +13007,25 @@ class ConsolidationContractTest(TestCase):
                 store.legacy_fact_with_claim_exists(self.ada, self.channel, "the chair opens the meeting"),
             )
 
-    def test_a_near_fact_is_a_duplicate_and_a_distant_one_is_not(self):
+    def test_a_near_fact_may_be_repeated_and_a_distant_one_may_not(self):
         fact = self._fact("The committee meets on Tuesdays", axis=67)
         near = self._direction(67, toward=68, by=0.2)  # cosine 0.98: a score of 0.99
         with self.open_store() as store:
             def similar(vector: list[float], user: str | None = None, channel: str | None = None,
-                        threshold: float = 0.92) -> bool:
-                return store.similar_fact_exists(vector, user or self.ada, channel or self.channel, threshold)
+                        threshold: float = 0.92) -> list[tuple[str, bool]]:
+                found = store.similar_facts(vector, user or self.ada, channel or self.channel, threshold, 3, forgotten=True)
+                return [(row["claim"], row["forgotten"]) for row in found]
 
-            self.assertTrue(similar(near))
-            self.assertFalse(similar(self._direction(69)))  # unrelated
-            self.assertFalse(similar(near, threshold=0.995))
-            self.assertFalse(similar(near, user=self.grace))
-            self.assertFalse(similar(near, channel="somewhere-else"))
-            # Forgotten, it still stands in the way of the same claim. Superseded, it does not.
+            self.assertEqual(similar(near), [(fact.claim, False)])
+            self.assertEqual(similar(self._direction(69)), [])  # unrelated
+            self.assertEqual(similar(near, threshold=0.995), [])
+            self.assertEqual(similar(near, user=self.grace), [])
+            self.assertEqual(similar(near, channel="somewhere-else"), [])
+            # Forgotten, it can still be repeated. Superseded, it cannot.
             self.semantic.forget_fact(fact.id, self.ada, channel=self.channel)
-            self.assertTrue(similar(near))
+            self.assertEqual(similar(near), [(fact.claim, True)])
             self._replace(fact, "The committee meets on Thursdays", axis=70)
-            self.assertFalse(similar(near))
+            self.assertEqual(similar(near), [])
 
     # -- candidates for a contradiction -----------------------------------------
 
@@ -13006,7 +13060,7 @@ class ConsolidationContractTest(TestCase):
             near = self._direction(71, toward=72, by=0.5)
             similar = store.similar_facts(near, self.ada, self.channel, 0.6, 10)
             self.assertEqual([row["id"] for row in similar], [about_room.id, about_chair.id])
-            self.assertEqual(set(similar[0]), {"id", "claim", "confidence", "temporal_context", "similarity_score"})
+            self.assertEqual(set(similar[0]), {"id", "claim", "confidence", "temporal_context", "forgotten", "similarity_score"})
             self.assertAlmostEqual(similar[0]["similarity_score"], 0.947, places=2)
             self.assertAlmostEqual(similar[1]["similarity_score"], 0.724, places=2)
             above = store.similar_facts(near, self.ada, self.channel, 0.8, 10)
@@ -13171,7 +13225,6 @@ class ConsolidationContractTest(TestCase):
             calls = (
                 lambda: store.fact_with_hash_exists("", self.channel, "h"),
                 lambda: store.legacy_fact_with_claim_exists("", self.channel, "a claim"),
-                lambda: store.similar_fact_exists(vector, "", self.channel, 0.9),
                 lambda: store.facts_about_entities(["someone"], "", self.channel, 5),
                 lambda: store.similar_facts(vector, "", self.channel, 0.5, 5),
                 lambda: store.recent_facts("", self.channel, 5),
@@ -13240,7 +13293,7 @@ class ConsolidationContractTest(TestCase):
         vector = self._direction(91)
         with self.open_store() as store:
             self.assertTrue(store.fact_with_hash_exists(self.ada, self.channel, fact.claim_hash))
-            self.assertTrue(store.similar_fact_exists(vector, self.ada, self.channel, 0.92))
+            self.assertEqual([row["id"] for row in store.similar_facts(vector, self.ada, self.channel, 0.92, 3, forgotten=True)], [fact.id])
             about = store.facts_about_entities(["east room"], self.ada, self.channel, 10)
             self.assertEqual([row["id"] for row in about], [kept.id])
             self.assertEqual(store.similar_facts(vector, self.ada, self.channel, 0.6, 10), [])
@@ -13256,7 +13309,6 @@ class ConsolidationContractTest(TestCase):
         )
         vector = self._direction(93)
         with self.open_store() as store:
-            self.assertTrue(store.similar_fact_exists(vector, self.ada, self.channel, 0.92))
             found = store.similar_facts(vector, self.ada, self.channel, 0.6, 3)
             self.assertEqual([row["id"] for row in found], [mine.id])
             self.assertEqual(store.similar_facts(vector, self.ada, self.channel, 0.6, 0), [])
@@ -13565,6 +13617,187 @@ class SterileStoreGateTest(TestCase):
         # Before it, the database is marked where the tests read.
         marking = "\n".join(str(step.get("run", "")) for step in steps[:runs[0]])
         self.assertIn(f"COMMENT ON DATABASE agent_memory IS '{STERILE_MARK}'", marking)
+
+
+@skipUnless(postgres_running(), "PostgreSQL not running")
+class LearningPassTestCase(TestCase):
+    """The learning pass over one conversation, on the real store.
+
+    No model is needed. A sentence's vector counts its words, so sentences that share words are near,
+    and the stand-in for the language model finds the claims that a test names for a message.
+    """
+
+    def setUp(self):
+        self.tag = uuid4().hex[:8]
+        self.user, self.other = f"learning-{self.tag}-ada", f"learning-{self.tag}-grace"
+        self.channel, self.agent = f"minutes-{self.tag}", f"clerk-{self.tag}"
+        self.conversation = str(uuid4())
+        for user in (self.user, self.other):
+            self.addCleanup(self._wipe, user)
+        self.embedder = MagicMock(dimensions=get_settings().embedding_dimensions)
+        self.embedder.embed_single.side_effect = lambda sentence, **_: self._vector(sentence)
+        self.embedder.embed.side_effect = lambda sentences, **_: [self._vector(sentence) for sentence in sentences]
+        for where in ("agentx_ai.kit.agent_memory.memory.interface", "agentx_ai.kit.agent_memory.consolidation.jobs"):
+            stand_in = patch(f"{where}.get_embedder", return_value=self.embedder)
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
+        self.memory = AgentMemory(user_id=self.user, channel=self.channel, agent_id=self.agent)
+
+    @staticmethod
+    def _vector(sentence: str) -> list[float]:
+        vector = [0.0] * get_settings().embedding_dimensions
+        for word in re.findall(r"\w+", sentence.lower()):
+            vector[crc32(word.encode()) % len(vector)] += 1.0
+        return vector
+
+    @staticmethod
+    def _wipe(user_id: str) -> None:
+        from agentx_ai.kit.agent_memory.connections import get_postgres_session
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        with user_scope(user_id) as session:
+            for table in ("memory_facts", "memory_entities", "memory_conversations"):
+                session.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — constants
+        with get_postgres_session() as session:  # a user's scope may read the transcript, not change it
+            session.execute(text("DELETE FROM conversation_logs WHERE user_id = :user"), {"user": user_id})
+
+    def _known(self, claim: str, channel: str | None = None, user: str | None = None, **values) -> str:
+        fact = Fact(claim=claim, embedding=self._vector(claim), **{"source": "extraction", **values})
+        self.memory.semantic.store_fact(fact, user_id=user or self.user, channel=channel or self.channel)
+        return fact.id
+
+    def _facts(self, field: str = "salience") -> dict[str, Any]:
+        """What memory holds and has not retired: each claim with the value of a field."""
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        with user_scope(self.user) as session:
+            return dict(tuple(row) for row in session.execute(text(
+                f"SELECT claim, {field} FROM memory_facts "  # noqa: S608 — a constant of the test
+                "WHERE superseded_at IS NULL AND forgotten_at IS NULL ORDER BY created_at, id")))
+
+    def _said(self, *turns: tuple) -> list[Turn]:
+        """Store an exchange: each turn is its role, its text and what is noted with it."""
+        stored = [Turn(conversation_id=self.conversation, index=0, role=role, content=content, metadata=noted,
+                       agent_id=self.agent if role == "assistant" else None) for role, content, noted in turns]
+        return self.memory.episodic.store_turns(stored, user_id=self.user, channel=self.channel, agent_id=self.agent)
+
+    def _learn(self, finds: dict[str, list[str]], *, weigh: Any = None, **settings) -> list[str]:
+        """One pass, with a model that finds these claims in these messages, each a present fact, and judges each
+        next to the known ones as `weigh` says (by default: nothing to do with each other). Returns what it was shown."""
+        from agentx_ai.kit.agent_memory.config import pin_memory_settings
+        from agentx_ai.kit.agent_memory.extraction.service import CombinedExtractionResult
+
+        shown: list[str] = []
+
+        def found(contents: list[str], **more) -> CombinedExtractionResult:
+            shown.extend(contents)
+            claims = [claim for content in contents for claim in finds.get(content, [])]
+            facts = [{"claim": claim, "confidence": 0.9, "temporal_context": "current", **more} for claim in claims]
+            return CombinedExtractionResult(is_relevant=bool(claims), success=True, facts=facts)
+
+        self.model = MagicMock()
+        self.model.is_heuristic_skip.side_effect = ExtractionService.is_heuristic_skip
+        self.model.check_correction = AsyncMock(return_value=MagicMock(is_correction=False))
+        self.model.check_relevance_and_extract_window = AsyncMock(side_effect=lambda turns, **_: found([turn["content"] for turn in turns]))
+        self.model.check_relevance_and_extract = AsyncMock(side_effect=lambda content, **_: found([content]))
+        self.model.check_relevance_and_extract_assistant = AsyncMock(side_effect=lambda content, **_: found([content], subject="user"))
+        self.model.check_contradictions = AsyncMock(side_effect=weigh or (lambda *_, **__: ContradictionResult()))
+        override = get_settings().model_copy(update={"user_recap_enabled": False, **settings})
+        with pin_memory_settings(override), patch.object(consolidation_jobs_module, "get_extraction_service", return_value=self.model):
+            result = asyncio.run(consolidate_episodic_to_semantic(only_conversation_id=self.conversation))
+        self.assertEqual(result["errors"], [])
+        return shown
+
+
+class FactsSideBySideTest(LearningPassTestCase):
+    """What becomes of a new fact next to the known ones. A fact is retired only when the model says that the new one
+    contradicts it: not because the two are alike, are about the same person, or are both about the present."""
+
+    MONDAYS = "The committee meets in the east room at noon on Mondays"
+    TUESDAYS = "The committee meets in the east room at noon on Tuesdays"
+    MESSAGE = "Something about the committee."
+
+    def test_unrelated_facts_all_stay_in_use(self):
+        first = ["Ada lives in Lisbon", "Ada bakes bread", "Ada plays the violin", "Ada has a sister", "Ada keeps bees"]
+        for windowing in (True, False):
+            with self.subTest(windowing=windowing):
+                self._wipe(self.user)
+                self._said(("user", self.MESSAGE, {}))
+                self._learn({self.MESSAGE: first}, extraction_windowing_enabled=windowing)
+                self.assertEqual(self.model.check_contradictions.await_count, 4)  # each but the first has others beside it
+                self._said(("user", "And another thing about Ada.", {}))
+                self._learn({"And another thing about Ada.": ["Ada sings in a choir"]}, extraction_windowing_enabled=windowing)
+                self.assertEqual(list(self._facts()), [*first, "Ada sings in a choir"])
+                self.assertEqual(set(self._facts("temporal_context").values()), {"current"})
+
+    def _beside(self, verdict: ContradictionResult | None, *, forgotten: bool = False, **settings) -> list[str]:
+        """What is in use after the pass found the other day, when the model judges the two days like this. Its `*` stands for the known fact."""
+        self._wipe(self.user)
+        self.old = self._known(self.TUESDAYS)
+        if forgotten:
+            self.memory.forget_fact(self.old)
+        self._said(("user", self.MESSAGE, {}))
+        if verdict is not None:
+            named = {field: self.old for field in ("repeated_fact_id", "contradicting_fact_id") if getattr(verdict, field) == "*"}
+            verdict = verdict.model_copy(update=named)
+        self._learn({self.MESSAGE: [self.MONDAYS]}, weigh=lambda *_, **__: verdict, **settings)
+        return list(self._facts())
+
+    def test_what_sounds_alike_is_the_models_to_judge(self):
+        """Another day is as near to a sentence as other words for it are, and so is another thing."""
+        clash = {"has_contradiction": True, "contradicting_fact_id": "*"}
+        for title, verdict, in_use in (
+            ("the same", ContradictionResult(repeated_fact_id="*"), [self.TUESDAYS]),
+            ("neither", ContradictionResult(), [self.TUESDAYS, self.MONDAYS]),
+            ("the new one holds", ContradictionResult(**clash, resolution="prefer_new"), [self.MONDAYS]),
+            ("the old one holds", ContradictionResult(**clash, resolution="prefer_old"), [self.TUESDAYS]),
+            ("not certain which", ContradictionResult(**clash, resolution="flag_review"), [self.TUESDAYS, self.MONDAYS]),
+            ("no such fact", ContradictionResult(has_contradiction=True, contradicting_fact_id="f-9", resolution="prefer_new"), [self.TUESDAYS, self.MONDAYS]),
+            ("an old one holds, but which", ContradictionResult(has_contradiction=True, resolution="prefer_old"), [self.TUESDAYS, self.MONDAYS]),
+            ("no answer", ContradictionResult(success=False), [self.TUESDAYS]),
+        ):
+            with self.subTest(title):
+                self.assertEqual(self._beside(verdict), in_use)
+                self.assertEqual(self._facts("temporal_context").get(self.MONDAYS, "current"), "current")
+                (claim, known), more = self.model.check_contradictions.await_args
+                self.assertEqual((claim, [fact["claim"] for fact in known], more["new_temporal"]), (self.MONDAYS, [self.TUESDAYS], "current"))
+
+    def test_with_the_check_off_what_is_nearly_the_same_counts_as_a_repetition(self):
+        self.assertEqual(self._beside(None, contradiction_detection_enabled=False), [self.TUESDAYS])
+        self._said(("user", self.MESSAGE, {}))
+        self._learn({self.MESSAGE: ["Bo keeps the minutes"]}, contradiction_detection_enabled=False)
+        self.assertEqual(list(self._facts()), [self.TUESDAYS, "Bo keeps the minutes"])
+        self.model.check_contradictions.assert_not_awaited()
+
+    def test_only_what_is_nearly_the_same_can_be_a_repetition(self):
+        """A model that calls a merely related fact a repetition costs nothing."""
+        related = self._known("The committee has twelve members")
+        self._said(("user", self.MESSAGE, {}))
+        self._learn({self.MESSAGE: [self.MONDAYS]}, weigh=lambda *_, **__: ContradictionResult(repeated_fact_id=related))
+        self.assertEqual(list(self._facts()), ["The committee has twelve members", self.MONDAYS])
+
+    def test_a_forgotten_fact_does_not_come_back_in_other_words(self):
+        """And it does not stand in the way of another value: there is nothing left in it to contradict."""
+        clash = {"has_contradiction": True, "contradicting_fact_id": "*"}
+        for title, verdict, in_use in (
+            ("the same", ContradictionResult(repeated_fact_id="*"), []),
+            ("no answer", ContradictionResult(success=False), []),
+            ("neither", ContradictionResult(), [self.MONDAYS]),
+            ("the new one holds", ContradictionResult(**clash, resolution="prefer_new"), [self.MONDAYS]),
+            ("the old one holds", ContradictionResult(**clash, resolution="prefer_old"), [self.MONDAYS]),
+        ):
+            with self.subTest(title):
+                self.assertEqual(self._beside(verdict, forgotten=True), in_use)
+                self.assertIsNone(self.memory.semantic.get_fact_by_id(self.old, self.user)["superseded_at"])
+
+    def test_the_nearest_facts_are_always_among_those_shown(self):
+        for number in range(12):
+            self._known(f"The committee has met {number} times")
+        self._known(self.TUESDAYS)
+        self._said(("user", self.MESSAGE, {}))
+        self._learn({self.MESSAGE: [self.MONDAYS]}, contradiction_max_candidates=2)
+        shown = [fact["claim"] for fact in self.model.check_contradictions.await_args.args[1]]
+        self.assertEqual((shown[0], len(shown)), (self.TUESDAYS, 2))
 
 
 @skipUnless(sterile_store() and postgres_running(), "needs a sterile store")
@@ -14613,12 +14846,15 @@ class CrossUserContractTest(TestCase):
         annex = self._entity(f"Annex {self.tag}", "Location")  # in another channel
         claim = self._fact(f"The chair opens in the East Room {self.tag}", axis=0, about=(room,), channel=channel)
         self._fact(f"The annex is unheated {self.tag}", axis=1, about=(annex,))  # in another channel too
+        old = self._fact(f"The chair opens in the West Room {self.tag}", axis=2, channel=channel)  # no longer in use
+        self.semantic.supersede_fact(old.id, Fact(claim=f"The chair opens at noon {self.tag}", source="extraction"), self.ada, channel=channel)
+        self.semantic.forget_fact(self._fact(f"The chair is late {self.tag}", axis=3, channel=channel).id, self.ada, channel=channel)
         for target, meaning in ((room, "presides in"), (annex, "avoids")):
             self.semantic.create_relationship(
                 chair.id, target.id, "RELATES_TO", {"type": meaning}, user_id=self.ada, channel=channel,
             )
         facts, entities, relationships = harness.channel_contents(channel)
-        self.assertEqual([(row["c"], row["st"]) for row in facts], [(claim.claim, None)])
+        self.assertEqual([(row["c"], row["st"]) for row in facts], [(claim.claim, None), (f"The chair opens at noon {self.tag}", None)])
         self.assertEqual(
             sorted((row["id"], row["n"], list(row["a"])) for row in entities),
             sorted([(room.id, room.name, ["The East Room"]), (chair.id, chair.name, [])]),

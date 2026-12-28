@@ -80,7 +80,8 @@ _SEED_OUTCOME = text("""
 
 _CHANNEL_FACTS = text("""
     SELECT claim AS c, source_turn_id AS st FROM memory_facts
-     WHERE channel = :channel ORDER BY user_id, created_at, id
+     WHERE channel = :channel AND superseded_at IS NULL AND forgotten_at IS NULL
+     ORDER BY user_id, created_at, id
 """)
 _CHANNEL_ENTITIES = text("""
     SELECT id, name AS n, aliases AS a FROM memory_entities
@@ -211,8 +212,8 @@ class EvalHarness:
             })
 
     def channel_contents(self, channel: str) -> tuple[list[Any], list[Any], list[Any]]:
-        """Everything consolidation stored in `channel`, for every user: facts
-        (``c`` claim, ``st`` source turn id), entities (``id``, ``n`` name, ``a``
+        """What consolidation stored in `channel` and is in use, for every user: facts
+        (``c`` claim, ``st`` source turn id; none that was superseded), entities (``id``, ``n`` name, ``a``
         aliases) and relationships between them (``src``, ``t`` predicate, ``tgt``)."""
         with self._across_users() as session:
             params = {"channel": channel}
