@@ -15875,7 +15875,7 @@ class SettingsHelpTest(TestCase):
         pages = Path(__file__).resolve().parents[2] / "client/src/components/memory-settings"
         for section, panel in (("memory-consolidation", "ConsolidationSettingsPanel"), ("memory-recall", "RecallSettingsPanel")):
             source = re.sub(r"/\*[\s\S]*?\*/|(?<!\S)//[^\n]*", "", (pages / f"{panel}.tsx").read_text(encoding="utf-8"))
-            start = source.index("{advanced(")
+            start = end = source.index("{advanced(")
             depth = 0
             for end in range(start, len(source)):  # to the parenthesis that closes the call
                 depth += {"(": 1, ")": -1}.get(source[end], 0)
