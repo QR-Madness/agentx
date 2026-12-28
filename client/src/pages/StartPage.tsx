@@ -12,10 +12,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  MessageSquarePlus,
-  LayoutDashboard,
   MessageSquare,
-  Download,
   ChevronDown,
   ChevronRight,
   Send,
@@ -27,6 +24,7 @@ import { useModal } from '../contexts/ModalContext';
 import { AgentAvatar } from '../components/common/AgentAvatar';
 import { getDisplayTitle } from '../lib/conversationTitles';
 import { SURFACES } from '../lib/surfaces';
+import { whenSaid } from '../lib/when';
 import type { PageId } from '../layouts/TopBar';
 import './StartPage.css';
 import { Button } from '../components/ui';
@@ -51,16 +49,6 @@ interface RecentRow {
   subtitle: string;
   preview: string;
   lastAt: string;
-}
-
-function formatDate(dateStr: string | null): string {
-  if (!dateStr) return '';
-  const date = new Date(dateStr);
-  const days = Math.floor((Date.now() - date.getTime()) / 86_400_000);
-  if (days <= 0) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return `${days} days ago`;
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
 function daypart(): string {
@@ -126,12 +114,13 @@ export function StartPage({ onNavigate }: StartPageProps) {
   // newest first, capped — mirrors ConversationHistoryDropdown's dedupe.
   const recents = useMemo<RecentRow[]>(() => {
     const openSessionIds = new Set(tabs.map(t => t.sessionId).filter(Boolean));
-    const tabRows: RecentRow[] = tabs.map(t => ({
+    // A new conversation holds nothing to pick up yet.
+    const tabRows: RecentRow[] = tabs.filter(t => t.messages.length > 0).map(t => ({
       key: `tab:${t.id}`,
       kind: 'tab',
       id: t.id,
       title: t.title,
-      subtitle: `${t.messages.length} messages · ${formatDate(t.lastMessageAt)}`,
+      subtitle: `${t.messages.length} messages · ${whenSaid(t.lastMessageAt)}`,
       preview: lastText(t.messages).slice(0, 160),
       lastAt: t.lastMessageAt,
     }));
@@ -142,7 +131,7 @@ export function StartPage({ onNavigate }: StartPageProps) {
         kind: 'server',
         id: c.conversation_id,
         title: getDisplayTitle(c.conversation_id, c.title),
-        subtitle: `${c.message_count} messages · ${formatDate(c.last_message_at)}`,
+        subtitle: `${c.message_count} messages · ${whenSaid(c.last_message_at)}`,
         preview: (c.preview || '').slice(0, 160),
         lastAt: c.last_message_at || '',
       }));
@@ -162,7 +151,7 @@ export function StartPage({ onNavigate }: StartPageProps) {
         c => isToday(c.last_message_at) && !tabs.some(t => t.sessionId === c.conversation_id),
       ).length;
     if (today > 0) parts.push(`${today} conversation${today === 1 ? '' : 's'} today`);
-    parts.push(consolidation.isActive ? 'memory consolidating' : 'memory idle');
+    if (consolidation.isActive) parts.push('memory is learning');
     return parts.join(' · ');
   }, [profiles, tabs, serverConversations, consolidation.isActive]);
 
@@ -218,8 +207,6 @@ export function StartPage({ onNavigate }: StartPageProps) {
     el.style.height = `${el.scrollHeight}px`;
   };
 
-  const handleOpenDashboard = () => onNavigate('dashboard');
-
   const handleOpenRecent = async (row: RecentRow) => {
     if (row.kind === 'tab') {
       switchTab(row.id);
@@ -256,7 +243,7 @@ export function StartPage({ onNavigate }: StartPageProps) {
           </div>
 
           <h1 className="start-title">Good {daypart()} — I'm {agentName}</h1>
-          <p className="start-status">{ambient}</p>
+          {ambient && <p className="start-status">{ambient}</p>}
 
           <div className="ax-fieldwrap start-composer">
             <textarea
@@ -266,7 +253,7 @@ export function StartPage({ onNavigate }: StartPageProps) {
               onInput={handleComposerInput}
               onKeyDown={handleComposerKeyDown}
               rows={1}
-              placeholder={`Message ${agentName} — starts a new conversation…`}
+              placeholder={`Message ${agentName}…`}
               className="start-composer-input max-h-32 flex-1 resize-none bg-transparent p-0 text-sm text-fg outline-none placeholder:text-fg-muted max-[600px]:text-base"
             />
             <button
@@ -281,16 +268,6 @@ export function StartPage({ onNavigate }: StartPageProps) {
             </button>
           </div>
 
-          <div className="start-actions">
-            <Button variant="secondary" className="start-cta-secondary" onClick={launchConversation}>
-              <MessageSquarePlus size={16} />
-              <span>New Conversation</span>
-            </Button>
-            <Button variant="secondary" className="start-cta-secondary" onClick={handleOpenDashboard}>
-              <LayoutDashboard size={16} />
-              <span>Open Dashboard</span>
-            </Button>
-          </div>
         </div>
 
         {awayCount > 0 && (
@@ -322,18 +299,17 @@ export function StartPage({ onNavigate }: StartPageProps) {
 
             {!collapsed && (
               <div className="start-recents-list">
-                {recents.map((row, i) => (
+                {recents.map(row => (
                   <button
                     key={row.key}
-                    className={`start-recent-item${i === 0 ? ' start-recent-item--fresh' : ''}`}
+                    className="start-recent-item"
                     onClick={() => handleOpenRecent(row)}
                     title={row.title}
                   >
                     <span className="start-recent-icon">
-                      {row.kind === 'tab' ? <MessageSquare size={15} /> : <Download size={15} />}
+                      <MessageSquare size={15} />
                     </span>
                     <span className="start-recent-info">
-                      {i === 0 && <span className="start-recent-eyebrow">Pick up where you left off</span>}
                       <span className="start-recent-title">{row.title}</span>
                       {row.preview && <span className="start-recent-preview">{row.preview}</span>}
                       <span className="start-recent-meta">{row.subtitle}</span>

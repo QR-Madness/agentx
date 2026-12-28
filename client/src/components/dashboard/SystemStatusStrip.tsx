@@ -2,7 +2,7 @@
  * SystemStatusStrip — Compact health summary for the Dashboard.
  *
  * Collapses the eight legacy status cards into one slim glass strip of
- * color-coded pills (API · PG · Redis · Providers · MCP · Agent),
+ * color-coded pills (API · PostgreSQL · Redis · Providers · Connectors),
  * with a "Details" toggle that expands the full subsystem breakdown
  * inline. Reuses every hook the old cards consumed — no data layer
  * changes.
@@ -23,13 +23,21 @@ import {
 } from 'lucide-react';
 import {
   useHealth, useProviders, useProvidersHealth, useMCPServers,
-  useAgentStatus, useMemoryStats,
+  useMemoryStats,
 } from '../../lib/hooks';
 import { useConversation } from '../../contexts/ConversationContext';
+import { apiErrorMessage } from '../../lib/api';
 import { Button } from '../ui';
 import './SystemStatusStrip.css';
 
-type Tone = 'online' | 'warning' | 'offline' | 'loading';
+/** `unused`: nothing is set up, so nothing can be down. */
+type Tone = 'online' | 'warning' | 'offline' | 'loading' | 'unused';
+type State = { tone: Tone; sub?: string };
+
+const LOADING: State = { tone: 'loading', sub: '…' };
+const NONE: State = { tone: 'unused', sub: 'none' };
+/** The request failed, so nothing is known about what it asked for. */
+const UNKNOWN: State = { tone: 'warning', sub: 'unknown' };
 
 function pillTone(status?: string | null, loading?: boolean): Tone {
   if (loading) return 'loading';
@@ -73,20 +81,20 @@ export function SystemStatusStrip() {
   // panel is open — the slim pill view doesn't display either, and the
   // storage queries (pg_database_size, du, redis INFO) are expensive per
   // poll. Same for memory stats which only render in the expanded grid.
-  const { data: health, loading: healthLoading, refresh: refreshHealth } =
+  const { data: health, loading: healthLoading, error: healthError, refresh: refreshHealth } =
     useHealth(true, expanded, pollOpts);
-  const { providers, loading: providersLoading, refresh: refreshProviders } =
+  const { providers, loading: providersLoading, error: providersError, refresh: refreshProviders } =
     useProviders(pollOpts);
   // The list endpoint only reports static "configured" status. Real
   // reachability lives at /api/providers/health (pings each in parallel).
   const {
     providers: providersHealth,
     loading: providersHealthLoading,
+    error: providersHealthError,
     refresh: refreshProvidersHealth,
   } = useProvidersHealth(pollOpts);
-  const { servers: mcpServers, loading: mcpLoading, refresh: refreshMcp } =
+  const { servers: mcpServers, loading: mcpLoading, error: mcpError, refresh: refreshMcp } =
     useMCPServers(pollOpts);
-  const { status: agentStatus, refresh: refreshAgent } = useAgentStatus(pollOpts);
   const { stats: memoryStats, loading: memoryLoading, refresh: refreshMemory } =
     useMemoryStats({ enabled: expanded });
   const { serverConversations } = useConversation();
@@ -96,11 +104,10 @@ export function SystemStatusStrip() {
     void refreshProviders();
     void refreshProvidersHealth();
     void refreshMcp();
-    void refreshAgent();
     if (expanded) void refreshMemory();
   }, [
     refreshHealth, refreshProviders, refreshProvidersHealth,
-    refreshMcp, refreshAgent, refreshMemory, expanded,
+    refreshMcp, refreshMemory, expanded,
   ]);
 
   // When the strip returns from off-screen, refresh once immediately —
@@ -114,41 +121,38 @@ export function SystemStatusStrip() {
 
   // "Configured" = credentials present (list endpoint). "Healthy" = reachable
   // right now (ping endpoint). Pill is green only when every configured
-  // provider passed its health check; warning if some failed; offline if none
-  // are configured at all.
+  // provider passed its health check; warning if some failed; offline if all did.
   const providersConfigured = providers.filter((p) => p.status === 'configured').length;
   const providersHealthy = providers.filter(
     (p) => p.status === 'configured' && providersHealth[p.name]?.status === 'healthy',
   ).length;
-  const providersTone: Tone =
-    providersLoading || providersHealthLoading ? 'loading'
-    : providersConfigured === 0 ? 'offline'
-    : providersHealthy === providersConfigured ? 'online'
-    : providersHealthy > 0 ? 'warning'
-    : 'offline';
+  const providersState: State =
+    providersLoading || providersHealthLoading ? LOADING
+    : providersError ? UNKNOWN
+    : providersConfigured === 0 ? NONE
+    : providersHealthError ? UNKNOWN
+    : {
+        tone: providersHealthy === providersConfigured ? 'online' : providersHealthy > 0 ? 'warning' : 'offline',
+        sub: `${providersHealthy}/${providersConfigured}`,
+      };
   const mcpOnline = mcpServers.filter((s) => s.status === 'connected').length;
+  // `auto_connect`: it was connected, and nobody disconnected it.
+  const mcpMissing = mcpServers.some((s) => s.auto_connect && s.status !== 'connected');
+  const mcpState: State =
+    mcpLoading ? LOADING
+    : mcpError ? UNKNOWN
+    : mcpServers.length === 0 ? NONE
+    : { tone: mcpOnline > 0 && !mcpMissing ? 'online' : 'warning', sub: `${mcpOnline}/${mcpServers.length}` };
+  // An API that doesn't answer is down. What it would have said of its databases is not known.
+  const database = (status?: string): State =>
+    healthError && !healthLoading ? UNKNOWN : { tone: pillTone(status, healthLoading) };
 
-  const pills: Array<{ label: string; tone: Tone; sub?: string }> = [
-    { label: 'API', tone: pillTone(health?.api?.status, healthLoading) },
-    { label: 'PG', tone: pillTone(health?.memory?.postgres?.status, healthLoading) },
-    { label: 'Redis', tone: pillTone(health?.memory?.redis?.status, healthLoading) },
-    {
-      label: 'Providers',
-      tone: providersTone,
-      sub: providersLoading || providersHealthLoading
-        ? '…'
-        : `${providersHealthy}/${providersConfigured}`,
-    },
-    {
-      label: 'MCP',
-      tone: mcpLoading ? 'loading' : mcpServers.length === 0 ? 'offline' : mcpOnline > 0 ? 'online' : 'warning',
-      sub: mcpLoading ? '…' : `${mcpServers.length}`,
-    },
-    {
-      label: 'Agent',
-      tone: pillTone(agentStatus?.status),
-      sub: agentStatus?.status,
-    },
+  const pills: Array<{ label: string } & State> = [
+    { label: 'API', tone: pillTone(healthError ? null : health?.api?.status, healthLoading) },
+    { label: 'PostgreSQL', ...database(health?.memory?.postgres?.status) },
+    { label: 'Redis', ...database(health?.memory?.redis?.status) },
+    { label: 'Providers', ...providersState },
+    { label: 'Connectors', ...mcpState },
   ];
 
   return (
@@ -184,25 +188,27 @@ export function SystemStatusStrip() {
         <div className="strip-detail">
           <div className="strip-detail-grid">
             <DetailGroup icon={<Activity size={14} />} title="System">
-              <Row k="API" v={health?.api?.status ?? 'offline'} />
+              <Row k="API" v={(!healthError && health?.api?.status) || 'offline'} />
               {health?.version && <Row k="Version" v={health.version} />}
             </DetailGroup>
 
             <DetailGroup icon={<Database size={14} />} title="Databases">
-              <Row k="PostgreSQL" v={health?.memory?.postgres?.status ?? 'offline'} />
-              <Row k="Redis" v={health?.memory?.redis?.status ?? 'offline'} />
+              <Row k="PostgreSQL" v={healthError ? 'unknown' : health?.memory?.postgres?.status ?? 'offline'} />
+              <Row k="Redis" v={healthError ? 'unknown' : health?.memory?.redis?.status ?? 'offline'} />
             </DetailGroup>
 
-            <DetailGroup icon={<Brain size={14} />} title="Providers" count={`${providersHealthy}/${providersConfigured}`}>
+            <DetailGroup icon={<Brain size={14} />} title="Providers" count={providersState.sub}>
               {providersLoading ? (
                 <p className="strip-empty">…</p>
+              ) : providersError ? (
+                <p className="strip-empty">{apiErrorMessage(providersError)}</p>
               ) : providers.length === 0 ? (
                 <p className="strip-empty">None configured</p>
               ) : (
                 providers.slice(0, 4).map((p) => {
                   // Row value = the real ping result when we have one,
                   // otherwise fall back to the configured/not_configured state.
-                  const live = providersHealth[p.name]?.status;
+                  const live = providersHealthError ? undefined : providersHealth[p.name]?.status;
                   const value = p.status === 'not_configured'
                     ? 'not configured'
                     : (live ?? (providersHealthLoading ? 'checking…' : 'unknown'));
@@ -211,11 +217,13 @@ export function SystemStatusStrip() {
               )}
             </DetailGroup>
 
-            <DetailGroup icon={<Wrench size={14} />} title="MCP" count={`${mcpServers.length}`}>
+            <DetailGroup icon={<Wrench size={14} />} title="Connectors" count={mcpState.sub}>
               {mcpLoading ? (
                 <p className="strip-empty">…</p>
+              ) : mcpError ? (
+                <p className="strip-empty">{apiErrorMessage(mcpError)}</p>
               ) : mcpServers.length === 0 ? (
-                <p className="strip-empty">No servers</p>
+                <p className="strip-empty">None set up</p>
               ) : (
                 mcpServers.slice(0, 4).map((s) => (
                   <Row key={s.name} k={s.name} v={s.status ?? 'offline'} />
@@ -249,11 +257,6 @@ export function SystemStatusStrip() {
                 k="Channels"
                 v={new Set(serverConversations.map((c) => c.channel)).size.toLocaleString()}
               />
-            </DetailGroup>
-
-            <DetailGroup icon={<Activity size={14} />} title="Agent">
-              <Row k="Status" v={agentStatus?.status ?? '—'} />
-              <Row k="Active sessions" v={(agentStatus?.active_sessions ?? 0).toLocaleString()} />
             </DetailGroup>
           </div>
         </div>

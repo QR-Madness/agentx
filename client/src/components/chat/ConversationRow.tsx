@@ -104,7 +104,7 @@ function ConversationRowImpl({
       <div className="history-item-actions">
         {busy ? (
           <div className="history-item-loading"><Loader2 size={12} className="spin" /></div>
-        ) : selectionMode ? null : (
+        ) : selectionMode || editing ? null : (
           <>
             {item.kind === 'tab' && (
               <button className="history-item-action" onClick={(e) => { e.stopPropagation(); h.closeOpenTab(item); }} title="Close (keeps on server)">

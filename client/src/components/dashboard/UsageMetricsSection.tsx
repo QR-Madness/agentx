@@ -180,7 +180,7 @@ export function UsageMetricsSection() {
       ) : offline ? (
         <p className="usage-empty">Databases offline — usage unavailable.</p>
       ) : !hasData ? (
-        <p className="usage-empty">No assistant turns in the last {days} days yet.</p>
+        <p className="usage-empty">No answers in the last {days} days.</p>
       ) : (
         <>
           <div className="usage-tiles">

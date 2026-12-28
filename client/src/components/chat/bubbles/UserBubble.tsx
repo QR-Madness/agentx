@@ -2,6 +2,7 @@ import { User, Edit3 } from 'lucide-react';
 import type { BubbleProps } from './types';
 import { useAgentProfileOptional } from '../../../contexts/AgentProfileContext';
 import { resolveMentionToken } from '../../../lib/mentions';
+import { whenSaid } from '../../../lib/when';
 import type { AgentProfile } from '../../../lib/api/types';
 import { MessageImages } from '../MessageImages';
 import { MessageAudio } from '../MessageAudio';
@@ -59,11 +60,8 @@ export function UserBubble({ message, onEdit }: BubbleProps<'user'>) {
           <MessageAudio audio={message.audio} />
         )}
         <div className="message-meta">
-          <span className="message-time">
-            {new Date(message.timestamp).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
+          <span className="message-time" title={new Date(message.timestamp).toLocaleString()}>
+            {whenSaid(message.timestamp, { withTime: true })}
           </span>
           {message.editedAt && <span className="message-edited">(edited)</span>}
         </div>

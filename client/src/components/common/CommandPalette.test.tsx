@@ -60,7 +60,7 @@ describe('CommandPalette', () => {
 
   it('lists navigation, workspace, and theme actions when open', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
-    expect(screen.getByText('Go to Chat')).toBeInTheDocument();
+    expect(screen.getByText('Go to Agents')).toBeInTheDocument();
     expect(screen.getByText('Open Settings')).toBeInTheDocument();
     expect(screen.getByText('Open Logs')).toBeInTheDocument();
     expect(screen.getByText('Theme: Light')).toBeInTheDocument();
@@ -86,7 +86,7 @@ describe('CommandPalette', () => {
   it('offers the Solo/Team delegation toggle for the active conversation', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
     // noDelegation is falsy on the mocked tab → the command offers to disable.
-    expect(screen.getByText('Disable delegation for this chat')).toBeInTheDocument();
+    expect(screen.getByText('Turn off the team for this chat')).toBeInTheDocument();
   });
 
   it('puts Open Organization first for "team", even with a chat open', () => {
@@ -94,6 +94,18 @@ describe('CommandPalette', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
     fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: 'team' } });
     expect(screen.getAllByRole('option')[0]).toHaveTextContent('Open Organization');
+  });
+
+  it("finds the chat's switches by the names they had before", () => {
+    render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
+    const typed = (value: string) => {
+      fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value } });
+      return screen.getAllByRole('option')[0];
+    };
+    expect(typed('disable delegation')).toHaveTextContent('Turn off the team for this chat');
+    expect(typed('Disable delegation for this chat')).toHaveTextContent('Turn off the team for this chat');
+    expect(typed('disable memorization')).toHaveTextContent('Turn off memory for this chat');
+    expect(typed('Disable memorization for this chat')).toHaveTextContent('Turn off memory for this chat');
   });
 
   it('closes on Escape', () => {

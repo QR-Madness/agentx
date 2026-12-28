@@ -17,6 +17,7 @@ import { useConfirm } from '../components/ui/ConfirmDialog';
 import { orphanedRuns } from '../contexts/conversation/orphanedRuns';
 import { api, type ActiveChatRun } from '../lib/api';
 import { generateTitleFor } from '../lib/conversationTitle';
+import { daysAgo, whenSaid } from '../lib/when';
 import {
   type ConversationMeta,
   useConversationMeta, getMeta, patchMeta, setTitleOverride, listGroups,
@@ -68,8 +69,8 @@ const HOME_WORKSPACE_ID = 'ws_home';
 
 function recencyBucket(dateStr: string | null): RecencyBucket {
   if (!dateStr) return 'Older';
-  const days = Math.floor((Date.now() - new Date(dateStr).getTime()) / 86_400_000);
-  if (days <= 0) return 'Today';
+  const days = daysAgo(new Date(dateStr));
+  if (days === 0) return 'Today';
   if (days === 1) return 'Yesterday';
   if (days < 7) return 'This week';
   return 'Older';
@@ -304,16 +305,6 @@ export function useConversationList({ onActivated, autoFocusSearch = true }: Use
   const draftTitleRef = useRef('');
   const setDraft = useCallback((v: string) => { draftTitleRef.current = v; setDraftTitle(v); }, []);
 
-  const formatDate = useCallback((dateStr: string | null): string => {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    const days = Math.floor((Date.now() - date.getTime()) / 86_400_000);
-    if (days === 0) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    if (days === 1) return 'Yesterday';
-    if (days < 7) return `${days} days ago`;
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  }, []);
-
   // --- Activation ---
   const handleRestore = useCallback(async (it: ConversationItem) => {
     setRestoringId(it.key);
@@ -515,11 +506,11 @@ export function useConversationList({ onActivated, autoFocusSearch = true }: Use
     startRename, commitRename, renameKeyDown, setDraftTitle: setDraft, autoTitle,
     togglePin, toggleArchive, setGroup, setProject, setColor,
     toggleSelect, enterSelection,
-    existingGroups, existingProjects, formatDate,
+    existingGroups, existingProjects, formatDate: whenSaid,
   }), [
     openItem, closeOpenTab, deleteItem, startRename, commitRename, renameKeyDown,
     setDraft, autoTitle, togglePin, toggleArchive, setGroup, setProject, setColor, toggleSelect,
-    enterSelection, existingGroups, existingProjects, formatDate,
+    enterSelection, existingGroups, existingProjects,
   ]);
 
   return {
@@ -541,7 +532,7 @@ export function useConversationList({ onActivated, autoFocusSearch = true }: Use
     startRename, commitRename, renameKeyDown,
     togglePin, toggleArchive, setGroup, setGroupByKey, setProject, setIcon, setColor,
     toggleGroupCollapse, toggleArchivedCollapse,
-    formatDate,
+    formatDate: whenSaid,
     // stable bundle for ConversationRow
     rowHandlers,
   };

@@ -869,12 +869,12 @@ export function AmbassadorPanel({
   const footerHelp =
     flash ??
     (mode === 'dispatch'
-      ? 'Opens a new conversation with the worker — you are the author; the ambassador never speaks as itself.'
-      : isDeck
-        ? 'Answered from your conversations via read-only tools — nothing is added to any transcript.'
-        : mode === 'relay'
-          ? 'Sent as your own message — the ambassador never speaks into the conversation itself.'
-          : 'Answered from the conversation only — never added to the transcript.');
+      ? 'Starts a new conversation with the agent you choose. The task is sent as your own message.'
+      : mode === 'relay'
+        ? 'Sent to the conversation as your own message.'
+        : isDeck
+          ? 'Answered from your conversations. Nothing is added to them.'
+          : 'Answered from this conversation. Nothing is added to it.');
 
   // --- Header sub-elements (shared by the compact bar + the voice hero) --------
 
@@ -973,7 +973,7 @@ export function AmbassadorPanel({
   );
 
   const contextLine: ReactNode = isDeck
-    ? 'Your command deck — ask across everything your agents are doing, survey their work, and see the roster.'
+    ? 'Ask about the work of all your agents.'
     : !conversationId
     ? 'Your parallel operator — it watches your conversations and answers, without ever entering them.'
     : isFocusActive
@@ -1045,10 +1045,7 @@ export function AmbassadorPanel({
               <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 text-center">
                 <AmbassadorMark size={38} avatar={ambassadorProfile?.avatar} />
                 <div className="flex flex-col gap-1">
-                  <p className="text-sm font-medium text-fg">Your command deck</p>
-                  <p className="max-w-[20rem] text-xs text-fg-muted">
-                    Ask across everything your agents are doing — no conversation needed.
-                  </p>
+                  <p className="text-sm font-medium text-fg">What would you like to know?</p>
                 </div>
                 <div className="flex max-w-[26rem] flex-wrap items-center justify-center gap-1.5">
                   {DECK_STARTERS.map((s) => (

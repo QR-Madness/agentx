@@ -37,10 +37,6 @@ export const agentApi = {
     });
   },
 
-  async getAgentStatus(): Promise<{ status: string; active_sessions: number }> {
-    return apiRequest('/api/agent/status');
-  },
-
   /** Request cooperative cancellation of a running plan. */
   async cancelPlan(planId: string, sessionId: string): Promise<{ cancel_requested: boolean }> {
     return apiRequest('/api/agent/plans/cancel', {

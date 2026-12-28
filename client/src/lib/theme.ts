@@ -42,7 +42,7 @@ const COSMIC_PRIMITIVES = {
   // Text
   textLight: '#f0f4ff',
   textMid: '#a5b4d4',
-  textDim: '#5a6b8a',
+  textDim: '#7182a2',
 
   // Status
   green500: '#22c55e',
@@ -74,7 +74,7 @@ const LIGHT_PRIMITIVES = {
   // Text — warm neutral
   textDark: '#23231f',
   textMid: '#56564d',
-  textLight: '#87877b',
+  textLight: '#6d6d64',
 
   // Status — kept colored (semantic), tuned for a light bg
   green600: '#1a7f37',
@@ -100,7 +100,7 @@ const PROFESSIONAL_PRIMITIVES = {
   // Text — calm off-white (never a stark/blinding pure white)
   textLight: '#d6d6db',
   textMid: '#96969f',
-  textDim: '#63636c',
+  textDim: '#81818b',
 
   // Status — kept colored (semantic)
   green: '#3fb950',
@@ -600,7 +600,7 @@ export const UGENTX_THEME: ThemeDefinition = {
     '--surface-hover': 'rgba(43, 220, 107, 0.07)',
     '--text-primary': '#d6ffe0',
     '--text-secondary': '#6cc585',
-    '--text-muted': '#3d7a52',
+    '--text-muted': '#468c5e',
     '--text-inverse': '#060a06',
     '--border-default': 'rgba(43, 220, 107, 0.16)',
     '--border-emphasis': 'rgba(43, 220, 107, 0.32)',
@@ -665,7 +665,7 @@ export const UGENTX_THEME: ThemeDefinition = {
     '--syntax-class': '#ffd24a',
     '--syntax-operator': '#2bdc6b',
     '--text-error': '#ff5f56',
-    '--text-tertiary': '#3d7a52',
+    '--text-tertiary': '#468c5e',
     // Legacy aliases
     '--bg-space': '#060a06',
     '--bg-nebula': '#0a100a',
@@ -713,7 +713,7 @@ export const TANGO_THEME: ThemeDefinition = {
     '--surface-hover': 'rgba(114, 159, 207, 0.08)',
     '--text-primary': '#dcdce2',
     '--text-secondary': '#9a9aa3',
-    '--text-muted': '#66666f',
+    '--text-muted': '#81818b',
     '--text-inverse': '#0f0f12',
     '--border-default': 'rgba(255, 255, 255, 0.1)',
     '--border-emphasis': 'rgba(255, 255, 255, 0.18)',
@@ -778,7 +778,7 @@ export const TANGO_THEME: ThemeDefinition = {
     '--syntax-class': '#f0c020',
     '--syntax-operator': '#34e2e2',
     '--text-error': '#ef2929',
-    '--text-tertiary': '#66666f',
+    '--text-tertiary': '#81818b',
     // Legacy aliases
     '--bg-space': '#0f0f12',
     '--bg-nebula': '#131316',
@@ -826,7 +826,7 @@ export const BLACKHAWK_THEME: ThemeDefinition = {
     '--surface-hover': 'rgba(255, 138, 26, 0.07)',
     '--text-primary': '#ece9e3',
     '--text-secondary': '#9a958c',
-    '--text-muted': '#615d56',
+    '--text-muted': '#817c73',
     '--text-inverse': '#070708',
     '--border-default': 'rgba(255, 138, 26, 0.16)',
     '--border-emphasis': 'rgba(255, 138, 26, 0.32)',
@@ -891,7 +891,7 @@ export const BLACKHAWK_THEME: ThemeDefinition = {
     '--syntax-class': '#ffd24a',
     '--syntax-operator': '#ff8a1a',
     '--text-error': '#ff4d4d',
-    '--text-tertiary': '#615d56',
+    '--text-tertiary': '#817c73',
     // Legacy aliases
     '--bg-space': '#070708',
     '--bg-nebula': '#0b0b0d',

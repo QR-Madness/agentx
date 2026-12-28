@@ -291,11 +291,13 @@
 }
 
 .toolkit-connector-tile-info .desc {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .toolkit-connector-tile-status {
@@ -340,7 +342,7 @@
 
 /* Lens tab bar above the catalog grid. */
 .toolkit-lens-tabs {
-  margin: 4px 0 14px;
+  margin: 12px 0 14px;
   width: 100%;
 }
 

@@ -21,6 +21,7 @@ import { useAgentProfile } from '../../contexts/AgentProfileContext';
 import { getDisplayTitle, getMeta, patchMeta, useConversationMeta } from '../../lib/conversationMeta';
 import { useConfirm } from '../ui/ConfirmDialog';
 import { useIsMobile } from '../../lib/hooks';
+import { whenSaid } from '../../lib/when';
 import { Badge, Button, IconButton, Input, SegmentedControl, Textarea } from '../ui';
 import { WorkspaceContainerCard } from './WorkspaceContainerCard';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
@@ -35,16 +36,6 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatDate(dateStr: string | null): string {
-  if (!dateStr) return '';
-  const date = new Date(dateStr);
-  const days = Math.floor((Date.now() - date.getTime()) / 86_400_000);
-  if (days === 0) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return `${days} days ago`;
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
 // Documents are keyed by a flat filename; a leading `folder/` prefix (e.g.
@@ -81,6 +72,8 @@ function groupDocuments(documents: WorkspaceDocument[]): DocGroup[] {
       docs,
     }));
 }
+
+const WHAT_A_PROJECT_IS = 'A project keeps files, instructions and conversations together.';
 
 export function WorkspacesPanel({
   onClose,
@@ -121,9 +114,8 @@ export function WorkspacesPanel({
     try {
       const { workspaces } = await api.listWorkspaces();
       setWorkspaces(workspaces);
-      // Prefer the first real project over Home for the default selection.
-      setSelectedId(prev =>
-        prev ?? workspaces.find(w => w.id !== HOME_ID)?.id ?? workspaces[0]?.id ?? null);
+      // The first project, never Home: without a project the page says what one is.
+      setSelectedId(prev => prev ?? workspaces.find(w => w.id !== HOME_ID)?.id ?? null);
     } catch (err) {
       notify.notifyError(err, 'Could not load projects');
     } finally {
@@ -212,6 +204,14 @@ export function WorkspacesPanel({
     setEditingDesc(false);
     setRenaming(false);
   }, [selected, flushInstructions]);
+
+  const startCreating = () => {
+    setCreating(true);
+    setDraftName('');
+    // The create form lives in the rail; on mobile the rail is hidden
+    // in detail view, so drop back to the list to reveal it.
+    if (isMobile) setSelectedId(null);
+  };
 
   const createWorkspace = useCallback(async () => {
     const name = draftName.trim();
@@ -485,13 +485,7 @@ export function WorkspacesPanel({
         <div className="flex items-center gap-1.5">
           <Button
             size="sm"
-            onClick={() => {
-              setCreating(true);
-              setDraftName('');
-              // The create form lives in the rail; on mobile the rail is hidden
-              // in detail view, so drop back to the list to reveal it.
-              if (isMobile) setSelectedId(null);
-            }}
+            onClick={startCreating}
           >
             <Plus size={15} /> New
           </Button>
@@ -538,7 +532,7 @@ export function WorkspacesPanel({
               </div>
             ) : projects.length === 0 && !creating ? (
               <p className="p-3 text-sm text-fg-muted">
-                No projects yet. Create one to bundle files, instructions, and conversations.
+                No projects yet.{isMobile && ` ${WHAT_A_PROJECT_IS}`}
               </p>
             ) : (
               projects.map(ws => (
@@ -608,8 +602,14 @@ export function WorkspacesPanel({
             fills the screen instead; picking one swaps to this detail view). */}
         <section className={`flex min-w-0 flex-1 flex-col ${isMobile && !selected ? 'hidden' : ''}`}>
           {!selected ? (
-            <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
-              Select or create a project.
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
+              {projects.length > 0 && 'Select a project.'}
+              {projects.length === 0 && !loading && !creating && (
+                <>
+                  <p>{WHAT_A_PROJECT_IS}</p>
+                  <Button variant="secondary" size="sm" onClick={startCreating}><Plus size={15} /> New project</Button>
+                </>
+              )}
             </div>
           ) : (
             <>
@@ -971,7 +971,7 @@ export function WorkspacesPanel({
                                 {getDisplayTitle(conv.conversation_id, conv.title)}
                               </span>
                               <span className="block font-mono text-2xs text-fg-muted">
-                                {formatDate(conv.last_message_at)} · {conv.message_count} messages
+                                {whenSaid(conv.last_message_at)} · {conv.message_count} messages
                               </span>
                             </button>
                             <IconButton

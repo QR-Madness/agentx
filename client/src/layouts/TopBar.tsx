@@ -33,7 +33,7 @@ import { SURFACES, dismissTabSurfaces } from '../lib/surfaces';
 import { useIsMobile } from '../lib/hooks';
 import { useConsolidation } from '../contexts/ConsolidationContext';
 import { WindowControls } from './WindowControls';
-import { showWindowControls, isMac } from '../lib/platform';
+import { showWindowControls, isMac, withMod } from '../lib/platform';
 import { api } from '../lib/api';
 import './TopBar.css';
 
@@ -219,13 +219,13 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
         <button
           className="toolbar-search-pill"
           onClick={openPalette}
-          title="Search commands (⌘K)"
+          title={`Search commands (${withMod('K')})`}
           aria-label="Search commands"
         >
           <Search size={16} />
           <span className="toolbar-search-pill-label">Search…</span>
           {!isMobile && (
-            <kbd className="toolbar-search-pill-kbd">{isMac ? '⌘' : 'Ctrl'} K</kbd>
+            <kbd className="toolbar-search-pill-kbd">{withMod('K')}</kbd>
           )}
         </button>
 
