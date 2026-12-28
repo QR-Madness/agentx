@@ -4,6 +4,7 @@ import binascii
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import AsyncGenerator, Callable
 from typing import Any, cast
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
@@ -6046,6 +6047,33 @@ async def prompts_title(request):
         return JsonResponse({'error': f'Title generation failed: {str(e)}'}, status=500)
 
 
+def _channel_labels() -> dict[str, str]:
+    """What people call the memory channels that the app names: by the chats, the project or the
+    agent that each is for. Projects and agents that are gone have none. Agents that share a
+    name are told apart by their id."""
+    from .agent.profiles import get_profile_manager
+    from .kit.workspaces.repository import list_workspaces
+
+    def agents() -> dict[str, str]:
+        profiles = get_profile_manager().list_profiles()
+        held = Counter(profile.name for profile in profiles)
+        return {
+            profile.self_channel: f"Agent: {profile.name}" + (f" ({profile.agent_id})" if held[profile.name] > 1 else "")
+            for profile in profiles
+        }
+
+    def projects() -> dict[str, str]:
+        return {f"_project_{project['id']}": f"Project: {project['name']}" for project in list_workspaces(DEFAULT_USER_ID)}
+
+    labels = {"_global": "All chats", "_default": "Regular chats"}
+    for named in (agents, projects):
+        try:
+            labels |= named()
+        except Exception as e:  # noqa: BLE001 — the names are a help, not a condition
+            logger.debug(f"No names of {named.__name__} for the memory channels: {e}")
+    return labels
+
+
 # ============== Memory Channel Endpoints ==============
 
 @csrf_exempt
@@ -6053,7 +6081,7 @@ def memory_channels(request):
     """
     List or create memory channels.
 
-    GET: List all channels with item counts
+    GET: List all channels with item counts and a ``label``: which chats, project or agent it is for
     POST: Create a new named channel
     """
     from .kit.agent_memory.memory.backend import cross_user_store
@@ -6089,6 +6117,9 @@ def memory_channels(request):
                         "goals": 0,
                     }
                 })
+            labels = _channel_labels()
+            for channel in channels:
+                channel["label"] = labels.get(channel["name"], channel["name"])
 
             return JsonResponse({"channels": channels})
 
@@ -6669,7 +6700,8 @@ def memory_entity_graph(request, entity_id):
         result = semantic.get_entity_facts_and_relationships(
             entity_id=entity_id,
             user_id=DEFAULT_USER_ID,
-            depth=depth
+            depth=depth,
+            in_use=True,
         )
 
         if not result.get("entity"):
@@ -6693,12 +6725,21 @@ def memory_facts(request):
         - limit: Items per page, max 100 (default: 20)
         - min_confidence: Minimum confidence threshold 0.0-1.0 (default: 0.0)
         - search: Text search on fact claim
+        - state: "in_use", "replaced" or "forgotten"; "all" by default
+
+    ``counts`` says how many facts the other filters leave in each state.
     """
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
 
     if request.method != 'GET':
         return JsonResponse({'error': 'GET only'}, status=405)
+
+    from .kit.agent_memory.memory.semantic import FACT_STATES
+
+    state = request.GET.get('state', 'all')
+    if state not in (*FACT_STATES, 'all'):
+        return json_error(f"state is one of {', '.join(FACT_STATES)} or all")
 
     try:
         channel = request.GET.get('channel', '_all')
@@ -6717,12 +6758,16 @@ def memory_facts(request):
             offset=offset,
             limit=limit,
             min_confidence=min_confidence,
-            search=search
+            search=search,
+            state=None if state == 'all' else state,
         )
 
         return JsonResponse({
             "facts": facts,
             "total": total,
+            "counts": semantic.count_facts(
+                user_id=DEFAULT_USER_ID, channel=channel, min_confidence=min_confidence, search=search,
+            ),
             "page": page,
             "limit": limit,
             "has_next": (page * limit) < total
@@ -6807,7 +6852,7 @@ def memory_fact_detail(request, fact_id):
 
 @csrf_exempt
 def memory_fact_remember(request, fact_id):
-    """POST /api/memory/facts/{id}/remember - Boost a fact's salience ("remember this")."""
+    """POST /api/memory/facts/{id}/remember - Make it a key fact, and bring it back if it was forgotten."""
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
     if request.method != 'POST':
@@ -6825,6 +6870,7 @@ def memory_fact_remember(request, fact_id):
             except (TypeError, ValueError):
                 return json_error("to must be a number")
 
+        memory.bring_back_fact(fact_id)
         updated = memory.boost_salience(fact_id, to=to)
         if updated is None:
             return json_error("Fact not found", status=404)

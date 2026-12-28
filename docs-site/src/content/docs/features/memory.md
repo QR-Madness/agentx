@@ -100,7 +100,9 @@ conversations.
 ## Browsing & moving your memory
 
 The **Memory drawer** is the window into everything the agent has stored — browse entities and
-their subgraphs, facts filtered by confidence, learned strategies, and per-channel counts.
+their subgraphs, facts filtered by confidence, learned strategies, and per-channel counts. The list of
+facts shows those in use. Its filter leads to the ones that were replaced or forgotten: a replaced fact
+says what took its place, and **Remember** brings a forgotten one back.
 
 Memory is also **portable.** Export all of it to a single JSON envelope and re-import it
 elsewhere — for backups, moving between instances, or hand-editing and pushing changes back:

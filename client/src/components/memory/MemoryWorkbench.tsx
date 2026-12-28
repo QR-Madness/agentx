@@ -43,6 +43,7 @@ import { UserHistoryTab } from './UserHistoryTab';
 import { OverviewPanel } from './OverviewPanel';
 import { Pagination } from './Pagination';
 import type { MemoryArea } from './types';
+import { FACT_STATE_LABEL, type FactStateFilter } from './factWords';
 import {
   Button, Input, Slider,
   Select, SelectTrigger, SelectValue, SelectContent, SelectItem,
@@ -70,6 +71,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [confidenceFilter, setConfidenceFilter] = useState(0);
+  const [factState, setFactState] = useState<FactStateFilter>('in_use');
 
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [selectedFact, setSelectedFact] = useState<MemoryFact | null>(null);
@@ -82,6 +84,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
 
   const { stats, loading: statsLoading, refresh: refreshStats } = useMemoryStats();
   const { channels, refresh: refreshChannels } = useMemoryChannels();
+  const channelName = (name: string) => channels.find(c => c.name === name)?.label ?? name;
   const { consolidate, loading: consolidating } = useConsolidate();
   const { mutate: exportMemory, loading: exporting } = useExportMemory();
   const { mutate: importMemory, loading: importing } = useImportMemory();
@@ -99,9 +102,18 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   } = useMemoryEntities(channel, currentPage, searchQuery);
 
   const {
-    facts, total: factsTotal, hasNext: factsHasNext,
+    facts, total: factsTotal, counts: factCounts, hasNext: factsHasNext,
     loading: factsLoading, error: factsError, refresh: refreshFacts,
-  } = useMemoryFacts(channel, currentPage, confidenceFilter / 100, searchQuery);
+  } = useMemoryFacts(channel, currentPage, confidenceFilter / 100, searchQuery, factState);
+  const factsInAll = Object.values(factCounts ?? {}).reduce((sum, n) => sum + n, 0);
+  const otherStates = factState !== 'all' && factsInAll > (factCounts?.[factState] ?? 0);
+
+  // The last fact of a page can leave the list: forgotten, deleted, or no longer a match.
+  useEffect(() => {
+    if (activeArea === 'facts' && facts.length === 0 && currentPage > 1) setCurrentPage(currentPage - 1);
+  // Only when an answer arrives: until then the list is that of the page before.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facts]);
 
   const {
     strategies, total: strategiesTotal, hasNext: strategiesHasNext,
@@ -132,6 +144,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
     setCurrentPage(1);
     setSearchQuery('');
     setConfidenceFilter(0);
+    setFactState('in_use');
     clearSelection();
   };
 
@@ -301,7 +314,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   const renderArea = () => {
     switch (activeArea) {
       case 'overview':
-        return <OverviewPanel stats={stats} loading={statsLoading} onOpenChannel={openChannelEntities} />;
+        return <OverviewPanel stats={stats} loading={statsLoading} onOpenChannel={openChannelEntities} channelName={channelName} />;
 
       case 'explore':
         return <div className="mem-fill"><MemoryGraphView channel={channel} refreshToken={graphRefreshToken} /></div>;
@@ -347,6 +360,17 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 value={searchQuery}
                 onChange={e => { setSearchQuery(e.target.value); setCurrentPage(1); }}
               />
+              <Select value={factState} onValueChange={v => { setFactState(v as FactStateFilter); setCurrentPage(1); }}>
+                <SelectTrigger className="mem-fact-state" aria-label="Which facts">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(['in_use', 'replaced', 'forgotten'] as const).map(state => (
+                    <SelectItem key={state} value={state}>{FACT_STATE_LABEL[state]} ({factCounts?.[state] ?? 0})</SelectItem>
+                  ))}
+                  <SelectItem value="all">All facts ({factsInAll})</SelectItem>
+                </SelectContent>
+              </Select>
               <div className="mem-confidence">
                 <label>Min confidence: {confidenceFilter}%</label>
                 <Slider
@@ -362,6 +386,8 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 facts={facts} total={factsTotal ?? 0}
                 loading={factsLoading} error={factsError}
                 selectedFactId={selectedFact?.id ?? null} onSelectFact={setSelectedFact}
+                channelName={channelName} showState={factState === 'all'}
+                onShowAll={otherStates ? () => { setFactState('all'); setCurrentPage(1); } : undefined}
               />
             </div>
             <Pagination page={currentPage} hasNext={factsHasNext ?? false} onPageChange={setCurrentPage} />
@@ -369,9 +395,10 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
           selectedFact && (
             <FactDetail
               fact={selectedFact}
+              channelName={channelName}
               onClose={clearSelection}
-              onDeleted={() => { clearSelection(); refreshFacts(); refreshStats(); }}
-              onUpdated={updated => { setSelectedFact(updated); refreshFacts(); }}
+              onDeleted={() => { clearSelection(); refreshFacts(); refreshStats(); refreshChannels(); }}
+              onUpdated={updated => { setSelectedFact(updated); refreshFacts(); refreshStats(); refreshChannels(); }}
               onNavigateEntity={id => { clearSelection(); setActiveArea('entities'); setSelectedEntityId(id); }}
             />
           ),
@@ -430,10 +457,10 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL_CHANNELS}>All channels</SelectItem>
+                <SelectItem value={ALL_CHANNELS}>Everything</SelectItem>
                 {channels.map(c => (
                   <SelectItem key={c.name} value={c.name}>
-                    {c.name} · {c.item_counts.facts} facts
+                    {c.label ?? c.name} · {c.item_counts.facts} facts
                   </SelectItem>
                 ))}
               </SelectContent>

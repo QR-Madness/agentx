@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +39,17 @@ _RECAP_INSTRUCTIONS = (
 def _redis():
     from .connections import RedisConnection
     return RedisConnection.get_client()
+
+
+def drop_cached_recaps(user_id: str) -> None:
+    """Drop the user's recaps of every channel: they may say what has just been forgotten. The
+    next learning pass writes new ones. Best effort."""
+    try:
+        client = _redis()
+        for key in client.scan_iter(match=_key(re.sub(r"([*?\[\]\\])", r"\\\1", user_id), "*")):
+            client.delete(key)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"recap: could not be dropped: {e}")
 
 
 def _key(user_id: str, channel: str) -> str:
@@ -97,7 +109,7 @@ async def build_and_cache_user_recap(
 
     try:
         facts, _ = memory.semantic.list_facts(
-            user_id=user_id, channel=channel, offset=0, limit=max_facts, min_confidence=0.3
+            user_id=user_id, channel=channel, offset=0, limit=max_facts, min_confidence=0.3, state="in_use",
         )
     except Exception as e:  # noqa: BLE001
         logger.debug(f"recap: facts unavailable: {e}")

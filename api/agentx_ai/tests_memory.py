@@ -11475,7 +11475,7 @@ class SemanticContractTest(TestCase):
             set(found),
             {"id", "claim", "claim_hash", "confidence", "source", "source_turn_id", "channel", "created_at",
              "last_accessed", "access_count", "salience", "temporal_context", "superseded_at",
-             "superseded_by_id", "forgotten_at", "flagged_for_review", "entity_ids"},
+             "superseded_by_id", "forgotten_at", "state", "flagged_for_review", "entity_ids"},
         )
         self.assertEqual(
             (found["claim"], found["claim_hash"], found["confidence"], found["source"], found["source_turn_id"],
@@ -11890,6 +11890,47 @@ class SemanticContractTest(TestCase):
         self.assertEqual(names(search="ROOM"), (["East Room"], 1))
         self.assertEqual(names(entity_type="Person"), (["Ada Lovelace"], 1))
         self.assertEqual(names(limit=1, offset=1), (["East Room"], 4))
+
+    def test_facts_say_what_became_of_them(self):
+        tuesdays = self._fact("The committee meets on Tuesdays", confidence=0.9)
+        tea = self._fact("Tea is served at four", confidence=0.8)
+        self._fact("Minutes are printed", confidence=0.7)
+        self._fact("Another user's fact", confidence=0.99, user=self.grace)
+        mondays = Fact(claim="The committee meets on Mondays", source="extraction", confidence=0.6, embedding=tuesdays.embedding)
+        self.semantic.supersede_fact(tuesdays.id, mondays, self.ada, channel=self.channel, reason="the user said so")
+        self.semantic.forget_fact(tea.id, self.ada, channel=self.channel)
+        in_use = ["Minutes are printed", "The committee meets on Mondays"]
+        for state, claims in (("in_use", in_use), ("replaced", [tuesdays.claim]), ("forgotten", [tea.claim]),
+                              (None, [tea.claim, *in_use, tuesdays.claim])):
+            with self.subTest(state):
+                rows, total = self.semantic.list_facts(self.ada, channel=self.channel, state=state)
+                self.assertEqual(([row["claim"] for row in rows], total), (claims, len(claims)))
+                self.assertTrue(all(row["state"] == state for row in rows if state))
+        self.assertEqual({row["claim"]: row["replaced_by"] for row in rows if row["replaced_by"]}, {tuesdays.claim: mondays.claim})
+        self.assertEqual(self.semantic.get_fact_by_id(tea.id, self.ada)["state"], "forgotten")
+        self.assertEqual(self.semantic.count_facts(self.ada, self.channel), {"in_use": 2, "replaced": 1, "forgotten": 1})
+        self.assertEqual(self.semantic.count_facts(self.ada, self.channel, min_confidence=0.65, search="e"), {"in_use": 1, "replaced": 0, "forgotten": 1})
+
+    def test_a_forgotten_fact_can_be_brought_back(self):
+        """By its owner. One that a newer fact had replaced before stays replaced."""
+        tea = self._fact("Tea is served at four")
+        tuesdays = self._fact("The committee meets on Tuesdays")
+        mondays = Fact(claim="The committee meets on Mondays", source="extraction", confidence=0.6, embedding=tuesdays.embedding)
+        self.semantic.supersede_fact(tuesdays.id, mondays, self.ada, channel=self.channel, reason="the user said so")
+        for fact in (tea, tuesdays):
+            self.semantic.forget_fact(fact.id, self.ada, channel=self.channel)
+        self.assertFalse(self.semantic.bring_back_fact(tea.id, self.grace))
+        self.assertEqual([self.semantic.bring_back_fact(fact, self.ada) for fact in (tea.id, tuesdays.id, tea.id, "no-such-fact")], [True, True, False, False])
+        self.assertEqual([self.semantic.get_fact_by_id(fact.id, self.ada)["state"] for fact in (tea, tuesdays)], ["in_use", "replaced"])
+
+    def test_the_page_of_an_entity_shows_the_facts_in_use(self):
+        """Asked for that. The learning pass is shown all of them."""
+        self._cast()
+        kept, forgotten = (self._fact(claim, about=(self.chair,)) for claim in ("Ada Lovelace was born in spring", "Ada Lovelace likes tea"))
+        self.semantic.forget_fact(forgotten.id, self.ada, channel=self.channel)
+        def shown(**more) -> set[str]:
+            return {fact["id"] for fact in self.semantic.get_entity_facts_and_relationships(self.chair.id, self.ada, **more)["facts"]}
+        self.assertEqual((shown(in_use=True), shown()), ({kept.id}, {kept.id, forgotten.id}))
 
     def test_facts_are_listed_by_confidence_with_the_entities_they_are_about(self):
         self._cast()
@@ -13536,12 +13577,12 @@ class OverviewContractTest(TestCase):
             profile = self.overview.user_context(nobody, self.channel)
         self.assertEqual(profile, {"user": {"id": nobody}, "preferences": [], "expertise": [], "interests": []})
 
-    def test_the_counts_are_the_users_own_whatever_became_of_a_fact(self):
+    def test_the_counts_are_the_users_own_and_of_facts_in_use(self):
         self._seed()
         with self.scope.user_scope(self.ada) as session:
             session.execute(text("UPDATE memory_facts SET forgotten_at = NOW() WHERE channel = '_global'"))
         totals, by_channel = self.overview.counts(self.ada)
-        self.assertEqual(totals["facts"], 3)  # a forgotten fact is still on record
+        self.assertEqual((totals["facts"], by_channel.get("_global", {}).get("facts", 0)), (2, 0))
         self.assertEqual(self.overview.counts(self.grace)[0], {
             "entities": 0, "facts": 1, "strategies": 0, "procedures": 0, "turns": 1,
         })
@@ -13968,6 +14009,40 @@ class NothingSaidIsLostTest(LearningPassTestCase):
         self.assertEqual(held, [("Ada lives in Paris", False), ("Ada lives in Paris, Texas", True)])
 
 
+class RecapTest(LearningPassTestCase):
+    """The short text about the user that agents can ask for."""
+
+    def test_it_is_written_from_the_facts_in_use_and_dropped_when_one_is_forgotten_or_deleted(self):
+        from agentx_ai.kit.agent_memory import recap
+
+        tea, lamps = self._known("Tea is served at four"), self._known("Lamps are lit at dusk")
+        self._known("The hall is blue")
+        provider, registry = MagicMock(), MagicMock()
+        provider.complete = AsyncMock(return_value=MagicMock(content="A short text."))
+        registry.resolve_with_fallback.return_value = (provider, "a-model", None)
+        for user in (self.user, self.other):
+            self.addCleanup(recap.drop_cached_recaps, user)
+
+        def written() -> str:
+            """Write the recap. Returns what the model was shown for it."""
+            with patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+                self.assertEqual(asyncio.run(recap.build_and_cache_user_recap(self.memory)), "A short text.")
+            return provider.complete.call_args.args[0][1].content
+
+        def kept(user: str, *channels: str) -> list[bool]:
+            return [recap.get_cached_recap(user, channel) is not None for channel in channels]
+
+        recap.set_cached_recap(self.user, "elsewhere", "Tea is served at four.")
+        recap.set_cached_recap(self.other, self.channel, "Another user's text.")
+        self.assertIn("Tea is served at four", written())
+        self.assertEqual(kept(self.user, self.channel, "elsewhere"), [True, True])
+        self.memory.forget_fact(tea)
+        self.assertEqual(kept(self.user, self.channel, "elsewhere"), [False, False])
+        self.assertNotIn("Tea is served at four", written())
+        self.memory.delete_fact(lamps)
+        self.assertEqual((kept(self.user, self.channel), kept(self.other, self.channel)), ([False], [True]))
+
+
 class FactsSideBySideTest(LearningPassTestCase):
     """What becomes of a new fact next to the known ones. A fact is retired only when the model says that the new one
     contradicts it: not because the two are alike, are about the same person, or are both about the present."""
@@ -14303,6 +14378,18 @@ class CrossUserContractTest(TestCase):
         self.assertEqual(self.procedural.list_procedures(self.ada, channel=self.channel)[1], 0)
         self.assertEqual(self.semantic.get_fact_by_id(kept.id, self.ada)["id"], kept.id)  # another channel's
         self.assertEqual(self.store.delete_channel(self.channel, user_id=self.ada)["turns"], 0)
+
+    def test_the_channel_list_counts_the_facts_in_use(self):
+        """As the overview does. A channel that holds only a forgotten fact is still listed."""
+        tuesdays = self._fact(f"The committee meets on Tuesdays {self.tag}", axis=1)
+        mondays = Fact(claim=f"The committee meets on Mondays {self.tag}", source="extraction", embedding=self._direction(2))
+        self.semantic.supersede_fact(tuesdays.id, mondays, self.ada, channel=self.channel, reason="the user said so")
+        tea = self._fact(f"Tea is served at four {self.tag}", axis=3)
+        lamps = self._fact(f"Lamps are lit at dusk {self.tag}", axis=4, channel=f"elsewhere-{self.tag}")
+        for fact in (tea, lamps):
+            self.semantic.forget_fact(fact.id, self.ada)
+        self.assertEqual({row["channel"]: row["facts"] for row in self.store.list_channels(user_id=self.ada)},
+                         {self.channel: 1, f"elsewhere-{self.tag}": 0})
 
     # -- maintenance that is the same for everyone ------------------------------------
 

@@ -9,15 +9,16 @@ const TILES = [
   { key: 'entities', label: 'Entities', icon: Users },
   { key: 'facts', label: 'Facts', icon: FileText },
   { key: 'strategies', label: 'Strategies', icon: Zap },
-  { key: 'turns', label: 'Turns', icon: MessagesSquare },
+  { key: 'turns', label: 'Messages', icon: MessagesSquare },
 ] as const;
 
 export function OverviewPanel({
-  stats, loading, onOpenChannel,
+  stats, loading, onOpenChannel, channelName = name => name,
 }: {
   stats: MemoryStats | null | undefined;
   loading: boolean;
   onOpenChannel: (channel: string) => void;
+  channelName?: (channel: string) => string;
 }) {
   if (loading && !stats) {
     return <div className="memory-loading"><RefreshCw size={24} className="spin" /><p>Loading overview...</p></div>;
@@ -60,7 +61,7 @@ export function OverviewPanel({
               <span role="columnheader">Entities</span>
               <span role="columnheader">Facts</span>
               <span role="columnheader">Strategies</span>
-              <span role="columnheader">Turns</span>
+              <span role="columnheader">Messages</span>
             </div>
             {channels.map(([name, counts]) => (
               <button
@@ -71,7 +72,7 @@ export function OverviewPanel({
                 onClick={() => onOpenChannel(name)}
                 title={`Browse ${name} entities`}
               >
-                <span className="mem-channel-name" role="cell">{name}</span>
+                <span className="mem-channel-name" role="cell">{channelName(name)}</span>
                 <span role="cell">{counts.entities.toLocaleString()}</span>
                 <span role="cell">{counts.facts.toLocaleString()}</span>
                 <span role="cell">{counts.strategies.toLocaleString()}</span>

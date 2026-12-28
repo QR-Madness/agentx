@@ -417,7 +417,12 @@
 }
 
 .memory-list-header.facts-header {
-  grid-template-columns: 3fr 1fr 1fr 1fr 1fr;
+  grid-template-columns: 4fr 1.3fr 1.3fr 0.8fr 1fr;
+}
+
+.facts-with-state .memory-list-header.facts-header,
+.facts-with-state .fact-row {
+  grid-template-columns: 4fr 0.8fr 1.3fr 1.3fr 0.8fr 1fr;
 }
 
 .memory-list-header.strategies-header {
@@ -451,8 +456,35 @@
 }
 
 .fact-row {
-  grid-template-columns: 3fr 1fr 1fr 1fr 1fr;
-  cursor: default;
+  grid-template-columns: 4fr 1.3fr 1.3fr 0.8fr 1fr;
+}
+
+/* The chat's memory block has a class of this name, with a margin. */
+.fact-row .fact-claim {
+  margin: 0;
+}
+
+/* A fact in use is the normal case and stays plain; the other two say what became of it. */
+.fact-origin,
+.fact-sureness,
+.fact-state {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.fact-state--replaced,
+.fact-state--forgotten {
+  justify-self: start;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.fact-state-note {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .strategy-row {

@@ -1328,7 +1328,8 @@ GET  /api/memory/channels
 POST /api/memory/channels
 ```
 
-**GET** — List all channels with item counts per type.
+**GET** — List all channels with item counts per type. Of the facts, those in use count. `label` is the
+name people use for a channel, such as "Regular chats" or "Project: Garden".
 
 **Response:**
 ```json
@@ -1336,6 +1337,7 @@ POST /api/memory/channels
   "channels": [
     {
       "name": "_global",
+      "label": "All chats",
       "is_default": true,
       "item_counts": {
         "turns": 42,
@@ -1437,6 +1439,10 @@ GET /api/memory/facts
 | `limit` | int | 20 | Items per page (max 100) |
 | `min_confidence` | float | 0.0 | Minimum confidence (0.0–1.0) |
 | `search` | string | — | Text search on fact claim |
+| `state` | string | — | `in_use`, `replaced` or `forgotten`; without it, or with `all`, facts of every state |
+
+The answer has `counts`: how many facts the other filters leave in each state. Each fact has its `state`,
+and a replaced one has `replaced_by`, the claim that took its place.
 
 ### List Strategies
 
@@ -1662,7 +1668,7 @@ Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (p
 |----------|--------|-------------|
 | `/api/memory/entities/{entity_id}` | GET | Single entity detail |
 | `/api/memory/facts/{fact_id}` | GET | Single fact detail |
-| `/api/memory/facts/{fact_id}/remember` | POST | Boost a fact's salience ("remember this"); `{to?}` clamped to [0,1] |
+| `/api/memory/facts/{fact_id}/remember` | POST | Make a fact a key fact ("remember this"), and bring it back if it was forgotten; `{to?}` clamped to [0,1] |
 | `/api/memory/facts/{fact_id}/forget` | POST | Forget a fact — soft-retire (default) or `{hard:true}` to delete |
 | `/api/memory/facts/{fact_id}/entities` | POST/DELETE | Link/unlink an entity to a fact (`{entity_id}`, ABOUT edge); returns the fact's updated `{id,name,type}` entity list |
 | `/api/memory/facts/{fact_id}/provenance` | GET | Where the fact was learned (origin conversation + turn snippet) |

@@ -16,6 +16,9 @@ const api = vi.hoisted(() => ({
   listMemoryFacts: vi.fn(),
   listMemoryStrategies: vi.fn(),
   listMemoryProcedures: vi.fn(),
+  rememberMemoryFact: vi.fn(),
+  forgetMemoryFact: vi.fn(),
+  deleteMemoryFact: vi.fn(),
 }));
 
 vi.mock('../../lib/api', async importOriginal => ({
@@ -235,4 +238,115 @@ describe('MemoryWorkbench — what Extract asks before it runs', () => {
       expect(await ask(left)).toHaveTextContent(told);
     },
   );
+});
+
+describe('MemoryWorkbench — the facts by what became of them', () => {
+  /** What the server holds. The numbers of the overview and of the picker cover the facts in use. */
+  let held: MemoryFact[];
+  const inState = (state?: string) => held.filter(f => !state || state === 'all' || f.state === state);
+  const counts = () => ({
+    in_use: inState('in_use').length, replaced: inState('replaced').length, forgotten: inState('forgotten').length,
+  });
+  const facts = (n: number, state: MemoryFact['state'] = 'in_use'): MemoryFact[] =>
+    Array.from({ length: n }, (_, i) => ({ ...fact, id: `${state}-${i + 1}`, claim: `Claim ${i + 1}, ${state}`, entities: [], state }));
+
+  beforeEach(() => {
+    held = facts(3);
+    const become = (id: string, state: MemoryFact['state']) => {
+      held = held.map(f => (f.id === id ? { ...f, state } : f));
+      return held.find(f => f.id === id);
+    };
+    api.getMemoryStats.mockImplementation(async () => {
+      const row = { entities: 0, facts: counts().in_use, strategies: 0, turns: 4 };
+      return { totals: row, by_channel: { _default: row } };
+    });
+    api.listMemoryChannels.mockImplementation(async () => ({ channels: [{
+      name: '_default', label: 'Regular chats', is_default: false,
+      item_counts: { turns: 4, entities: 0, facts: counts().in_use, strategies: 0, goals: 0 },
+    }] }));
+    api.listMemoryFacts.mockImplementation(async ({ page: at = 1, state }: { page?: number; state?: string }) => {
+      const found = inState(state);
+      return { facts: found.slice((at - 1) * 20, at * 20), total: found.length, has_next: at * 20 < found.length, counts: counts() };
+    });
+    api.rememberMemoryFact.mockImplementation(async (id: string) => ({ fact: become(id, 'in_use') }));
+    api.forgetMemoryFact.mockImplementation(async (id: string) => (
+      { success: true, mode: 'soft', fact_id: id, fact: become(id, 'forgotten') }));
+    api.deleteMemoryFact.mockImplementation(async (id: string) => { held = held.filter(f => f.id !== id); return { deleted: true }; });
+  });
+
+  async function openFacts() {
+    const user = await openWorkbench();
+    await user.click(areaTab('Facts'));
+    await screen.findByText('Claim 1, in_use');
+    return user;
+  }
+  /** The filter's options, and the choice of one. */
+  async function choose(option: RegExp) {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Which facts' }));
+    const offered = (await screen.findAllByRole('option')).map(o => o.textContent);
+    fireEvent.click(screen.getByRole('option', { name: option }));
+    return offered;
+  }
+  const lastAsked = () => api.listMemoryFacts.mock.lastCall?.[0];
+
+  it('asks for the facts in use first, then for those the filter names, and starts over on another tab', async () => {
+    held = [...facts(3), ...facts(2, 'replaced'), ...facts(1, 'forgotten')];
+    const user = await openFacts();
+    expect(lastAsked()).toMatchObject({ state: 'in_use', page: 1 });
+
+    expect(await choose(/^Replaced/)).toEqual(['In use (3)', 'Replaced (2)', 'Forgotten (1)', 'All facts (6)']);
+    expect(await screen.findByText('Claim 2, replaced')).toBeInTheDocument();
+    expect(lastAsked()).toMatchObject({ state: 'replaced', page: 1 });
+
+    await user.click(areaTab('Overview'));
+    await user.click(areaTab('Facts'));
+    expect(await screen.findByText('Claim 1, in_use')).toBeInTheDocument();
+    expect(lastAsked()).toMatchObject({ state: 'in_use' });
+  });
+
+  it.each([['Forget', 2], ['Delete', 2]])('has the new numbers in the overview and the picker after %s', async (action, left) => {
+    const user = await openFacts();
+    await user.click(screen.getByText('Claim 1, in_use'));
+    await user.click(screen.getByRole('button', { name: action }));
+    await user.click(screen.getByRole('button', { name: /Confirm/ }));
+    await waitFor(() => expect(screen.queryByText('Claim 1, in_use', { selector: '.fact-claim' })).toBeNull());
+
+    await user.click(areaTab('Overview'));
+    const row = (await screen.findByText('Regular chats', { selector: '.mem-channel-name' })).parentElement;
+    await waitFor(() => expect(row).toHaveTextContent(`Regular chats0${left}04`));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Memory channel' }));
+    expect(await screen.findByRole('option', { name: `Regular chats · ${left} facts` })).toBeInTheDocument();
+  });
+
+  it('goes back a page when the last fact of a page is forgotten', async () => {
+    held = facts(21);
+    const user = await openFacts();
+    await user.click(screen.getByRole('button', { name: /Next/ }));
+    await user.click(await screen.findByText('Claim 21, in_use'));
+    await user.click(screen.getByRole('button', { name: 'Forget' }));
+    await user.click(screen.getByRole('button', { name: /Confirm/ }));
+
+    expect(await screen.findByText('Claim 20, in_use')).toBeInTheDocument();
+    expect(screen.getByText('Page 1')).toBeInTheDocument();
+    // The page of the fact stays open, and Remember brings it back.
+    await user.click(screen.getByRole('button', { name: 'Remember' }));
+    await waitFor(() => expect(counts()).toEqual({ in_use: 21, replaced: 0, forgotten: 0 }));
+  });
+
+  it('leads from an empty list to all facts, when another state has some', async () => {
+    held = facts(2, 'forgotten');
+    const user = await openWorkbench();
+    await user.click(areaTab('Facts'));
+    await user.click(await screen.findByRole('button', { name: 'Show all facts' }));
+    expect(await screen.findByText('Claim 2, forgotten')).toBeInTheDocument();
+    expect(lastAsked()).toMatchObject({ state: 'all', page: 1 });
+
+    held = [];
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('No facts found')).toBeInTheDocument();
+    await choose(/^In use/);
+    await waitFor(() => expect(lastAsked()).toMatchObject({ state: 'in_use' }));
+    expect(await screen.findByText('No facts found')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show all facts' })).toBeNull();
+  });
 });
