@@ -5,10 +5,11 @@
  * you nothing about the other ~200 knobs or which of them you'd already moved.
  * This answers the three questions someone actually arrives with.
  *
- * **What am I looking for?** A search box driving the same shared query as the
- * nav's, with its results inline — because on mobile the nav is a full-screen
- * takeover, so a landing page whose only search lives in the nav isn't a
- * landing page at all.
+ * **What am I looking for?** Results for the shared query, inline. The box itself
+ * is here only on a narrow screen, where the nav is a full-screen takeover and a
+ * landing page whose only search lives in the nav isn't a landing page at all.
+ * Beside the nav it would be a second box for the same thing, and so would the
+ * list of every screen (`settings-overview-narrow`).
  *
  * **Is this thing set up?** A short setup list for the handful of things
  * nothing else works without. Every row's state is read from the manifest — a
@@ -25,11 +26,12 @@
  * second write path from a list — no context, no undo — is worse.
  */
 
-import { Compass, RefreshCw, Search, TriangleAlert, Check, CornerDownRight } from 'lucide-react';
+import { ArrowUpRight, Compass, Plug, RefreshCw, Search, TriangleAlert, Check, CornerDownRight } from 'lucide-react';
 import { Button, Card, SectionHeader } from '../../ui';
 import { SECTION_HIERARCHY, getAllSections } from './index';
 import { useSettingsManifest } from '../SettingsManifestContext';
 import { useSharedSettingsSearch } from '../SettingsSearchContext';
+import { TOOLS_ENTRY } from '../hooks/useSettingsSearch';
 import { humanizeSettingKey } from '../settingLabel';
 import { DEFAULT_MODEL_SECTION, DEFAULT_MODEL_SETTING, DEFAULT_MODEL_WHY } from '../defaultModel';
 import type { SettingsManifestEntry } from '../../../lib/api';
@@ -38,6 +40,8 @@ interface OverviewSectionProps {
   onNavigate?: (sectionId: string) => void;
   /** Navigate to a section and land on the specific control. */
   onFocusSetting?: (sectionId: string, settingId: string) => void;
+  /** Open Connectors & Tools, a surface of its own that people look for here. */
+  onOpenTools?: () => void;
 }
 
 /**
@@ -87,7 +91,7 @@ const SETUP_STEPS: {
   {
     id: 'provider',
     label: 'Connect a model provider',
-    why: 'Nothing else works until at least one backend can be reached.',
+    why: 'Your agents need one to answer.',
     section: 'providers',
     keys: [
       'config:providers.anthropic.api_key',
@@ -132,7 +136,7 @@ const SETUP_STEPS: {
   },
 ];
 
-export default function OverviewSection({ onNavigate, onFocusSetting }: OverviewSectionProps) {
+export default function OverviewSection({ onNavigate, onFocusSetting, onOpenTools }: OverviewSectionProps) {
   const manifest = useSettingsManifest();
   const search = useSharedSettingsSearch();
   const sectionLabels = new Map(getAllSections().map(s => [s.id, s.label]));
@@ -162,6 +166,7 @@ export default function OverviewSection({ onNavigate, onFocusSetting }: Overview
   // rather than becoming a permanent row of ticks.
   const showSetup = Boolean(manifest) && !manifest?.loading && steps.some(s => !s.done);
   const isSearching = Boolean(search?.isSearching);
+  const toolsFound = onOpenTools && search?.toolsMatch;
 
   return (
     <div className="settings-section fade-in">
@@ -170,13 +175,13 @@ export default function OverviewSection({ onNavigate, onFocusSetting }: Overview
         title="Overview"
         description={
           manifest?.sections.get('overview')?.help?.summary
-          ?? "What you've changed, and where everything lives."
+          ?? "What still needs setting up, and what you've changed."
         }
       />
 
       {/* --- Search ------------------------------------------------------ */}
       {search && (
-        <div className="settings-overview-search">
+        <div className="settings-overview-search settings-overview-narrow">
           <Search size={16} className="settings-overview-search-icon" />
           <input
             type="search"
@@ -225,10 +230,23 @@ export default function OverviewSection({ onNavigate, onFocusSetting }: Overview
             </>
           )}
 
-          {search.filtered.length > 0 && (
+          {(search.filtered.length > 0 || toolsFound) && (
             <>
               <h3 className="settings-section-title">Sections</h3>
               <ul className="settings-overview-list">
+                {toolsFound && (
+                  <li>
+                    <button type="button" className="settings-overview-row-btn" onClick={onOpenTools}>
+                      <span className="settings-overview-key">
+                        {TOOLS_ENTRY.label}
+                        <span className="settings-overview-summary">{TOOLS_ENTRY.summary}</span>
+                      </span>
+                      <span className="settings-overview-values">
+                        <ArrowUpRight size={14} aria-hidden="true" />
+                      </span>
+                    </button>
+                  </li>
+                )}
                 {search.filtered.map(section => (
                   <li key={section.id}>
                     <button
@@ -281,10 +299,12 @@ export default function OverviewSection({ onNavigate, onFocusSetting }: Overview
                         {step.done && <Check size={12} />}
                       </span>
                       <span className="settings-overview-key">
-                        {step.label}
-                        {step.optional && !step.done && (
-                          <span className="settings-overview-optional"> · optional</span>
-                        )}
+                        <span>
+                          {step.label}
+                          {step.optional && !step.done && (
+                            <span className="settings-overview-optional"> · optional</span>
+                          )}
+                        </span>
                         <span className="settings-overview-summary">{step.why}</span>
                       </span>
                       <span className="settings-overview-values">
@@ -319,7 +339,7 @@ export default function OverviewSection({ onNavigate, onFocusSetting }: Overview
                 <div>
                   <p>Couldn't load the settings registry.</p>
                   <p className="settings-overview-note">
-                    Every section below still works — only this summary needs it.
+                    Every section still works — only this summary needs it.
                   </p>
                 </div>
                 <Button variant="secondary" onClick={() => manifest.refresh()}>
@@ -390,9 +410,28 @@ export default function OverviewSection({ onNavigate, onFocusSetting }: Overview
           </section>
 
           {/* --- Where everything lives --------------------------------- */}
-          <section className="settings-overview-block">
+          <section className="settings-overview-block settings-overview-narrow">
             <h3 className="settings-section-title">Everything else</h3>
             <div className="settings-overview-tiles">
+              {onOpenTools && (
+                <Card className="settings-overview-tile">
+                  <div className="settings-overview-tile-head">
+                    <Plug size={16} />
+                    <span>Tools</span>
+                  </div>
+                  <ul className="settings-overview-tile-list">
+                    <li>
+                      <button type="button" className="settings-overview-link" onClick={onOpenTools}>
+                        <span className="settings-overview-link-head">
+                          <span>{TOOLS_ENTRY.label}</span>
+                          <ArrowUpRight size={14} aria-hidden="true" />
+                        </span>
+                        <span className="settings-overview-summary">{TOOLS_ENTRY.summary}</span>
+                      </button>
+                    </li>
+                  </ul>
+                </Card>
+              )}
               {Object.entries(SECTION_HIERARCHY)
                 .filter(([id]) => id !== 'home')
                 .map(([categoryId, category]) => (

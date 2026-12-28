@@ -113,6 +113,19 @@ beforeEach(() => {
   mockManifest.mockResolvedValue(manifest());
 });
 
+describe('OverviewSection — Connectors & Tools', () => {
+  it('is in the list of screens and in the results of a search', async () => {
+    const onOpenTools = vi.fn();
+    renderOverview({ onOpenTools });
+    const entry = () => screen.getByRole('button', { name: /^Connectors & Tools/ });
+    await userEvent.click(entry());
+    await userEvent.type(screen.getByLabelText('Search every setting'), 'mcp server');
+    await userEvent.click(entry());
+    expect(onOpenTools).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Nothing matches/)).toBeNull();
+  });
+});
+
 describe('OverviewSection — what you have changed', () => {
   it('lists changed settings under their section and lands on the control', async () => {
     const onFocusSetting = vi.fn();
@@ -183,8 +196,8 @@ describe('OverviewSection — the Global Default Model step', () => {
     expect(await setupStepLabels()).toEqual([
       'Connect a model provider',
       'Choose a Global Default Model',
-      'Pick a model for each role',
-      'Add a web-search key',
+      'Pick a model for each role · optional',
+      'Add a web-search key · optional',
     ]);
   });
 

@@ -57,7 +57,7 @@ Then apply it with **Up** in the dashboard; a restart doesn't re-read `.env`.
 
 ## 3 · Your first conversation
 
-1. Open **Settings → Model Providers** and add your API key. Keys are stored on your server, never
+1. Open **Settings** (the gear in the top bar) **→ Model Providers** and add your API key. Keys are stored on your server, never
    in the client.
 2. Open **Settings → Model Roles** and set the **Global Default Model**. Every agent without a
    model of its own uses it; without one, new conversations fall back to LM Studio and stop with

@@ -1,8 +1,11 @@
 /**
  * TopBar — Horizontal navigation bar with logo, page pills, and toolbar icons
  *
- * Lightning icon (right toolbar) opens the consolidation menu with live SSE
- * progress and pulses while consolidation is active. Conversations are reached
+ * The gear (right toolbar) opens Settings, which leads on to Connectors & Tools.
+ * Lightning icon opens the consolidation menu with live SSE progress and pulses
+ * while consolidation is active. On a phone the bar is a dock: the pages, search
+ * and the gear, joined by the bolt and the plans icon only while something runs.
+ * Focus mode is entered from the command palette there. Conversations are reached
  * from the chat-page sidebar (desktop) / its mobile header toggle + the command
  * palette — the old TopBar conversation switchers were removed.
  */
@@ -19,6 +22,7 @@ import {
   Search,
   Radar,
   FolderKanban,
+  Settings,
 } from 'lucide-react';
 import { GalaxyIcon } from '../components/common/GalaxyIcon';
 import { MemoryIcon } from '../components/common/MemoryIcon';
@@ -99,7 +103,7 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
 
   return (
     <header
-      className={`top-bar${isMac ? ' top-bar--mac' : ''}${focusMode ? ' top-bar--focus' : ''}`}
+      className={`top-bar${isMac ? ' top-bar--mac' : ''}${showWindowControls ? ' top-bar--windowed' : ''}${focusMode ? ' top-bar--focus' : ''}`}
       data-tauri-drag-region
     >
       {/* Left: Logo (edit profile) */}
@@ -123,6 +127,9 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
             // Tab semantics: while a tab-surface (Deck/Memory) is open it holds the
             // selection — the underlying page pill goes quiet until it closes.
             className={`nav-pill ${activePage === item.id && !deckOpen && !memoryOpen && !projectsOpen ? 'active' : ''}`}
+            // A narrow bar hides the label (TopBar.css), and the name has to stay.
+            aria-label={item.label}
+            title={item.label}
             onClick={() => {
               // Tab behavior: navigating to a page dismisses an open tab-surface
               // (shared with the palette and ⌘T through lib/surfaces). One that
@@ -133,7 +140,7 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
             }}
           >
             {item.icon}
-            <span>{item.label}</span>
+            <span className="nav-pill-label">{item.label}</span>
           </button>
         ))}
         {!isMobile && (
@@ -142,11 +149,12 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
             <button
               className={`nav-pill relative ${deckOpen ? 'active' : ''}`}
               onClick={toggleDeck}
+              aria-label="Deck"
               aria-pressed={deckOpen}
               title={deckOpen ? 'Close the Command Deck' : 'Open the Command Deck'}
             >
               <Radar size={16} />
-              <span>Deck</span>
+              <span className="nav-pill-label">Deck</span>
               {runsActive && !deckOpen && (
                 <span
                   className="absolute right-1.5 top-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-accent"
@@ -157,20 +165,22 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
             <button
               className={`nav-pill ${memoryOpen ? 'active' : ''}`}
               onClick={toggleMemory}
+              aria-label="Memory"
               aria-pressed={memoryOpen}
               title={memoryOpen ? 'Close Memory' : 'Open Memory'}
             >
               <MemoryIcon size={16} />
-              <span>Memory</span>
+              <span className="nav-pill-label">Memory</span>
             </button>
             <button
               className={`nav-pill ${projectsOpen ? 'active' : ''}`}
               onClick={toggleProjects}
+              aria-label="Projects"
               aria-pressed={projectsOpen}
               title={projectsOpen ? 'Close Projects' : 'Open Projects'}
             >
               <FolderKanban size={16} />
-              <span>Projects</span>
+              <span className="nav-pill-label">Projects</span>
             </button>
           </>
         )}
@@ -182,13 +192,15 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
       {/* Right: live indicators + ⌘K + Focus + Workspace menu + window controls */}
       <div className="top-bar-right">
         {/* Consolidation lightning — pulses as a live indicator when active; opens the drawer */}
-        <button
-          className={`toolbar-icon toolbar-icon-lightning ${consolidation.isActive ? 'pulsing' : ''}`}
-          onClick={() => openModal(SURFACES.consolidation)}
-          title="Memory consolidation"
-        >
-          <Zap size={18} />
-        </button>
+        {(!isMobile || consolidation.isActive) && (
+          <button
+            className={`toolbar-icon toolbar-icon-lightning ${consolidation.isActive ? 'pulsing' : ''}`}
+            onClick={() => openModal(SURFACES.consolidation)}
+            title="Memory consolidation"
+          >
+            <Zap size={18} />
+          </button>
+        )}
 
         {/* Plans: live indicator only while plans are running */}
         {activePlanCount > 0 && (
@@ -217,15 +229,27 @@ export function TopBar({ activePage, onPageChange }: TopBarProps) {
           )}
         </button>
 
-        {/* Focus / Zen mode */}
+        {/* Settings — a visible way in, for whoever doesn't know the palette yet */}
         <button
-          className={`toolbar-icon toolbar-focus ${focusMode ? 'active' : ''}`}
-          onClick={toggleFocusMode}
-          title={focusMode ? 'Exit focus mode' : 'Focus mode'}
-          aria-label={focusMode ? 'Exit focus mode' : 'Focus mode'}
+          className="toolbar-icon toolbar-settings"
+          onClick={() => openModal(SURFACES.settings)}
+          title={`Settings (${isMac ? '⌘' : 'Ctrl'} ,)`}
+          aria-label="Settings"
         >
-          {focusMode ? <EyeOff size={18} /> : <Eye size={18} />}
+          <Settings size={18} />
         </button>
+
+        {/* Focus / Zen mode. A phone enters it from the palette; here it has the way out. */}
+        {(!isMobile || focusMode) && (
+          <button
+            className={`toolbar-icon toolbar-focus ${focusMode ? 'active' : ''}`}
+            onClick={toggleFocusMode}
+            title={focusMode ? 'Exit focus mode' : 'Focus mode'}
+            aria-label={focusMode ? 'Exit focus mode' : 'Focus mode'}
+          >
+            {focusMode ? <EyeOff size={18} /> : <Eye size={18} />}
+          </button>
+        )}
 
         {showWindowControls && <WindowControls />}
       </div>

@@ -436,6 +436,7 @@
 
 /* ── Overview (the landing section) ── */
 .settings-overview-block {
+  margin-top: 16px;
   margin-bottom: 32px;
 }
 
@@ -633,12 +634,23 @@
   font-weight: 600;
 }
 
+/* What the nav shows as well: only where the nav is a takeover (max-width: 768px). */
+@media (min-width: 769px) {
+  .settings-section .settings-overview-narrow { display: none; }
+}
+
+/* An entry that leaves Settings for a surface of its own. */
+.nav-item-leaves {
+  margin-left: auto;
+  color: var(--text-tertiary);
+}
+
 /* Search hero — the landing page's own way in, sharing the nav's query. */
 .settings-overview-search {
   position: relative;
   display: flex;
   align-items: center;
-  margin-bottom: 24px;
+  margin: 12px 0 8px;
 }
 
 .settings-overview-search-icon {

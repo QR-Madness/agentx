@@ -3492,7 +3492,7 @@ config:
 
 sections:
   overview:
-    summary: What you've changed, and where everything lives.
+    summary: What still needs setting up, and what you've changed.
     what: >-
       The landing page for settings. It reads the settings manifest — the same
       declaration the API validates writes against — so the list of what you've

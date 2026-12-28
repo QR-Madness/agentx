@@ -7,8 +7,8 @@
  * - Smooth Framer Motion animations
  * - Parallax background effects
  *
- * Opens on Overview, which answers "where do I start" — what you've changed
- * from the defaults, and where everything lives. It used to open on Model
+ * Opens on Overview, which answers "where do I start" — what still needs setting
+ * up, and what you've changed from the defaults. It used to open on Model
  * Providers, so the first thing anyone saw was an API-key admin page.
  */
 
@@ -22,7 +22,8 @@ import { SettingsManifestProvider } from './SettingsManifestContext';
 import { SettingsSearchProvider } from './SettingsSearchContext';
 import { ParallaxBackground } from './animations/ParallaxBackground';
 import { backdropVariants, containerVariants } from './animations/transitions';
-import { useEscapeToClose } from '../../contexts/ModalContext';
+import { useEscapeToClose, useModal } from '../../contexts/ModalContext';
+import { SURFACES } from '../../lib/surfaces';
 import './UnifiedSettings.css';
 
 interface UnifiedSettingsProps {
@@ -40,6 +41,13 @@ export function UnifiedSettings({
   const { activeSection, navigateTo, focusSettingIn, focus } =
     useSettingsNavigation(initialSection, focusSetting);
   const [isNavOpen, setIsNavOpen] = useState(false);
+  const { openModal } = useModal();
+
+  // Opens over Settings; closing it comes back here.
+  const openTools = () => {
+    openModal(SURFACES.tools);
+    setIsNavOpen(false);
+  };
 
   // ESC closes Settings while it is the top of the modal stack.
   useEscapeToClose(onClose, isOpen);
@@ -124,12 +132,14 @@ export function UnifiedSettings({
                       focusSettingIn(sectionId, settingId);
                       setIsNavOpen(false);
                     }}
+                    onOpenTools={openTools}
                     onClose={() => setIsNavOpen(false)}
                   />
                   <SettingsContent
                     activeSection={activeSection}
                     onNavigate={navigateTo}
                     onFocusSetting={focusSettingIn}
+                    onOpenTools={openTools}
                     focus={focus}
                   />
                 </div>
