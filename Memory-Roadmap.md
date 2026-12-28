@@ -233,7 +233,7 @@ sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`a
 - ✅ The assembler is now a **ledger**: each contributor registers a `LedgerBlock(priority,
   min_tokens, max_tokens, shrink_fn, mandatory)`; `assemble_ledger` allocates by priority,
   shrinking then dropping under pressure. Ships `shrink_tail` / `shrink_lines_newest_n` (checkpoints
-  → newest N) / `shrink_memory_to_facts` (memory bundle → facts-only). `assemble_turn_context` is now
+  → newest N) / `shrink_memory` (memory bundle → key procedures and facts). `assemble_turn_context` is now
   a thin **wrapper** (all-mandatory blocks) so the other callers stay byte-identical.
 - ✅ **Foundation #3 landed here**: the key facts (`AgentMemory.get_salient_core` →
   cheap non-vector `ORDER BY salience`, maintained-not-searched) is a high-priority persistent block

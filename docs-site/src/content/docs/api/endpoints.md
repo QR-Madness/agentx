@@ -310,7 +310,7 @@ Async health check of all configured providers.
 }
 ```
 
-`status` is `"healthy"` if all pass, `"degraded"` if any fail.
+`status` is `"healthy"` if all pass, `"degraded"` if any fail. A provider is `"healthy"` when it answered a request for its models, and `"unhealthy"` when it did not, with the reason in `error`. Being busy, or refusing this key the list alone (`429`, `403`, `404`), counts as an answer. A list that was fetched is kept for five minutes (for Anthropic, an hour), and until then a provider that has stopped answering still reads as healthy.
 
 ### Provider Catalog
 

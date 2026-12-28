@@ -511,6 +511,22 @@ class ProviderConfig:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+# What a provider at work can answer to a request for its models too: this key may chat and not
+# list them (403), there is no list (404, behind a proxy), or there were many requests (429).
+_AT_WORK = frozenset({403, 404, 429})
+
+
+def health_failure(provider: str, error: Exception) -> dict[str, Any] | None:
+    """What a health check reports when the list of models could not be had, or None when the
+    answer is one that a provider at work gives too."""
+    status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
+    if status in _AT_WORK:
+        return None
+    reason = str(error) or type(error).__name__
+    logger.error(f"{provider} health check failed: {reason}")
+    return {"status": "unhealthy", "error": reason}
+
+
 class ModelProvider(ABC):
     """
     Abstract base class for model providers.

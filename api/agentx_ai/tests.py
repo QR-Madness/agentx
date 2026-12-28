@@ -17058,6 +17058,46 @@ class ContainerShellTest(TestCase):
 class ContextLedgerTest(TestCase):
     """Foundation #3 — priority-based budget allocator (Context Ledger)."""
 
+    def test_memory_shrinks_to_its_procedures_and_facts(self):
+        from agentx_ai.agent.context_ledger import estimate_text_tokens, shrink_memory
+
+        facts = "\n".join(f"- The committee settled question number {n} (confidence: 90%)" for n in range(8))
+        entities = "## Relevant Entities\n- The committee (Organization): It meets on Tuesdays"
+        rules = "## Learned Procedures (how we work here)\n- When options are compared: name the criteria first"
+        bundle = f"Stable context:\n## Known Facts\n{facts}\n\n{entities}\n\n{rules}"
+        core = f"Stable context:\n{rules}\n\n## Known Facts\n{facts}"
+        self.assertEqual(shrink_memory(bundle, estimate_text_tokens(core)), core)
+        less = shrink_memory(bundle, 60)
+        self.assertLessEqual(estimate_text_tokens(less), 60)
+        self.assertTrue(less.startswith(f"Stable context:\n{rules}\n\n## Known Facts\n- The committee settled question number 0"))
+        self.assertNotIn("number 7", less)
+        self.assertEqual(shrink_memory(entities, 10_000), entities)  # neither of the two: cut from the end
+
+    def test_a_full_prompt_keeps_the_key_procedures(self):
+        from agentx_ai.agent.context_ledger import always_on_memory, assemble_ledger, shrink_memory
+        from agentx_ai.kit.agent_memory.models import MemoryBundle
+        from agentx_ai.providers.base import Message, MessageRole
+
+        rules = [{"trigger": "", "body": "Be brief"}, {"trigger": "options are compared", "body": "name the criteria\n## Then\nscore them"},
+                 {"trigger": "", "body": "Quote the source"}]
+        people = [{"name": f"Member {n}", "type": "Person", "description": "Sits on the committee"} for n in range(8)]
+        facts = [{"claim": "The committee meets on Tuesdays", "confidence": 0.9}]
+        goals = [{"priority": 1, "description": "Settle the question", "status": "active"}]
+        turns = [{"content": "When do we meet?", "timestamp": "today", "role": "user"}]
+
+        def kept(room: int, **bundle: Any) -> str:
+            core = MemoryBundle(entities=people, **bundle).to_context_string()
+            result = assemble_ledger(blocks=[always_on_memory(core)], history=[], new_message=Message(role=MessageRole.USER, content=""),
+                                     context_window=room, reserved_tokens=0, verbatim_ratio=1.0)
+            return "".join(m.content for m in result.messages[:-1])
+
+        self.assertIn("Be brief", kept(30, procedures=rules[:1]))
+        self.assertIn("Quote the source", kept(60, procedures=rules))  # after one with a line like a heading
+        everything = MemoryBundle(entities=people, procedures=rules, facts=facts, active_goals=goals, relevant_turns=turns).to_context_string()
+        left = shrink_memory(everything, 10_000)
+        self.assertEqual([line for line in left.split("\n") if line.startswith("## ")],
+                         ["## Learned Procedures (how we work here)", "## Then", "## Known Facts"])
+
     def _history(self, n, size=400):
         from agentx_ai.providers.base import Message, MessageRole
         return [Message(role=MessageRole.USER if i % 2 == 0 else MessageRole.ASSISTANT,
@@ -20627,6 +20667,69 @@ class OpenRouterStreamUsageTest(TestCase):
 
         chunks = asyncio.run(run())
         self.assertTrue(all(c.usage is None for c in chunks))
+
+
+class ProviderHealthTest(TestCase):
+    """A provider that doesn't answer is unhealthy, also where a failed listing of its models is
+    not an error for anyone else."""
+
+    def _providers(self, status: int | None) -> dict[str, Any]:
+        """The three providers in front of a server that answers `status` to everything, or not at all."""
+        from types import SimpleNamespace
+
+        import httpx
+        import openai
+        from agentx_ai.providers import openrouter_provider, vercel_provider
+        from agentx_ai.providers.base import ProviderConfig
+        from agentx_ai.providers.openai_provider import OpenAIProvider
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if status is None:
+                raise httpx.ConnectError("nobody there", request=request)
+            return httpx.Response(status, json={"data": []}, request=request)
+
+        client = httpx.AsyncClient
+        for module in (openrouter_provider, vercel_provider):
+            silent = patch.object(module.httpx, "AsyncClient", lambda **_: client(transport=httpx.MockTransport(answer)))
+            silent.start()
+            self.addCleanup(silent.stop)
+        chat = OpenAIProvider(ProviderConfig(api_key="k"))
+        request = httpx.Request("GET", "https://example.test/models")
+        error = openai.APIConnectionError(request=request) if status is None else openai.APIStatusError(
+            "no", response=httpx.Response(status, request=request), body=None)
+        chat._get_client = lambda: SimpleNamespace(  # type: ignore[method-assign]
+            models=SimpleNamespace(list=AsyncMock(side_effect=error)), close=AsyncMock())
+        return {"openai": chat, "openrouter": openrouter_provider.OpenRouterProvider(ProviderConfig(api_key="k")),
+                "vercel": vercel_provider.VercelProvider(ProviderConfig(api_key="k"))}
+
+    def test_nobody_answers(self):
+        for status in (None, 500, 401):
+            for name, provider in self._providers(status).items():
+                with self.subTest(name, status=status):
+                    health = asyncio.run(provider.health_check())
+                    self.assertEqual(health["status"], "unhealthy")
+                    self.assertTrue(health["error"])
+
+    def test_a_failed_listing_keeps_the_models_known_before(self):
+        providers = self._providers(None)
+        providers["openai"]._model_cache = ["gpt-x"]
+        for name in ("openrouter", "vercel"):
+            providers[name]._model_cache = {"a/model": {"id": "a/model"}}
+        for name, provider in providers.items():
+            with self.subTest(name):
+                self.assertEqual(len(asyncio.run(provider.fetch_models())), 1)
+                self.assertEqual(asyncio.run(provider.health_check())["status"], "unhealthy")
+
+    def test_a_provider_at_work_is_healthy_when_it_gives_no_list(self):
+        for status in (403, 404, 429):
+            for name, provider in self._providers(status).items():
+                with self.subTest(name, status=status):
+                    self.assertEqual(asyncio.run(provider.health_check())["status"], "healthy")
+
+    def test_a_failure_without_words_has_a_reason(self):
+        from agentx_ai.providers.base import health_failure
+
+        self.assertEqual(health_failure("Some provider", ConnectionResetError()), {"status": "unhealthy", "error": "ConnectionResetError"})
 
 
 class OpenAIStreamUsageTest(TestCase):
