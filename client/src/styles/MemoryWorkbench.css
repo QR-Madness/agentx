@@ -213,6 +213,9 @@
   flex: 1 1 220px;
   min-width: 180px;
 }
+.mem-filters .ax-fieldwrap { min-height: 38px; }
+.mem-filters .mem-fact-state { flex: 0 0 auto; width: auto; min-width: 150px; }
+
 .mem-confidence {
   display: flex;
   flex-direction: column;

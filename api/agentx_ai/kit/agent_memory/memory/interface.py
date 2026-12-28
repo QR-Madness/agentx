@@ -12,6 +12,7 @@ from ..models import Turn, Entity, Fact, Goal, Strategy, MemoryBundle, compute_c
 from ..embeddings import get_embedder
 from ..config import get_settings
 from ..audit import MemoryAuditLogger, OperationType, MemoryType
+from ..recap import drop_cached_recaps
 from ..events import (
     MemoryEventEmitter,
     TurnStoredPayload,
@@ -491,8 +492,17 @@ class AgentMemory:
                     channel=self.channel,
                 ),
             )
-            self._invalidate_retrieval_cache()
+            self._drop_answers()
         return deleted
+
+    def _drop_answers(self) -> None:
+        """Drop what is kept ready and may still say a fact that is gone: recalled answers and recaps."""
+        self._invalidate_retrieval_cache()
+        drop_cached_recaps(self.user_id)
+
+    def bring_back_fact(self, fact_id: str) -> bool:
+        """Put a fact back in use that the user had forgotten. Returns whether it was."""
+        return self.semantic.bring_back_fact(fact_id, self.user_id)
 
     def boost_salience(self, fact_id: str, to: float = 0.9) -> dict[str, Any] | None:
         """
@@ -529,7 +539,7 @@ class AgentMemory:
                 channel=self.channel,
             ),
         )
-        self._invalidate_retrieval_cache()
+        self._drop_answers()
         return {"success": True, "mode": "soft", "fact_id": fact_id, "fact": forgotten}
 
     def get_fact_provenance(self, fact_id: str) -> dict[str, Any]:

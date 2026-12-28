@@ -8521,6 +8521,70 @@ class FactActionEndpointTest(TestCase):
             return_value=mem,
         )
 
+    def test_remember_brings_a_forgotten_fact_back(self):
+        """First back in use, then marked: the answer shows the fact as it is after both."""
+        for fact, status in (({"id": "f1", "state": "in_use"}, 200), (None, 404)):
+            with self.subTest(fact=fact):
+                mem = MagicMock()
+                mem.boost_salience.return_value = fact
+                with self._patch_memory(mem):
+                    resp = self.client.post("/api/memory/facts/f1/remember")
+                self.assertEqual([call[0] for call in mem.method_calls], ["bring_back_fact", "boost_salience"])
+                mem.bring_back_fact.assert_called_once_with("f1")
+                self.assertEqual(resp.status_code, status)
+                if fact:
+                    self.assertEqual(resp.json(), {"fact": fact})
+
+    def test_the_list_takes_a_state_and_says_how_many_there_are_of_each(self) -> None:
+        counts = {"in_use": 3, "replaced": 1, "forgotten": 0}
+        with patch("agentx_ai.kit.agent_memory.memory.backend.semantic_memory") as store:
+            store.return_value.list_facts.return_value = ([], 0)
+            store.return_value.count_facts.return_value = counts
+            for asked, passed in (("", None), ("?state=all", None), ("?state=forgotten", "forgotten")):
+                with self.subTest(asked):
+                    self.assertEqual(self.client.get(f"/api/memory/facts{asked}").json()["counts"], counts)
+                    self.assertEqual(store.return_value.list_facts.call_args.kwargs["state"], passed)
+            self.assertEqual(self.client.get("/api/memory/facts?state=lost").status_code, 400)
+
+    def test_channels_have_names_that_people_use(self) -> None:
+        from agentx_ai.agent.profiles import get_profile_manager
+
+        agent = get_profile_manager().list_profiles()[0]
+        held = {"turns": 0, "entities": 0, "facts": 1, "strategies": 0, "goals": 0}
+        names = ["_default", "_project_ws_1", "_project_gone", agent.self_channel, "minutes"]
+        with patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store") as store, \
+             patch("agentx_ai.kit.workspaces.repository.list_workspaces", return_value=[{"id": "ws_1", "name": "Garden"}]):
+            store.return_value.list_channels.return_value = [{"channel": name, **held} for name in names]
+            channels = self.client.get("/api/memory/channels").json()["channels"]
+        self.assertEqual({channel["name"]: channel["label"] for channel in channels}, {
+            "_global": "All chats", "_default": "Regular chats", "_project_ws_1": "Project: Garden", "_project_gone": "_project_gone",
+            agent.self_channel: f"Agent: {agent.name}", "minutes": "minutes"})
+
+    def test_agents_of_one_name_are_told_apart_and_a_name_that_cannot_be_read_is_left_out(self) -> None:
+        from types import SimpleNamespace
+
+        held = {"turns": 0, "entities": 0, "facts": 1, "strategies": 0, "goals": 0}
+        agents = [SimpleNamespace(name=name, agent_id=id_, self_channel=f"_self_{id_}")
+                  for name, id_ in (("Ada", "calm-fern"), ("Ada", "dry-moss"), ("Ivy", "low-tide"))]
+        manager = MagicMock()
+        manager.list_profiles.return_value = agents
+
+        def labels() -> list[str]:
+            answer = self.client.get("/api/memory/channels")
+            self.assertEqual(answer.status_code, 200)
+            return [channel["label"] for channel in answer.json()["channels"]]
+
+        with patch("agentx_ai.kit.agent_memory.memory.backend.cross_user_store") as store, \
+             patch("agentx_ai.agent.profiles.get_profile_manager", return_value=manager), \
+             patch("agentx_ai.kit.workspaces.repository.list_workspaces", return_value=[{"id": "ws_1", "name": "Garden"}]) as projects:
+            store.return_value.list_channels.return_value = [
+                {"channel": name, **held} for name in ("_global", *(agent.self_channel for agent in agents), "_project_ws_1")]
+            self.assertEqual(labels(), ["All chats", "Agent: Ada (calm-fern)", "Agent: Ada (dry-moss)", "Agent: Ivy", "Project: Garden"])
+            manager.list_profiles.side_effect = OSError("unreadable")
+            self.assertEqual(labels(), ["All chats", *(agent.self_channel for agent in agents), "Project: Garden"])
+            projects.side_effect = OSError("unreadable")
+            self.assertEqual(labels()[-1], "_project_ws_1")
+
     def test_remember_endpoint_boosts(self):
         mem = MagicMock()
         mem.boost_salience.return_value = {"id": "f1", "salience": 0.9}

@@ -23,7 +23,8 @@ _BY_CHANNEL = ("entities", "facts", "strategies", "turns")
 _COUNTS = text("""
     SELECT 'entities' AS family, channel, count(*) AS held FROM memory_entities GROUP BY channel
     UNION ALL
-    SELECT 'facts', channel, count(*) FROM memory_facts GROUP BY channel
+    SELECT 'facts', channel, count(*) FROM memory_facts
+     WHERE superseded_at IS NULL AND forgotten_at IS NULL GROUP BY channel
     UNION ALL
     SELECT 'strategies', channel, count(*) FROM memory_strategies GROUP BY channel
     UNION ALL
@@ -38,7 +39,7 @@ class MemoryOverview:
     profile."""
 
     def counts(self, user_id: str) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
-        """``(totals, by_channel)``. Totals cover entities, facts, strategies,
+        """``(totals, by_channel)``. Totals cover entities, facts in use, strategies,
         procedures and turns; the breakdown covers entities, facts, strategies and
         turns, keyed by channel."""
         totals: dict[str, int] = dict.fromkeys(_TOTALLED, 0)

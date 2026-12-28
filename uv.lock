@@ -18,7 +18,7 @@ constraints = [{ name = "torch", specifier = "==2.11.0" }]
 
 [[package]]
 name = "agentx-source"
-version = "0.21.364"
+version = "0.21.365"
 source = { virtual = "." }
 default-groups = ["cpu"]
 dependencies = [

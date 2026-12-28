@@ -51,6 +51,10 @@ logger = logging.getLogger(__name__)
 # A fact that recall may return: not superseded, and not forgotten. Forgetting is
 # a state of its own (`forgotten_at`), which a fact that has merely aged is not in.
 _LIVE = "{f}superseded_at IS NULL AND {f}forgotten_at IS NULL"
+# What became of a fact, for whoever looks through them all.
+FACT_STATES = ("in_use", "replaced", "forgotten")
+_STATE = ("CASE WHEN {f}forgotten_at IS NOT NULL THEN 'forgotten' "
+          "WHEN {f}superseded_at IS NOT NULL THEN 'replaced' ELSE 'in_use' END")
 
 # What recall reads of a fact, and of an entity.
 _RECALLED_FACT = "id, claim, confidence, source, channel, salience, temporal_context, source_turn_id"
@@ -224,8 +228,8 @@ _COPY_ABOUT = text("""
     ON CONFLICT DO NOTHING
 """)
 
-_FACT_BY_ID = text("""
-    SELECT f.id, f.claim, f.claim_hash, f.confidence, f.source, f.source_turn_id, f.channel,
+_FACT_BY_ID = text(f"""
+    SELECT {_STATE.format(f='f.')} AS state, f.id, f.claim, f.claim_hash, f.confidence, f.source, f.source_turn_id, f.channel,
            f.created_at, f.last_accessed, f.access_count, f.salience, f.temporal_context,
            f.superseded_at, f.superseded_by_id, f.forgotten_at, f.flagged_for_review,
            ARRAY(SELECT x.dst_id FROM memory_edges x
@@ -235,7 +239,7 @@ _FACT_BY_ID = text("""
                   ORDER BY x.created_at, x.dst_id) AS entity_ids
       FROM memory_facts f
      WHERE f.id = :fact_id
-""")
+""")  # noqa: S608 — a constant fragment; values are bound
 
 _UPDATE_FACT = text("""
     UPDATE memory_facts
@@ -253,6 +257,11 @@ _UPDATE_FACT = text("""
 
 _DELETE_FACT = text("DELETE FROM memory_facts WHERE id = :fact_id RETURNING id")
 # Forgetting twice is forgetting once: the first time stands.
+_BRING_BACK_FACT = text("""
+    UPDATE memory_facts SET forgotten_at = NULL
+     WHERE id = :fact_id AND forgotten_at IS NOT NULL
+    RETURNING id
+""")
 _FORGET_FACT = text("""
     UPDATE memory_facts
        SET forgotten_at = COALESCE(forgotten_at, NOW())
@@ -305,6 +314,7 @@ _ENTITY_FACTS = text("""
       FROM memory_edges x
       JOIN memory_facts f ON f.user_id = x.user_id AND f.id = x.src_id
      WHERE x.src_type = 'fact' AND x.rel = 'ABOUT' AND x.dst_type = 'entity' AND x.dst_id = :entity_id
+       AND (NOT :in_use OR (f.superseded_at IS NULL AND f.forgotten_at IS NULL))
      ORDER BY f.confidence DESC, f.id
      LIMIT 50
 """)
@@ -720,6 +730,12 @@ class SemanticMemory:
             )
         return deleted
 
+    def bring_back_fact(self, fact_id: str, user_id: str) -> bool:
+        """Put a forgotten fact back in use. Returns whether it was forgotten. One that a newer
+        fact has replaced stays replaced."""
+        with user_scope(require_user(user_id)) as session:
+            return session.execute(_BRING_BACK_FACT, {"fact_id": _text(fact_id)}).first() is not None
+
     def forget_fact(self, fact_id: str, user_id: str, channel: str = "_global") -> dict[str, Any] | None:
         """Retire the user's fact from recall and keep it on record: it is no
         longer searched or among the key facts, and is still listed and
@@ -1113,16 +1129,17 @@ class SemanticMemory:
         }
 
     def get_entity_facts_and_relationships(
-        self, entity_id: str, user_id: str, depth: int = 2,
+        self, entity_id: str, user_id: str, depth: int = 2, *, in_use: bool = False,
     ) -> dict[str, Any]:
         """An entity of the user's with the facts about it (most confident first,
         at most 50) and its relationships to other entities (at most 50, each with
-        its name and its target). `depth` is accepted and not used."""
+        its name and its target). With `in_use`, without the facts that were replaced
+        or forgotten. `depth` is accepted and not used."""
         with user_scope(require_user(user_id)) as session:
             entity = session.execute(_ENTITY_BY_ID, {"entity_id": _text(entity_id)}).mappings().first()
             if entity is None:
                 return {"entity": None, "facts": [], "relationships": []}
-            facts = session.execute(_ENTITY_FACTS, {"entity_id": entity_id}).mappings().all()
+            facts = session.execute(_ENTITY_FACTS, {"entity_id": entity_id, "in_use": in_use}).mappings().all()
             relationships = session.execute(_ENTITY_RELATIONSHIPS, {"entity_id": entity_id}).all()
         return {
             "entity": _row(entity),
@@ -1181,16 +1198,18 @@ class SemanticMemory:
         limit: int = 20,
         min_confidence: float = 0.0,
         search: str | None = None,
+        state: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """A page of the user's facts and how many there are in all, most
         confident first, each with the entities it is about (``entity_ids`` and
         ``entities`` as ``id``, ``name``, ``type``). Channels and `search` as in
-        `list_entities`; superseded facts are listed too."""
-        where, params = channel_clause(channel or "_global", column="f.channel")
-        params["min_confidence"] = min_confidence
-        if search:
-            where += " AND strpos(lower(f.claim), lower(:search)) > 0"
-            params["search"] = search
+        `list_entities`. With `state`, one of `FACT_STATES`, only those; without, facts
+        that were replaced or forgotten are listed too. A replaced one comes with the
+        claim that took its place (``replaced_by``)."""
+        where, params = self._listed_facts(channel, min_confidence, search)
+        if state:
+            where += f" AND {_STATE.format(f='f.')} = :state"
+            params["state"] = state
         counted = text(f"""
             SELECT count(*) FROM memory_facts f WHERE f.confidence >= :min_confidence {where}
         """)  # noqa: S608 — constant fragments; values are bound
@@ -1198,16 +1217,19 @@ class SemanticMemory:
         page = text(f"""
             WITH page AS (
                 SELECT f.user_id, f.id, f.claim, f.confidence, f.source, f.channel,
-                       f.source_turn_id, f.created_at, NULLIF(f.promoted_from, '{{}}') AS promoted_from
+                       f.source_turn_id, f.created_at, NULLIF(f.promoted_from, '{{}}') AS promoted_from,
+                       f.salience, f.superseded_at, f.superseded_by_id, f.forgotten_at
                   FROM memory_facts f
                  WHERE f.confidence >= :min_confidence {where}
                  ORDER BY f.confidence DESC, f.created_at DESC, f.id
                 OFFSET :offset LIMIT :limit
             )
             SELECT page.id, page.claim, page.confidence, page.source, page.channel,
-                   page.source_turn_id, page.created_at, page.promoted_from,
+                   page.source_turn_id, page.created_at, page.promoted_from, page.salience,
+                   {_STATE.format(f='page.')} AS state, newer.claim AS replaced_by,
                    COALESCE(about.entities, CAST('[]' AS jsonb)) AS entities
               FROM page
+              LEFT JOIN memory_facts newer ON newer.user_id = page.user_id AND newer.id = page.superseded_by_id
               LEFT JOIN LATERAL (
                   SELECT jsonb_agg(
                              jsonb_build_object('id', e.id, 'name', e.name, 'type', e.type)
@@ -1231,4 +1253,28 @@ class SemanticMemory:
             fact["entity_ids"] = [entity["id"] for entity in fact["entities"]]
             facts.append(fact)
         return facts, int(total)
+
+    def count_facts(
+        self, user_id: str, channel: str = "_global", min_confidence: float = 0.0, search: str | None = None,
+    ) -> dict[str, int]:
+        """How many of the user's facts are in each of the `FACT_STATES`, among those that
+        `list_facts` lists for the same arguments."""
+        where, params = self._listed_facts(channel, min_confidence, search)
+        counted = text(f"""
+            SELECT {_STATE.format(f='f.')} AS state, count(*) AS facts
+              FROM memory_facts f WHERE f.confidence >= :min_confidence {where} GROUP BY 1
+        """)  # noqa: S608 — constant fragments; values are bound
+        with user_scope(require_user(user_id)) as session:
+            found = {row["state"]: int(row["facts"]) for row in session.execute(counted, params).mappings()}
+        return {state: found.get(state, 0) for state in FACT_STATES}
+
+    @staticmethod
+    def _listed_facts(channel: str, min_confidence: float, search: str | None) -> tuple[str, dict[str, Any]]:
+        """The conditions of `list_facts` and `count_facts`, and what they bind."""
+        where, params = channel_clause(channel or "_global", column="f.channel")
+        params["min_confidence"] = min_confidence
+        if search:
+            where += " AND strpos(lower(f.claim), lower(:search)) > 0"
+            params["search"] = search
+        return where, params
 

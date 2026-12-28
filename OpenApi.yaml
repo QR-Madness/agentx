@@ -4834,6 +4834,14 @@ paths:
           required: false
           schema:
             type: string
+        - name: state
+          in: query
+          required: false
+          description: Only facts in use, replaced by a newer one, or forgotten.
+          schema:
+            type: string
+            enum: [in_use, replaced, forgotten, all]
+            default: all
       responses:
         '200':
           description: Facts (paginated)
@@ -4848,6 +4856,13 @@ paths:
                       $ref: '#/components/schemas/Fact'
                   total:
                     type: integer
+                  counts:
+                    type: object
+                    description: How many facts the other filters leave in each state.
+                    properties:
+                      in_use: { type: integer }
+                      replaced: { type: integer }
+                      forgotten: { type: integer }
                   page:
                     type: integer
                   limit:
@@ -4876,10 +4891,12 @@ paths:
     post:
       tags: [Memory]
       operationId: memoryFactRemember
-      summary: Boost a fact's salience ("remember this")
+      summary: Make a fact a key fact ("remember this")
       description: >-
-        Raises the fact's salience so it survives memory decay and ranks higher
-        in recall.
+        Raises the fact's salience, so that it ranks higher in recall. At 0.6 and
+        more it is a key fact: the chats that share its channel have the strongest
+        key facts in the prompt, 8 by default, and none about the past. A forgotten
+        fact comes back into use. One that a newer fact has replaced stays replaced.
       parameters:
         - $ref: '#/components/parameters/FactId'
       requestBody:
@@ -7346,10 +7363,14 @@ components:
       properties:
         name:
           type: string
+        label:
+          type: string
+          description: What people call it, such as "Regular chats". The name, where there is no other.
         is_default:
           type: boolean
         item_counts:
           type: object
+          description: How much of each kind it holds. Of the facts, those in use count.
           additionalProperties:
             type: integer
 
@@ -7389,6 +7410,14 @@ components:
         source_turn_id:
           type: string
           nullable: true
+        state:
+          type: string
+          enum: [in_use, replaced, forgotten]
+          description: What became of the fact.
+        replaced_by:
+          type: string
+          nullable: true
+          description: In a list, the claim that took a replaced fact's place.
         forgotten_at:
           type: string
           format: date-time

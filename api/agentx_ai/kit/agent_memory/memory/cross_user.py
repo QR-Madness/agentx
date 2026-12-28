@@ -110,10 +110,14 @@ _STORE_SIZE = text("""
        AND c.relname = ANY(CAST(:tables AS text[]))
 """)
 
-# Built from the constants above, never from input.
-_FAMILY_COUNTS = ", ".join(f"count(*) FILTER (WHERE family = '{family}') AS {family}" for family in _LISTED)
+# Built from the constants above, never from input. A fact counts while it is in use;
+# a channel is listed for whatever is on record in it.
+_COUNTED = {"facts": "superseded_at IS NULL AND forgotten_at IS NULL"}
+_FAMILY_COUNTS = ", ".join(
+    f"count(*) FILTER (WHERE family = '{family}' AND counted) AS {family}" for family in _LISTED
+)
 _FAMILY_ROWS = " UNION ALL ".join(
-    f"SELECT '{family}' AS family, channel FROM {table}"  # noqa: S608
+    f"SELECT '{family}' AS family, channel, {_COUNTED.get(family, 'TRUE')} AS counted FROM {table}"  # noqa: S608
     for family, table in _CHANNEL_FAMILIES
 )
 # In code-point order, whatever the database's collation.
@@ -545,7 +549,7 @@ class CrossUserStore:
 
     def list_channels(self, user_id: str | None = None) -> list[dict[str, Any]]:
         """Every channel the user's memory uses, with its turn, entity, fact,
-        strategy and goal counts, ordered by name."""
+        strategy and goal counts, ordered by name. Of the facts, those in use count."""
         with user_scope(require_user(user_id)) as session:
             return _rows(session, _CHANNELS)
 

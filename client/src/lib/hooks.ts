@@ -21,6 +21,7 @@ import {
   MemoryFactPatch,
   FactForgetResult,
   FactProvenance,
+  FactState,
   MemoryEntityPatch,
   MemoryStats,
   UsageMetrics,
@@ -341,7 +342,8 @@ export function useMemoryFacts(
   channel: string,
   page: number,
   minConfidence?: number,
-  search?: string
+  search?: string,
+  state?: FactState | 'all'
 ) {
   const { data, loading, error, refresh } = useApi(
     () => api.listMemoryFacts({
@@ -349,11 +351,13 @@ export function useMemoryFacts(
       page,
       min_confidence: minConfidence,
       search: search || undefined,
+      state,
     }),
-    [channel, page, minConfidence, search]
+    [channel, page, minConfidence, search, state]
   );
   return {
     facts: data?.facts ?? [],
+    counts: data?.counts,
     total: data?.total ?? 0,
     hasNext: data?.has_next ?? false,
     loading,

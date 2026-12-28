@@ -1,11 +1,13 @@
-// ─── Fact list view ────────────────────────────────────────────────────────
+// ─── Fact list view ──────────────────────────────────────────────────────
 
-import { FileText, RefreshCw, ArrowUpRight } from 'lucide-react';
+import { FileText, RefreshCw } from 'lucide-react';
+import { Button } from '../ui';
 import type { MemoryFact, ApiError } from '../../lib/api';
 import { formatTimestamp } from './formatTimestamp';
+import { FACT_STATE_LABEL, sourceLabel } from './factWords';
 
 export function FactListView({
-  facts, total, loading, error, selectedFactId, onSelectFact,
+  facts, total, loading, error, selectedFactId, onSelectFact, channelName = name => name, showState = false, onShowAll,
 }: {
   facts: MemoryFact[];
   total: number;
@@ -13,15 +15,27 @@ export function FactListView({
   error: ApiError | null;
   selectedFactId: string | null;
   onSelectFact: (fact: MemoryFact | null) => void;
+  channelName?: (channel: string) => string;
+  /** Say of each fact what became of it: for a list that holds more than one kind. */
+  showState?: boolean;
+  /** Given when facts of another state match: the way to them from an empty list. */
+  onShowAll?: () => void;
 }) {
   if (loading) return <div className="memory-loading"><RefreshCw size={24} className="spin" /><p>Loading facts...</p></div>;
   if (error) return <div className="memory-error"><p>Failed to load facts: {error.message}</p></div>;
-  if (facts.length === 0) return <div className="memory-empty"><FileText size={32} /><p>No facts found</p></div>;
+  if (facts.length === 0) {
+    return (
+      <div className="memory-empty">
+        <FileText size={32} /><p>No facts found</p>
+        {onShowAll && <Button variant="secondary" onClick={onShowAll}>Show all facts</Button>}
+      </div>
+    );
+  }
 
   return (
-    <div className="memory-list">
+    <div className={`memory-list${showState ? ' facts-with-state' : ''}`}>
       <div className="memory-list-header facts-header">
-        <span>Claim</span><span>Confidence</span><span>Source</span><span>Channel</span><span>Created</span>
+        <span>Fact</span>{showState && <span>State</span>}<span>Used in</span><span>Source</span><span>Confidence</span><span>Added</span>
       </div>
       {facts.map(fact => (
         <div
@@ -29,20 +43,13 @@ export function FactListView({
           className={`memory-row fact-row${selectedFactId === fact.id ? ' selected' : ''}`}
           onClick={() => onSelectFact(selectedFactId === fact.id ? null : fact)}
         >
-          <span className="fact-claim">
-            {fact.claim}
-            {fact.promoted_from && (
-              <span className="promoted-badge"><ArrowUpRight size={12} />promoted</span>
-            )}
-          </span>
-          <span className="fact-confidence">
-            <div className="confidence-bar">
-              <div className="confidence-fill" style={{ width: `${(fact.confidence || 0) * 100}%` }} />
-            </div>
-            <span>{((fact.confidence || 0) * 100).toFixed(0)}%</span>
-          </span>
-          <span className="fact-source badge">{fact.source}</span>
-          <span className="fact-channel">{fact.channel}</span>
+          <span className="fact-claim">{fact.claim}</span>
+          {showState && (
+            <span className={`fact-state fact-state--${fact.state ?? 'in_use'}`}>{FACT_STATE_LABEL[fact.state ?? 'in_use']}</span>
+          )}
+          <span className="fact-channel">{channelName(fact.channel)}</span>
+          <span className="fact-origin">{sourceLabel(fact.source)}</span>
+          <span className="fact-sureness">{((fact.confidence || 0) * 100).toFixed(0)}%</span>
           <span className="fact-created">{formatTimestamp(fact.created_at)}</span>
         </div>
       ))}

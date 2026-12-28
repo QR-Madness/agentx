@@ -88,6 +88,32 @@ describe('FactListView', () => {
   });
 });
 
+describe('FactListView, what became of a fact', () => {
+  const show = (over: Partial<Parameters<typeof FactListView>[0]> = {}) => render(
+    <FactListView
+      facts={[{ ...fact, state: 'forgotten', source: 'extraction', channel: '_default' }]} total={1} loading={false} error={null}
+      selectedFactId={null} onSelectFact={vi.fn()} channelName={name => (name === '_default' ? 'Regular chats' : name)} {...over}
+    />
+  );
+
+  it('speaks plain words, and names the state only in a mixed list', () => {
+    const { unmount } = show();
+    expect(screen.getByText('Regular chats')).toBeInTheDocument();
+    expect(screen.getByText('Found in a chat')).toBeInTheDocument();
+    expect(screen.queryByText('Forgotten')).toBeNull();
+    unmount();
+    show({ showState: true });
+    expect(screen.getByText('Forgotten')).toBeInTheDocument();
+  });
+
+  it('leads from an empty list to the facts of the other states', () => {
+    const onShowAll = vi.fn();
+    show({ facts: [], total: 0, onShowAll });
+    screen.getByRole('button', { name: 'Show all facts' }).click();
+    expect(onShowAll).toHaveBeenCalledOnce();
+  });
+});
+
 describe('StrategyListView', () => {
   it('renders description, tool chips, and footer', () => {
     render(

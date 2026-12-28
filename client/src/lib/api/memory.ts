@@ -1,5 +1,5 @@
 import { request as apiRequest } from './core';
-import type { CheckpointsResponse, EntitiesResponse, EntityGraph, FactForgetResult, FactProvenance, FactsResponse, MemoryChannel, MemoryEntity, MemoryEntityPatch, MemoryExport, MemoryExtractReceipt, MemoryFactEntity, MemoryImportResult, MemoryFact, MemoryFactPatch, MemoryStats, ProceduresResponse, StrategiesResponse, UserHistoryResponse } from './types';
+import type { CheckpointsResponse, EntitiesResponse, EntityGraph, FactForgetResult, FactProvenance, FactsResponse, MemoryChannel, MemoryEntity, MemoryEntityPatch, MemoryExport, MemoryExtractReceipt, MemoryFactEntity, MemoryImportResult, MemoryFact, MemoryFactPatch, MemoryStats, ProceduresResponse, StrategiesResponse, UserHistoryResponse, FactState } from './types';
 
 export const memoryApi = {
   // === Memory Explorer ===
@@ -36,6 +36,7 @@ export const memoryApi = {
     limit?: number;
     min_confidence?: number;
     search?: string;
+    state?: FactState | 'all';
   } = {}): Promise<FactsResponse> {
     const query = new URLSearchParams();
     if (params.channel) query.set('channel', params.channel);
@@ -43,6 +44,7 @@ export const memoryApi = {
     if (params.limit) query.set('limit', params.limit.toString());
     if (params.min_confidence !== undefined) query.set('min_confidence', params.min_confidence.toString());
     if (params.search) query.set('search', params.search);
+    if (params.state) query.set('state', params.state);
     const queryString = query.toString();
     return apiRequest(`/api/memory/facts${queryString ? `?${queryString}` : ''}`);
   },

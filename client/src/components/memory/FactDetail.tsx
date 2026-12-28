@@ -18,6 +18,7 @@ import {
 } from '../../lib/hooks';
 import type { MemoryFact, MemoryFactEntity, FactProvenance } from '../../lib/api';
 import { formatTimestamp } from './formatTimestamp';
+import { sourceLabel } from './factWords';
 import { useDismissGuard } from '../../hooks/useDismissGuard';
 import {
   Button, Input, Textarea, Slider,
@@ -74,9 +75,10 @@ function EntityPicker({
 }
 
 export function FactDetail({
-  fact, onClose, onDeleted, onUpdated, onNavigateEntity,
+  fact, onClose, onDeleted, onUpdated, onNavigateEntity, channelName = name => name,
 }: {
   fact: MemoryFact;
+  channelName?: (channel: string) => string;
   onClose: () => void;
   onDeleted: () => void;
   onUpdated: (f: MemoryFact) => void;
@@ -153,7 +155,7 @@ export function FactDetail({
     });
     if (result) {
       setEditMode(false);
-      onUpdated(result);
+      onUpdated({ ...fact, ...result });  // the answer has no entities
     }
   }, [fact.id, editClaim, editConfidence, editSource, editTemporal, updateFact, onUpdated]);
 
@@ -166,15 +168,16 @@ export function FactDetail({
     const result = await rememberFact(fact.id);
     if (result) {
       setRemembered(true);
-      onUpdated(result);
+      onUpdated({ ...fact, ...result });  // the answer has no entities
     }
-  }, [fact.id, rememberFact, onUpdated]);
+  }, [fact, rememberFact, onUpdated]);
 
   const handleForget = useCallback(async () => {
     const result = await forgetFact(fact.id, false);
     if (result?.success) {
       setForgetConfirm(false);
-      if (result.fact) onUpdated(result.fact);
+      setRemembered(false);
+      if (result.fact) onUpdated({ ...fact, ...result.fact });
       else onDeleted();
     }
   }, [fact.id, forgetFact, onUpdated, onDeleted]);
@@ -236,6 +239,16 @@ export function FactDetail({
       ) : (
         <>
           <p className="fact-claim-full">{fact.claim}</p>
+          {fact.state === 'replaced' && (
+            <p className="fact-state-note">
+              Replaced{fact.replaced_by ? <> by “{fact.replaced_by}”</> : ' by a newer fact'}. Agents no longer use it.
+            </p>
+          )}
+          {fact.state === 'forgotten' && (
+            <p className="fact-state-note">
+              Forgotten. Agents don’t use it. Choose Remember to bring it back.
+            </p>
+          )}
           {fact.promoted_from && (
             <div style={{ marginBottom: 12 }}>
               <span className="promoted-badge"><ArrowUpRight size={12} />promoted</span>
@@ -252,9 +265,9 @@ export function FactDetail({
                 {((fact.confidence || 0) * 100).toFixed(0)}%
               </span>
             </div>
-            <div className="info-row"><span className="label">Source</span><span className="value badge">{fact.source}</span></div>
-            <div className="info-row"><span className="label">Channel</span><span className="value">{fact.channel}</span></div>
-            <div className="info-row"><span className="label">Created</span><span className="value">{formatTimestamp(fact.created_at)}</span></div>
+            <div className="info-row"><span className="label">Source</span><span className="value">{sourceLabel(fact.source)}</span></div>
+            <div className="info-row"><span className="label">Used in</span><span className="value">{channelName(fact.channel)}</span></div>
+            <div className="info-row"><span className="label">Added</span><span className="value">{formatTimestamp(fact.created_at)}</span></div>
           </div>
 
           <div className="mentioned-entities">
@@ -307,15 +320,19 @@ export function FactDetail({
             <Button variant="secondary" onClick={() => setEditMode(true)}>
               <Edit2 size={14} /> Edit
             </Button>
-            <Button variant="ghost" onClick={handleRemember} disabled={remembering}>
-              <Star size={14} /> {remembered ? 'Remembered' : 'Remember'}
-            </Button>
+            {fact.state !== 'replaced' && (
+              <Button variant="ghost" onClick={handleRemember} disabled={remembering}>
+                <Star size={14} /> {remembered ? 'Remembered' : 'Remember'}
+              </Button>
+            )}
             <Button variant="ghost" onClick={handleProvenance} disabled={loadingProvenance}>
               <History size={14} /> Source
             </Button>
-            <Button variant="secondary" onClick={() => setForgetConfirm(true)} disabled={forgetting}>
-              <Archive size={14} /> Forget
-            </Button>
+            {fact.state !== 'forgotten' && (
+              <Button variant="secondary" onClick={() => setForgetConfirm(true)} disabled={forgetting}>
+                <Archive size={14} /> Forget
+              </Button>
+            )}
             <Button variant="danger" onClick={() => setDeleteConfirm(true)} disabled={deleting}>
               <Trash2 size={14} /> Delete
             </Button>
@@ -340,7 +357,10 @@ export function FactDetail({
           {forgetConfirm && (
             <div className="delete-confirm">
               <AlertTriangle size={14} />
-              <span>Forget this fact? It’s retired from recall but kept for provenance.</span>
+              <span>
+                Forget this fact? It goes out of use, and you find it under “Forgotten”.
+                {fact.channel !== '_global' && ' If “All chats” has it too, forget it there as well.'}
+              </span>
               <Button variant="secondary" onClick={handleForget} disabled={forgetting}>
                 {forgetting ? 'Forgetting...' : <><Check size={14} /> Confirm</>}
               </Button>
@@ -351,7 +371,7 @@ export function FactDetail({
           {deleteConfirm && (
             <div className="delete-confirm">
               <AlertTriangle size={14} />
-              <span>Delete this fact?</span>
+              <span>Delete this fact for good?</span>
               <Button variant="danger" onClick={handleDelete} disabled={deleting}>
                 {deleting ? 'Deleting...' : <><Check size={14} /> Confirm</>}
               </Button>

@@ -1221,8 +1221,15 @@ export interface MemoryFactEntity {
   type: string;
 }
 
+/** What became of a fact: agents use it, a newer one took its place, or the user had it forgotten. */
+export type FactState = 'in_use' | 'replaced' | 'forgotten';
+
 export interface MemoryFact {
   id: string;
+  state?: FactState;
+  salience?: number;
+  /** The claim that took its place, for a replaced fact. */
+  replaced_by?: string | null;
   claim: string;
   confidence: number;
   source: string;
@@ -1286,6 +1293,8 @@ export interface MemoryStrategy {
 
 export interface MemoryChannel {
   name: string;
+  /** What people call it: "Regular chats", "All chats", "Project: Garden". */
+  label?: string;
   is_default: boolean;
   item_counts: {
     turns: number;
@@ -1310,6 +1319,8 @@ export interface EntitiesResponse extends PaginatedResponse<MemoryEntity> {
 
 export interface FactsResponse extends PaginatedResponse<MemoryFact> {
   facts: MemoryFact[];
+  /** How many facts the other filters leave in each state. */
+  counts?: Record<FactState, number>;
 }
 
 export interface StrategiesResponse extends PaginatedResponse<MemoryStrategy> {
