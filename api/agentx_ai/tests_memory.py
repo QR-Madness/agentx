@@ -24,6 +24,7 @@ import queue
 import re
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from collections.abc import Callable, Sequence
@@ -1215,6 +1216,7 @@ class ConsolidationPipelineTest(TestCase):
              patch.object(mod, '_resolve_and_prepare_entities', side_effect=_resolve), \
              patch.object(mod, '_batch_store_entities', return_value=1), \
              patch.object(mod, '_batch_store_relationships', return_value=0), \
+             patch.object(mod, '_require_embedder'), \
              patch.object(mod, '_is_duplicate_fact', return_value=is_duplicate), \
              patch.object(mod, '_nearly_the_same', return_value=[]), \
              patch.object(mod, '_get_contradiction_candidates', return_value=[]):
@@ -2372,10 +2374,25 @@ class CorrectionDetectionTest(TestCase):
 
         service = self._make_service_with_llm("CORRECTION: YES\nORIGINAL: x\nCORRECTED: y")
 
-        result = asyncio.run(service.check_correction("ok"))
-        self.assertFalse(result.is_correction)
+        for said in ("ok", "Thank you very much!"):
+            self.assertFalse(asyncio.run(service.check_correction(said)).is_correction)
         # Gate fired before provider lookup.
         service._get_provider_for_stage.assert_not_called()
+        # A correction can be as short as this.
+        self.assertTrue(asyncio.run(service.check_correction("No, Bo.")).is_correction)
+
+    def test_a_model_that_thinks_past_its_room_is_asked_once_more_with_more_of_it(self) -> None:
+        from agentx_ai.providers.base import NO_REASONING
+
+        service = self._make_service_with_llm("")
+        provider = service._get_provider_for_stage("correction")[0]
+        provider.complete = AsyncMock(side_effect=[
+            MagicMock(content="", finish_reason="length"),
+            MagicMock(content="CORRECTION: YES\nORIGINAL: on Tuesday\nCORRECTED: on Wednesday", finish_reason="stop"),
+        ])
+        self.assertEqual(asyncio.run(service.check_correction("No, it is on Wednesday")).corrected_claim, "on Wednesday")
+        first, again = (call.kwargs for call in provider.complete.await_args_list)
+        self.assertEqual((first["max_tokens"], again), (256, {**first, "max_tokens": 512, "extra_body": NO_REASONING}))
 
     def test_correction_result_model(self) -> None:
         """CorrectionResult model has expected fields."""
@@ -3326,6 +3343,24 @@ class CombinedExtractionHeuristicTest(TestCase):
             result = asyncio.run(service.check_relevance_and_extract(phrase))
             self.assertFalse(result.is_relevant, f"Should skip: {phrase}")
             self.assertEqual(result.reason, "heuristic_skip")
+
+    def test_a_short_message_is_read_unless_it_says_nothing(self) -> None:
+        for said in ("Thanks!", "Thank you!", "OK.", "ok, thanks", "Sounds good \U0001f44d", "Go on...", "that\u2019s all", "\U0001f44d", "?", "42", "", "Vegan.", "Continue",
+                     "ok, got it, thanks!", "Yes yes, sounds good", "Hi there!", "Ja, bitte", "Non, merci !", "Sí, gracias", "ありがとう", "谢谢你",
+                     "\u597d\u7684", "\u8c22\u8c22"):
+            with self.subTest(said):
+                self.assertTrue(ExtractionService.is_heuristic_skip(said))
+        for said in ("I'm vegan", "I\u2019m deaf", "I'm 34", "I keep bees", "Vegetarian.", "My name is Ada", "No, Bo", "ok, I'm vegan", "yes I row",
+                     "Never mind.", "Nevermind.", "Oh wait, no, never mind!", "No, sorry", "Not sure", "Oui, à Paris", "\u6211\u5403\u7d20", "\ucc44\uc2dd\ud574\uc694"):
+            with self.subTest(said):
+                self.assertFalse(ExtractionService.is_heuristic_skip(said))
+
+    def test_a_phrase_said_over_and_over_is_judged_at_once(self) -> None:
+        """Some phrases are made of others ("no", "thank you"), so there are many ways to tell them apart."""
+        started = time.perf_counter()
+        self.assertFalse(ExtractionService.is_heuristic_skip("No, thank you. " * 22 + "I'm vegan"))
+        self.assertTrue(ExtractionService.is_heuristic_skip("No, thank you. " * 4))
+        self.assertLess(time.perf_counter() - started, 2.0)
 
     def test_non_skip_text_proceeds_to_llm(self) -> None:
         """Meaningful text should not be skipped by heuristic."""
@@ -13684,7 +13719,12 @@ class LearningPassTestCase(TestCase):
     def _learn(self, finds: dict[str, list[str]], *, weigh: Any = None, **settings) -> list[str]:
         """One pass, with a model that finds these claims in these messages, each a present fact, and judges each
         next to the known ones as `weigh` says (by default: nothing to do with each other). Returns what it was shown."""
-        from agentx_ai.kit.agent_memory.config import pin_memory_settings
+        shown = self._stand_in_model(finds, weigh)
+        self.assertEqual(self._sweep(**settings)["errors"], [])
+        return shown
+
+    def _stand_in_model(self, finds: dict[str, list[str]], weigh: Any = None) -> list[str]:
+        """Put the model of `_learn` in place. Returns the list that it fills with what it is shown."""
         from agentx_ai.kit.agent_memory.extraction.service import CombinedExtractionResult
 
         shown: list[str] = []
@@ -13699,14 +13739,204 @@ class LearningPassTestCase(TestCase):
         self.model.is_heuristic_skip.side_effect = ExtractionService.is_heuristic_skip
         self.model.check_correction = AsyncMock(return_value=MagicMock(is_correction=False))
         self.model.check_relevance_and_extract_window = AsyncMock(side_effect=lambda turns, **_: found([turn["content"] for turn in turns]))
-        self.model.check_relevance_and_extract = AsyncMock(side_effect=lambda content, **_: found([content]))
+        self.model.check_relevance_and_extract = AsyncMock(
+            side_effect=lambda content, **_: found([] if ExtractionService.is_heuristic_skip(content) else [content]))
         self.model.check_relevance_and_extract_assistant = AsyncMock(side_effect=lambda content, **_: found([content], subject="user"))
         self.model.check_contradictions = AsyncMock(side_effect=weigh or (lambda *_, **__: ContradictionResult()))
-        override = get_settings().model_copy(update={"user_recap_enabled": False, **settings})
-        with pin_memory_settings(override), patch.object(consolidation_jobs_module, "get_extraction_service", return_value=self.model):
-            result = asyncio.run(consolidate_episodic_to_semantic(only_conversation_id=self.conversation))
-        self.assertEqual(result["errors"], [])
         return shown
+
+    def _sweep(self, *more: str, **settings) -> dict[str, Any]:
+        """One pass over the conversation, and over `more` of them after it."""
+        from agentx_ai.kit.agent_memory.config import pin_memory_settings
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+
+        def every(which: str) -> list[Any]:
+            return [record for conversation in (self.conversation, *more) for record in getattr(CrossUserStore(), which)(conversation)]
+
+        users, agents = every("pending_user_conversations"), every("pending_assistant_conversations")
+        override = get_settings().model_copy(update={"user_recap_enabled": False, **settings})
+        with pin_memory_settings(override), \
+             patch.object(consolidation_jobs_module, "get_extraction_service", return_value=self.model), \
+             patch.object(CrossUserStore, "pending_user_conversations", return_value=users), \
+             patch.object(CrossUserStore, "pending_assistant_conversations", return_value=agents):
+            return asyncio.run(consolidate_episodic_to_semantic(only_conversation_id=self.conversation))
+
+
+class NothingSaidIsLostTest(LearningPassTestCase):
+    """Short messages are learned from, and a message is not marked as read when what was found in it could
+    not be stored because the embedder was silent."""
+
+    VEGAN = {"I'm vegan": ["Ada is vegan"]}
+
+    def _unread(self, *conversations: str) -> int:
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+
+        store = CrossUserStore()
+        return sum(len(store.pending_user_conversations(c)) + len(store.pending_assistant_conversations(c))
+                   for c in conversations or (self.conversation,))
+
+    def _silent(self, *, after: int = 0, again: int | None = None, at: str = "", error: Exception | None = None) -> None:
+        """The embedder answers `after` requests, then none until the `again`-th. With `at` it answers
+        until it is asked for that sentence alone, and none from then on."""
+        asked, gone = iter(range(10_000)), []
+
+        def embed(sentences: list[str], **_) -> list[list[float]]:
+            n = next(asked)
+            gone.extend([at] if sentences == [at] else [])
+            if gone if at else n >= after and (again is None or n < again):
+                raise error or TimeoutError("no answer in time")
+            return [self._vector(sentence) for sentence in sentences]
+
+        self.embedder.embed.side_effect = embed
+        self.embedder.embed_single.side_effect = lambda sentence, **_: embed([sentence])[0]
+
+    def test_a_short_message_is_learned_from(self):
+        for windowing in (True, False):
+            with self.subTest(windowing=windowing):
+                self._wipe(self.user)
+                self._said(("user", "I'm vegan", {}))
+                self.assertEqual(self._learn(self.VEGAN, extraction_windowing_enabled=windowing), ["I'm vegan"])
+                self.assertEqual(list(self._facts()), ["Ada is vegan"])
+
+    def test_without_an_embedder_nothing_is_read_and_no_model_is_asked(self):
+        self._said(("user", "I'm vegan", {}), ("assistant", "I will keep that in mind.", {}))
+        shown = self._stand_in_model(self.VEGAN)
+        self._silent()
+        self.embedder.embed.reset_mock()
+        with self.assertRaisesRegex(consolidation_jobs_module._NotAnswering, "The embedding model does not answer"):
+            self._sweep()
+        self.assertEqual((shown, self._unread()), ([], 2))
+        self.embedder.embed.assert_called_once()  # one wait, not one for each kind of message
+        self._silent(after=10_000)
+        self.assertEqual(self._sweep()["errors"], [])
+        self.assertEqual((list(self._facts()), self._unread()), (["Ada is vegan"], 0))
+
+    def test_an_embedder_that_makes_other_vectors_reads_nothing_either(self):
+        """Another model's vectors do not fit the store, so no fact could be stored."""
+        self._said(("user", "I'm vegan", {}))
+        shown = self._stand_in_model(self.VEGAN)
+        self.embedder.embed.side_effect = lambda sentences, **_: [[0.5] * 7 for _sentence in sentences]
+        with self.assertRaisesRegex(consolidation_jobs_module._NotAnswering, "makes vectors of 7 values"):
+            self._sweep()
+        self.assertEqual((shown, self._unread()), ([], 1))
+
+    def test_an_embedder_that_goes_away_in_the_middle_loses_nothing(self):
+        """Whatever it says: a time-out, credits that are used up, a model that is not loaded."""
+        first, second = self.conversation, str(uuid4())
+        for windowing, error in ((True, TimeoutError("no answer")), (True, RuntimeError("Error code: 402")), (False, RuntimeError("no model loaded"))):
+            with self.subTest(windowing=windowing, error=error):
+                self._wipe(self.user)
+                for self.conversation in (second, first):
+                    self._said(("user", f"I'm vegan, says {self.conversation}", {}))
+                finds = {f"I'm vegan, says {c}": [f"Ada is vegan, says {c}"] for c in (first, second)}
+                shown = self._stand_in_model(finds)
+                self._silent(after=1, error=error)  # it answers the probe, and nothing from then on
+                with self.assertRaisesRegex(consolidation_jobs_module._NotAnswering, "The embedding model does not answer"):
+                    self._sweep(second, extraction_windowing_enabled=windowing)
+                self.assertEqual((len(shown), self._facts(), self._unread(first, second)), (1, {}, 2))  # the second one was not paid for
+                self._silent(after=10_000)
+                self.assertEqual(self._sweep(second, extraction_windowing_enabled=windowing)["errors"], [])
+                self.assertEqual((set(self._facts()), self._unread(first, second)), ({claim for claims in finds.values() for claim in claims}, 0))
+
+    def test_what_was_stored_before_the_silence_keeps_its_conversation(self):
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        self._said(("user", "I'm vegan, and I row.", {}))
+        self._stand_in_model({"I'm vegan, and I row.": ["Ada is vegan", "Ada rows"]})
+        self._silent(at="Ada rows")
+        with self.assertRaises(consolidation_jobs_module._NotAnswering):
+            self._sweep()
+        with user_scope(self.user) as session:
+            links = session.execute(text("SELECT count(*) FROM memory_edges WHERE rel = 'DERIVED_FROM'")).scalar()
+        self.assertEqual((list(self._facts()), links, self._unread()), (["Ada is vegan"], 1, 1))
+
+    def test_a_short_silence_costs_nothing(self):
+        first, second = self.conversation, str(uuid4())
+        for self.conversation in (second, first):
+            self._said(("user", f"I'm vegan, says {self.conversation}", {}))
+        self._stand_in_model({f"I'm vegan, says {c}": [f"Ada is vegan, says {c}"] for c in (first, second)})
+        self._silent(after=1, again=3)  # the claims in one request, then the claim alone
+        self.assertEqual(self._sweep(second)["errors"], [])
+        self.assertEqual((set(self._facts()), self._unread(first, second)), ({f"Ada is vegan, says {c}" for c in (first, second)}, 0))
+
+    def test_what_an_agent_said_waits_as_well(self):
+        more = "I will keep that in mind for every recipe that I suggest from now on, and for the menu of the week."
+        said = [f"Ada told me that she is vegan. {more}", f"Ada told me that she rows. {more}"]
+        self._said(*(("assistant", one, {}) for one in said))
+        shown = self._stand_in_model({said[0]: ["Ada is vegan"], said[1]: ["Ada rows"]})
+        self._silent(at="Ada rows")
+        with self.assertRaises(consolidation_jobs_module._NotAnswering):
+            self._sweep()
+        self.assertEqual((list(self._facts()), self._unread(), shown), (["Ada is vegan"], 1, said))
+        self._silent(after=10_000)
+        self.assertEqual(self._sweep()["errors"], [])
+        self.assertEqual((list(self._facts()), self._unread(), shown[2:]), (["Ada is vegan", "Ada rows"], 0, said[1:]))  # the first one is not read twice
+
+    def test_a_fact_that_the_embedder_refuses_holds_nothing_up(self):
+        for error in (ValueError("this input is not allowed"), ConnectionError("connection dropped")):
+            for role, words in (("user", "I'm vegan"), ("assistant", "Ada told me that she is vegan. " * 4)):
+                with self.subTest(error=error, role=role):
+                    self._wipe(self.user)
+                    self._said((role, words, {}))
+                    self._stand_in_model({words: ["Refused", "Ada is vegan"]})
+
+                    def embed(sentences: list[str], error: Exception = error, **_) -> list[list[float]]:
+                        if "Refused" in sentences:
+                            raise error
+                        return [self._vector(sentence) for sentence in sentences]
+
+                    self.embedder.embed.side_effect = embed
+                    self.embedder.embed_single.side_effect = lambda sentence, embed=embed, **_: embed([sentence])[0]
+                    self.assertEqual(len(self._sweep()["errors"]), 1)
+                    self.assertEqual((list(self._facts()), self._unread()), (["Ada is vegan"], 0))
+
+    def test_a_correction_that_cannot_be_stored_holds_nothing_up(self):
+        """After a short silence it is stored all the same, and after a long one with the next pass.
+        One that is refused is left out."""
+        for windowing in (True, False):
+            for refusals, expected in ((1, "Ada lives in Rome"), (9, "Ada lives in Paris")):
+                with self.subTest(windowing=windowing, refusals=refusals):
+                    self._wipe(self.user)
+                    self._known("Ada lives in Paris")
+                    self._said(("user", "No, in Rome.", {}))
+                    self._stand_in_model({})
+                    self.model.check_correction = AsyncMock(return_value=CorrectionResult(
+                        is_correction=True, original_claim="Ada lives in Paris", corrected_claim="Ada lives in Rome"))
+                    left = iter(range(refusals))
+
+                    def embed(sentences: list[str], left: Any = left, **_) -> list[list[float]]:
+                        if "Ada lives in Rome" in sentences and next(left, None) is not None:
+                            raise ValueError("this input is not allowed")
+                        return [self._vector(sentence) for sentence in sentences]
+
+                    self.embedder.embed.side_effect = embed
+                    errors = self._sweep(extraction_windowing_enabled=windowing)["errors"]
+                    self.assertEqual((list(self._facts()), len(errors), self._unread()), ([expected], int(refusals > 1), 0))
+        self._wipe(self.user)
+        self._known("Ada lives in Paris")
+        self._said(("user", "No, in Rome.", {}))
+        self._silent(at="Ada lives in Rome")
+        with self.assertRaises(consolidation_jobs_module._NotAnswering):
+            self._sweep()
+        self.assertEqual((list(self._facts()), self._unread()), (["Ada lives in Paris"], 1))
+        self._silent(after=10_000)
+        self.assertEqual(self._sweep()["errors"], [])
+        self.assertEqual((list(self._facts()), self._unread()), (["Ada lives in Rome"], 0))
+
+    def test_a_correction_that_is_read_a_second_time_changes_nothing(self):
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        self._known("Ada lives in Paris")
+        self._said(("user", "No, in Paris, Texas.", {}))
+        for _ in range(2):
+            self._stand_in_model({})
+            self.model.check_correction = AsyncMock(return_value=CorrectionResult(
+                is_correction=True, original_claim="Ada lives in Paris", corrected_claim="Ada lives in Paris, Texas"))
+            with patch.object(consolidation_jobs_module, "_mark_turns_consolidated"):
+                self.assertEqual(self._sweep()["errors"], [])
+        with user_scope(self.user) as session:
+            held = [tuple(row) for row in session.execute(text("SELECT claim, superseded_at IS NULL FROM memory_facts ORDER BY created_at"))]
+        self.assertEqual(held, [("Ada lives in Paris", False), ("Ada lives in Paris, Texas", True)])
 
 
 class FactsSideBySideTest(LearningPassTestCase):
@@ -14464,7 +14694,9 @@ class CrossUserContractTest(TestCase):
 
         for windowing in (True, False):
             with self.subTest(windowing=windowing):
-                conversation, _turns = self._conversation("user", "user", agent=None)  # "Turn 0", "Turn 1"
+                conversation, turns = self._conversation("user", "user", agent=None)
+                for turn, said in zip(turns, ("Thanks!", "go on"), strict=True):
+                    self._put(self.ada, "turn", turn.id, content=said)
                 self.assertEqual(len(self.store.pending_user_conversations(conversation)), 1)
                 extraction = MagicMock()
                 extraction.is_heuristic_skip.side_effect = ExtractionService.is_heuristic_skip
@@ -14472,7 +14704,7 @@ class CrossUserContractTest(TestCase):
                 extraction.check_relevance_and_extract = ExtractionService().check_relevance_and_extract
                 extraction.check_relevance_and_extract_window = AsyncMock()
                 override = get_settings().model_copy(update={"extraction_windowing_enabled": windowing, "user_recap_enabled": False})
-                with pin_memory_settings(override), \
+                with pin_memory_settings(override), patch.object(consolidation_jobs_module, "_require_embedder"), \
                         patch.object(consolidation_jobs_module, "get_extraction_service", return_value=extraction):
                     asyncio.run(consolidate_episodic_to_semantic(only_conversation_id=conversation))
                 self.assertEqual(self.store.pending_user_conversations(conversation), [])
@@ -15186,7 +15418,10 @@ class CrossUserContractTest(TestCase):
             row["conversation_id"] for row in self.store.pending_user_conversations(None)
             if row["user_id"] == self.ada
         ]
-        self.assertEqual(mine, list(reversed(started))[:10])  # newest first, and the oldest waits its turn
+        self.assertEqual(mine, started[1:])  # the newest ten, the one with the newest message last; the oldest waits its turn
+        self.episodic.store_turns([Turn(conversation_id=started[4], index=0, role="user", content="One more thing.")], user_id=self.ada, channel=self.channel)
+        mine = [row["conversation_id"] for row in self.store.pending_user_conversations(None) if row["user_id"] == self.ada]
+        self.assertEqual(mine, [*started[1:4], *started[5:], started[4]])
         replies = self.store.pending_assistant_conversations(started[-1])[0]["turns"]
         self.assertEqual([turn["content"] for turn in replies], ["Turn 1", "Turn 2"])
         census = {row["id"]: row for row in self.store.conversation_census()}

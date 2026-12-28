@@ -85,6 +85,9 @@ often they're accessed) that feed reranking. When you correct the agent — *"no
 supersedes the stale fact instead of piling on a contradiction. See the
 [consolidation flow](../architecture/system-design.md#memory-consolidation).
 
+Short messages count too: "I'm vegan" is learned, "thanks" is not. If the embedding model can't be
+reached, the pass reads nothing, and your messages wait for the next one.
+
 Other background jobs keep memory healthy: **pattern detection** (hourly) learns strategies from
 outcomes, **decay** (daily) lets unused memories fade, and **cleanup** (daily) archives stale
 conversations.

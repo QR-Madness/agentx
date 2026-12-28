@@ -403,7 +403,8 @@ _CENSUS = text("""
 
 # The ten most recently started conversations that still have a turn of `{role}` to
 # read, and only those turns. The conversations are chosen before any turn is
-# read, so a store with everything still to do costs no more than one with ten.
+# read, so a store with everything still to do costs no more than one with ten. The
+# one with the newest message comes last: it has the last word.
 _PENDING = """
     WITH due AS (
         SELECT c.user_id, c.id, c.channel, c.agent_id, c.started_at
@@ -415,13 +416,15 @@ _PENDING = """
          ORDER BY c.started_at DESC, c.user_id, c.id
          LIMIT 10
     )
-    SELECT due.id AS conversation_id, due.user_id, due.channel, due.agent_id,
-           (SELECT jsonb_agg({turn} ORDER BY t.turn_index)
-              FROM memory_turns t
-             WHERE t.user_id = due.user_id AND t.conversation_id = due.id
-               AND t.role = '{role}' AND t.consolidated_at IS NULL) AS turns
+    SELECT due.id AS conversation_id, due.user_id, due.channel, due.agent_id, unread.turns
       FROM due
-     ORDER BY due.started_at DESC, due.user_id, due.id
+     CROSS JOIN LATERAL (
+        SELECT jsonb_agg({turn} ORDER BY t.turn_index) AS turns, max(t.timestamp) AS last_said
+          FROM memory_turns t
+         WHERE t.user_id = due.user_id AND t.conversation_id = due.id
+           AND t.role = '{role}' AND t.consolidated_at IS NULL
+     ) AS unread
+     ORDER BY unread.last_said, due.user_id, due.id
 """
 _PENDING_USER = text(_PENDING.format(
     role="user", agent="",

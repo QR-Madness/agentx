@@ -265,7 +265,7 @@ class Settings(BaseSettings):
     correction_detection_enabled: bool = True  # Implicit corrections caught at extraction time
     correction_model: str = "inherit"  # → fast_utility role (see extraction_model)
     correction_temperature: float = 0.2
-    correction_max_tokens: int = 500
+    correction_max_tokens: int = 2000  # As for contradictions
 
     # --- Combined Relevance + Extraction (reduces LLM calls by ~75%) ---
     # "inherit" → deep_reasoning role (a reasoning model gives better quality here)

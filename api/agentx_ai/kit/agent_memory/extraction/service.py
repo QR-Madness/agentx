@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+from functools import lru_cache
 from typing import Any
 
 from pydantic import BaseModel
@@ -53,6 +54,19 @@ class CorrectionResult(BaseModel):
     corrected_claim: str | None = None
     success: bool = True
     error: str | None = None
+
+
+_WORDS = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+# Three letters in a row of a script that writes a sentence without spaces, or can say one in
+# a word: Japanese, Chinese, Thai, Korean.
+_SPACELESS = re.compile("[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f\uac00-\ud7af]{3}")
+
+
+@lru_cache(maxsize=4)
+def _only_of(phrases: tuple[str, ...]) -> re.Pattern[str]:
+    """Matches what is made only of these phrases, one after the other: "ok got it thanks"."""
+    one = "|".join(re.escape(phrase) for phrase in sorted(phrases, key=len, reverse=True))
+    return re.compile(rf"(?:{one})(?: (?:{one}))*")
 
 
 class ContradictionResult(BaseModel):
@@ -284,6 +298,19 @@ class ExtractionService:
             logger.warning(f"Relevance check failed: {e}, defaulting to relevant")
             return RelevanceResult(is_relevant=True, reason="error_default", error=str(e))
 
+    @staticmethod
+    async def _complete_with_room(
+        provider: Any, messages: list[Message], model_id: str, temperature: float, max_tokens: int,
+    ) -> Any:
+        """The model's answer. One that thought past its room is asked once more, with twice as
+        much and, where the provider can ask for that, without thinking."""
+        result = await provider.complete(messages, model_id, temperature=temperature, max_tokens=max_tokens)
+        if result.finish_reason in ("length", "max_tokens"):
+            result = await provider.complete(
+                messages, model_id, temperature=temperature, max_tokens=2 * max_tokens, extra_body=NO_REASONING,
+            )
+        return result
+
     async def check_correction(self, text: str) -> CorrectionResult:
         """
         Check if text contains a user correction of previously stated information.
@@ -303,13 +330,8 @@ class ExtractionService:
         if not self.settings.correction_detection_enabled:
             return CorrectionResult(is_correction=False)
 
-        # Cheap pre-filter: same gate as check_relevance, here purely for cost.
-        loader = get_prompt_loader()
-        text_stripped = text.strip()
-        if len(text_stripped) < 10:
-            return CorrectionResult(is_correction=False)
-        skip_patterns = loader.get_list("constants.skip_patterns")
-        if text_stripped.lower() in skip_patterns:
+        # Cheap pre-filter, purely for cost.
+        if self.is_heuristic_skip(text):
             return CorrectionResult(is_correction=False)
 
         try:
@@ -318,19 +340,14 @@ class ExtractionService:
             logger.warning(f"Correction model not available: {e}")
             return CorrectionResult(success=False, error=str(e))
 
-        prompt = loader.get("extraction.correction", text=text)
+        prompt = get_prompt_loader().get("extraction.correction", text=text)
 
         messages = [
             Message(role=MessageRole.USER, content=prompt),
         ]
 
         try:
-            result = await provider.complete(
-                messages,
-                model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            result = await self._complete_with_room(provider, messages, model_id, temperature, max_tokens)
 
             # Parse response
             parsed = parse_output(result.content)
@@ -497,13 +514,7 @@ class ExtractionService:
         ]
 
         try:
-            result = await provider.complete(messages, model_id, temperature=temperature, max_tokens=max_tokens)
-            if result.finish_reason in ("length", "max_tokens"):
-                # It thought past its room: once more with twice as much, and without thinking
-                # where the provider can ask for that.
-                result = await provider.complete(
-                    messages, model_id, temperature=temperature, max_tokens=2 * max_tokens, extra_body=NO_REASONING,
-                )
+            result = await self._complete_with_room(provider, messages, model_id, temperature, max_tokens)
 
             # Parse response: some models set the labels and the ids in Markdown
             content = re.sub(r"[*`]", "", parse_output(result.content).content)
@@ -755,13 +766,18 @@ class ExtractionService:
 
     @staticmethod
     def is_heuristic_skip(text: str) -> bool:
-        """Cheap pleasantry filter (no LLM): exact skip-pattern match or <10 chars.
+        """Cheap filter (no LLM) for messages with nothing to learn: short ones made only of
+        pleasantries and go-aheads (`constants.skip_patterns`, whatever the case and punctuation),
+        or a single short word, which says little without the question it answers. "I'm vegan" is read.
 
         Exposed so the windowed consolidation path can pre-filter turns BEFORE
         window assembly (a pleasantry must not consume window budget)."""
-        stripped = text.strip()
-        skip_patterns = get_prompt_loader().get_list("constants.skip_patterns")
-        return stripped.lower() in skip_patterns or len(stripped) < 10
+        said = " ".join(_WORDS.findall(text.lower().replace("\u2019", "'")))
+        if " " not in said and len(said) < len("nevermind") and not _SPACELESS.search(said):
+            return True
+        # The length bounds the ways in which repeated phrases can be told apart.
+        return len(said) <= 60 and _only_of(
+            tuple(get_prompt_loader().get_list("constants.skip_patterns"))).fullmatch(said) is not None
 
     async def check_relevance_and_extract(
         self,
