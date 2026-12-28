@@ -1222,12 +1222,34 @@ class ExtractionService:
         # Normalize double braces (LLM sometimes outputs {{ }} instead of { })
         cleaned_content = cleaned_content.replace("{{", "{").replace("}}", "}")
 
+        # A model's JSON can hold anything where a name was asked for. A number is taken as
+        # one (a room, a year); what has no name after that is left out.
+        def _name(value: Any) -> str:
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                return str(value)
+            return value if isinstance(value, str) and value.strip() else ""
+
+        def _items(found: Any, required: tuple[str, ...], several: str | None = None) -> list[dict[str, Any]]:
+            """The dicts in `found` that have a name under each of `required`, with only
+            names in the list under `several`."""
+            items = []
+            for item in found if isinstance(found, list) else []:
+                names = {key: _name(item.get(key)) for key in required} if isinstance(item, dict) else {}
+                if not names or not all(names.values()):
+                    continue
+                item = {**item, **names}
+                if several in item:
+                    listed = item[several] if isinstance(item[several], list) else []
+                    item[several] = [name for name in map(_name, listed) if name]
+                items.append(item)
+            return items
+
         def _make_result(parsed: dict) -> CombinedExtractionResult:
             return CombinedExtractionResult(
                 is_relevant=parsed.get("is_relevant", False),
-                entities=parsed.get("entities", []),
-                facts=parsed.get("facts", []),
-                relationships=parsed.get("relationships", []),
+                entities=_items(parsed.get("entities"), ("name",), "aliases"),
+                facts=_items(parsed.get("facts"), ("claim",), "entity_names"),
+                relationships=_items(parsed.get("relationships"), ("source", "target", "type")),
                 success=True,
             )
 
