@@ -77,9 +77,9 @@ pool by relevance, salience, and recency. See the
 
 Every 15 minutes a background pass reads recent conversations and distills them into durable
 knowledge: it filters out trivial chatter, extracts entities and facts in one pass, resolves
-each entity against what it already knows, and checks new facts against existing ones —
-**detecting contradictions** and either superseding the old fact, keeping it, or flagging the
-clash for review. Facts carry a **confidence** (from explicit down to uncertain), a **temporal
+each entity against what it already knows, and checks each new fact against the existing ones close
+to it. A **repetition** in nearly the same words is left out. A **contradiction** replaces the old fact,
+keeps it, or is flagged for review. Anything else is stored next to them. Facts carry a **confidence** (from explicit down to uncertain), a **temporal
 tag** (current / past / future, which biases retrieval), and **reinforcement signals** (how
 often they're accessed) that feed reranking. When you correct the agent — *"no, I meant…"* — it
 supersedes the stale fact instead of piling on a contradiction. See the

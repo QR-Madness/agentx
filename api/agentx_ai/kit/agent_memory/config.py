@@ -248,7 +248,7 @@ class Settings(BaseSettings):
     contradiction_detection_enabled: bool = True  # Three-layer pipeline: fast gate → semantic search → LLM
     contradiction_model: str = "inherit"  # → fast_utility role (see extraction_model)
     contradiction_temperature: float = 0.2
-    contradiction_max_tokens: int = 500
+    contradiction_max_tokens: int = 2000  # A reasoning model thinks for about 1,000 of them
     # Layer 1: Semantic duplicate threshold (cosine similarity)
     semantic_duplicate_threshold: float = 0.92
     # Layer 2: Contradiction candidate search

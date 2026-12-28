@@ -507,7 +507,17 @@ extraction:
   # Contradiction detection prompt (temporal-aware)
   # Variables: {new_claim}, {new_temporal}, {new_confidence}, {existing_facts}
   contradiction: |
-    Check if the NEW FACT contradicts any EXISTING FACT.
+    Compare the NEW FACT with the EXISTING FACTS: does it repeat one, contradict one, or neither?
+
+    It REPEATS an existing fact if that one already says all of it, so that nothing would be lost without the new one:
+    - NEW "User's sister is named Ada", EXISTING "User has a sister called Ada"
+    - NEW "User plays chess", EXISTING "User plays chess with Bo on Sundays" (the existing one says more)
+
+    It does NOT repeat an existing fact if anything would be lost, however alike they sound:
+    - NEW "User plays chess with Bo on Sundays", EXISTING "User plays chess" (Bo and the day would be lost)
+    - NEW "User's favorite season is autumn", EXISTING "User likes autumn" (that it is the favorite would be lost)
+    - NEW "User has a dog", EXISTING "User has a cat" (another thing)
+    - NEW "The choir meets on Wednesday", EXISTING "The choir meets on Tuesday" (a contradiction)
 
     A contradiction exists when two facts CANNOT both be true AT THE SAME TIME:
     - "User lives in Seattle" vs "User lives in New York" (can't live in both now)
@@ -517,11 +527,13 @@ extraction:
     NOT contradictions (both can be true):
     - "User likes Python" + "User likes JavaScript" (can like multiple)
     - "User has a cat" + "User has a dog" (can have both)
+    - "User speaks Italian" + "User speaks Greek" (can speak both)
     - Facts with compatible temporal contexts (see TEMPORAL RULES below)
 
     TEMPORAL RULES:
     - current + current about same topic with incompatible claims → CONTRADICTION
-    - current + past about same topic → NOT a contradiction (natural progression)
+    - current + past about same topic → NOT a contradiction (natural progression), with one exception:
+    - NEW says that an existing fact is over ("User used to drive a van" vs "User drives a van") → CONTRADICTION, PREFER_NEW
     - current + null about same topic with incompatible claims → CONTRADICTION (treat null as current)
     - past + past about same topic → NOT a contradiction (both historical)
 
@@ -535,13 +547,16 @@ extraction:
     EXISTING FACTS:
     {existing_facts}
 
+    If an existing fact already says all of it, respond:
+    REPEATS: [id of that existing fact]
+
     If contradiction found, respond:
     CONTRADICTION: YES
     FACT_ID: [id of the contradicting existing fact]
     REASON: [brief explanation of why they contradict]
     RESOLUTION: PREFER_NEW | PREFER_OLD | FLAG_REVIEW
 
-    If no contradiction: CONTRADICTION: NO
+    If neither: CONTRADICTION: NO
 
   # Assistant self-knowledge extraction
   # Variables: {text}, {known_entities}, {known_facts}, {agent_roster}, {addressed_agent}

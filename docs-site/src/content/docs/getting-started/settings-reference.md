@@ -2396,17 +2396,17 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `contradiction_detection_enabled`
 
-*Notice when a new fact conflicts with one already stored.*
+*Notice when a new fact repeats or contradicts one already stored.*
 
 **Default:** `true` · **Set via:** `/api/memory/settings`
 
-**What it is.** A check that runs as facts are written: does this contradict something memory already believes?
+**What it is.** A check that runs as facts are written: does memory know this already, or does it contradict something memory believes?
 
-**How it works.** Three layers, cheapest first. A fast gate discards near-identical duplicates; a semantic search pulls a handful of possibly-conflicting facts; only then does an LLM judge whether there is a real contradiction. Most new facts never reach the third layer.
+**How it works.** Memory first looks up the stored facts that are close to the new one, which needs no LLM. If there are any, one short LLM call judges them. A contradiction is resolved, and usually the new fact replaces the old one. A repetition is left out if it also sounds nearly the same (`semantic_duplicate_threshold`). Everything else is stored next to them.
 
-**When to change it.** Leave it on. Without it, memory accumulates both "she drives a Volvo" and "she drives a Škoda" and retrieval will happily return either, with no indication that one superseded the other. That failure is invisible until it produces a confidently wrong answer.
+**When to change it.** Leave it on. Without it, nothing tells a changed fact from a repeated one. If the two sound nearly the same, the new one is left out: "the choir meets on Wednesday" is lost if memory knows "on Tuesday". If they don't, memory keeps both "lives in Berlin" and "has moved to Munich", and retrieval may return either.
 
-**Managing it.** Costs an LLM call only for facts that survive the first two layers, so the typical per-fact cost is far below what a per-fact LLM check would imply.
+**Managing it.** Costs one short LLM call for each new fact that has related ones, which in a memory with some content is nearly every fact. `contradiction_model` sets which model makes it.
 
 ### `contradiction_max_candidates`
 
@@ -2416,37 +2416,37 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **What it is.** A cap on the candidates from the semantic search that reach the LLM.
 
-**How it works.** Candidates are taken in similarity order, so the cap drops the least similar. It bounds the worst-case cost of storing one fact.
+**How it works.** Candidates are taken in similarity order, so the cap drops the least similar. They are judged together, in one LLM call.
 
 **When to change it.** Raise it when memory is large and contradictions are being missed because the real conflict ranked eleventh. Lower it to bound cost on a busy install.
 
-**Managing it.** Default 10. This multiplies against the contradiction model's price on every fact that reaches layer three, so it is the main cost lever here.
+**Managing it.** Default 10. Each candidate adds a line to the prompt of a call that nearly every new fact needs, so this is the main cost lever here.
 
 ### `contradiction_max_tokens`
 
 *How much room the contradiction judgement has.*
 
-**Default:** `500` · **Range:** 100 to 4000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
+**Default:** `2000` · **Range:** 100 to 4000, tokens · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
 **What it is.** The output budget for the contradiction call.
 
-**How it works.** As with the relevance gate, the verdict is short but a reasoning model needs room to reach it.
+**How it works.** As with the relevance gate, the verdict is short but a reasoning model needs room to reach it. A model that runs out of room is asked once more, with twice as much and, where the provider can ask for that, without thinking.
 
 **When to change it.** Raise it if contradictions are going undetected on a reasoning model. Otherwise leave it alone.
 
-**Managing it.** Default 500. Unused budget costs nothing.
+**Managing it.** Default 2000. Unused budget costs nothing.
 
 ### `contradiction_model`
 
-*Which model judges whether two facts really conflict.*
+*Which model judges whether two facts conflict or say the same.*
 
 **Default:** `inherit` · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The model used for the third and final layer of contradiction detection.
+**What it is.** The model that compares a new fact with the stored facts close to it.
 
-**How it works.** `inherit` follows the bulk default, then the **Fast Utility** role. It only sees candidates the cheaper layers could not resolve.
+**How it works.** `inherit` follows the bulk default, then the **Fast Utility** role. It sees the new fact and up to `contradiction_max_candidates` stored ones.
 
-**When to change it.** Worth a capable model precisely because it runs rarely. Deciding that "lives in Berlin" and "moved to Munich" conflict, while "likes coffee" and "drinks tea" do not, is a genuine judgement.
+**When to change it.** Worth a capable model: its word decides whether a fact is stored, replaces another or is left out. Deciding that "lives in Berlin" and "moved to Munich" conflict, while "likes coffee" and "drinks tea" do not, is a genuine judgement.
 
 **Managing it.** If memory is flagging contradictions between facts that are merely different, this model — not the thresholds — is usually the cause.
 
@@ -2456,13 +2456,13 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 **Default:** `0.5` · **Range:** 0.1 to 1.0, cosine similarity · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The second layer: how wide a net to cast when searching for facts that might contradict a new one.
+**What it is.** How wide a net to cast when searching for facts that might contradict a new one.
 
-**How it works.** Stored facts above this similarity become candidates for the LLM judgement. A lower bar means more candidates, which means more of the expensive third layer runs.
+**How it works.** Stored facts above this similarity become candidates for the LLM judgement. A new fact without any candidate is stored without a call.
 
 **When to change it.** Raise it to cut contradiction-checking cost, accepting that conflicts between loosely-worded facts get missed. Lower it if you know contradictions are slipping through — the pair that conflicts may simply not be similar enough in wording to have been compared.
 
-**Managing it.** Default 0.5, much lower than the duplicate bar, because contradicting facts often share little vocabulary — "she moved to Munich" and "lives in Berlin" conflict without sounding alike.
+**Managing it.** Default 0.5, the similarity of facts that have nothing in common, because contradicting facts often share little vocabulary — "she moved to Munich" and "lives in Berlin" conflict without sounding alike. Nearly every stored fact qualifies, and `contradiction_max_candidates` sets the limit.
 
 ### `contradiction_temperature`
 
@@ -3012,17 +3012,17 @@ Raise the confidence thresholds when memory accumulates things that aren't true;
 
 ### `semantic_duplicate_threshold`
 
-*How similar two facts must be to count as the same fact.*
+*How similar a new fact must be to a stored one to be a possible repetition.*
 
 **Default:** `0.92` · **Range:** 0.5 to 1.0, cosine similarity · **Set via:** `/api/memory/settings` · Advanced — most installs never need to change this.
 
-**What it is.** The first and cheapest layer of contradiction detection: a similarity bar above which a new fact is treated as a duplicate of an existing one rather than as something new.
+**What it is.** A similarity bar. A new fact above it says nearly the same as a stored one, so it may be a repetition.
 
-**How it works.** Compared as cosine similarity between the two facts' embeddings, with no LLM involved. Above the bar, the new fact reinforces the old one instead of being stored again.
+**How it works.** The similarity runs from 0 to 1, with 0.5 for facts that have nothing in common. Above the bar, the contradiction check decides: a repetition is left out, and something else that sounds alike ("has a dog" next to "has a cat") is stored. If the check is off or gets no answer, everything above the bar is left out.
 
-**When to change it.** Lower it if memory fills with near-identical restatements of the same thing. Raise it if genuinely different facts are being collapsed together — which shows up as memory "forgetting" the more specific of two similar statements.
+**When to change it.** Lower it if memory fills with restatements of the same thing. Raise it if facts are left out that aren't repetitions.
 
-**Managing it.** Default 0.92, deliberately high: at this bar only near-verbatim repeats merge. Below about 0.85 you begin merging facts that differ in ways that matter.
+**Managing it.** Default 0.92. Other words for the same fact mostly score above 0.89 with the default embedding model. So do facts that differ in one detail, such as the day, which is why the check has the last word.
 
 ## Not shown in Settings
 

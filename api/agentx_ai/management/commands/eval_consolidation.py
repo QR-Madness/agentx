@@ -151,6 +151,17 @@ CASES: list[EvalCase] = [
         expect_facts=["Rust"], expect_entities=["Rust", "Ferro"],
     ),
     EvalCase(
+        name="many_things_about_one_person", level=4,
+        turns=[
+            "I keep bees, and I'm learning to paint.",
+            "On Thursdays I sing in a choir. My sister Ada plays the violin there.",
+            "My brother runs a bookshop, and I prefer tea to coffee.",
+        ],
+        note="present facts that have nothing to do with each other all stay in use",
+        expect_facts=["bees", "paint", "choir", "violin", "bookshop", "tea"],
+        expect_entities=["Ada"],
+    ),
+    EvalCase(
         name="temporal_job_change", level=4,
         turns=["I used to work at Google, but I moved to Anthropic last month."],
         note="past vs current employer (temporal disambiguation)",

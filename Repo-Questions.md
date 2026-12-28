@@ -322,9 +322,9 @@ serializers, and the exporter) — for facts with real intervals:
 interval contains now; `NULL` ⟺ no bounds. Backfilled facts just return their stored label.
 The `interface.py` provenance helper that marks `temporal_context="past"` becomes
 "set `valid_to = now()`" — a correction is the one moment we *do* know world time, so corrections
-start producing real intervals immediately. `_is_temporal_progression` keeps working off labels
-during transition (labels are stored or derivable), and under §3.10 it graduates to "new interval
-opens at/after old open interval".
+start producing real intervals immediately. The check of a new fact against the known ones
+(`check_contradictions`) keeps reading labels during transition (labels are stored or derivable), and
+under §3.10 it is shown the intervals instead.
 
 **Mechanics:** ship as the first numbered graph migration under §2.6 (`graph_migrations/` +
 `(:SchemaVersion)`) — idempotent Cypher batched with `WHERE f.temporal_provenance IS NULL`; the

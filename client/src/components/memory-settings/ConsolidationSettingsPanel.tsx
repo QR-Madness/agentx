@@ -557,8 +557,8 @@ export function ConsolidationSettingsPanel({
               />
               <NumberField
                 label="Max Tokens"
-                value={settings.contradiction_max_tokens ?? 500}
-                min={100} max={4000} fallback={500}
+                value={settings.contradiction_max_tokens ?? 2000}
+                min={100} max={4000} fallback={2000}
                 onChange={v => handleChange('contradiction_max_tokens', v)}
                 {...bind('contradiction_max_tokens')}
               />

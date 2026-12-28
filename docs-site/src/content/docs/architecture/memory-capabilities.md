@@ -25,7 +25,7 @@ each one and how it feeds the others.
 | Consolidation (episodic→semantic) | jobs | shipped | `consolidate_episodic_to_semantic()` (15-min) | global sweep |
 | Subject-aware attribution | extraction/jobs | shipped | `_resolve_agent_attribution`, `_resolve_subject_channel` | routes to subject's channel |
 | Multi-agent attribution | jobs | shipped | `_ensure_agent_entities`; Agent entities | `_self_{agent_id}` per agent |
-| Fact verification (3-layer) | jobs | shipped | hash → semantic → entity-scoped → `check_contradictions` | per channel |
+| Fact verification | jobs | shipped | claim hash → the stored facts close to it → `check_contradictions` (repeats, contradicts or neither) | per channel, with `_global` |
 | Corrections / supersession | jobs | shipped | `check_correction`, `_handle_user_correction` | per channel |
 | Recall (5 techniques) | recall | shipped | `RecallLayer.recall` (hybrid, entity-centric, query-expansion, HyDE, self-query) | `[active, _self_, _global]` |
 | Two-stage rerank | recall | shipped | `RecallLayer._cross_encoder_stage` — 50-candidate pool → post-fusion cross-encoder, bounded demotion (cap 2); default-ON | `[active, _self_, _global]` |
@@ -62,7 +62,7 @@ graph TD
     ATTR --> ROUTE{Subject → channel}
     ROUTE -->|user / third_party| ACT[(active channel)]
     ROUTE -->|agent: subject_agent_id| SELF[(_self_&lt;agent_id&gt;)]
-    EX --> VER[3-layer verification<br/>hash → semantic → entity → LLM]
+    EX --> VER[Fact verification<br/>hash → facts close to it → LLM]
     VER --> SEM[(Semantic<br/>facts + entities + Agent entities)]
     ACT --> SEM
     SELF --> SEM
@@ -230,9 +230,11 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   (`TaskPlan.memory_channel`), so it closes them there.
 
 ### Verification (interconnect: extraction → semantic)
-- **3-layer fact verification** gates every new fact: claim-hash → semantic-duplicate →
-  entity-scoped candidates → LLM adjudication (`check_contradictions`). All checks run in the
-  fact's *resolved* channel, so a correction to one agent's directive is scoped to that agent.
+- **Fact verification** gates every new fact: claim-hash → the stored facts close to it → LLM
+  adjudication (`check_contradictions`). The model says whether the new fact repeats one of them,
+  contradicts one or neither; likeness alone never retires a fact. All checks run in the
+  fact's *resolved* channel and `_global`, so a correction to one agent's directive is scoped to
+  that agent.
 - **Corrections** (`check_correction`) supersede prior facts rather than duplicating them.
 
 ### Recall & retrieval (interconnect: semantic → agent prompt)

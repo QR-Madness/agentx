@@ -94,7 +94,6 @@ class ConsolidationMetrics:
     # Fact verification pipeline
     semantic_duplicates_skipped: int = 0
     contradiction_candidates_found: int = 0
-    temporal_progressions_resolved: int = 0
 
     # Error tracking
     errors: list[str] = field(default_factory=list)

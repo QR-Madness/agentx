@@ -7023,35 +7023,7 @@ class AgentSelfMemoryTest(TestCase):
 
 
 class FactVerificationPipelineTest(TestCase):
-    """Tests for the three-layer fact verification pipeline."""
-
-    def test_is_temporal_progression_current_supersedes_current(self):
-        """New 'current' fact should supersede old 'current' fact."""
-        from agentx_ai.kit.agent_memory.consolidation.jobs import _is_temporal_progression
-        new_fact = {"claim": "User works at Meta", "temporal_context": "current"}
-        old_fact = {"claim": "User works at Google", "temporal_context": "current"}
-        self.assertTrue(_is_temporal_progression(new_fact, old_fact))
-
-    def test_is_temporal_progression_current_supersedes_null(self):
-        """New 'current' fact should supersede old fact with no temporal context."""
-        from agentx_ai.kit.agent_memory.consolidation.jobs import _is_temporal_progression
-        new_fact = {"claim": "User lives in Seattle", "temporal_context": "current"}
-        old_fact = {"claim": "User lives in NYC", "temporal_context": None}
-        self.assertTrue(_is_temporal_progression(new_fact, old_fact))
-
-    def test_is_temporal_progression_past_does_not_supersede(self):
-        """New 'past' fact should not be treated as temporal progression."""
-        from agentx_ai.kit.agent_memory.consolidation.jobs import _is_temporal_progression
-        new_fact = {"claim": "User worked at Google", "temporal_context": "past"}
-        old_fact = {"claim": "User works at Meta", "temporal_context": "current"}
-        self.assertFalse(_is_temporal_progression(new_fact, old_fact))
-
-    def test_is_temporal_progression_null_does_not_supersede(self):
-        """Fact without temporal context should not trigger auto-resolution."""
-        from agentx_ai.kit.agent_memory.consolidation.jobs import _is_temporal_progression
-        new_fact = {"claim": "User likes Python", "temporal_context": None}
-        old_fact = {"claim": "User likes Java", "temporal_context": "current"}
-        self.assertFalse(_is_temporal_progression(new_fact, old_fact))
+    """The settings and metrics of the fact verification pipeline (`FactsSideBySideTest` runs it)."""
 
     def test_semantic_duplicate_threshold_in_config(self):
         """Config should have semantic_duplicate_threshold."""
@@ -7089,7 +7061,6 @@ class FactVerificationPipelineTest(TestCase):
         m = ConsolidationMetrics()
         self.assertEqual(m.semantic_duplicates_skipped, 0)
         self.assertEqual(m.contradiction_candidates_found, 0)
-        self.assertEqual(m.temporal_progressions_resolved, 0)
 
     def test_metrics_serialization_includes_pipeline_fields(self):
         """Pipeline fields should appear in serialized metrics."""
@@ -7097,12 +7068,10 @@ class FactVerificationPipelineTest(TestCase):
         m = ConsolidationMetrics(
             semantic_duplicates_skipped=3,
             contradiction_candidates_found=5,
-            temporal_progressions_resolved=2,
         )
         d = m.to_dict()
         self.assertEqual(d["semantic_duplicates_skipped"], 3)
         self.assertEqual(d["contradiction_candidates_found"], 5)
-        self.assertEqual(d["temporal_progressions_resolved"], 2)
 
     def test_check_contradictions_accepts_temporal_args(self):
         """check_contradictions should accept new_temporal and new_confidence kwargs."""

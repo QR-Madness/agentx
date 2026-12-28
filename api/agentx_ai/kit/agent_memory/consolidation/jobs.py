@@ -33,7 +33,8 @@ _BG_EMBED_TIMEOUT_S = 300.0
 
 def _is_duplicate_fact(store: ConsolidationStore, claim: str, user_id: str, channel: str) -> bool:
     """
-    Check if a fact with the same or very similar claim already exists.
+    Check if memory has the claim word for word, whatever its case and spacing. A fact that
+    was replaced or forgotten counts.
 
     Uses claim_hash for indexed lookup when available, falls back to normalized
     string comparison for legacy facts without hash.
@@ -58,39 +59,30 @@ def _is_duplicate_fact(store: ConsolidationStore, claim: str, user_id: str, chan
     return store.legacy_fact_with_claim_exists(user_id, channel, normalized)
 
 
-def _is_semantic_duplicate(
+def _nearly_the_same(
     store: ConsolidationStore,
     claim_embedding: list[float],
     user_id: str,
     channel: str,
-    threshold: float = 0.92,
-) -> bool:
+    threshold: float,
+) -> list[dict[str, Any]]:
     """
-    Check if a semantically identical fact already exists via vector search.
+    The facts that say nearly the same as a claim: those that score above `threshold`,
+    nearest first, forgotten ones included (``forgotten`` says which).
 
-    Uses the fact_embeddings vector index for fast cosine similarity lookup.
-    A threshold of 0.92 catches paraphrases like "User likes Python" vs
-    "The user enjoys Python" while avoiding false positives.
-
-    Args:
-        store: The sweep's ConsolidationStore
-        claim_embedding: Embedding vector for the new claim
-        user_id: User ID
-        channel: Memory channel
-        threshold: Minimum cosine similarity to consider duplicate
-
-    Returns:
-        True if a semantically identical fact exists
+    The claim may repeat one of them, or say something else that sounds alike: another
+    value ("on Tuesday", "on Wednesday"), another thing ("a cat", "a dog"). Vectors do not
+    tell these apart, `ExtractionService.check_contradictions` does.
     """
     try:
-        return store.similar_fact_exists(claim_embedding, user_id, channel, threshold)
+        return store.similar_facts(claim_embedding, user_id, channel, threshold, 3, forgotten=True)
     except Exception as e:
         logger.warning(
             f"Semantic duplicate check failed [{type(e).__name__}]: {e}. "
             f"If the memory tables are missing, apply the schema: task db:migrate:pg "
             f"(agentx migrate in the container)"
         )
-        return False
+        return []
 
 
 def _get_contradiction_candidates(
@@ -106,6 +98,7 @@ def _get_contradiction_candidates(
     """
     Find facts that might contradict a new claim using entity-scoped
     retrieval + embedding similarity (Layer 2 of the verification pipeline).
+    A related fact is only a candidate: whether the two clash is the model's to say.
 
     Strategy:
     1. Entity-scoped: Find all active facts about the same entities
@@ -162,29 +155,6 @@ def _get_contradiction_candidates(
     # Sort by similarity descending, cap at max_candidates
     candidates.sort(key=lambda c: c.get("similarity_score", 0), reverse=True)
     return candidates[:max_candidates]
-
-
-def _is_temporal_progression(new_fact: dict[str, Any], old_fact: dict[str, Any]) -> bool:
-    """
-    Detect natural temporal progressions that don't need LLM adjudication.
-
-    A temporal progression is when a new 'current' fact naturally supersedes
-    an old 'current' or unspecified fact about the same entity (e.g., job changes,
-    tool switches, location moves).
-
-    Args:
-        new_fact: The newly extracted fact dict
-        old_fact: The existing fact dict from contradiction candidates
-
-    Returns:
-        True if this is a natural temporal progression
-    """
-    new_temporal = new_fact.get("temporal_context")
-    old_temporal = old_fact.get("temporal_context")
-    # New "current" supersedes old "current" or unspecified about same entity
-    if new_temporal == "current" and old_temporal in ("current", None):
-        return True
-    return False
 
 
 def _get_memory_for_user(user_id: str, channel: str = "_default") -> AgentMemory:
@@ -325,18 +295,20 @@ def _handle_contradiction(
                 confidence=fact_dict.get("confidence", 0.7),
                 source="extraction",
                 source_turn_id=fact_dict.get("source_turn_id"),
+                temporal_context=fact_dict.get("temporal_context"),
             )
 
             embedder = get_embedder()
             new_fact.embedding = embedder.embed_single(new_fact.claim)
 
-            memory.semantic.supersede_fact(
+            if memory.semantic.supersede_fact(
                 original_fact_id=contradiction.contradicting_fact_id,
                 new_fact=new_fact,
                 user_id=user_id,
                 channel=channel,
                 reason="contradiction_prefer_new",
-            )
+            ) is None:
+                return "stored"  # nothing to replace: the caller stores it like any other fact
             logger.info(f"Superseded contradicting fact: {contradiction.contradicting_fact_id}")
             return "superseded"
 
@@ -1439,8 +1411,8 @@ async def _store_facts_with_verification(
     store: ConsolidationStore, route, extraction_service, extracted_facts, entity_map,
     user_id, active_channel, conv_id, metrics, errors,
 ) -> _FactStoreResult:
-    """Run the four-layer fact pipeline (LLM-refine → hash gate → semantic gate
-    → contradiction candidates → temporal/LLM adjudication → store) over the
+    """Run the fact pipeline (LLM-refine → hash gate → near and related facts
+    → LLM adjudication: a repetition, a contradiction or neither → store) over the
     extracted facts. Returns the stored fact ids plus per-conversation counters.
 
     ``route(subject) -> (memory, channel)`` selects where each fact is stored: a
@@ -1537,79 +1509,59 @@ async def _store_facts_with_verification(
             if claim_embedding is None:
                 claim_embedding = embedder.embed_single(claim)
 
-            # 1b. Semantic duplicate check (cosine > threshold)
-            if _is_semantic_duplicate(
-                store, claim_embedding, user_id, fact_channel,
-                threshold=settings.semantic_duplicate_threshold,
-            ):
+            # 1b. Facts that say nearly the same (no LLM). What becomes of the claim is
+            # decided below, by the model.
+            near = _nearly_the_same(
+                store, claim_embedding, user_id, fact_channel, settings.semantic_duplicate_threshold,
+            )
+
+            # === Layer 2: Semantic Search for Contradiction Candidates (no LLM) ===
+            verdict = None
+            if settings.contradiction_detection_enabled:
+                near_ids = {fact["id"] for fact in near}
+                candidates = near + [
+                    candidate for candidate in _get_contradiction_candidates(
+                        store, claim, claim_embedding, fact_dict.get("entity_names", []),
+                        user_id, fact_channel,
+                        similarity_threshold=settings.contradiction_similarity_threshold,
+                        max_candidates=settings.contradiction_max_candidates,
+                    ) if candidate["id"] not in near_ids
+                ]
+                candidates = candidates[:max(len(near), settings.contradiction_max_candidates)]
+                metrics.contradiction_candidates_found += len(candidates)
+
+                # === Layer 3: LLM Adjudication (only if candidates found) ===
+                if candidates:
+                    verdict = await extraction_service.check_contradictions(
+                        claim, candidates,
+                        new_temporal=fact_dict.get("temporal_context"),
+                        new_confidence=fact_dict.get("confidence"),
+                    )
+                    metrics.contradiction_calls += 1
+
+            # Nearly the same counts as a repetition when the model says so, and when nobody can tell.
+            if near and (verdict is None or not verdict.success or verdict.repeated_fact_id):
                 res.skipped_duplicates += 1
                 metrics.duplicates_skipped += 1
                 metrics.semantic_duplicates_skipped += 1
                 logger.debug(f"Skipping semantic duplicate: {claim[:50]}...")
                 continue
 
-            # === Layer 2: Semantic Search for Contradiction Candidates (no LLM) ===
-            if settings.contradiction_detection_enabled:
-                entity_names = fact_dict.get("entity_names", [])
-                candidates = _get_contradiction_candidates(
-                    store, claim, claim_embedding, entity_names,
-                    user_id, fact_channel,
-                    similarity_threshold=settings.contradiction_similarity_threshold,
-                    max_candidates=settings.contradiction_max_candidates,
-                )
-                metrics.contradiction_candidates_found += len(candidates)
-
-                # === Layer 3: LLM Adjudication (only if candidates found) ===
-                if candidates:
-                    # Check for temporal progressions first (no LLM needed)
-                    temporal_resolved = False
-                    for candidate in candidates:
-                        if _is_temporal_progression(fact_dict, candidate):
-                            # Auto-supersede without LLM call
-                            _handle_contradiction(
-                                fact_memory, store, fact_dict,
-                                type('Result', (), {
-                                    'has_contradiction': True,
-                                    'contradicting_fact_id': candidate['id'],
-                                    'resolution': 'prefer_new',
-                                    'reason': 'temporal_progression',
-                                })(),
-                                user_id, fact_channel,
-                            )
-                            res.contradictions_found += 1
-                            metrics.contradictions_found += 1
-                            metrics.contradictions_resolved += 1
-                            metrics.temporal_progressions_resolved += 1
-                            res.fact_count += 1
-                            metrics.facts_stored += 1
-                            temporal_resolved = True
-                            logger.info(f"Auto-resolved temporal progression: {claim[:50]}...")
-                            break
-
-                    if temporal_resolved:
-                        continue
-
-                    # LLM contradiction check against candidates
-                    contradiction = await extraction_service.check_contradictions(
-                        claim, candidates,
-                        new_temporal=fact_dict.get("temporal_context"),
-                        new_confidence=fact_dict.get("confidence"),
-                    )
-                    metrics.contradiction_calls += 1
-                    if contradiction.has_contradiction:
-                        res.contradictions_found += 1
-                        metrics.contradictions_found += 1
-                        action = _handle_contradiction(
-                            fact_memory, store, fact_dict, contradiction, user_id, fact_channel
-                        )
-                        if action == "skipped":
-                            res.skipped_contradictions += 1
-                            continue
-                        elif action == "superseded":
-                            res.fact_count += 1
-                            metrics.facts_stored += 1
-                            metrics.contradictions_resolved += 1
-                            continue
+            # A forgotten fact can be repeated, but there is nothing in it to contradict. An
+            # answer that names no fact settles nothing: the new one is stored.
+            settled = {None, *(fact["id"] for fact in near if fact["forgotten"])}
+            if verdict is not None and verdict.has_contradiction and verdict.contradicting_fact_id not in settled:
+                res.contradictions_found += 1
+                metrics.contradictions_found += 1
+                action = _handle_contradiction(fact_memory, store, fact_dict, verdict, user_id, fact_channel)
+                if action == "skipped":
+                    res.skipped_contradictions += 1
+                    continue
+                elif action == "superseded":
+                    res.fact_count += 1
+                    metrics.facts_stored += 1
+                    metrics.contradictions_resolved += 1
+                    continue
 
             # Link fact to mentioned entities — batch map → store lookup → stub.
             entity_ids = _resolve_fact_entity_ids(
