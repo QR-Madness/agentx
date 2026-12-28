@@ -42,9 +42,10 @@ See [Prompts](../features/prompts.md).
 **Chat.** A conversation with an agent. While it works, the agent can recall memory and use
 tools, and you watch each step as it happens. See [Chat](../features/chat.md).
 
-**The Relay.** The control panel for the conversation in front of you, opened from the button
-beside the message box. It holds the thinking mode, memory on or off, team delegation, the model,
-the project, attachments, and any runs still working in the background.
+**The Relay.** What you can do with the conversation in front of you, opened from the button beside
+the message box: attach files, open its project or its goals and decisions, and collect the runs
+that worked in the background. The chips above the message box set its model, memory, team
+delegation and thinking mode; a phone has no room for them, so there these settings are in the Relay.
 See [Chat](../features/chat.md#the-relay--the-conversations-command-center).
 
 ## Memory

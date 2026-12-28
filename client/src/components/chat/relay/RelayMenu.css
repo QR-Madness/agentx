@@ -1,12 +1,12 @@
 /* Positioning is owned by DropdownPortal; this rule covers visuals only.
-   The container is the ONE hero glass surface (control-center feel); the
-   tiles inside stay opaque — WebKitGTK pays dearly for stacked blurs. */
+   The container is the one glass surface; the rows inside have no blur of
+   their own — WebKitGTK pays dearly for stacked blurs. */
 .relay-menu {
-  width: 384px;
+  width: 340px;
   max-width: calc(100vw - 24px);
   /* As tall as the room above the composer (DropdownPortal measures it), so
-     an ordinary window shows every tile; at a fixed share of the viewport the
-     last row was cut through. 68vh where the variable is absent. */
+     an ordinary window shows every row; at a fixed share of the viewport the
+     last one was cut through. 68vh where the variable is absent. */
   max-height: var(--dropdown-room, 68vh);
   overflow-y: auto;
   background: var(--glass-bg, var(--bg-elevated, rgba(20, 18, 36, 0.96)));
@@ -30,199 +30,101 @@
   flex-shrink: 0;
 }
 
-/* === Status strip — read-only conversation pulse === */
-.relay-status {
+/* === Rows === A row at rest is plain; the accent is for what is on. */
+
+.relay-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
-  padding: 0 8px 2px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.relay-status-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.relay-status-item span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 160px;
-}
-
-.relay-status-item svg {
-  flex-shrink: 0;
-  opacity: 0.8;
-}
-
-.relay-status-item.warn {
-  color: var(--cosmic-amber, var(--feedback-warning));
-}
-
-/* === Tile grid — the control center === */
-.relay-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  padding: 2px;
-}
-
-.relay-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 3px;
-  min-height: 72px;
-  padding: 10px 11px;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
   text-align: left;
-  background: var(--surface-raised, var(--bg-subtle, rgba(255, 255, 255, 0.04)));
-  border: 1px solid var(--border-subtle, transparent);
-  border-radius: 12px;
+  background: transparent;
+  border-radius: 8px;
   color: var(--text-primary);
+  font-size: 13px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  transition: background 0.15s ease;
 }
 
-.relay-tile:hover:not(:disabled) {
+.relay-row:hover:not(:disabled) {
   background: var(--bg-hover, rgba(255, 255, 255, 0.06));
-  transform: translateY(-1px);
 }
 
-.relay-tile:active:not(:disabled) {
-  transform: translateY(0);
-}
-
-.relay-tile:disabled {
-  opacity: 0.45;
+.relay-row:disabled {
+  color: var(--text-muted);
   cursor: not-allowed;
 }
 
-/* Locked is not unavailable: the setting holds, it can only no longer change.
-   The tile keeps its strength and its state color and says "Locked" where an
-   armed one says "Armed". */
-.relay-tile.locked:disabled {
-  opacity: 1;
-  cursor: default;
-}
-
-.relay-tile.on {
-  background: var(--accent-tint-soft);
-  border-color: var(--accent-tint-medium);
-}
-
-.relay-tile.warn {
-  background: var(--feedback-warning-tint);
-  border-color: var(--feedback-warning-border);
-}
-
-.relay-tile--wide {
-  grid-column: 1 / -1;
-  min-height: 64px;
-}
-
-/* The Thinking-Mode hero tile gets an aurora ring when a mode is engaged —
-   a gradient border (no blur, cheap) that reads as the holographic accent. */
-.relay-tile--mode.on {
-  border: 1px solid transparent;
-  background:
-    linear-gradient(
-      var(--surface-raised, rgba(255, 255, 255, 0.04)),
-      var(--surface-raised, rgba(255, 255, 255, 0.04))
-    ) padding-box,
-    var(--gradient-aurora, var(--accent-tint-strong, rgba(139, 92, 246, 0.5))) border-box;
-}
-
-.relay-tile-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.relay-tile-icon {
+.relay-row-icon {
   display: inline-flex;
+  flex-shrink: 0;
   color: var(--text-secondary);
 }
 
-/* Aurora icon strokes — the shared gradient defs live at the ChatPanel root
-   (<linearGradient id="ax-aurora-grad">, always mounted) and ride the theme's
-   accent tokens. Cheap: plain SVG paint, no filters/blur. */
-.relay-tile-icon svg,
-.relay-menu-header > svg {
-  stroke: url(#ax-aurora-grad);
+.relay-row-label {
+  flex: 1 0 auto;
 }
 
-/* Semantic states keep their solid color — amber must read as a warning at a
-   glance, and a disabled tile shouldn't sparkle. */
-.relay-tile.warn .relay-tile-icon {
+.relay-row-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.relay-row-mark {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.relay-row:disabled .relay-row-icon,
+.relay-row:disabled .relay-row-note {
+  color: var(--text-muted);
+}
+
+.relay-row.on .relay-row-icon,
+.relay-row.on .relay-row-note {
+  color: var(--accent-primary);
+}
+
+.relay-row.warn .relay-row-icon,
+.relay-row.warn .relay-row-note {
   color: var(--cosmic-amber, var(--feedback-warning));
 }
 
-.relay-tile.warn .relay-tile-icon svg,
-.relay-tile:disabled:not(.locked) .relay-tile-icon svg {
-  stroke: currentColor;
-}
-
-.relay-tile:disabled:not(.locked) .relay-tile-icon {
-  color: var(--text-muted);
-}
-
-.relay-tile-pill {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--bg-subtle, rgba(255, 255, 255, 0.06));
-  color: var(--text-muted);
-  max-width: 55%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.relay-tile.on .relay-tile-pill {
-  background: var(--accent-tint-medium);
+/* Locked is not unavailable: the setting holds, it can only no longer change. */
+.relay-row.locked:disabled {
   color: var(--text-primary);
+  cursor: default;
 }
 
-/* "Locked" is a fact about the tile, not a second thing switched on: its pill
-   stays plain, also on a tile that is on. The hairline keeps it a chip there,
-   where a plain fill all but disappears into the tile's own tint. */
-.relay-tile.locked .relay-tile-pill {
-  background: var(--bg-hover);
-  box-shadow: inset 0 0 0 1px var(--border-color);
+.relay-row.locked:disabled:not(.warn) .relay-row-icon,
+.relay-row.locked:disabled:not(.warn) .relay-row-note {
   color: var(--text-secondary);
 }
 
-.relay-tile-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.relay-tile-hint {
-  font-size: 10.5px;
+.relay-context {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .relay-tile,
-  .relay-tile:hover:not(:disabled) {
-    transition: none;
-    transform: none;
-  }
+.relay-context.warn {
+  color: var(--cosmic-amber, var(--feedback-warning));
+}
+
+/* The aurora stroke marks the menu as the Orbit button's own. The gradient lives at
+   the ChatPanel root (<linearGradient id="ax-aurora-grad">, always mounted). */
+.relay-menu-header > svg {
+  stroke: url(#ax-aurora-grad);
 }
 
 .relay-menu-header {
@@ -273,96 +175,23 @@
   letter-spacing: 0.08em;
 }
 
-.relay-loading-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--cosmic-violet, var(--accent-primary));
-  opacity: 0.7;
-  animation: relay-pulse 1.2s ease-in-out infinite;
-}
-
 @keyframes relay-pulse {
   0%, 100% { opacity: 0.3; }
   50% { opacity: 1; }
 }
 
-.relay-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  background: transparent;
-  border-radius: 8px;
-  text-align: left;
-  color: var(--text-primary);
-  transition: background 0.15s ease;
-  cursor: pointer;
-}
-
-.relay-item:hover:not(:disabled) {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
-}
-
-.relay-item:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.relay-item.active {
-  background: var(--accent-tint-soft);
-}
-
-.relay-item svg {
-  margin-top: 2px;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.relay-item-body {
+/* === Inbox === */
+.relay-runs {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
+  gap: 8px;
 }
 
-.relay-item-label {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.relay-item-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-  line-height: 1.4;
-}
-
-.relay-item.toggle.on svg {
-  color: var(--cosmic-amber, var(--feedback-warning));
-}
-
-.relay-toggle-pill {
-  align-self: center;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--bg-subtle, rgba(255, 255, 255, 0.06));
-  color: var(--text-muted);
-  letter-spacing: 0.06em;
-}
-
-.relay-item.toggle.on .relay-toggle-pill {
-  background: var(--feedback-warning-tint);
-  color: var(--cosmic-amber, var(--feedback-warning));
-}
-
-/* === Inbox === */
-.relay-inbox-empty {
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 8px 10px;
+/* In the popover they have the room that the groups leave, and scroll in it: however
+   many there are, the groups stay in place and in view. */
+.relay-menu:not(.relay-menu--sheet) .relay-runs {
+  min-height: 64px;
+  overflow-y: auto;
 }
 
 .relay-inbox-list {
@@ -552,7 +381,7 @@
 .relay-menu--sheet {
   width: 100%;
   max-width: 100%;
-  max-height: 82vh;
+  max-height: 90dvh;
   border-radius: 18px 18px 0 0;
   border-left: none;
   border-right: none;
@@ -562,19 +391,9 @@
   animation: relay-sheet-up 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Sheet tiles: bigger tap targets, roomier grid. */
-.relay-menu--sheet .relay-grid {
-  gap: 10px;
-}
-
-.relay-menu--sheet .relay-tile {
-  min-height: 82px;
-  padding: 12px;
-  border-radius: 14px;
-}
-
-.relay-menu--sheet .relay-tile--wide {
-  min-height: 70px;
+.relay-menu--sheet .relay-row {
+  min-height: 44px;
+  font-size: 14px;
 }
 
 @keyframes relay-sheet-fade {

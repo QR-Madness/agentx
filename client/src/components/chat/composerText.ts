@@ -1,5 +1,6 @@
 /**
- * The composer's own words: its placeholder, and the key hint under it.
+ * The composer's own words: its placeholder, the key hint under it, and why a message
+ * can't go to the background.
  *
  * At rest the placeholder says only who is addressed. What Enter does is said
  * under the composer once a draft exists (the moment a second line becomes a
@@ -29,6 +30,21 @@ export function composerPlaceholder(state: ComposerPlaceholderState): string {
   }
   if (state.projectName) return `Message in ${state.projectName}…`;
   return `Message ${state.agentName || 'the agent'}…`;
+}
+
+export interface BackgroundSendState {
+  /** Images and audio with the message, or on their way to it. */
+  media: number;
+  /** The chat's first turn has begun and the server hasn't named the conversation yet. */
+  starting: boolean;
+}
+
+/** Why the message can't run in the background now, or null when it can. */
+export function backgroundBlocked(state: BackgroundSendState): string | null {
+  if (state.media > 0) return "Images and audio can't go to the background";
+  // It would run in a conversation of its own.
+  if (state.starting) return 'This chat is still starting';
+  return null;
 }
 
 export interface ComposerKeyHintState {

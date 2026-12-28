@@ -24,7 +24,8 @@ Click **Projects** in the top bar, or open the command palette (`⌘K` / `Ctrl K
 - **Start a new conversation in a project:** in an empty conversation, choose a project under
   **Start in a project**, below the welcome starters.
 - **Attach an existing conversation:** open the
-  [Relay](chat.md#the-relay--the-conversations-command-center), choose **Projects**, and pick one.
+  [Relay](chat.md#the-relay--the-conversations-command-center), choose **Browse or attach a
+  project**, and pick one.
 
 A conversation stays in its project until you remove it. Inside a project, the agent:
 

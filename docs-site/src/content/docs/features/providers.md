@@ -18,7 +18,8 @@ selectable:
 | **OpenRouter** | Aggregator — hundreds of models behind one key | `OPENROUTER_API_KEY` |
 | **Vercel AI Gateway** | Aggregator gateway with automatic failover | `AI_GATEWAY_API_KEY` |
 
-Pick a model anywhere you choose one (the Relay, an agent profile) with **`provider:model`** —
+Pick a model anywhere you choose one (above the message box, in an agent profile) with
+**`provider:model`** —
 `lmstudio:llama-3.2` for a local model, `anthropic:claude-sonnet-5` for Claude direct, or an
 aggregator route like `openrouter:<vendor>/<model>` to reach the long tail. Available models are
 discovered live from each provider's API, so the picker reflects what you can actually run.

@@ -1,28 +1,29 @@
 /**
- * RelayMenu — the conversation command center behind the composer's Orbit
- * button. Control-center layout: a status strip, a tiled action grid (wide
- * Thinking-Mode tile + toggle/opener tiles), then the Live-runs and
- * Background-runs sections. Desktop: glass popover anchored above the
- * composer. Mobile: bottom sheet — on small screens the composer chip row is
- * hidden entirely and THIS is where every conversation control lives.
+ * RelayMenu — what you can do with the conversation in front of you, behind the
+ * composer's Orbit button: rows in groups (attach or record, the conversation,
+ * the background), and the runs still going and the finished ones, when there
+ * are any. Desktop: a popover above the composer, whose chips are the controls
+ * for mode, memory, team and model. Phone: a bottom sheet that also has those
+ * four, because the chip row is hidden there.
  *
- * Glass discipline: the container is the hero glass surface; tiles stay
- * opaque (`--surface-raised`) — see the WebKitGTK paint-cost note in
- * ui/DropdownMenu.tsx.
+ * A row at rest is plain. What is on has the accent, and memory off the warning
+ * color: emphasis is for state (todo/backlog/interface-calm.md).
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import {
   Box,
   Brain,
+  ChevronRight,
   Cpu,
   FolderOpen,
   Ghost,
   Gauge,
   Image as ImageIcon,
   Inbox,
+  Lock,
   MemoryStick,
   Mic,
   Music,
@@ -34,7 +35,6 @@ import {
   Sparkles,
   Square,
   Telescope,
-  User,
   Users,
   UserX,
   WandSparkles,
@@ -55,10 +55,10 @@ interface RelayMenuProps {
   isOpen: boolean;
   onClose: () => void;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
-  canEnhance: boolean;
+  /** Why the draft can't be rewritten now; undefined when it can. */
+  enhanceBlocked?: string;
   onEnhance: () => void;
   isEnhancing: boolean;
-  canArmBackground: boolean;
   backgroundArmed: boolean;
   onToggleBackground: () => void;
   onJobsChanged?: (jobs: BackgroundChatJob[]) => void;
@@ -85,9 +85,10 @@ interface RelayMenuProps {
   hasProject?: boolean;
   /** Auto-title the active conversation (LLM). */
   onAutoTitle?: () => void;
-  canAutoTitle?: boolean;
+  /** Why there is no title to write yet; undefined when there is. */
+  titleBlocked?: string;
   titling?: boolean;
-  // — Command-center tiles —
+  // — The composer's chips, on a phone —
   /** Unified thinking mode ('' = Auto … 'research'). */
   thinkingMode: string;
   onThinkingModeChange: (mode: string) => void;
@@ -102,46 +103,48 @@ interface RelayMenuProps {
   modelOverridden: boolean;
   onOpenModelPicker: () => void;
   contextChip: { label: string; warn: boolean; title: string } | null;
-  agentName?: string;
   /** Open the Conversation State drawer (goals/decisions/threads). */
   onOpenState: () => void;
-  conversationId?: string;
 }
 
-/** One control-center tile: icon + label (+hint), tinted when ON. */
-function RelayTile({
-  icon, label, hint, on, warn, wide, disabled, locked, title, onClick, pill,
+/** One action or setting: an icon, its name, and on the right its value or, when it
+    can't be used, why not. */
+function RelayRow({
+  icon, label, note, on, warn, locked, opens, ...button
 }: {
   icon: ReactNode;
   label: string;
-  hint?: string;
+  note?: string;
   on?: boolean;
   warn?: boolean;
-  wide?: boolean;
-  disabled?: boolean;
-  /** Disabled because the setting can no longer change, not because it is
-      unavailable: the tile keeps its strength and its state color. */
+  /** The setting holds and can no longer change. It is not unavailable, so it isn't dimmed. */
   locked?: boolean;
-  title?: string;
-  onClick?: () => void;
-  pill?: string;
-}) {
+  /** Leads to a menu or a page of its own. */
+  opens?: boolean;
+} & ComponentProps<'button'>) {
   return (
     <button
-      className={
-        `relay-tile${wide ? ' relay-tile--wide' : ''}${on ? ' on' : ''}${warn ? ' warn' : ''}${locked ? ' locked' : ''}`
-      }
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
+      type="button"
+      {...button}
+      className={`relay-row${on ? ' on' : ''}${warn ? ' warn' : ''}${locked ? ' locked' : ''}`}
+      disabled={button.disabled || locked}
     >
-      <span className="relay-tile-top">
-        <span className="relay-tile-icon">{icon}</span>
-        {pill && <span className="relay-tile-pill">{pill}</span>}
-      </span>
-      <span className="relay-tile-label">{label}</span>
-      {hint && <span className="relay-tile-hint">{hint}</span>}
+      <span className="relay-row-icon">{icon}</span>
+      <span className="relay-row-label">{label}</span>
+      {note && <span className="relay-row-note">{note}</span>}
+      {locked && <Lock size={12} className="relay-row-mark" aria-hidden />}
+      {opens && <ChevronRight size={14} className="relay-row-mark" aria-hidden />}
     </button>
+  );
+}
+
+function RelayGroup({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div className="relay-section" role="group" aria-labelledby={id}>
+      <div className="relay-section-title" id={id}>{title}</div>
+      {children}
+    </div>
   );
 }
 
@@ -149,10 +152,9 @@ export function RelayMenu({
   isOpen,
   onClose,
   anchorRef,
-  canEnhance,
+  enhanceBlocked,
   onEnhance,
   isEnhancing,
-  canArmBackground,
   backgroundArmed,
   onToggleBackground,
   onJobsChanged,
@@ -170,7 +172,7 @@ export function RelayMenu({
   projectName,
   hasProject,
   onAutoTitle,
-  canAutoTitle,
+  titleBlocked,
   titling,
   thinkingMode,
   onThinkingModeChange,
@@ -185,13 +187,11 @@ export function RelayMenu({
   modelOverridden,
   onOpenModelPicker,
   contextChip,
-  agentName,
   onOpenState,
 }: RelayMenuProps) {
   const isMobile = useIsMobile();
   const [jobs, setJobs] = useState<BackgroundChatJob[]>([]);
   const [runs, setRuns] = useState<ActiveChatRun[]>([]);
-  const [loading, setLoading] = useState(false);
   const [stopping, setStopping] = useState<string | null>(null);
   const { tabs, resumeRun } = useConversation();
   const { notify, notifyError } = useNotify();
@@ -218,7 +218,6 @@ export function RelayMenu({
 
     const load = async () => {
       try {
-        setLoading(true);
         const [jobsRes, runsRes] = await Promise.all([
           api.listBackgroundChats(),
           api.listChatRuns().catch(() => ({ runs: [] as ActiveChatRun[] })),
@@ -235,8 +234,6 @@ export function RelayMenu({
       } catch {
         // ignore — inbox is best-effort; retry on the idle cadence.
         if (!cancelled) timer = setTimeout(load, 30000);
-      } finally {
-        if (!cancelled) setLoading(false);
       }
     };
 
@@ -288,193 +285,11 @@ export function RelayMenu({
     return () => document.removeEventListener('keydown', onKey);
   }, [isOpen, isMobile, onClose]);
 
-  const research = thinkingMode === RESEARCH_MODE;
-  const modeLabel = THINKING_MODE_LABELS[thinkingMode] ?? 'Auto';
-  const modeHint =
-    thinkingModeOptions.find(o => o.value === thinkingMode)?.hint
-    ?? 'Pick the best pattern per message';
-
-  const body = (
-    <div
-      className={`relay-menu${isMobile ? ' relay-menu--sheet' : ''}`}
-      role="dialog"
-      aria-label="Relay — conversation command center"
-    >
-      {isMobile && <div className="relay-sheet-handle" aria-hidden />}
-      <div className="relay-menu-header">
-        <Orbit size={14} />
-        <span>Relay</span>
-        <button className="relay-close" onClick={onClose} aria-label="Close">
-          <X size={14} />
-        </button>
-      </div>
-
-      {/* Status strip — a read-only pulse of the conversation. */}
-      {(contextChip || modelLabel || agentName) && (
-        <div className="relay-status">
-          {agentName && (
-            <span className="relay-status-item" title="Active agent">
-              <User size={11} />
-              <span>{agentName}</span>
-            </span>
-          )}
-          {modelLabel && (
-            <span className="relay-status-item" title="Active model">
-              <Cpu size={11} />
-              <span>{modelLabel}</span>
-            </span>
-          )}
-          {contextChip && (
-            <span
-              className={`relay-status-item${contextChip.warn ? ' warn' : ''}`}
-              title={contextChip.title}
-            >
-              <Gauge size={11} />
-              <span>{contextChip.label}</span>
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="relay-grid">
-        {/* Thinking Mode — the wide hero tile. Research replaces patterns. */}
-        <ThinkingModeMenu
-          value={thinkingMode}
-          onChange={onThinkingModeChange}
-          options={thinkingModeOptions}
-        >
-          <button
-            className={`relay-tile relay-tile--wide relay-tile--mode${thinkingMode ? ' on' : ''}${research ? ' research' : ''}`}
-            title="Thinking mode — how the agent works this conversation"
-          >
-            <span className="relay-tile-top">
-              <span className="relay-tile-icon">
-                {research ? <Telescope size={16} /> : <Brain size={16} />}
-              </span>
-              <span className="relay-tile-pill">{modeLabel}</span>
-            </span>
-            <span className="relay-tile-label">Thinking mode</span>
-            <span className="relay-tile-hint">{modeHint}</span>
-          </button>
-        </ThinkingModeMenu>
-
-        <RelayTile
-          icon={useMemory ? <MemoryStick size={16} /> : <Ghost size={16} />}
-          label={useMemory ? 'Memory' : 'No memory'}
-          hint={useMemory ? 'This chat is remembered' : 'Ephemeral chat'}
-          on={useMemory}
-          warn={!useMemory}
-          disabled={!canToggleMemory}
-          locked={!canToggleMemory}
-          pill={canToggleMemory ? undefined : 'Locked'}
-          onClick={onToggleMemory}
-          title={
-            canToggleMemory
-              ? 'Toggle memorization for this chat'
-              : 'Memorization locked once the conversation has started'
-          }
-        />
-        {showSoloToggle && (
-          <RelayTile
-            icon={soloMode ? <UserX size={16} /> : <Users size={16} />}
-            label={soloMode ? 'Solo' : 'Team'}
-            hint={soloMode ? 'No delegation' : 'May delegate to teammates'}
-            on={!soloMode}
-            onClick={onToggleSolo}
-            title="Toggle ad-hoc delegation for this conversation"
-          />
-        )}
-        <RelayTile
-          icon={<Box size={16} />}
-          label="Background"
-          hint={backgroundArmed ? 'Next send runs detached' : 'Arm the next send'}
-          on={backgroundArmed}
-          disabled={!canArmBackground}
-          onClick={onToggleBackground}
-          pill={backgroundArmed ? 'ARMED' : undefined}
-          title="Stage the next message to run in the background; the result lands in the inbox below."
-        />
-        <RelayTile
-          icon={<Cpu size={16} />}
-          label={modelLabel || 'Model'}
-          hint={modelOverridden ? 'Overridden for this chat' : 'From the profile'}
-          on={modelOverridden}
-          onClick={() => { onClose(); onOpenModelPicker(); }}
-          title="Choose the model for this conversation"
-        />
-        <RelayTile
-          icon={<FolderOpen size={16} />}
-          label={hasProject ? (projectName || 'Project') : 'Projects'}
-          hint={hasProject ? 'Files, instructions, chats' : 'Browse or attach one'}
-          on={!!hasProject}
-          disabled={!onOpenProject}
-          onClick={() => { onOpenProject?.(); onClose(); }}
-          title={hasProject ? 'Open this conversation’s project' : 'Browse projects'}
-        />
-        <RelayTile
-          icon={<NotebookPen size={16} />}
-          label="State"
-          hint="Goals · decisions · threads"
-          onClick={() => { onClose(); onOpenState(); }}
-          title="View and edit this conversation's structured state"
-        />
-        {visionEnabled && (
-          <RelayTile
-            icon={<ImageIcon size={16} />}
-            label={uploadingImage ? 'Uploading…' : 'Attach image'}
-            hint="For the model to see"
-            disabled={!onAttachImage || uploadingImage}
-            onClick={() => { onAttachImage?.(); onClose(); }}
-            title="Attach an image to the next message — or just paste one into the composer"
-          />
-        )}
-        {audioEnabled && (
-          <RelayTile
-            icon={<Music size={16} />}
-            label={uploadingAudio ? 'Uploading…' : 'Attach audio'}
-            hint="For the model to hear"
-            disabled={!onAttachAudio || uploadingAudio}
-            onClick={() => { onAttachAudio?.(); onClose(); }}
-            title="Attach an audio clip — audio models hear it; others get a transcript"
-          />
-        )}
-        {audioEnabled && onRecordVoice && (
-          <RelayTile
-            icon={<Mic size={16} />}
-            label={recordingVoice ? 'Recording…' : 'Voice note'}
-            hint={recordingVoice ? 'Stop from the composer' : 'Record for the message'}
-            on={recordingVoice}
-            disabled={recordingVoice}
-            onClick={() => { onRecordVoice(); onClose(); }}
-            title="Record a voice note to attach to the next message"
-          />
-        )}
-        <RelayTile
-          icon={<Paperclip size={16} />}
-          label={attachingFile ? 'Attaching…' : 'Attach file'}
-          hint="Into the project (RAG)"
-          disabled={!onAttachFile || attachingFile}
-          onClick={() => { onAttachFile?.(); onClose(); }}
-          title="Attach a document the agent can search (Document RAG)"
-        />
-        <RelayTile
-          icon={<Sparkles size={16} />}
-          label={isEnhancing ? 'Enhancing…' : 'Enhance'}
-          hint="Rewrite the draft"
-          disabled={!canEnhance || isEnhancing}
-          onClick={onEnhance}
-          title="Rewrite the current draft using the prompt enhancer"
-        />
-        <RelayTile
-          icon={<WandSparkles size={16} />}
-          label={titling ? 'Titling…' : 'Auto-title'}
-          hint="Name this chat"
-          disabled={!onAutoTitle || !canAutoTitle || titling}
-          onClick={() => { onAutoTitle?.(); onClose(); }}
-          title="Generate a concise title for this conversation"
-        />
-      </div>
-
+  // Runs arrive a moment after the menu has opened, and must not move the rows. The popover
+  // stands on the composer and grows upward, so there they go on top; a phone's sheet is as
+  // tall as it may be and scrolls, so there they go to the end.
+  const runList = (liveRuns.length > 0 || jobs.length > 0) && (
+    <div className="relay-runs">
       {liveRuns.length > 0 && (
         <div className="relay-section relay-inbox">
           <div className="relay-section-title">
@@ -516,15 +331,12 @@ export function RelayMenu({
         </div>
       )}
 
-      <div className="relay-section relay-inbox">
-        <div className="relay-section-title">
-          <Inbox size={12} />
-          <span>Background runs</span>
-          {loading && <span className="relay-loading-dot" />}
-        </div>
-        {jobs.length === 0 ? (
-          <div className="relay-inbox-empty">No background runs yet.</div>
-        ) : (
+      {jobs.length > 0 && (
+        <div className="relay-section relay-inbox">
+          <div className="relay-section-title">
+            <Inbox size={12} />
+            <span>Background runs</span>
+          </div>
           <ul className="relay-inbox-list">
             {jobs.slice(0, 10).map(job => (
               <li key={job.job_id} className={`relay-job status-${job.status}`}>
@@ -556,8 +368,165 @@ export function RelayMenu({
               </li>
             ))}
           </ul>
-        )}
+        </div>
+      )}
+    </div>
+  );
+
+  const body = (
+    <div
+      className={`relay-menu${isMobile ? ' relay-menu--sheet' : ''}`}
+      role="dialog"
+      aria-label="Relay: actions for this chat"
+    >
+      {isMobile && <div className="relay-sheet-handle" aria-hidden />}
+      <div className="relay-menu-header">
+        <Orbit size={14} />
+        <span>Relay</span>
+        <button className="relay-close" onClick={onClose} aria-label="Close">
+          <X size={14} />
+        </button>
       </div>
+
+      {!isMobile && runList}
+
+      {/* The composer's chips are these controls. A phone has no room for the chips,
+          so there, and only there, the menu has them. */}
+      {isMobile && (
+        <RelayGroup title="Chat controls">
+          <ThinkingModeMenu value={thinkingMode} onChange={onThinkingModeChange} options={thinkingModeOptions}>
+            <RelayRow
+              icon={thinkingMode === RESEARCH_MODE ? <Telescope size={16} /> : <Brain size={16} />}
+              label="Thinking mode"
+              note={THINKING_MODE_LABELS[thinkingMode] ?? 'Auto'}
+              on={!!thinkingMode}
+              opens
+            />
+          </ThinkingModeMenu>
+          <RelayRow
+            icon={useMemory ? <MemoryStick size={16} /> : <Ghost size={16} />}
+            label="Memory"
+            note={useMemory ? 'On' : 'Off'}
+            role="switch"
+            aria-checked={useMemory}
+            warn={!useMemory}
+            locked={!canToggleMemory}
+            onClick={onToggleMemory}
+            title={canToggleMemory ? undefined : 'Set for this chat when it started'}
+          />
+          {showSoloToggle && (
+            <RelayRow
+              icon={soloMode ? <UserX size={16} /> : <Users size={16} />}
+              label="Team"
+              note={soloMode ? 'Off' : 'On'}
+              role="switch"
+              aria-checked={!soloMode}
+              on={!soloMode}
+              onClick={onToggleSolo}
+              title="Whether this agent may hand work to its teammates"
+            />
+          )}
+          <RelayRow
+            icon={<Cpu size={16} />}
+            label="Model"
+            note={modelLabel || 'Default'}
+            on={modelOverridden}
+            opens
+            onClick={() => { onClose(); onOpenModelPicker(); }}
+          />
+          {contextChip && (
+            <p className={`relay-context${contextChip.warn ? ' warn' : ''}`} title={contextChip.title}>
+              <Gauge size={12} aria-hidden /> {contextChip.label}
+            </p>
+          )}
+        </RelayGroup>
+      )}
+
+      <RelayGroup title="Attach or record">
+        {visionEnabled && (
+          <RelayRow
+            icon={<ImageIcon size={16} />}
+            label="Attach image"
+            note={uploadingImage ? 'Uploading…' : undefined}
+            disabled={!onAttachImage || uploadingImage}
+            onClick={() => { onAttachImage?.(); onClose(); }}
+            title="Or paste one into the message"
+          />
+        )}
+        {audioEnabled && (
+          <RelayRow
+            icon={<Music size={16} />}
+            label="Attach audio"
+            note={uploadingAudio ? 'Uploading…' : undefined}
+            disabled={!onAttachAudio || uploadingAudio}
+            onClick={() => { onAttachAudio?.(); onClose(); }}
+            title="A model that can't hear audio gets a transcript"
+          />
+        )}
+        {audioEnabled && onRecordVoice && (
+          <RelayRow
+            icon={<Mic size={16} />}
+            label="Record voice note"
+            note={recordingVoice ? 'Recording…' : undefined}
+            disabled={recordingVoice}
+            onClick={() => { onRecordVoice(); onClose(); }}
+          />
+        )}
+        <RelayRow
+          icon={<Paperclip size={16} />}
+          label={hasProject ? 'Add file to project' : 'Add file'}
+          note={attachingFile ? 'Uploading…' : hasProject ? undefined : 'Starts a project'}
+          disabled={!onAttachFile || attachingFile}
+          onClick={() => { onAttachFile?.(); onClose(); }}
+          title="A document that the agent can search"
+        />
+      </RelayGroup>
+
+      <RelayGroup title="Conversation">
+        <RelayRow
+          icon={<FolderOpen size={16} />}
+          label={hasProject ? 'Project' : 'Browse or attach a project'}
+          note={hasProject ? projectName : undefined}
+          opens
+          disabled={!onOpenProject}
+          onClick={() => { onOpenProject?.(); onClose(); }}
+        />
+        <RelayRow
+          icon={<NotebookPen size={16} />}
+          label="Goals, decisions and threads"
+          opens
+          onClick={() => { onClose(); onOpenState(); }}
+        />
+        <RelayRow
+          icon={<Sparkles size={16} />}
+          label="Rewrite draft"
+          note={isEnhancing ? 'Rewriting…' : enhanceBlocked}
+          disabled={!!enhanceBlocked || isEnhancing}
+          onClick={onEnhance}
+        />
+        <RelayRow
+          icon={<WandSparkles size={16} />}
+          label="Generate chat title"
+          note={titling ? 'Writing…' : titleBlocked}
+          disabled={!onAutoTitle || !!titleBlocked || titling}
+          onClick={() => { onAutoTitle?.(); onClose(); }}
+        />
+      </RelayGroup>
+
+      <RelayGroup title="Background">
+        <RelayRow
+          icon={<Box size={16} />}
+          label="Run next message in background"
+          note={backgroundArmed ? 'On' : 'Off'}
+          role="switch"
+          aria-checked={backgroundArmed}
+          on={backgroundArmed}
+          onClick={onToggleBackground}
+          title="The result arrives here, also when you close the chat"
+        />
+      </RelayGroup>
+
+      {isMobile && runList}
     </div>
   );
 

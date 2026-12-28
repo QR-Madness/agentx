@@ -16,7 +16,7 @@ routes (`/api/alloy/…`) and the config keys (`alloy.*`) all use it. In the UI 
   (`delegation_hint`, falling back to the profile description), with deliberately soft guidance:
   handle it yourself by default, delegate when a teammate is clearly better suited. Ad-hoc
   delegation is enabled by default (`alloy.allow_adhoc_delegation`), and nothing delegates until
-  profiles join the roster. The Relay's **Solo/Team** toggle sends `disable_delegation` to
+  profiles join the roster. The chat's **Solo/Team** toggle sends `disable_delegation` to
   suppress it for one chat; it's ignored under a workflow, since a team run *is* delegation.
 
 ## Data Model

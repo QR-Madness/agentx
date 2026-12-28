@@ -26,8 +26,8 @@ thinking process of their own.
 
 AgentX uses the first of these that is set:
 
-1. **This conversation:** the **Thinking mode** in the
-   [Relay](chat.md#the-relay--the-conversations-command-center).
+1. **This conversation:** the **Thinking** chip above the message box. On a phone, it is **Thinking
+   mode** in the [Relay](chat.md#the-relay--the-conversations-command-center).
 2. **This agent:** the **Thinking pattern** in its [profile](agent-profiles.md#thinking-pattern).
 3. **Auto**, unless your server sets a different default.
 
