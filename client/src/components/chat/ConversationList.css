@@ -201,6 +201,24 @@
   .history-item-actions { opacity: 1; }
 }
 
+/* With a pointer they lie over the row's corner while it is there, so that at rest
+   the title has the whole width. */
+@media (hover: hover) {
+  .history-item-actions {
+    position: absolute;
+    top: 0.375rem;
+    right: 0.375rem;
+    border-radius: 6px;
+    background: var(--surface-overlay);
+    pointer-events: none;
+  }
+
+  .history-item:hover .history-item-actions,
+  .history-item:focus-within .history-item-actions {
+    pointer-events: auto;
+  }
+}
+
 .history-item-action {
   background: none;
   border: none;

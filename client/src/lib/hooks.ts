@@ -41,7 +41,7 @@ export interface UseApiOptions {
   /** Side-effect for errors (e.g. raise a toast); error is still returned. */
   onError?: (error: ApiError) => void;
   /** When set, re-fetches on this interval (ms) while the component is mounted.
-   *  Used by status surfaces (health/providers/MCP/agent) so connection state
+   *  Used by status surfaces (health/providers/MCP) so connection state
    *  reflects reality without a manual refresh. Polling pauses while the tab
    *  is hidden, and resumes (with an immediate refresh) when it becomes visible. */
   pollInterval?: number;
@@ -291,15 +291,6 @@ export function useSkills() {
  *  each call useMCPServers() goes stale across them (Connectors & Tools). */
 export type McpServersState = ReturnType<typeof useMCPServers>;
 export type SkillsState = ReturnType<typeof useSkills>;
-
-export function useAgentStatus(opts?: UseApiOptions) {
-  const { data, loading, error, refresh } = useApi<{ status: string; active_sessions: number }>(
-    () => api.getAgentStatus(),
-    [],
-    opts
-  );
-  return { status: data, loading, error, refresh };
-}
 
 // === Memory Hooks ===
 

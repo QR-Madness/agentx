@@ -26,4 +26,10 @@ describe('UserBubble (flat row)', () => {
     expect(container.querySelector('.user-header .user-name')).not.toBeNull();
     expect(container.querySelector('.message-text')).not.toBeNull();
   });
+
+  it('says the time of an older message, and the whole date under the pointer', () => {
+    const then = new Date(2024, 10, 3, 18, 28);
+    render(<UserBubble message={{ ...userMessage, timestamp: then.toISOString() }} />);
+    expect(screen.getByTitle(then.toLocaleString())).toHaveTextContent(/2024.*28/);
+  });
 });

@@ -120,9 +120,6 @@ export function ConnectorCatalogView({ mcp }: { mcp: McpServersState }) {
 
   return (
     <>
-      <p className="toolkit-section-note">
-        Known-good connectors with guided setup — or search the public MCP registry.
-      </p>
       <Input
         icon={<Search size={16} />}
         value={q}

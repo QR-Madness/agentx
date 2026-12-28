@@ -97,7 +97,7 @@ export function ToolkitPage({ isOpen, onClose }: ToolkitPageProps) {
             <div className="toolkit-header">
               <div className="header-left">
                 <h1>Connectors &amp; Tools</h1>
-                <p className="toolkit-tagline">Your agents' interface to the real world</p>
+                <p className="toolkit-tagline">Services and skills your agents can use</p>
               </div>
               <IconButton aria-label="Close Connectors & Tools" onClick={onClose}>
                 <X size={16} />
@@ -140,7 +140,7 @@ function ToolkitBody() {
           value="connectors"
           icon={<Plug size={15} />}
           title="Connector Catalog"
-          subtitle="Add known-good connectors, or search the MCP registry"
+          subtitle="With guided setup. The search covers the public MCP registry too."
         >
           <ConnectorCatalogView mcp={mcp} />
         </ToolkitSection>
@@ -325,7 +325,7 @@ function ServersView({ mcp }: { mcp: McpServersState }) {
           <Button variant="secondary" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCw size={14} /> Refresh
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => connectAll()} disabled={loading}>
+          <Button variant="secondary" size="sm" onClick={() => connectAll()} disabled={loading || servers.length === 0}>
             <Plug size={14} /> Connect all
           </Button>
           <Button variant="primary" size="sm" onClick={() => setEditing(null)}>

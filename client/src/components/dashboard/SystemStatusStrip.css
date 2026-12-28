@@ -50,7 +50,8 @@
 
 .strip-pill.tone-online { color: var(--text-primary); }
 .strip-pill.tone-warning { color: var(--text-primary); }
-.strip-pill.tone-offline { color: var(--text-muted); }
+.strip-pill.tone-offline { color: var(--text-primary); }
+.strip-pill.tone-unused { color: var(--text-secondary); }
 
 .strip-pill-label {
   font-weight: 600;

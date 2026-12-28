@@ -129,7 +129,7 @@ const WELCOME_STARTERS: { icon: typeof Brain; label: string; prompt: string }[] 
 /** Time-aware greeting for the welcome hero. */
 function welcomeGreeting(): string {
   const h = new Date().getHours();
-  if (h < 5) return 'Up late';
+  if (h < 5) return 'Good evening';
   if (h < 12) return 'Good morning';
   if (h < 18) return 'Good afternoon';
   return 'Good evening';

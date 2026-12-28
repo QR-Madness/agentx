@@ -23,3 +23,16 @@ export const isMac =
  * macOS uses native decorations; the web build uses the browser chrome.
  */
 export const showWindowControls = isTauri && !isMac;
+
+/** A shortcut with the platform's key: `⌘K`, `Ctrl+K`. */
+export const withMod = (key: string): string => (isMac ? `⌘${key}` : `Ctrl+${key}`);
+
+/**
+ * The shortcut to show beside a command, or nothing where it doesn't work: a phone has no
+ * such keys, and a browser takes T and W for its own tabs before the page sees them.
+ */
+export function shortcutHint(key: string): string | undefined {
+  const touch = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)')?.matches;
+  if (touch || (!isTauri && (key === 'T' || key === 'W'))) return undefined;
+  return withMod(key);
+}

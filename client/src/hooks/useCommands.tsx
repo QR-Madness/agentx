@@ -32,6 +32,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOpenAmbassador } from './useOpenAmbassador';
 import { SURFACES, dismissTabSurfaces, type SurfaceKey } from '../lib/surfaces';
+import { shortcutHint } from '../lib/platform';
 import { RESEARCH_MODE, thinkingModeOf, thinkingModeTabPatch } from '../lib/thinkingModes';
 import { THEMES, type ThemePreference } from '../lib/theme';
 import { THEME_ICONS } from '../components/common/themeIcons';
@@ -105,16 +106,16 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
 
     const cmds: Command[] = [
       // Navigation
-      { id: 'nav-chat', group: 'Navigation', label: 'Go to Chat', icon: <Bot size={16} />, keywords: ['agentx', 'conversation'], run: go('agentx') },
+      { id: 'nav-chat', group: 'Navigation', label: 'Go to Agents', icon: <Bot size={16} />, keywords: ['agentx', 'conversation', 'chat'], run: go('agentx') },
       { id: 'nav-start', group: 'Navigation', label: 'Go to Start', icon: <Home size={16} />, keywords: ['home'], run: go('start') },
       { id: 'nav-dashboard', group: 'Navigation', label: 'Go to Dashboard', icon: <LayoutDashboard size={16} />, keywords: ['metrics', 'status'], run: go('dashboard') },
 
       // Conversation
-      { id: 'conv-new', group: 'Conversation', label: 'New conversation', hint: '⌘T', icon: <Plus size={16} />, keywords: ['tab', 'create', 'chat'], run: () => { void navigate('agentx').then(left => { if (left) addTab(); }); onClose(); } },
+      { id: 'conv-new', group: 'Conversation', label: 'New conversation', hint: shortcutHint('T'), icon: <Plus size={16} />, keywords: ['tab', 'create', 'chat'], run: () => { void navigate('agentx').then(left => { if (left) addTab(); }); onClose(); } },
       { id: 'open-conversations', group: 'Conversation', label: 'Open conversations', icon: <MessagesSquare size={16} />, keywords: ['tabs', 'switch', 'list', 'sessions', 'sidebar'], run: open('conversations') },
 
       // Workspace
-      { id: 'open-settings', group: 'Workspace', label: 'Open Settings', hint: '⌘,', icon: <Settings size={16} />, keywords: ['config', 'preferences', 'providers'], run: open('settings') },
+      { id: 'open-settings', group: 'Workspace', label: 'Open Settings', hint: shortcutHint(','), icon: <Settings size={16} />, keywords: ['config', 'preferences', 'providers'], run: open('settings') },
       { id: 'open-tools', group: 'Workspace', label: 'Open Connectors & Tools', icon: <Wrench size={16} />, keywords: ['toolkit', 'mcp', 'servers', 'connectors', 'integrations', 'skills', 'registry', 'catalog'], run: open('tools') },
       { id: 'open-memory', group: 'Workspace', label: 'Open Memory', icon: <MemoryIcon size={16} />, keywords: ['facts', 'entities', 'recall', 'memories'], run: open('memory') },
       { id: 'open-sources', group: 'Workspace', label: 'Open Sources', icon: <BookMarked size={16} />, keywords: ['citations', 'bibliography', 'references', 'links'], run: open('sources') },
@@ -159,12 +160,13 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
       })),
     ];
 
-    // Conversation actions that depend on an active tab
+    // Conversation actions that depend on an active tab. The long keywords are the names
+    // they had before, whole: the search wants what is typed in one order.
     if (activeTabId && !memLocked) {
       cmds.push({
         id: 'toggle-mem', group: 'Conversation',
-        label: activeTab?.noMemorization ? 'Enable memorization for this chat' : 'Disable memorization for this chat',
-        icon: <Zap size={16} />, keywords: ['memory', 'private', 'temporary', 'no-memorization'],
+        label: activeTab?.noMemorization ? 'Turn on memory for this chat' : 'Turn off memory for this chat',
+        icon: <Zap size={16} />, keywords: ['disable memorization for this chat', 'enable memorization for this chat', 'private', 'temporary'],
         run: () => { updateTab(activeTabId, { noMemorization: !activeTab?.noMemorization }); onClose(); },
       });
     }
@@ -173,11 +175,11 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
       // never locks — delegation is per-turn. Ignored while a workflow is active.
       cmds.push({
         id: 'toggle-delegation', group: 'Conversation',
-        label: activeTab?.noDelegation ? 'Enable delegation for this chat' : 'Disable delegation for this chat',
-        icon: <Users size={16} />, keywords: ['solo', 'team', 'delegate', 'delegation', 'roster'],
+        label: activeTab?.noDelegation ? 'Turn on the team for this chat' : 'Turn off the team for this chat',
+        icon: <Users size={16} />, keywords: ['solo', 'disable delegation for this chat', 'enable delegation for this chat', 'delegate', 'roster'],
         run: () => { updateTab(activeTabId, { noDelegation: !activeTab?.noDelegation }); onClose(); },
       });
-      cmds.push({ id: 'conv-close', group: 'Conversation', label: 'Close conversation', hint: '⌘W', icon: <X size={16} />, keywords: ['tab', 'remove'], run: () => { closeTab(activeTabId); onClose(); } });
+      cmds.push({ id: 'conv-close', group: 'Conversation', label: 'Close conversation', hint: shortcutHint('W'), icon: <X size={16} />, keywords: ['tab', 'remove'], run: () => { closeTab(activeTabId); onClose(); } });
 
       // Relay bridge: these reach ChatPanel state via window events (the
       // registry can't hold refs into the composer). Navigate to the chat

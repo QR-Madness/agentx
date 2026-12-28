@@ -105,7 +105,6 @@ describe('api facade', () => {
         "generateAvatar",
         "generateTitle",
         "getAgentProfile",
-        "getAgentStatus",
         "getAlloyWorkflow",
         "getBackgroundChat",
         "getCheckpoints",

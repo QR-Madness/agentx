@@ -93,8 +93,9 @@ textarea.ax-field--sm {
   display: inline-flex;
   flex-shrink: 0;
 }
-.ax-inputwrap__input,
-.ax-inputwrap__input:focus {
+/* Two classes: `.ax-fieldwrap input` above would take the padding, and with it the height. */
+.ax-inputwrap .ax-inputwrap__input,
+.ax-inputwrap .ax-inputwrap__input:focus {
   flex: 1;
   min-width: 0;
   background: transparent;
