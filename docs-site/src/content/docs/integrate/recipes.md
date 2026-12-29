@@ -35,8 +35,10 @@ async function chat(message) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, use_memory: true }),
   });
-  if (!res.ok) throw new Error((await res.json()).error);
-  return (await res.json()).answer;
+  // A turn that fails is a response too: `error` says why, `answer` holds what there is of one.
+  const turn = await res.json();
+  if (turn.error) throw new Error(turn.error);
+  return turn.answer;
 }
 
 // Streaming chat — the endpoint is POST, so read the body stream (not EventSource)
@@ -83,9 +85,13 @@ BASE = "http://localhost:12319/api"
 
 # One-shot chat
 def chat(message: str) -> str:
-    r = httpx.post(f"{BASE}/agent/chat", json={"message": message, "use_memory": True})
+    # The response comes when the turn has ended, so give it time.
+    r = httpx.post(f"{BASE}/agent/chat", json={"message": message, "use_memory": True}, timeout=600)
     r.raise_for_status()
-    return r.json()["answer"]
+    turn = r.json()
+    if turn["error"]:  # a turn that fails is a response too
+        raise RuntimeError(turn["error"])
+    return turn["answer"]
 
 # Streaming chat (SSE over a POST body)
 def chat_stream(message: str):

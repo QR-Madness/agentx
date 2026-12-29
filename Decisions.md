@@ -117,9 +117,8 @@ the just-evicted turns uncovered *this* turn. **Guard:** `ConversationContextTes
 pre-warm still called `maybe_update_summary`, so on big-window models the prose summary did the real
 compaction while the state digest sat stale (and on small windows the pre-warm never fired at all —
 its `window × ratio` anchor sat above the JIT trigger's real budget). Locked in the fix: (f) **every
-compaction call site** — the JIT backstop, the post-turn pre-warm, and `Agent.chat` (the endpoint
-that does not stream) — resolves its target through the ONE shared gate `agent/session.py::compaction_uses_state`;
-never inline the two flags at a call site. (g) Compaction **triggers anchor to the turn's real
+compaction call site** — the JIT backstop and the post-turn pre-warm — resolves its target through the
+ONE shared gate `agent/session.py::compaction_uses_state`; never inline the two flags at a call site. (g) Compaction **triggers anchor to the turn's real
 history budget** (ledger `input_budget` − granted block tokens), not the raw window — and the JIT
 backstop projects the conversation_state/summary blocks that register after it, so the ledger can't
 drop a band of turns those blocks displace with no digest coverage. (h) The tool loop's in-turn

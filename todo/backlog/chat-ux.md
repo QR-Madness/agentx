@@ -91,7 +91,7 @@
       carry `run_id` → `emit_status(…, run_id=job.run_id)` (the explicit arg already exists). Rides the
       **same tool-loop boundary as Live Steering** (below); build the boundary once.
 - [ ] **Context Inspector ("what's in the model's head this turn")** *(my idea, from the Slice-6
-      context work)* — now that `assemble_turn_context` builds one well-defined message list, expose it:
+      context work)* — now that `assemble_ledger` builds one well-defined message list, expose it:
       a per-turn debug view showing exactly what was sent to the model (system preamble blocks:
       checkpoints / scratchpad / summary / memory; the verbatim transcript that fit; the new turn) with
       **per-block token counts** and the budget breakdown (verbatim vs reserved vs window). Pairs with

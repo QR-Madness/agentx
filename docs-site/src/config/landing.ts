@@ -3,7 +3,7 @@
 // Ported from the design handoff (landing.jsx / common.jsx / system-map.jsx).
 
 /** Product version — keep in sync with ../../../versions.yaml (api.version). */
-export const version = '0.21.367';
+export const version = '0.21.368';
 
 export type Feature = {
   key: string;
@@ -97,7 +97,7 @@ export const LIFECYCLE: LifecycleStep[] = [
   { c: 'var(--c-reasoning)', k: '04', l: 'Reasoning', t: 'pick a thinking pattern (auto · step-by-step · reflection)' },
   { c: 'var(--c-agent)', k: '05', l: 'Team.delegate', t: 'the lead hands subtasks to specialist teammates' },
   { c: 'var(--c-mcp)', k: '06', l: 'ToolExecutor', t: 'stdio · sse · http  →  external MCP' },
-  { c: 'var(--color-ok)', k: '07', l: 'AgentResult', t: 'merge sub-results · parse · persist · respond' },
+  { c: 'var(--color-ok)', k: '07', l: 'Answer', t: 'merge sub-results · parse · persist · respond' },
 ];
 
 // ── Data layer ────────────────────────────────────────────────────────────

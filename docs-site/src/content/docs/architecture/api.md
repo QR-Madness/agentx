@@ -10,10 +10,11 @@ agentx_ai/
 ├── urls.py               # URL routing (54 patterns)
 ├── config.py             # Runtime config (data/config.json)
 ├── agent/                # Agent orchestration
-│   ├── core.py           #   Agent class, AgentConfig, AgentResult
+│   ├── core.py           #   Agent class, AgentConfig
 │   ├── planner.py        #   TaskPlanner, TaskPlan, Subtask
 │   ├── session.py        #   SessionManager, Session
-│   ├── context.py        #   ContextManager, memory injection
+│   ├── context.py        #   ContextManager, digest of older turns
+│   ├── context_ledger.py #   What fits into a turn's prompt
 │   └── output_parser.py  #   <think> tag extraction
 ├── reasoning/            # Thinking patterns
 │   ├── chat_patterns.py  #   Per-turn ThinkingPlan resolution

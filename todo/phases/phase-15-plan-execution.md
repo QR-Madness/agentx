@@ -102,7 +102,7 @@
       met**: the embedding request queue/serializer + cache shipped (`[v0.21.6]`,
       `kit/agent_memory/embedding_queue.py`), so concurrent subtasks' recall/embedding bursts are
       serialized safely. Remaining work is the parallel scheduler in `PlanExecutor` itself.
-- [ ] Per-subtask reasoning strategy selection (use `_select_strategy` per subtask type)
+- [ ] Per-subtask thinking pattern (the chat patterns of `reasoning/`, chosen per subtask type)
 - [x] Subtask-level goal tracking (create subgoals via `parent_goal_id`) — shipped. The
       planner's `_create_goal_for_plan` creates a child `Goal(parent_goal_id=plan.goal_id)`
       per subtask (skipped for single-step plans) and stamps `step.goal_id`; `PlanExecutor`
@@ -110,7 +110,10 @@
       `on_goal_complete` → `MemoryRecorder.complete_goal`) on complete/fail/abandon.
       Certified by `SubtaskGoalTrackingTest`.
 - [x] Plan cancellation mid-execution — shipped. `PlanExecutor` checks `state.is_cancel_requested(plan_id)` between subtasks (`plan_executor.py:84,163`) and marks the plan `cancelled`; `POST /api/agent/plans/cancel` sets the flag.
-- [x] Plan resumption from Redis state after disconnect — shipped (**single-agent**). B1 durable
+- [x] Plan resumption from Redis state after disconnect — shipped (**single-agent**), and **removed in
+      v0.21.368**: nothing in the app had used it since an interrupted plan is continued with an
+      ordinary message ("Resume plan" in the chat). `GET .../status` still says whether a plan was
+      left unfinished. What was there: B1 durable
       full-plan serialization (`Subtask`/`TaskPlan` `to_dict`/`from_dict`; `PlanStateStore.create`
       writes a `plan_json` snapshot; `load_plan` rebuilds + overlays live status, `is_resumable`).
       B2 `PlanExecutor.execute_streaming(resume_plan_id=…)` emits a `plan_resumed` snapshot then
@@ -119,11 +122,5 @@
       detached run, persists synthesis; `GET .../status` now reports `resumable`) + an
       in-conversation "Resume plan" affordance on the plan card (`PlanExecutionBlock`, via
       `useChatStream.resume` → `streamingApi.resumePlan`). B4 docs.
-      Covered by `PlanSerializationTest` + the resume streaming test. **Alloy plan resumption
-      remains a separate follow-up** (needs `_active_alloy_executor` re-attached for the
-      per-subtask `delegate_to` injection).
-- [ ] Alloy plan resumption — resume a workflow-scoped plan. The resume endpoint must rebuild the
-      `AlloyExecutor` (`workflow_id` from the plan/Redis) and attach it as `_active_alloy_executor`
-      so resumed subtasks keep the `delegate_to` tool; otherwise a supervisor subtask loses
-      delegation on resume. Deferred from the single-agent resume slice above.
+      Covered by `PlanSerializationTest` + the resume streaming test.
 

@@ -174,7 +174,7 @@
       fixes as a **confirmed `form`/`choice` exhibit** that writes via `/api/config/update` —
       **read-broad, write-gated** (user confirms; never silent writes). Uses a **long-context model
       (Opus 1M)** to swallow a whole conversation for diagnosis; budget its own context carefully
-      (reuse `assemble_turn_context`). *(Depends on: Settings Manifest; the `form` exhibit element for
+      (reuse `assemble_ledger`). *(Depends on: Settings Manifest; the `form` exhibit element for
       rich apply-a-fix UI — `choice` covers simple toggles until then. This agent is the consumer that
       makes the observability cluster — Context Inspector, SSE status, reasoning scoring — pay off.)*
 - [ ] **Shared "control-plane change" primitive** — a single path that takes a config/genome **diff**,

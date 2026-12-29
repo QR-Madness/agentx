@@ -18,17 +18,17 @@ sequenceDiagram
     participant P as Provider
     participant T as ToolExecutor
 
-    C->>A: chat(message, session_id, profile_id)
+    C->>A: message, session_id, agent_profile_id
     A->>A: SessionManager.get_or_create(session_id)
-    A->>M: store_turn(user_turn)
-    A->>M: recall(message) → MemoryBundle
 
     A->>PM: get_system_prompt(profile_id)
+    A->>M: recall(message) → MemoryBundle
     A->>A: Build messages: system + context + memory + user
     A->>A: _get_tools_for_provider() → MCP tools
 
-    loop Tool-use loop (max 10 rounds)
-        A->>P: complete(messages, tools)
+    loop Tool-use loop (max 30 rounds)
+        A->>P: stream(messages, tools)
+        A-->>C: text and tool events
         alt Model requests tool calls
             A->>T: Execute each tool call
             T-->>A: Tool results
@@ -40,8 +40,8 @@ sequenceDiagram
 
     A->>A: parse_output() → extract <think> tags
     A->>A: Session.add_message(assistant)
-    A->>M: store_turn(assistant_turn)
-    A-->>C: AgentResult
+    A-->>C: done event
+    A->>M: store_turns(user, tools, assistant)
 ```
 
 ## Multi-agent delegation

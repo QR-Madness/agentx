@@ -24,10 +24,9 @@ def compaction_uses_state(cfg=None) -> bool:
     """Whether compaction targets the conversation-state digest (default) or the
     legacy prose summary.
 
-    ONE definition shared by every compaction call site (streaming JIT backstop,
-    streaming post-turn pre-warm, `Agent.chat`) so no two sites can
-    compact into different targets — the drift Decisions.md INV-CTX-1 rule (c)
-    forbids.
+    ONE definition shared by every compaction call site (a chat turn's JIT backstop
+    and its post-turn pre-warm) so no two sites can compact into different targets —
+    the drift Decisions.md INV-CTX-1 rule (c) forbids.
     """
     if cfg is None:
         from ..config import get_config_manager

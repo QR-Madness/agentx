@@ -105,7 +105,7 @@ and the agent loops:
 2. The agent executes each tool call.
 3. Tool results are appended as tool messages.
 4. The provider is called again with the updated messages.
-5. Repeat until there are no more tool calls, or `max_tool_rounds` (10) is reached.
+5. Repeat until there are no more tool calls, or `max_tool_rounds` (30) is reached.
 
 ### Output parsing
 

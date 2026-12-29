@@ -69,7 +69,7 @@
       "t": 122,
       "actor": "lead",
       "kind": "merge",
-      "label": "AgentResult",
+      "label": "answer",
       "detail": "2 agents · 4 tools · 122s"
     }
   ],

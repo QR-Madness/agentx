@@ -15,13 +15,11 @@ Storage keys:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, Any, cast
 
@@ -33,7 +31,6 @@ logger = logging.getLogger(__name__)
 STREAM_KEY = "background_chat_jobs"
 JOB_TTL_SECONDS = 24 * 60 * 60
 MAX_INDEX = 50
-STORING_SECONDS = 60  # how long a job waits for its turn to be stored
 CONSUMER_GROUP = "bg_chat_workers"
 CONSUMER_NAME = "bg_chat_worker_1"
 
@@ -169,23 +166,16 @@ def _request(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _play(turn: Callable[[], AsyncGenerator[str]]) -> str | None:
-    """Run a chat turn to its end. Returns why it failed, or None: a turn says so in an event."""
-    failure = None
-    async for event in turn():
-        if event.startswith("event: error\n"):
-            failure = str(json.loads(event.partition("data: ")[2]).get("error") or "the turn failed")
-    return failure
-
-
 def _run_job(job: dict[str, Any]) -> None:
     """Run a job's message as a chat turn that nobody follows, and record how it ended.
 
-    It is the chat endpoint's own turn, so the agent works as it does in a chat: with its
+    It is the chat stream's own turn, so the agent works as it does in a chat: with its
     name, prompt, model, tools and memory, in the conversation's project. The turn is stored
     in the conversation too, and "done" says that it can be read there. A job that ends in
     any other way is "failed", with the reason, and with what there is of an answer.
     """
+    from ..views import play_chat_turn
+
     job_id = job["job_id"]
     _update_job(
         job_id,
@@ -193,27 +183,11 @@ def _run_job(job: dict[str, Any]) -> None:
         started_at=datetime.now(UTC).isoformat(),
     )
 
-    outcome: dict[str, Any] = {}
-    try:
-        from ..views import chat_turn
-
-        turn = chat_turn(
-            _request(job), outcome, agent_chosen=job.get("agent_chosen") == "1",
-            asked_at=datetime.fromisoformat(job["created_at"]) if job.get("created_at") else None,
-        )
-        failure = asyncio.run(_play(turn))
-        if "storing" in outcome:
-            outcome["storing"].join(STORING_SECONDS)
-        if failure is None and outcome.get("stored") is False:
-            failure = "The answer could not be stored in its conversation."
-        if failure is None and outcome.get("finish_reason") == "error":
-            failure = "The model failed before the turn was complete."
-            if outcome.get("stored"):
-                failure += " What there is of it is in the conversation."
-    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 — worker must not crash
-        logger.exception(f"Background chat job {job_id} raised")
-        failure = str(exc) or type(exc).__name__
-
+    turn = play_chat_turn(
+        _request(job), agent_chosen=job.get("agent_chosen") == "1", unread=True,
+        asked_at=datetime.fromisoformat(job["created_at"]) if job.get("created_at") else None,
+    )
+    failure = turn["error"]
     if failure is None:
         logger.info(f"Background chat job {job_id} completed")
     else:
@@ -222,12 +196,12 @@ def _run_job(job: dict[str, Any]) -> None:
         job_id,
         status="done" if failure is None else "failed",
         error=(failure or "")[:1000],
-        response=outcome.get("answer") or "",
-        total_tokens=str(outcome.get("tokens") or 0),
-        total_time_ms=str(outcome.get("time_ms") or 0),
+        response=turn.get("answer") or "",
+        total_tokens=str(turn.get("tokens") or 0),
+        total_time_ms=str(turn["time_ms"]),
         completed_at=datetime.now(UTC).isoformat(),
         # The conversation the job's turns are stored under.
-        session_id=outcome.get("session_id") or job.get("session_id") or "",
+        session_id=turn.get("session_id") or job.get("session_id") or "",
     )
 
 

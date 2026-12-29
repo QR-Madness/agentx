@@ -4,9 +4,9 @@ The Ambassador's durable conversation, persisted in Redis (a conversation *sidec
 The Ambassador (Phase 16.7) runs parallel to a conversation and talks *with* the
 user about it — per-turn **briefings** and free-form **Q&A** — without ever writing
 into the main agent's world. Its output lives under a dedicated Redis prefix read by
-*nothing* in the main-agent path (``hydrate_session_from_history``,
-``load_recent_turns``, ``ContextManager.assemble_turn_context`` read only the Postgres
-``conversation_logs`` stream and the ``conv_summary:`` key). This prefix isolation is
+*nothing* in the main-agent path (``hydrate_session_from_history`` and
+``load_recent_turns`` read only the Postgres ``conversation_logs`` stream and the
+``conv_summary:`` key). This prefix isolation is
 the load-bearing no-pollution guarantee — never write the ambassador's output into
 ``conversation_logs`` or ``conv_summary:``.
 

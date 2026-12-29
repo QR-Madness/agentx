@@ -42,6 +42,7 @@ TRUNCATION_MARKER = "\n[TRUNCATED]"  # Appended to truncated tool results
 # afford to be generous. Chat-path override: `chat.max_tool_rounds` config.
 DEFAULT_MAX_TOOL_ROUNDS = 30
 STREAM_CLOSE_DELAY = 0.05  # Seconds to wait before closing stream (flush buffer)
+TURN_STORING_SECONDS = 60  # How long whoever plays a turn to its end waits until it is stored
 
 # Rate-limit wait-out: when a round's model call fails with a 429 BEFORE
 # streaming anything, the tool loop waits these delays (seconds) between

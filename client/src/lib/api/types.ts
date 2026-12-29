@@ -373,12 +373,6 @@ export interface MCPTool {
   alwaysAllowed?: boolean;
 }
 
-export interface ReasoningStep {
-  type: 'thought' | 'action' | 'observation' | 'reflection';
-  content: string;
-  timestamp?: string;
-}
-
 export interface ToolUsage {
   tool: string;
   input: unknown;
@@ -435,13 +429,19 @@ export interface ChatRequest {
   audio?: ChatAudioRef[];
 }
 
+/** A turn answered in one response (POST /api/agent/chat). A turn that fails is a
+ *  response too: `error` says why, and `answer` holds what there is of one. */
 export interface ChatResponse {
-  response: string;
-  session_id: string;
-  thinking?: string;  // Extracted thinking content
-  has_thinking?: boolean;
-  reasoning_trace?: ReasoningStep[];
-  tokens_used?: number;
+  task_id: string;
+  status: 'complete' | 'failed';
+  error: string | null;
+  answer: string;
+  response: string;  // The same text as `answer`
+  thinking: string | null;  // Extracted thinking content
+  has_thinking: boolean;
+  session_id: string | null;  // Send it back to continue the conversation
+  total_tokens: number;
+  total_time_ms: number;
 }
 
 /** Per-subtask slice of a plan's Redis-tracked state. */
@@ -464,21 +464,12 @@ export interface PlanStatusResponse {
   subtask_count?: number;
   completed_count?: number;
   cancel_requested?: boolean;
-  // True when the plan is active with non-terminal work left and carries a
-  // structural snapshot — i.e. POST .../resume would actually continue it.
+  // True when the plan is active or interrupted with work left: the chat then
+  // offers to continue it (`lib/planResume.ts`).
   resumable?: boolean;
   // Seconds until the Redis snapshot expires (how long it stays resumable).
   ttl_seconds?: number | null;
   subtasks?: PlanStatusSubtask[];
-}
-
-/** Body for POST /api/agent/plans/{plan_id}/resume. */
-export interface PlanResumeRequest {
-  session_id: string;
-  agent_profile_id?: string;
-  model?: string;
-  temperature?: number;
-  use_memory?: boolean;
 }
 
 /** A message to answer in the background: the turn is the chat's own, with the same options. */

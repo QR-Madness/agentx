@@ -1,22 +1,18 @@
 """Context Ledger — priority-based budget allocator for the turn preamble.
 
-The shipped ``assemble_turn_context`` fits only the verbatim transcript and keeps
-*every* system block by fiat. As the preamble grows (checkpoints, scratchpad,
-summary, memory, participants, key procedures, key facts, soon the
-workspace manifest) those blocks silently crowd out the transcript.
+The preamble of a turn has many parts (checkpoints, scratchpad, summary, memory,
+participants, key procedures, key facts, the workspace manifest). Kept whole, they
+would silently crowd out the transcript.
 
-The ledger fixes that: each contributor registers a :class:`LedgerBlock` with a
+So each contributor registers a :class:`LedgerBlock` with a
 ``priority`` and an optional ``shrink_fn``; one :func:`assemble_ledger` allocator
 decides what fits the token budget — keeping high-priority blocks at full size,
 gracefully shrinking mid-priority ones, and dropping the lowest-priority blocks
 that can't meet their ``min_tokens``. Per-block accounting is returned in the
 :class:`LedgerResult` (the data seam a future Context Inspector reads).
 
-Back-compat: ``mandatory`` blocks are always emitted full (the old "keep every
-system block by fiat" behaviour). ``assemble_turn_context`` becomes a thin wrapper
-that registers every system block as mandatory, so existing callers are
-byte-identical. Allocation order is priority-driven; **emission** order preserves
-the caller's registration order so the rendered prompt looks the same.
+``mandatory`` blocks are always emitted full. Allocation order is priority-driven;
+**emission** order preserves the caller's registration order.
 """
 
 import re
@@ -99,8 +95,7 @@ def fit_history(
     """Fit recent verbatim history newest→oldest into ``budget`` tokens.
 
     Always keeps at least ``recent_floor`` of the most recent turns even under
-    pressure. Returns ``(fitted, used_tokens)``. Factored out of the legacy
-    ``assemble_turn_context`` loop so both paths share one implementation.
+    pressure. Returns ``(fitted, used_tokens)``.
     """
     if budget <= 0:
         floor = history[-recent_floor:] if recent_floor > 0 else []

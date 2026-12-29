@@ -2375,12 +2375,8 @@ class MemoryRecorderTest(TestCase):
         self.assertEqual(mem.complete_goal.call_args.kwargs["status"], "abandoned")
         self.assertIn("boom", mem.complete_goal.call_args.kwargs["result"])
 
-    def test_on_turn_and_tool_and_goal_delegate(self) -> None:
-        from agentx_ai.kit.agent_memory.models import Turn
+    def test_tool_and_goal_delegate(self) -> None:
         rec, mem = self._recorder()
-        turn = Turn(conversation_id="c1", index=0, role="user", content="hi")
-        rec.on_turn(turn)
-        mem.store_turn.assert_called_once_with(turn)
         rec.on_tool_use("calc", {"a": 1}, "2", True, 5, None)
         self.assertEqual(mem.record_tool_usage.call_args.kwargs["tool_name"], "calc")
         rec.on_goal_complete("g2", "completed", "r")
@@ -2405,13 +2401,13 @@ class AgentHookDispatchTest(TestCase):
         from agentx_ai.agent.hooks import AgentHooks
 
         class BrokenHook(AgentHooks):
-            def on_turn(self, turn) -> None:
+            def on_goal_complete(self, goal_id, status, result=None) -> None:
                 raise RuntimeError("subscriber boom")
 
         agent = Agent(AgentConfig(enable_memory=False, enable_tools=False))
         agent._hooks = [BrokenHook()]
         # Must not propagate the subscriber's error.
-        agent._dispatch("on_turn", object())
+        agent._dispatch("on_goal_complete", "g1", "completed")
 
 
 # =============================================================================
@@ -5307,9 +5303,9 @@ class _StandInTranscript:
 
 
 class ExchangePersistenceTest(TestCase):
-    """views._persist_exchange and views._persist_resumed_plan_turn: an exchange's
-    turns go to the store in one call, which is tried again when it fails, and the
-    cost ledger is keyed by the position the store gave the assistant's turn."""
+    """views._persist_exchange: an exchange's turns go to the store in one call, which
+    is tried again when it fails, and the cost ledger is keyed by the position the store
+    gave the assistant's turn."""
 
     CONVERSATION = "3d0c5a9e-7b1f-4a52-9c1e-2f6f0a1b8c44"
     META = {
@@ -5450,26 +5446,6 @@ class ExchangePersistenceTest(TestCase):
         stored, _, record = self._persist(self._memory(first=0), turns[:1], None)
         self.assertTrue(stored)
         record.assert_not_called()
-
-    def test_a_resumed_plans_synthesis_is_stored_as_one_assistant_turn(self):
-        from agentx_ai import views
-
-        memory = MagicMock()
-        views._persist_resumed_plan_turn(
-            memory, self.CONVERSATION, "The committee meets on Tuesdays.",
-            metadata={"model": "a-model", "resumed": True}, model="a-model", agent_id="ash",
-        )
-        (stored,) = memory.store_turn.call_args.args
-        self.assertEqual(memory.mock_calls, [call.store_turn(stored)])  # the store gives it its position
-        self.assertEqual(
-            (stored.conversation_id, stored.role, stored.content, stored.model, stored.agent_id, stored.metadata),
-            (self.CONVERSATION, "assistant", "The committee meets on Tuesdays.", "a-model", "ash",
-             {"model": "a-model", "resumed": True}),
-        )
-        # Nothing to say and no plan card: nothing is stored.
-        blank = MagicMock()
-        views._persist_resumed_plan_turn(blank, self.CONVERSATION, "  ", metadata={}, model="a-model", agent_id="ash")
-        blank.store_turn.assert_not_called()
 
 
 class StatusEmitterTest(TestCase):
@@ -5657,7 +5633,7 @@ class EntityGraphNodeDictTest(TestCase):
 
 
 class PlanExecutorResultTest(TestCase):
-    """PlanExecutor cleanup: typed PlanResult, completed-count, sync safety net."""
+    """PlanExecutor: typed PlanResult, completed-count, safety net."""
 
     @staticmethod
     def _plan(*results):
@@ -5679,25 +5655,41 @@ class PlanExecutorResultTest(TestCase):
         # exclude_abandoned drops the ABANDONED one.
         self.assertEqual(PlanExecutor._completed_count(plan, exclude_abandoned=True), 1)
 
-    def test_sync_execute_force_fails_non_terminal_subtask(self) -> None:
-        """Safety-net parity: a subtask that never marks complete is force-failed,
-        so the sync loop terminates instead of re-selecting it forever."""
+    def test_a_subtask_left_open_is_failed_and_not_run_again(self) -> None:
+        """Safety net: a subtask that ran but never got its outcome is force-failed,
+        so the loop ends instead of selecting it forever."""
         from agentx_ai.agent.plan_executor import PlanExecutor
 
         plan = self._plan(None)  # one pending subtask
-        agent = MagicMock()
-        state = MagicMock()
+        agent, state = MagicMock(_active_alloy_executor=None), MagicMock()
         state.is_cancel_requested.return_value = False
-        ex = PlanExecutor(agent, state)
-        # Subtask "runs" fine, but mark_complete is neutered (simulates the
-        # historical id/index mismatch that left the slot not-completed).
-        with patch.object(PlanExecutor, "_execute_subtask_sync", return_value="x"), \
-             patch.object(plan, "mark_complete", lambda *a, **k: None), \
-             patch.object(PlanExecutor, "_compose_answer_sync", return_value="final"):
-            answer = ex.execute(plan)
-        self.assertEqual(answer, "final")          # loop terminated (didn't spin)
+        runs: list[str] = []
+
+        async def loop(provider, model_id, messages, tools, ag, *, result, task_context, **kw):
+            runs.append(task_context)
+            if len(runs) > 2:
+                raise RuntimeError("it runs forever")
+            result.final_content = "x"
+            yield "event: chunk\ndata: {}\n\n"
+
+        class _FakeProvider:
+            async def stream(self, messages, model_id, **kw):
+                yield SimpleNamespace(content="final")
+
+        async def _drive():
+            ex = PlanExecutor(agent, state)
+            return [event async for event in ex.execute_streaming(plan, _FakeProvider(), "m", None)]
+
+        # Subtask "runs" fine, but mark_complete is neutered (simulates an
+        # id/index mismatch that leaves the slot not-completed).
+        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", loop), \
+             patch.object(plan, "mark_complete", lambda *a, **k: None):
+            events = asyncio.run(_drive())
+        self.assertEqual(runs, ["step 0"])
         self.assertTrue(plan.steps[0].completed)   # force-failed to a terminal state
         self.assertTrue((plan.steps[0].result or "").startswith("[FAILED"))
+        self.assertIn("subtask did not complete", "".join(events))
+        self.assertIn("event: plan_complete", events[-1])
 
     def test_execute_streaming_surfaces_outputs_into_result(self) -> None:
         """The caller-owned PlanResult carries content, tokens, and steers
@@ -5807,73 +5799,6 @@ class PlanExecutorResultTest(TestCase):
         self.assertEqual(
             deleg["function"]["parameters"]["properties"]["agent_id"]["enum"], ["spec-1"]
         )
-
-    def test_execute_streaming_resume_skips_completed_subtasks(self) -> None:
-        """Resuming a partially-complete plan emits plan_resumed (not plan_start),
-        re-runs only the not-yet-terminal subtasks, and reuses the existing
-        Redis state (no fresh create)."""
-        import json as _json
-        from types import SimpleNamespace
-        from agentx_ai.agent.plan_executor import PlanExecutor, PlanResult
-        from agentx_ai.agent.planner import TaskPlan, Subtask, SubtaskType, TaskComplexity
-
-        # 3 subtasks; #0 already complete (as if restored by load_plan).
-        steps = [
-            Subtask(id=0, description="step 0", type=SubtaskType.GENERATION),
-            Subtask(id=1, description="step 1", type=SubtaskType.GENERATION, dependencies=[0]),
-            Subtask(id=2, description="step 2", type=SubtaskType.GENERATION, dependencies=[1]),
-        ]
-        steps[0].completed = True
-        steps[0].result = "already done"
-        plan = TaskPlan(task="t", complexity=TaskComplexity.COMPLEX, steps=steps)
-
-        agent = MagicMock()
-        agent._active_alloy_executor = None
-        state = MagicMock()
-        state.is_cancel_requested.return_value = False
-
-        ran: list = []
-
-        async def fake_loop(provider, model_id, messages, tools, ag, *, result=None,
-                            task_context=None, **kw):
-            # Record which subtask ran (its description rides in task_context).
-            ran.append(task_context)
-            if result is not None:
-                result.final_content = f"out:{task_context}"
-            return
-            yield  # async generator
-
-        class _FakeProvider:
-            async def stream(self, messages, model_id, **kw):
-                yield SimpleNamespace(content="synth")
-
-        ex = PlanExecutor(agent, state)
-        events: list[str] = []
-
-        async def _drive():
-            async for ev in ex.execute_streaming(
-                plan, _FakeProvider(), "m", None, result=PlanResult(),
-                resume_plan_id="resumed-id",
-            ):
-                events.append(ev)
-
-        with patch("agentx_ai.streaming.tool_loop.streaming_tool_loop", fake_loop):
-            asyncio.run(_drive())
-
-        # Reused the existing state — no fresh create.
-        state.create.assert_not_called()
-        self.assertEqual(ex.plan_id, "resumed-id")
-
-        # First event is a plan_resumed snapshot, never plan_start.
-        self.assertIn("event: plan_resumed", events[0])
-        self.assertFalse(any("event: plan_start" in e for e in events))
-        # The snapshot marks #0 complete and #1/#2 pending.
-        payload = _json.loads(events[0].split("data: ", 1)[1])
-        statuses = {s["subtask_id"]: s["status"] for s in payload["subtasks"]}
-        self.assertEqual(statuses, {0: "complete", 1: "pending", 2: "pending"})
-
-        # Only the two remaining subtasks executed (in dependency order).
-        self.assertEqual(ran, ["step 1", "step 2"])
 
 
 class SubtaskStatusHelpersTest(TestCase):
@@ -6013,6 +5938,10 @@ class SubtaskGoalTrackingTest(TestCase):
         result = TaskPlanner()._create_goal_for_plan(plan, memory=None)
         self.assertIsNone(result.goal_id)
         self.assertTrue(all(s.goal_id is None for s in result.steps))
+        # Nor does a store that is down stop a plan.
+        refusing = MagicMock()
+        refusing.add_goal.side_effect = RuntimeError("the store is down")
+        self.assertIsNone(TaskPlanner()._create_goal_for_plan(self._multi_step_plan(), refusing).goal_id)
 
     def test_executor_completes_subtask_goal_through_hook(self) -> None:
         """A subtask with a goal_id routes completion through the agent's hook
@@ -6278,7 +6207,7 @@ class PlanGoalLifecycleTest(TestCase):
             ("g-2", "abandoned", self.INTERRUPTED),
             ("g-main", "abandoned", self.INTERRUPTED),
         ])
-        # The steps themselves stay pending, for a resume to run them.
+        # The steps themselves stay pending: the plan has work left.
         self.assertEqual([step.completed for step in plan.steps], [True, False, False])
         self.assertEqual([step.result for step in plan.steps[1:]], [None, None])
         state.update_subtask.assert_any_call(ex.plan_id, 1, "pending")
@@ -6310,8 +6239,8 @@ class PlanGoalLifecycleTest(TestCase):
         )
 
         self.assertEqual(events[-1], "subtask_complete")
-        # Every step has its outcome, so nothing is left for a resume: the plan's
-        # goal is settled as it is when the loop ends.
+        # Every step has its outcome, so the plan's goal is settled as it is when
+        # the loop ends.
         self.assertEqual(self._goal_updates(agent), [
             ("g-0", "completed", self._answer(0)),
             ("g-1", "completed", self._answer(1)),
@@ -6411,23 +6340,6 @@ class PlanGoalLifecycleTest(TestCase):
         ])
         state.mark_interrupted.assert_not_called()
 
-    def test_a_resumed_plan_settles_the_goals_of_the_steps_it_runs_and_its_own(self) -> None:
-        plan = self._plan([], [0], [1])
-        plan.steps[0].completed = True  # as rebuilt from the plan state for a resume
-        plan.steps[0].result = "the premises, set out in the earlier run"
-        ex, agent, _ = self._executor()
-
-        events = self._run(
-            ex, plan, self._Provider(), self._loop(), resume_plan_id="resumed-id",
-        )
-
-        self.assertEqual(events[0], "plan_resumed")
-        self.assertEqual(self._goal_updates(agent), [
-            ("g-1", "completed", self._answer(1)),
-            ("g-2", "completed", self._answer(2)),
-            ("g-main", "completed", "3/3 steps completed"),
-        ])
-
     def test_a_plan_without_goals_dispatches_nothing(self) -> None:
         for ending in ("finished", "cancelled", "stopped mid-step", "stopped at plan start"):
             with self.subTest(ending=ending):
@@ -6495,134 +6407,76 @@ class PlanGoalLifecycleTest(TestCase):
         self.assertEqual(build_plan_card(plan, ex.plan_id, "interrupted"), cards_at_stop[0])
 
 
-class PlanSerializationTest(TestCase):
-    """Phase 15.7 #3 (B1) — durable plan serialization + resume rebuild."""
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class PlanStateTest(TestCase):
+    """What is kept of a plan while it runs, as the status endpoint tells it. The app goes by
+    it when it offers to continue a plan: is there work left, for how long can it be
+    continued, and what have its steps come to."""
 
-    @staticmethod
-    def _plan():
-        from agentx_ai.agent.planner import TaskPlan, Subtask, SubtaskType, TaskComplexity
-        steps = [
-            Subtask(id=0, description="gather premises", type=SubtaskType.RESEARCH,
-                    tools_needed=["web_search"], estimated_complexity=TaskComplexity.MODERATE),
-            Subtask(id=1, description="weigh trade-offs", type=SubtaskType.ANALYSIS,
-                    dependencies=[0]),
-            Subtask(id=2, description="state conclusion", type=SubtaskType.GENERATION,
-                    dependencies=[1]),
-        ]
-        return TaskPlan(task="reach a conclusion", complexity=TaskComplexity.COMPLEX,
-                        steps=steps, reasoning_strategy="tot", estimated_tokens=42)
+    class _Hashes:
+        """The Redis commands that a plan's state uses, on a dict."""
 
-    def test_plan_round_trips_through_dict(self) -> None:
-        """to_dict → from_dict preserves the full structure needed to resume."""
-        from agentx_ai.agent.planner import TaskPlan
+        def __init__(self) -> None:
+            self.kept: dict[str, dict[str, str]] = {}
 
-        plan = self._plan()
-        plan.goal_id = "goal-1"
-        plan.steps[1].goal_id = "goal-1-b"
+        def hset(self, key, field=None, value=None, mapping=None):
+            self.kept.setdefault(key, {}).update(mapping or {field: value})
 
-        rebuilt = TaskPlan.from_dict(plan.to_dict())
+        def hincrby(self, key, field, by):
+            self.kept[key][field] = str(int(self.kept[key][field]) + by)
 
-        self.assertEqual(rebuilt.task, plan.task)
-        self.assertEqual(rebuilt.complexity, plan.complexity)
-        self.assertEqual(rebuilt.reasoning_strategy, "tot")
-        self.assertEqual(rebuilt.estimated_tokens, 42)
-        self.assertEqual(rebuilt.goal_id, "goal-1")
-        self.assertEqual(len(rebuilt.steps), 3)
-        s0 = rebuilt.steps[0]
-        self.assertEqual(s0.type, plan.steps[0].type)
-        self.assertEqual(s0.tools_needed, ["web_search"])
-        self.assertEqual(s0.estimated_complexity, plan.steps[0].estimated_complexity)
-        self.assertEqual(rebuilt.steps[1].dependencies, [0])
-        self.assertEqual(rebuilt.steps[1].goal_id, "goal-1-b")
+        def hgetall(self, key):
+            return dict(self.kept.get(key, {}))
 
-    def test_load_plan_overlays_live_status(self) -> None:
-        """load_plan rebuilds the skeleton and overlays per-subtask status:
-        terminal steps are restored completed (with reconstructed sentinels),
-        a running step is reset so it re-executes, and get_next_subtask points
-        at the right place."""
-        import json
+        def expire(self, key, seconds):
+            self.seconds = seconds
+
+        def ttl(self, key):
+            return self.seconds if key in self.kept else -2
+
+    def setUp(self) -> None:
         from agentx_ai.agent.plan_state import PlanStateStore
 
-        plan = self._plan()
-        snapshot = {
-            "status": "active",
-            "plan_json": json.dumps(plan.to_dict()),
-            "subtask:0:status": "complete",
-            "subtask:0:result": "premises gathered",
-            "subtask:1:status": "running",  # died mid-flight → must re-run
-        }
+        redis = patch("agentx_ai.agent.plan_state._get_redis_client", return_value=self._Hashes())
+        redis.start()
+        self.addCleanup(redis.stop)
+        self.store = PlanStateStore("sess-1")
+        self.store.create("p1", SubtaskGoalTrackingTest._multi_step_plan())
 
-        store = PlanStateStore("sess-1")
-        with patch.object(PlanStateStore, "get_status", return_value=snapshot):
-            rebuilt = store.load_plan("p1")
+    def _told(self) -> dict[str, Any]:
+        return self.client.get("/api/agent/plans/p1/status?session_id=sess-1").json()
 
-        self.assertIsNotNone(rebuilt)
-        assert rebuilt is not None
-        self.assertTrue(rebuilt.steps[0].completed)
-        self.assertEqual(rebuilt.steps[0].result, "premises gathered")
-        self.assertFalse(rebuilt.steps[1].completed)   # running reset
-        self.assertIsNone(rebuilt.steps[1].result)
-        self.assertFalse(rebuilt.steps[2].completed)   # pending
-        # Next executable subtask is #1 (its dep #0 is satisfied).
-        nxt = rebuilt.get_next_subtask()
-        self.assertIsNotNone(nxt)
-        assert nxt is not None
-        self.assertEqual(nxt.id, 1)
+    def test_a_plan_that_was_stopped_can_be_continued(self) -> None:
+        self.assertTrue(self._told()["resumable"])  # it has only begun
+        self.store.update_subtask("p1", 0, "complete", result="three premises")
+        self.store.update_subtask("p1", 1, "running")
+        self.assertTrue(self._told()["resumable"])  # a process that died leaves it so
+        self.store.update_subtask("p1", 1, "pending")
+        self.store.mark_interrupted("p1")
+        told = self._told()
+        self.assertEqual((told["status"], told["resumable"], told["ttl_seconds"]), ("interrupted", True, 3600))
+        self.assertEqual((told["task"], told["subtask_count"], told["completed_count"]), ("reach a reasoned conclusion", 3, 1))
+        self.assertEqual(told["subtasks"], [
+            {"id": 0, "description": "gather the premises", "status": "complete", "result": "three premises"},
+            {"id": 1, "description": "weigh the trade-offs", "status": "pending"},
+            {"id": 2, "description": "state the conclusion", "status": "pending"},
+        ])
 
-    def test_load_plan_reconstructs_failure_sentinels(self) -> None:
-        """Failed/skipped/abandoned terminal states are re-derived to the same
-        sentinel strings the executor uses (so dependency-skip + synthesis match)."""
-        import json
-        from agentx_ai.agent.plan_state import PlanStateStore
+    def test_a_plan_whose_steps_all_have_an_outcome_cannot(self) -> None:
+        self.store.update_subtask("p1", 0, "complete", result="three premises")
+        self.store.update_subtask("p1", 1, "failed", error="the passage could not be read")
+        self.store.update_subtask("p1", 2, "running")
+        self.assertTrue(self._told()["resumable"])  # its process may have died in the last step
+        self.store.update_subtask("p1", 2, "skipped")
+        told = self._told()  # stopped while its answer was written: still active
+        self.assertEqual((told["status"], told["resumable"]), ("active", False))
 
-        plan = self._plan()
-        snapshot = {
-            "status": "active",
-            "plan_json": json.dumps(plan.to_dict()),
-            "subtask:0:status": "failed",
-            "subtask:0:error": "network down",
-            "subtask:1:status": "skipped",
-            "subtask:2:status": "pending",
-        }
-        store = PlanStateStore("sess-1")
-        with patch.object(PlanStateStore, "get_status", return_value=snapshot):
-            rebuilt = store.load_plan("p1")
-
-        assert rebuilt is not None
-        self.assertTrue(rebuilt.steps[0].result.startswith("[FAILED"))
-        self.assertIn("network down", rebuilt.steps[0].result)
-        self.assertTrue(rebuilt.steps[1].result.startswith("[SKIPPED"))
-
-    def test_load_plan_returns_none_when_not_resumable(self) -> None:
-        """Missing state, a finished plan, and a pre-B1 snapshot all yield None."""
-        from agentx_ai.agent.plan_state import PlanStateStore
-
-        store = PlanStateStore("sess-1")
-        with patch.object(PlanStateStore, "get_status", return_value=None):
-            self.assertIsNone(store.load_plan("p1"))
-        with patch.object(PlanStateStore, "get_status", return_value={"status": "complete"}):
-            self.assertIsNone(store.load_plan("p1"))
-        # Active but no structural blob (legacy state) → can't safely resume.
-        with patch.object(PlanStateStore, "get_status", return_value={"status": "active"}):
-            self.assertIsNone(store.load_plan("p1"))
-
-    def test_is_resumable_reflects_remaining_work(self) -> None:
-        import json
-        from agentx_ai.agent.plan_state import PlanStateStore
-
-        plan = self._plan()
-        base = {"status": "active", "plan_json": json.dumps(plan.to_dict())}
-        store = PlanStateStore("sess-1")
-
-        # All terminal → nothing to resume.
-        done = {**base, "subtask:0:status": "complete", "subtask:1:status": "complete",
-                "subtask:2:status": "complete"}
-        with patch.object(PlanStateStore, "get_status", return_value=done):
-            self.assertFalse(store.is_resumable("p1"))
-        # One still pending → resumable.
-        partial = {**base, "subtask:0:status": "complete"}
-        with patch.object(PlanStateStore, "get_status", return_value=partial):
-            self.assertTrue(store.is_resumable("p1"))
+    def test_nor_can_one_that_is_over_or_gone(self) -> None:
+        for status in ("complete", "cancelled", "failed"):  # with steps that never ran
+            self.store.mark_complete("p1", status=status)
+            with self.subTest(status):
+                self.assertFalse(self._told()["resumable"])
+        self.assertFalse(self.store.is_resumable("p2"))
 
 
 class PlanTerminationTest(TestCase):
@@ -6669,25 +6523,6 @@ class PlanTerminationTest(TestCase):
         ]
         self.assertTrue(reset_calls, "in-flight subtask was not reset to pending")
         state.mark_interrupted.assert_called_once()
-
-    def test_load_plan_accepts_interrupted_status(self) -> None:
-        from agentx_ai.agent.plan_state import PlanStateStore
-        from agentx_ai.agent.planner import TaskPlan, Subtask, SubtaskType, TaskComplexity
-
-        plan = TaskPlan(task="t", complexity=TaskComplexity.COMPLEX, steps=[
-            Subtask(id=0, description="s0", type=SubtaskType.GENERATION),
-            Subtask(id=1, description="s1", type=SubtaskType.GENERATION, dependencies=[0]),
-        ])
-        snapshot = {
-            "status": "interrupted",
-            "plan_json": json.dumps(plan.to_dict()),
-            "subtask:0:status": "pending",
-            "subtask:1:status": "pending",
-        }
-        store = PlanStateStore("sess")
-        with patch.object(PlanStateStore, "get_status", return_value=snapshot):
-            self.assertIsNotNone(store.load_plan("p1"))
-            self.assertTrue(store.is_resumable("p1"))
 
 
 class PlannerComposeTest(TestCase):
@@ -6782,6 +6617,21 @@ class PlannerComposeTest(TestCase):
         assert plan is not None
         self.assertEqual(len(plan.steps), 6)  # planner.max_subtasks
         self.assertEqual([s.id for s in plan.steps], list(range(6)))
+
+    def test_a_composed_plan_opens_its_goals(self):
+        from agentx_ai.agent.planner import TaskPlanner
+
+        content = json.dumps({"plan": [
+            {"description": "set out the premises", "type": "analysis"},
+            {"description": "weigh the strongest objection", "type": "analysis", "depends": [0]},
+        ]})
+        memory = MagicMock()
+        plan = asyncio.run(TaskPlanner(max_subtasks=6).compose_with_model(
+            self._FakeProvider(content), "m", [], "the task", memory=memory,
+        ))
+        assert plan is not None
+        self.assertEqual(memory.add_goal.call_count, 3)  # the plan's, and one for each step
+        self.assertTrue(all([plan.goal_id, *(step.goal_id for step in plan.steps)]))
 
 
 class ContextGateTest(TestCase):
@@ -7601,7 +7451,6 @@ class SseContractCorpusTest(TestCase):
             "tool_call_id", "delegation_id", "target_agent_id", "status", "round", "phase",
         },
         "plan_start": {"plan_id", "task", "complexity", "subtask_count"},
-        "plan_resumed": {"plan_id"},
         "subtask_start": {"plan_id", "subtask_id", "description", "type", "progress"},
         "subtask_complete": {"plan_id", "subtask_id", "result_preview", "progress"},
         "subtask_failed": {"plan_id", "subtask_id", "error", "progress"},
@@ -8108,15 +7957,14 @@ class NoModelChosenTest(StubModelConfigMixin, TestCase):
 
 
 class AgentModelChainTest(StubModelConfigMixin, TestCase):
-    """Every agent builder resolves its model the same way: request → agent profile
-    → Global Default Model → the floor (``agent.core.resolve_agent_model``).
+    """A chat turn resolves its agent's model the same way whoever plays it: request →
+    agent profile → Global Default Model → the floor (``agent.core.resolve_agent_model``).
 
-    Background chat jobs and POST /api/agent/chat used to leave out the global
-    default. With LM Studio connected they ran on the floor (``FLOOR_MODEL``) even
-    when a Global Default Model was set; without LM Studio the registry chain
-    reached the default only by substitution, logging that the floor was
-    unavailable. Every config here is a stub; live config.json must never decide
-    an outcome.
+    With the global default left out, a turn runs on the floor (``FLOOR_MODEL``) while
+    LM Studio is connected, even when a Global Default Model is set; without LM Studio
+    the registry chain reaches the default only by substitution, and logs that the
+    floor is unavailable. Every config here is a stub; live config.json must never
+    decide an outcome.
     """
 
     DEFAULT = "openrouter:acme/model"
@@ -8126,26 +7974,11 @@ class AgentModelChainTest(StubModelConfigMixin, TestCase):
         from agentx_ai.agent.models import AgentProfile
         return AgentProfile(id="profile-1", name="Analyst", default_model=model)
 
-    def _capture_chat(self):
-        """Patch ``Agent.chat`` to record each agent it runs on: (agents, patcher)."""
-        from unittest.mock import patch
-        from agentx_ai.agent.core import Agent, AgentResult, AgentStatus
-
-        agents: list[Agent] = []
-
-        def _chat(agent, *_args, **_kwargs):
-            agents.append(agent)
-            return AgentResult(task_id="task-1", status=AgentStatus.COMPLETE, answer="ok")
-
-        return agents, patch.object(Agent, "chat", autospec=True, side_effect=_chat)
-
-    def _run_background_job(self, cfg, profile=None, **job):
-        """Run one background chat job up to its model, with LM Studio and OpenRouter
-        connected. Returns the agent it ran on and that agent's resolved model."""
-        from unittest.mock import MagicMock, patch
+    def _run_to_the_model(self, cfg, profile, play):
+        """Play a turn up to its model, with LM Studio and OpenRouter connected. Returns
+        what `play` returned, the agent it ran on and that agent's resolved model."""
         from agentx_ai.agent.core import Agent
         from agentx_ai.agent.session import SessionManager
-        from agentx_ai.background import chat_jobs
 
         reg = self._registry(cfg, configured=["lmstudio", "openrouter"])
         profiles = MagicMock()
@@ -8156,44 +7989,49 @@ class AgentModelChainTest(StubModelConfigMixin, TestCase):
             agents.append(agent)
             raise RuntimeError("stopped at the model")
 
+        with patch("agentx_ai.config.get_config_manager", return_value=cfg), \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
+                patch("agentx_ai.agent.core.get_registry", return_value=reg):
+            with patch.object(Agent, "resolve_model", stop), \
+                    patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()), \
+                    patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"), \
+                    patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)):
+                ended = play()
+            [agent] = agents
+            return ended, agent, agent.resolve_model()
+
+    def _run_background_job(self, cfg, profile=None, **job):
+        """Run one background chat job up to its model. Returns the agent it ran on and
+        that agent's resolved model."""
+        from agentx_ai.background import chat_jobs
+
         record = {
             "job_id": "job-1", "message": self.MESSAGE, "model": "", "profile_id": "",
             "agent_profile_id": profile.id if profile else "", "session_id": "",
             "use_memory": "0", **job,
         }
-        with patch("agentx_ai.config.get_config_manager", return_value=cfg), \
-                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
-                patch("agentx_ai.agent.core.get_registry", return_value=reg):
-            with patch.object(chat_jobs, "_update_job") as update, \
-                    patch.object(Agent, "resolve_model", stop), \
-                    patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()), \
-                    patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"), \
-                    patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)):
-                chat_jobs._run_job(record)
-            # _run_job records a failure rather than raising, so check where it stopped.
-            self.assertEqual(update.call_args_list[-1].kwargs["error"], "stopped at the model")
-            [agent] = agents
-            return agent, agent.resolve_model()
+        with patch.object(chat_jobs, "_update_job") as update:
+            _, agent, resolved = self._run_to_the_model(cfg, profile, lambda: chat_jobs._run_job(record))
+        # _run_job records a failure rather than raising, so check where it stopped.
+        self.assertEqual(update.call_args_list[-1].kwargs["error"], "stopped at the model")
+        return agent, resolved
 
-    def _post_agent_chat(self, cfg, **body):
-        """POST /api/agent/chat with LM Studio and OpenRouter connected. Returns the
-        response, the agent it ran on and that agent's resolved model."""
-        from unittest.mock import patch
+    def _post_agent_chat(self, cfg, profile=None, **body):
+        """POST /api/agent/chat up to its model. Returns the agent it ran on and that
+        agent's resolved model."""
         from django.test import RequestFactory
         from agentx_ai import views
 
-        reg = self._registry(cfg, configured=["lmstudio", "openrouter"])
-        agents, chat = self._capture_chat()
         request = RequestFactory().post(
             "/api/agent/chat",
-            data=json.dumps({"message": self.MESSAGE, "use_memory": False, **body}),
+            data=json.dumps({"message": self.MESSAGE, "use_memory": False,
+                             "agent_profile_id": profile.id if profile else None, **body}),
             content_type="application/json",
         )
-        with chat, patch("agentx_ai.config.get_config_manager", return_value=cfg), \
-                patch("agentx_ai.agent.core.get_registry", return_value=reg):
-            response = views.agent_chat(request)
-            [agent] = agents
-            return response, agent, agent.resolve_model()
+        response, agent, resolved = self._run_to_the_model(cfg, profile, lambda: views.agent_chat(request))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)["error"], "stopped at the model")
+        return agent, resolved
 
     def test_chain_order(self):
         """Request → profile → global default. Blank values count as unset, and
@@ -8254,23 +8092,23 @@ class AgentModelChainTest(StubModelConfigMixin, TestCase):
                 self.assertEqual(agent.config.default_model, expected)
 
     def test_agent_chat_runs_on_the_global_default_with_lm_studio_connected(self):
-        """The reported bug: /api/agent/chat with no model ran on the floor."""
         cfg = self._cfg(**{"preferences.default_model": self.DEFAULT})
-        response, agent, resolved = self._post_agent_chat(cfg)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(json.loads(response.content)["answer"], "ok")
+        agent, resolved = self._post_agent_chat(cfg)
         self.assertEqual(agent.config.default_model, self.DEFAULT)
         self.assertFalse(agent.config.model_is_floor)
         self.assertEqual(resolved, ("<provider:openrouter>", "acme/model", None))
 
     def test_agent_chat_keeps_the_request_model_first_and_the_floor_last(self):
-        with self.subTest("a request model outranks the global default"):
-            cfg = self._cfg(**{"preferences.default_model": self.DEFAULT})
-            _, agent, resolved = self._post_agent_chat(cfg, model="openrouter:request/model")
+        cfg, profile = self._cfg(**{"preferences.default_model": self.DEFAULT}), self._profile("openrouter:profile/model")
+        with self.subTest("a request model outranks the profile's and the global default"):
+            agent, resolved = self._post_agent_chat(cfg, profile, model="openrouter:request/model")
             self.assertEqual(agent.config.default_model, "openrouter:request/model")
             self.assertEqual(resolved, ("<provider:openrouter>", "request/model", None))
+        with self.subTest("the profile's outranks the global default"):
+            agent, _ = self._post_agent_chat(cfg, profile)
+            self.assertEqual(agent.config.default_model, "openrouter:profile/model")
         with self.subTest("nothing chosen still runs on the floor"):
-            _, agent, resolved = self._post_agent_chat(self._cfg())
+            agent, resolved = self._post_agent_chat(self._cfg())
             self.assertTrue(agent.config.model_is_floor)
             self.assertEqual(resolved, ("<provider:lmstudio>", "llama3.2", None))
 
@@ -11458,15 +11296,17 @@ class BackgroundTurnTest(TestCase):
 
     CONVERSATION = "0f6a2d1c-7b3e-4c58-9a41-d2e8b5c7f903"
 
-    def _turn(self, *, job: bool, reply: Any = "Ada does.", remembers: bool = False, chosen: bool = False, asked_at: datetime | None = None, **body) -> tuple[dict[str, Any], dict[str, Any]]:
-        """A message to Ada in a conversation of a project, in a chat or in the background: what her model was sent, and what the job recorded (or what the chat's run was started with)."""
+    def _turn(self, *, job: bool = False, waits: bool = False, reply: Any = "Ada does.", remembers: bool = False, chosen: bool = False, sessions: Any = None, asked_at: datetime | None = None, **body) -> tuple[dict[str, Any], dict[str, Any]]:
+        """A message to Ada in a conversation of a project, in a chat, in the background, or from a caller who waits for the answer: what her model was sent, and what the job recorded, what the caller was answered, or what the chat's run was started with."""
         from contextlib import ExitStack
 
-        from django.test import RequestFactory
+        from asgiref.sync import async_to_sync
+        from django.test import AsyncClient, RequestFactory
 
         from agentx_ai import views
         from agentx_ai.agent.core import Agent
         from agentx_ai.agent.models import AgentProfile
+        from agentx_ai.agent.search_budget import attribution, snapshot
         from agentx_ai.agent.session import SessionManager
         from agentx_ai.background import chat_jobs
         from agentx_ai.kit.workspaces import repository
@@ -11476,7 +11316,7 @@ class BackgroundTurnTest(TestCase):
 
         async def stream(messages, name, **options):
             self.assertEqual([call.kwargs.get("status") for call in update.call_args_list], ["running"] if job else [])
-            sent.update(options, messages=[(m.role.value, m.content) for m in messages])
+            sent.update(options, messages=[(m.role.value, m.content) for m in messages], searches_for=attribution(), searches_left=snapshot()[2])
             for part in reply if isinstance(reply, list) else [reply]:
                 if isinstance(part, BaseException):
                     raise part
@@ -11498,7 +11338,7 @@ class BackgroundTurnTest(TestCase):
                 patch.object(model, "stream", stream),
                 patch.object(Agent, "resolve_model", lambda agent: (model, "m", None)),
                 patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles),
-                patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()),
+                patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager() if sessions is None else sessions),
                 patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"),
                 patch.object(repository, "get_conversation_workspace", return_value="ws_1"),
                 patch.object(repository, "get_workspace", return_value=project),
@@ -11509,6 +11349,12 @@ class BackgroundTurnTest(TestCase):
             if job:
                 waited = {"created_at": asked_at.isoformat()} if asked_at else {}
                 chat_jobs._run_job({**self._queued(**body), "job_id": "job-1", "agent_chosen": "1" if chosen else "0", **waited})
+            elif waits:
+                with override_settings(AGENTX_AUTH_ENABLED=False):
+                    # Through ASGI, as it is served: the view plays the turn on a loop of its own, beside the server's.
+                    answered = async_to_sync(AsyncClient().post)("/api/agent/chat", data=json.dumps(body), content_type="application/json")
+                self.assertEqual(answered.status_code, 200)
+                return sent, answered.json()
             else:
                 asyncio.run(views.agent_chat_stream(RequestFactory().post("/api/agent/chat/stream", data=json.dumps(body), content_type="application/json")))
                 asyncio.run(asyncio.wait_for(drain(), 60))
@@ -11534,6 +11380,7 @@ class BackgroundTurnTest(TestCase):
         for line in ("Your name is Ada", "You weigh both sides", "Committee", "Always name the chair."):
             self.assertIn(line, told)
         self.assertEqual((in_background["temperature"], bool(in_background["tools"])), (0.2, True))
+        self.assertEqual(in_background["searches_for"], (self.CONVERSATION, "calm-river"))
         self.assertEqual((recorded["status"], recorded["response"], recorded["error"], recorded["session_id"]), ("done", "Ada does.", "", self.CONVERSATION))
         self.assertGreater(int(recorded["total_tokens"]), 0)
         self.assertGreater(float(recorded["total_time_ms"]), 0)
@@ -11551,11 +11398,15 @@ class BackgroundTurnTest(TestCase):
             said_at.append(turns[0].timestamp)
             return True
 
-        with patch.object(Agent, "memory", MagicMock()), patch("agentx_ai.views._persist_exchange", side_effect=store):
-            _, recorded = self._turn(job=True, remembers=True, asked_at=asked_at)
-        self.assertEqual(recorded["status"], "done")
-        self.assertEqual(stored, [(self.CONVERSATION, [("user", "Who chairs?"), ("assistant", "Ada does.")], "Ada")])
-        self.assertEqual(said_at, [asked_at])  # as old as the message, though the job had to wait
+        for way, ended in (({"job": True}, "done"), ({"waits": True}, "complete")):
+            stored.clear()
+            said_at.clear()
+            with self.subTest(ended), patch.object(Agent, "memory", MagicMock(recall=MagicMock(return_value=None))), patch("agentx_ai.views._persist_exchange", side_effect=store):
+                _, told = self._turn(**way, remembers=True, asked_at=asked_at)
+                self.assertEqual(told["status"], ended)
+                self.assertEqual(stored, [(self.CONVERSATION, [("user", "Who chairs?"), ("assistant", "Ada does.")], "Ada")])
+                if ended == "done":
+                    self.assertEqual(said_at, [asked_at])  # as old as the message, though the job had to wait
 
     def test_a_turn_that_fails_is_recorded_as_failed(self) -> None:
         with self.assertLogs("agentx_ai", "WARNING"):
@@ -11566,8 +11417,8 @@ class BackgroundTurnTest(TestCase):
             _, recorded = self._turn(job=True)
         self.assertEqual((recorded["status"], recorded["error"], recorded["session_id"]), ("failed", "'message'", self.CONVERSATION))
         # Nor is one that is cancelled: the worker's thread goes on to the next job.
-        with patch("agentx_ai.background.chat_jobs._play", side_effect=asyncio.CancelledError()), self.assertLogs("agentx_ai", "WARNING"):
-            _, recorded = self._turn(job=True)
+        with self.assertLogs("agentx_ai", "WARNING"):
+            _, recorded = self._turn(job=True, reply=asyncio.CancelledError())
         self.assertEqual((recorded["status"], recorded["error"]), ("failed", "CancelledError"))
 
     def test_a_turn_that_breaks_off_or_is_not_stored_is_not_done(self) -> None:
@@ -11635,6 +11486,111 @@ class BackgroundTurnTest(TestCase):
         self.assertEqual(_request(self._queued(message="Who chairs?")), nothing)
         # A job queued by the version before has no more than it knew.
         self.assertEqual(_request({"job_id": "job-1", "message": "Who chairs?", "use_memory": "1"}), nothing)
+
+
+class AnsweredTurnTest(TestCase):
+    """POST /api/agent/chat answers in one response, for a caller who waits: a chat's own turn, and what became of it."""
+
+    CONVERSATION = BackgroundTurnTest.CONVERSATION
+
+    @staticmethod
+    def _ask(**options) -> tuple[dict[str, Any], dict[str, Any]]:
+        """A message to Ada: what her model was sent, and what the caller was answered."""
+        return BackgroundTurnTest()._turn(waits=True, **options)
+
+    def test_its_model_is_sent_what_a_chat_sends(self) -> None:
+        for body in ({}, {"target_agent_id": "still-lake"}, {"message": "What does @Bo say?"}, {"agent_profile_id": None},
+                     {"temperature": 0.9, "thinking_pattern": "cot", "disable_delegation": True}):
+            with self.subTest(**body):
+                in_chat, _ = BackgroundTurnTest()._turn(**body)
+                asked, _ = self._ask(**body)
+                self.assertEqual(asked, in_chat)
+                self.assertTrue(asked["messages"])
+
+    def test_what_it_answers(self) -> None:
+        asked, told = self._ask(reply="<think>Two names are in the minutes.</think>Ada does.")
+        tokens, milliseconds = told["total_tokens"], told["total_time_ms"]
+        self.assertGreater(tokens, sum(len(content) for _, content in asked["messages"]) // 8)  # what was sent counts too
+        self.assertGreater(milliseconds, 0)
+        self.assertRegex(told["task_id"], "^[0-9a-f]{8}$")
+        self.assertEqual(told, {
+            "task_id": told["task_id"], "status": "complete", "error": None, "response": "Ada does.", "answer": "Ada does.",
+            "thinking": "Two names are in the minutes.", "has_thinking": True, "session_id": self.CONVERSATION,
+            "reasoning_trace": 0, "reasoning_steps": 0, "tokens_used": tokens, "total_tokens": tokens, "total_time_ms": milliseconds})
+        _, told = self._ask()
+        self.assertEqual((told["thinking"], told["has_thinking"]), (None, False))
+
+    def test_a_turn_that_fails_says_why_and_what_there_is_of_an_answer(self) -> None:
+        from agentx_ai.agent.core import Agent
+
+        gone = RuntimeError("the line went dead")
+        for reply, stored, error, answer in (
+            (RuntimeError("the provider refused"), True, "the provider refused", "$"),
+            (["Ada ", gone], True, "The model failed before the turn was complete. What there is of it is in the conversation.", "Ada"),
+            ("Ada does.", False, "The answer could not be stored in its conversation.", "Ada does.$"),
+            (asyncio.CancelledError(), True, "CancelledError", "$"),
+        ):
+            with self.subTest(error), patch.object(Agent, "memory", MagicMock(recall=MagicMock(return_value=None))), \
+                 patch("agentx_ai.views._persist_exchange", return_value=stored):
+                _, told = self._ask(reply=reply, remembers=True)
+                self.assertEqual((told["status"], told["error"], told["session_id"]), ("failed", error, self.CONVERSATION))
+                self.assertRegex(told["answer"], "^" + answer)
+                self.assertEqual(told["response"], told["answer"])
+                self.assertRegex(told["task_id"], "^[0-9a-f]{8}$")
+                self.assertGreater(told["total_time_ms"], 0)
+
+    def test_a_plan_whose_answer_breaks_off_gives_what_there_is_of_it(self) -> None:
+        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan
+
+        class EachCall(list):
+            """What the model answers to each call in turn."""
+
+            def __iter__(self):
+                return iter(self.pop(0))
+
+        steps = [Subtask(id=number, type=SubtaskType.ANALYSIS, description=side) for number, side in enumerate(("The case for", "The case against"))]
+        plan = TaskPlan(task="Weigh both sides", complexity=TaskComplexity.COMPLEX, steps=steps)
+        with patch("agentx_ai.views._compose_plan_if_complex", AsyncMock(return_value=plan)), patch("agentx_ai.agent.plan_state.PlanStateStore") as store:
+            store.return_value.create.return_value = "plan-1"
+            store.return_value.is_cancel_requested.return_value = False
+            _, told = self._ask(reply=EachCall([["It saves time."], ["It costs money."], ["<think>Both hold.</think>On ", "balance ", RuntimeError("the line went dead")]]))
+        self.assertEqual((told["status"], told["error"], told["answer"], told["thinking"]), ("failed", "the line went dead", "On balance", "Both hold."))
+        self.assertGreater(told["total_tokens"], 0)
+
+    def test_an_unknown_team_or_agent_answers_nothing(self) -> None:
+        for body, error in (({"workflow_id": "wf_9"}, "Unknown workflow_id: wf_9"), ({"target_agent_id": "nobody"}, "Unknown target_agent_id: nobody")):
+            for conversation in (self.CONVERSATION, None):
+                with self.subTest(error, conversation=conversation), patch("agentx_ai.alloy.get_workflow_manager", return_value=MagicMock(get=lambda _: None)):
+                    asked, told = self._ask(session_id=conversation, **body)
+                    self.assertEqual(asked, {})
+                    self.assertEqual((told["status"], told["error"], told["answer"], told["session_id"]), ("failed", error, "", conversation))
+
+    def test_it_is_kept_as_a_chat_would_be(self) -> None:
+        """The caller has the answer in hand, so an agent whose memory is off leaves nothing behind."""
+        from agentx_ai.agent.core import Agent
+
+        memory = MagicMock(recall=MagicMock(return_value=None))
+        for options, kept in (({"remembers": True}, True), ({}, False), ({"remembers": True, "use_memory": False}, False)):
+            with self.subTest(**options), patch.object(Agent, "memory", memory), patch("agentx_ai.views._persist_exchange", return_value=True) as persist:
+                _, told = self._ask(**options)
+                self.assertEqual((told["status"], told["answer"], persist.called), ("complete", "Ada does.", kept))
+
+    def test_the_session_id_it_answers_continues_the_conversation(self) -> None:
+        """One that nothing is stored of goes on for as long as this process holds its session."""
+        from agentx_ai.agent.session import SessionManager
+        from agentx_ai.utils.responses import is_conversation_id
+
+        for given in (None, "", "5b0a8d3e-2c17-4f69-8e4b-a1d6c9f07b52"):  # the last is one that nothing knows
+            with self.subTest(given=given):
+                sessions = SessionManager()
+                _, first = self._ask(sessions=sessions, session_id=given, use_memory=False)
+                self.assertTrue(is_conversation_id(first["session_id"]))
+                if given:
+                    self.assertEqual(first["session_id"], given)
+                asked, second = self._ask(sessions=sessions, session_id=first["session_id"], use_memory=False, message="Since when?")
+                self.assertEqual(second["session_id"], first["session_id"])
+                self.assertEqual([(role, content) for role, content in asked["messages"] if role != "system"],
+                                 [("user", "Who chairs?"), ("assistant", "Ada does."), ("user", "Since when?")])
 
 
 class ProviderAcrossTurnsTest(TestCase):
@@ -11753,8 +11709,8 @@ class AgentToolSettingsTest(TestCase):
     def _text(messages, role: str) -> str:
         return "\n".join(m.content for m in messages if m.role.value == role)
 
-    def _sent(self, *, takes_tools=True, message=LONG, body=None, **settings):
-        """A chat turn up to the model, beside a second agent: the names of the tools it is sent, the system text, and the user's message."""
+    def _sent(self, *, takes_tools=True, message=LONG, body=None, waits=False, **settings):
+        """A chat turn up to the model, beside a second agent: the names of the tools it is sent, the system text, and the user's message. `waits`: through the endpoint that does not stream."""
         from django.test import RequestFactory
 
         from agentx_ai import views
@@ -11779,8 +11735,11 @@ class AgentToolSettingsTest(TestCase):
              patch("agentx_ai.alloy.prompts.build_adhoc_roster_prompt", return_value="THE OTHER AGENTS"), \
              patch("agentx_ai.agent.user_message_storage.store_user_message", return_value="key-1"), \
              patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
-            asyncio.run(views.agent_chat_stream(request))
-            asyncio.run(asyncio.wait_for(drain(), 60))
+            if waits:
+                views.agent_chat(request)
+            else:
+                asyncio.run(views.agent_chat_stream(request))
+                asyncio.run(asyncio.wait_for(drain(), 60))
         return self._names(model.sent["tools"]), self._text(model.sent["messages"], "system"), self._text(model.sent["messages"], "user")
 
     def test_what_was_chosen_for_the_message_shapes_the_turn(self) -> None:
@@ -11837,7 +11796,7 @@ class AgentToolSettingsTest(TestCase):
                 yield "event: chunk\ndata: {}\n\n"
 
             async def run(executor, model):
-                return [event async for event in executor.execute_streaming(PlanMemoryChannelTest._plan(), model, "m", None)]
+                return [event async for event in executor.execute_streaming(PlanExecutorResultTest._plan(None, None), model, "m", None)]
 
             agent, model = Agent(AgentConfig(enable_memory=False, **settings)), self._model(takes_tools)
             agent._active_alloy_executor = SimpleNamespace(workflow=None, delegator_agent_id="calm-river")  # type: ignore[attr-defined]
@@ -11878,6 +11837,7 @@ class AgentToolSettingsTest(TestCase):
             profiles = MagicMock()
             profiles.get_profile.return_value = profile
             in_a_job, _ = model._run_background_job(model._cfg(), profile)
+            answered, _ = model._post_agent_chat(model._cfg(), profile)
             configs = {
                 "a chat": chat._built_config(
                     lambda: views.agent_chat_stream(chat._post("/api/agent/chat/stream", {"message": "Who chairs the committee?", "agent_profile_id": "ada"})),
@@ -11885,9 +11845,8 @@ class AgentToolSettingsTest(TestCase):
                     patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)),
                     patch("agentx_ai.kit.workspaces.repository.get_conversation_workspace", return_value=None)),
                 "a job": in_a_job.config,
+                "a chat that does not stream": answered.config,
             }
-            resumed = views._resume_config_kwargs(PlanMemoryChannelTest._plan("committee"), chat.CONV, profile, model="m", use_memory=False)
-            configs["a resumed plan"] = SimpleNamespace(**{"blocked_tools": None, "allowed_tools": None, **resumed})
             for title, config in configs.items():
                 with self.subTest(title, **settings):
                     self.assertEqual({k: getattr(config, k) for k in expected}, expected)
@@ -11897,23 +11856,10 @@ class AgentToolSettingsTest(TestCase):
              ("a model without tools", {}, False, False), ("direct mode", {"direct_mode": True}, True, False))
 
     def test_the_chat_that_does_not_stream_goes_by_the_same_rules(self) -> None:
-        from agentx_ai.agent.core import Agent, AgentConfig
-        from agentx_ai.prompts.layers import NO_TOOLS
-
-        for title, settings, takes_tools, has in self.CASES:
-            agent, model, sent = Agent(AgentConfig(enable_memory=False, **settings)), self._model(takes_tools), {}
-
-            def answer(provider, model, messages, tools, sent=sent, **_):
-                sent.update(messages=messages, tools=tools)
-                return SimpleNamespace(content="hello", usage=None), []
-
-            with self.subTest(title), patch.object(Agent, "resolve_model", return_value=(model, "m", None)), \
-                 patch.object(agent, "_complete_with_tools", side_effect=answer), \
-                 patch("agentx_ai.agent.user_message_storage.store_user_message", return_value="key-1"), \
-                 patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
-                agent.chat(self.LONG)
-                self.assertEqual((bool(sent["tools"]), sent["messages"][-1].content == self.LONG), (has, not has))
-                self.assertEqual([text in sent["messages"][0].content for text in (*self.LAYERS, NO_TOOLS)], [has] * 4 + [not has])
+        for title, settings, takes_tools, _ in self.CASES:
+            with self.subTest(title):
+                streamed = self._sent(takes_tools=takes_tools, **settings)
+                self.assertEqual(self._sent(waits=True, takes_tools=takes_tools, **settings), streamed)
 
     def test_a_delegated_run_goes_by_the_same_rules(self) -> None:
         from agentx_ai.agent.core import Agent, AgentConfig
@@ -11944,38 +11890,6 @@ class AgentToolSettingsTest(TestCase):
                 self.assertEqual(("read_stored_output" in names, "delegate_to" in names), (has, takes_tools))
                 self.assertEqual([text in sent["messages"][0].content for text in (*self.LAYERS, NO_TOOLS)], [has] * 4 + [not has])
                 self.assertEqual(sent["specialist"].runs("checkpoint"), "enable_tools" not in settings and "direct_mode" not in settings)
-
-    def test_a_resumed_plan_goes_by_the_same_rules(self) -> None:
-        from django.test import RequestFactory
-
-        from agentx_ai import views
-        from agentx_ai.agent.core import Agent
-        from agentx_ai.agent.models import AgentProfile
-        from agentx_ai.agent.plan_executor import PlanExecutor
-        from agentx_ai.agent.plan_state import PlanStateStore
-
-        for title, settings, takes_tools, has in self.CASES[:3]:  # a plan is not run in direct mode
-            model, run, sent = self._model(takes_tools), {}, {}
-            profiles = MagicMock()
-            profiles.get_profile.return_value = AgentProfile(id="ada", name="Ada", **settings)
-
-            async def steps(executor, plan, provider, model_id, tools, sent=sent, **_):
-                sent.update(tools=tools)
-                yield "event: plan_complete\ndata: {}\n\n"
-
-            async def drain(run=run):
-                return [event async for event in run["events"]()]
-
-            request = RequestFactory().post("/api/agent/plans/p1/resume", content_type="application/json",
-                                            data=json.dumps({"session_id": ViewAgentChannelTest.CONV, "agent_profile_id": "ada", "use_memory": False}))
-            with self.subTest(title), patch.object(PlanStateStore, "load_plan", return_value=PlanMemoryChannelTest._plan()), \
-                 patch("agentx_ai.streaming.chat_run.start_chat_run", side_effect=lambda events, run=run, **_: run.update(events=events) or "run-1"), \
-                 patch.object(Agent, "resolve_model", return_value=(model, "m", None)), patch.object(PlanExecutor, "execute_streaming", steps), \
-                 patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles), \
-                 patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"):
-                asyncio.run(views.agent_plan_resume(request, "p1"))
-                asyncio.run(asyncio.wait_for(drain(), 60))
-                self.assertEqual("read_stored_output" in self._names(sent["tools"]), has)
 
     def test_a_call_in_direct_mode_runs_nothing(self) -> None:
         from agentx_ai.agent.core import Agent, AgentConfig
@@ -16470,51 +16384,36 @@ class ConversationContextTest(TestCase):
         self.assertEqual([m.content for m in s2.messages], ["live"])
 
     def test_chat_rehydrates_cold_session(self):
-        """Foundation #4b — agent.chat() hydrates from durable history before the
-        turn, so the queued/background-chat path resumes warm (not just the
-        interactive stream). Hydration runs early, before a model is resolved.
-
-        The model resolution is stubbed to fail the way a fresh checkout's does.
-        Left alone it reads the live config and, where that names a model, goes
-        on to call its provider: 140 s of a 160 s suite on a development machine."""
-        from unittest.mock import patch
-        from agentx_ai.agent.core import Agent, AgentConfig
+        """A chat turn reads its conversation from durable history before it answers, so a
+        conversation goes on after a restart. Hydration runs early, before a model is
+        resolved, and the turn is stopped there."""
+        from django.test import RequestFactory
+        from agentx_ai import views
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.session import SessionManager
         from agentx_ai.exceptions import NoProviderConnectedError
-        agent = Agent(AgentConfig(enable_memory=False, enable_tools=False))
+
+        conversation = "7c1e9a04-52bd-4f3a-8d6e-b0f4a1c93e27"
+        request = RequestFactory().post(
+            "/api/agent/chat", content_type="application/json",
+            data=json.dumps({"message": "hello", "session_id": conversation, "use_memory": False}),
+        )
         with patch(
             "agentx_ai.agent.conversation_history.hydrate_session_from_history",
             return_value=0,
         ) as hyd, patch.object(
             Agent, "resolve_model", side_effect=NoProviderConnectedError("no provider in the test environment"),
-        ) as resolve:
-            agent.chat("hello", session_id="conv-xyz")
+        ) as resolve, \
+                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()), \
+                patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()), \
+                patch("agentx_ai.views._project_memory_channel", return_value=None), \
+                patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)):
+            told = json.loads(views.agent_chat(request).content)
         resolve.assert_called_once()  # the turn went on to the model and stopped there
+        self.assertEqual(told["error"], "no provider in the test environment")
         hyd.assert_called_once()
         # Hydrated against the conversation the turn belongs to.
-        self.assertEqual(hyd.call_args.args[1], "conv-xyz")
-
-    def test_assemble_turn_context_budget_fit(self):
-        from agentx_ai.agent.context import ContextManager, ContextConfig
-        from agentx_ai.providers.base import Message, MessageRole
-        mgr = ContextManager(ContextConfig())
-        sys = [Message(role=MessageRole.SYSTEM, content="S")]
-        history = [Message(role=MessageRole.USER if i % 2 == 0 else MessageRole.ASSISTANT,
-                           content="x" * 400) for i in range(20)]
-        new = Message(role=MessageRole.USER, content="now")
-        # Large window: everything fits.
-        out = mgr.assemble_turn_context(
-            system_blocks=sys, history=history, new_message=new,
-            context_window=1_000_000, reserved_tokens=1000, verbatim_ratio=0.7, recent_floor=4)
-        self.assertEqual(len(out), 1 + 20 + 1)
-        self.assertEqual(out[0].content, "S")
-        self.assertEqual(out[-1].content, "now")
-        # Tiny window: keeps system + floor of recent turns + new.
-        out2 = mgr.assemble_turn_context(
-            system_blocks=sys, history=history, new_message=new,
-            context_window=300, reserved_tokens=100, verbatim_ratio=0.7, recent_floor=4)
-        kept = [m for m in out2 if m.role != MessageRole.SYSTEM and m.content != "now"]
-        self.assertEqual(len(kept), 4)  # floor honored
-        self.assertEqual([m.content for m in kept], [m.content for m in history[-4:]])
+        self.assertEqual(hyd.call_args.args[1], conversation)
 
     def test_maybe_update_summary_is_token_triggered(self):
         import asyncio
@@ -24500,28 +24399,31 @@ class CatalogWarmBeforeBudgetTest(TestCase):
         self.assertTrue(catalog_lists(provider, self.MODEL))
         self.assertFalse(catalog_lists(provider, "acme/not-a-model"))
 
-    def test_the_non_streaming_chat_budget_warms_too(self):
-        """`Agent.chat` (`/api/agent/chat`) fits its context to the same window."""
-        from agentx_ai.agent.context import ContextManager
-        from agentx_ai.agent.core import Agent, AgentConfig
+    def test_a_turns_prompt_is_fitted_to_the_warmed_window(self):
+        """The same through a whole turn, by the endpoint that does not stream."""
+        from django.test import RequestFactory
+
+        from agentx_ai import views
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.agent.session import SessionManager
 
         provider, calls = self._cold_provider()
-        registry = MagicMock()
-        registry.resolve_with_fallback.return_value = (provider, self.MODEL, None)
-        agent = Agent(AgentConfig(enable_memory=False, enable_tools=False), registry=registry)
-        seen = {}
-
-        def capture(*_args, **kwargs):
-            seen["window"] = kwargs["context_window"]
-            raise RuntimeError("stop after the budget; the completion isn't under test")
-
+        request = RequestFactory().post(
+            "/api/agent/chat", data=json.dumps({"message": "hello", "use_memory": False}), content_type="application/json",
+        )
+        stop = RuntimeError("stop after the budget; the completion isn't under test")
         with patch("agentx_ai.config.get_context_limit_overrides", return_value={}), \
              patch("agentx_ai.agent.conversation_history.hydrate_session_from_history", return_value=0), \
-             patch.object(ContextManager, "assemble_turn_context", side_effect=capture):
-            agent.chat("hello", session_id="conv-warm-budget")
+             patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock()), \
+             patch("agentx_ai.agent.session.get_session_manager", return_value=SessionManager()), \
+             patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)), \
+             patch.object(Agent, "resolve_model", return_value=(provider, self.MODEL, None)), \
+             patch("agentx_ai.agent.context_ledger.assemble_ledger", side_effect=stop) as assemble:
+            told = json.loads(views.agent_chat(request).content)
 
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(seen.get("window"), 1_048_576)
+        self.assertEqual(told["error"], str(stop))
+        self.assertTrue(calls)
+        self.assertEqual(assemble.call_args.kwargs["context_window"], 1_048_576)
 
 
 class OpenRouterAliasMigrationTest(TestCase):
@@ -25353,106 +25255,6 @@ class InternalToolMemoryScopeTest(MockRedisTestBase):
                 self.assertEqual(self._scope_asked(run), self.SCOPE)
 
 
-class PlanMemoryChannelTest(TestCase):
-    """A plan records the channel of the memory its goals were opened on, and a
-    resumed plan's agent is built on that channel."""
-
-    @staticmethod
-    def _plan(memory_channel=None):
-        from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan
-
-        return TaskPlan(
-            task="decide which of two readings of a passage an argument supports",
-            complexity=TaskComplexity.COMPLEX,
-            steps=[
-                Subtask(id=0, description="set out the premises", type=SubtaskType.ANALYSIS),
-                Subtask(id=1, description="weigh the strongest objection", type=SubtaskType.ANALYSIS,
-                        dependencies=[0]),
-            ],
-            memory_channel=memory_channel,
-        )
-
-    def test_a_plan_round_trips_its_memory_channel(self) -> None:
-        from agentx_ai.agent.planner import TaskPlan
-
-        plan = self._plan("_project_ws7")
-        stored = json.loads(json.dumps(plan.to_dict()))
-        self.assertEqual(stored["memory_channel"], "_project_ws7")
-        self.assertEqual(TaskPlan.from_dict(stored).memory_channel, "_project_ws7")
-        del stored["memory_channel"]
-        self.assertIsNone(TaskPlan.from_dict(stored).memory_channel)
-
-    def test_the_planner_records_the_channel_of_the_memory_it_opened_goals_on(self) -> None:
-        from agentx_ai.agent.planner import TaskPlanner
-
-        memory = MagicMock(channel="_project_ws7")
-        plan = TaskPlanner()._create_goal_for_plan(self._plan(), memory)
-        self.assertEqual(memory.add_goal.call_count, 3)
-        self.assertIsNotNone(plan.goal_id)
-        self.assertEqual(plan.memory_channel, "_project_ws7")
-
-    def test_a_composed_plan_records_the_channel_of_its_memory(self) -> None:
-        from agentx_ai.agent.planner import TaskPlanner
-
-        content = json.dumps({"plan": [
-            {"description": "set out the premises", "type": "analysis"},
-            {"description": "weigh the strongest objection", "type": "analysis", "depends": [0]},
-        ]})
-        memory = MagicMock(channel="committee")
-        plan = asyncio.run(TaskPlanner(max_subtasks=6).compose_with_model(
-            PlannerComposeTest._FakeProvider(content), "m", [], "the task", memory=memory,
-        ))
-        assert plan is not None
-        self.assertEqual(plan.memory_channel, "committee")
-
-    def test_a_plan_that_opened_no_goal_records_no_channel(self) -> None:
-        from agentx_ai.agent.planner import TaskPlanner
-
-        self.assertIsNone(TaskPlanner()._create_goal_for_plan(self._plan(), None).memory_channel)
-        refusing = MagicMock(channel="committee")
-        refusing.add_goal.side_effect = RuntimeError("the store is down")
-        plan = TaskPlanner()._create_goal_for_plan(self._plan(), refusing)
-        self.assertIsNone(plan.goal_id)
-        self.assertIsNone(plan.memory_channel)
-
-    @staticmethod
-    def _profile():
-        return MagicMock(
-            allowed_tools=None, blocked_tools=[], agent_id="ash",
-            memory_channel="_profile_channel", default_model=None,
-        )
-
-    def _resume_kwargs(self, plan, project_ws):
-        from agentx_ai import views
-
-        with patch.object(views, "_resolve_project_channel_workspace", return_value=project_ws) as resolver:
-            kwargs = views._resume_config_kwargs(plan, "conv-proof", self._profile(), model="m", use_memory=True)
-        return kwargs, resolver
-
-    def test_a_resumed_plan_runs_on_the_channel_it_recorded(self) -> None:
-        kwargs, _ = self._resume_kwargs(self._plan("committee"), project_ws="ws9")
-        self.assertEqual(kwargs["memory_channel"], "committee")
-        self.assertEqual((kwargs["agent_id"], kwargs["default_model"]), ("ash", "m"))
-
-    def test_a_plan_with_no_recorded_channel_runs_on_its_conversations_project_channel(self) -> None:
-        kwargs, resolver = self._resume_kwargs(self._plan(), project_ws="ws9")
-        self.assertEqual(kwargs["memory_channel"], "_project_ws9")
-        resolver.assert_called_once_with(None, "conv-proof")
-
-    def test_with_neither_a_resumed_plan_runs_on_the_default_channel(self) -> None:
-        from agentx_ai.agent import AgentConfig
-
-        kwargs, _ = self._resume_kwargs(self._plan(), project_ws=None)
-        self.assertNotIn("memory_channel", kwargs)
-        self.assertEqual(AgentConfig(**kwargs).memory_channel, "_default")
-
-    def test_a_resumed_plan_never_runs_on_the_profiles_channel(self) -> None:
-        for recorded, project_ws in (("committee", None), (None, "ws9"), (None, None)):
-            with self.subTest(recorded=recorded, project=project_ws):
-                kwargs, _ = self._resume_kwargs(self._plan(recorded), project_ws=project_ws)
-                self.assertNotEqual(kwargs.get("memory_channel"), "_profile_channel")
-
-
 class DelegationSpecialistMemoryTest(TestCase):
     """A delegation's specialist is a real `Agent` whose memory is built on the
     executor's channel and carries the conversation of the run that delegates.
@@ -25588,9 +25390,9 @@ class _AgentBuilt(Exception):
 
 
 class ViewAgentChannelTest(TestCase):
-    """The chat stream and plan resume build their agent on the channel they resolve.
-    A stand-in `Agent` records the config and ends the run; the detached runner is
-    replaced by one that hands the run back to the test."""
+    """The chat stream builds its agent on the channel it resolves. A stand-in `Agent`
+    records the config and ends the run; the detached runner is replaced by one that
+    hands the run back to the test."""
 
     CONV = "3e9b7c12-6f4d-4a80-b1e5-92c8d0a7f6b4"
 
@@ -25634,23 +25436,6 @@ class ViewAgentChannelTest(TestCase):
         from django.test import RequestFactory
 
         return RequestFactory().post(path, data=json.dumps(body), content_type="application/json")
-
-    def test_plan_resume_builds_its_agent_on_the_channel_the_plan_recorded(self) -> None:
-        from agentx_ai import views
-
-        plan = PlanMemoryChannelTest._plan("committee")
-        store = MagicMock()
-        store.return_value.load_plan.return_value = plan
-        profiles = MagicMock()
-        profiles.get_default_profile.return_value = PlanMemoryChannelTest._profile()
-        request = self._post("/api/agent/plans/p1/resume", {"session_id": self.CONV, "model": "m"})
-        config = self._built_config(
-            lambda: views.agent_plan_resume(request, "p1"),
-            patch("agentx_ai.agent.plan_state.PlanStateStore", store),
-            patch("agentx_ai.agent.profiles.get_profile_manager", return_value=profiles),
-        )
-        self.assertEqual(config.memory_channel, "committee")
-        self.assertEqual(config.agent_id, "ash")
 
     def _stream_config(self, body: dict):
         from agentx_ai import views
@@ -25845,90 +25630,55 @@ class ChatStreamConversationIdTest(_ConversationIdViewMixin, TestCase):
                 self.assertTrue(is_conversation_id(key), key)
 
 
+@override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint test; don't gate on local .env auth
 class AgentChatConversationIdTest(_ConversationIdViewMixin, TestCase):
-    """POST /api/agent/chat refuses a session id that is no UUID before an agent is built."""
+    """POST /api/agent/chat refuses a request without a message, and a session id that is no
+    UUID, before a turn starts."""
 
     def _post(self, body: dict):
-        from django.test import RequestFactory
+        ended = {"error": None, "time_ms": 1.0, "session_id": "9f2c6e1a-7b4d-4c38-a5e0-3d8b1f6c2a97"}
+        with patch("agentx_ai.views.play_chat_turn",
+                   side_effect=lambda data: {**ended, "session_id": data.get("session_id") or ended["session_id"]}) as play:
+            response = self.client.post(
+                "/api/agent/chat",
+                data=json.dumps({"message": "When does the committee meet?", **body}),
+                content_type="application/json",
+            )
+        return response, play
 
-        from agentx_ai import views
+    def test_a_turn_takes_a_message(self) -> None:
+        picture = [{"workspace_id": "ws_home_default", "doc_id": "doc_9", "media_type": "image/png"}]
+        for body in ({"message": ""}, {"message": None}, {"message": "", "images": picture}):
+            with self.subTest(**body):
+                response, play = self._post(body)
+                self.assertEqual((response.status_code, response.json()), (400, {"error": "Missing required field: message"}))
+                play.assert_not_called()
 
-        result = SimpleNamespace(
-            task_id="a1b2c3d4", status=SimpleNamespace(value="complete"), answer="Tuesday.",
-            # As `Agent.chat` answers: the id given, else the session it made.
-            session_id=body.get("session_id") or "9f2c6e1a-7b4d-4c38-a5e0-3d8b1f6c2a97",
-            thinking=None, has_thinking=False, reasoning_steps=[], total_tokens=0,
-            total_time_ms=0.0,
-        )
-        request = RequestFactory().post(
-            "/api/agent/chat",
-            data=json.dumps({"message": "When does the committee meet?", "use_memory": False,
-                             **body}),
-            content_type="application/json",
-        )
-        with patch("agentx_ai.agent.Agent") as agent, \
-                patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
-            agent.return_value.chat.return_value = result
-            return views.agent_chat(request), agent
-
-    def test_an_id_that_is_no_uuid_is_refused_before_an_agent_is_built(self) -> None:
-        for value in _NOT_CONVERSATION_IDS:
-            with self.subTest(value=value):
-                response, agent = self._post({"session_id": value})
-                self.assert_refused(response, "session_id")
-                agent.assert_not_called()
-
-    def test_a_uuid_is_used_exactly_as_given(self) -> None:
-        response, agent = self._post({"session_id": _CONVERSATION_ID})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            agent.return_value.chat.call_args.kwargs["session_id"], _CONVERSATION_ID)
-        self.assertEqual(json.loads(response.content)["session_id"], _CONVERSATION_ID)
-
-    def test_no_id_reaches_the_agent_as_none(self) -> None:
-        response, agent = self._post({})
-        self.assertEqual(response.status_code, 200)
-        self.assertIsNone(agent.return_value.chat.call_args.kwargs["session_id"])
-
-
-class PlanResumeConversationIdTest(_ConversationIdViewMixin, TestCase):
-    """POST /api/agent/plans/<id>/resume refuses a session id that is no UUID before
-    the plan is read or a run starts."""
-
-    def _post(self, body: dict):
-        from django.test import RequestFactory
-
-        from agentx_ai import views
-
-        request = RequestFactory().post(
-            "/api/agent/plans/p1/resume", data=json.dumps(body), content_type="application/json",
-        )
-        store = MagicMock()
-        store.return_value.load_plan.return_value.is_complete.return_value = False
-        with patch("agentx_ai.agent.plan_state.PlanStateStore", store), \
-                patch("agentx_ai.streaming.chat_run.start_chat_run", return_value="run-1") as start:
-            response = asyncio.run(views.agent_plan_resume(request, "p1"))
-        return response, store, start
-
-    def test_an_id_that_is_no_uuid_is_refused_before_the_plan_is_read(self) -> None:
-        for value in _NOT_CONVERSATION_IDS:
-            with self.subTest(value=value):
-                response, store, start = self._post({"session_id": value})
-                self.assert_refused(response, "session_id")
-                store.assert_not_called()
-                start.assert_not_called()
-
-    def test_a_uuid_is_used_exactly_as_given(self) -> None:
-        response, store, start = self._post({"session_id": _CONVERSATION_ID})
-        self.assertEqual(response["Content-Type"], "text/event-stream")
-        store.assert_called_once_with(_CONVERSATION_ID)
-        self.assertEqual(start.call_args.kwargs["session_id"], _CONVERSATION_ID)
-
-    def test_no_id_is_still_required(self) -> None:
-        response, store, _ = self._post({})
+    def test_only_a_post_of_json_is_answered(self) -> None:
+        self.assertEqual(self.client.get("/api/agent/chat").status_code, 405)
+        self.assertEqual(self.client.options("/api/agent/chat").status_code, 200)
+        response = self.client.post("/api/agent/chat", data="{", content_type="application/json")
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(json.loads(response.content), {"error": "session_id required"})
-        store.assert_not_called()
+        self.assertIn("Invalid JSON", response.json()["error"])
+
+    def test_an_id_that_is_no_uuid_is_refused_before_a_turn_starts(self) -> None:
+        for value in _NOT_CONVERSATION_IDS:
+            with self.subTest(value=value):
+                response, play = self._post({"session_id": value})
+                self.assert_refused(response, "session_id")
+                play.assert_not_called()
+
+    def test_a_uuid_is_used_exactly_as_given(self) -> None:
+        response, play = self._post({"session_id": _CONVERSATION_ID})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(play.call_args.args[0]["session_id"], _CONVERSATION_ID)
+        self.assertEqual(response.json()["session_id"], _CONVERSATION_ID)
+
+    def test_no_id_is_left_to_the_turn(self) -> None:
+        response, play = self._post({})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("session_id", play.call_args.args[0])
+        self.assertEqual(response.json()["session_id"], "9f2c6e1a-7b4d-4c38-a5e0-3d8b1f6c2a97")
 
 
 @override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint test; don't gate on local .env auth
@@ -26063,10 +25813,9 @@ class AnsweredSessionIdTest(TestCase):
     records, is the conversation the turns are stored under: with no id given, the UUID of
     the session it made. Sending it back is accepted and reaches that session.
 
-    Both run for real on a fresh session manager, for a turn that completes (`Agent.chat`
-    with the model call stubbed at `_complete_with_tools`, a job on a stand-in provider)
-    and for one that fails (`resolve_model` raises, after the user's turn is in the
-    session)."""
+    Both run for real on a fresh session manager, for a turn that completes (on a stand-in
+    provider) and for one that fails (`resolve_model` raises, after the user's turn is in
+    the session)."""
 
     MESSAGE = "Weigh the two readings of the minutes."
 
@@ -26078,31 +25827,17 @@ class AnsweredSessionIdTest(TestCase):
 
         cfg = MagicMock()
         cfg.get.side_effect = lambda key, default=None: default
+        model = {"return_value": (AgentToolSettingsTest._model(), "m", None)} if completes \
+            else {"side_effect": RuntimeError("no model in this test")}
         stack = ExitStack()
         for p in (
             patch("agentx_ai.config.get_config_manager", return_value=cfg),
             patch("agentx_ai.agent.session.get_session_manager", return_value=sessions),
             patch("agentx_ai.agent.conversation_history.hydrate_session_from_history"),
-        ):
-            stack.enter_context(p)
-        if not completes:
-            stack.enter_context(patch.object(
-                Agent, "resolve_model", side_effect=RuntimeError("no model in this test")))
-            return stack
-        provider = MagicMock()
-        provider.name = "stub"
-        provider.get_capabilities.return_value = SimpleNamespace(context_window=32_000)
-        prompts = MagicMock()
-        prompts.get_system_prompt.return_value = "You weigh evidence."
-        reply = SimpleNamespace(content="The second reading holds.", usage={"total_tokens": 9})
-        for p in (
-            patch.object(Agent, "resolve_model", return_value=(provider, "acme/model", None)),
-            patch.object(Agent, "_get_tools_for_provider", return_value=[]),
-            patch.object(Agent, "_complete_with_tools", return_value=(reply, [])),
-            patch("agentx_ai.prompts.get_prompt_manager", return_value=prompts),
-            patch("agentx_ai.providers.capabilities.warm_catalog_for", new_callable=AsyncMock),
-            patch("agentx_ai.agent.conversation_state_storage.render_state_block",
-                  return_value=""),
+            patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock(get_profile=lambda _: None)),
+            patch("agentx_ai.views._project_memory_channel", return_value=None),
+            patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)),
+            patch.object(Agent, "resolve_model", **model),
             patch.object(SessionManager, "maybe_compact_to_state", new_callable=AsyncMock),
             patch.object(SessionManager, "maybe_update_summary", new_callable=AsyncMock),
         ):
@@ -26118,74 +25853,59 @@ class AnsweredSessionIdTest(TestCase):
                       if m.role.value == "user"]
         self.assertEqual(len(user_turns), 2)
 
-    def _agent_chat_round_trip(self, *, completes: bool, status: str) -> None:
+    def _ask(self, session_id=None) -> tuple[bool, str]:
+        """A turn through the endpoint that does not stream: did it complete, and in which session?"""
         from django.test import RequestFactory
 
         from agentx_ai import views
-        from agentx_ai.agent.session import SessionManager
 
-        def post(**body):
-            request = RequestFactory().post(
-                "/api/agent/chat",
-                data=json.dumps({"message": self.MESSAGE, "use_memory": False, **body}),
-                content_type="application/json",
-            )
-            return views.agent_chat(request)
+        response = views.agent_chat(RequestFactory().post(
+            "/api/agent/chat", content_type="application/json",
+            data=json.dumps({"message": self.MESSAGE, "session_id": session_id, "use_memory": False}),
+        ))
+        self.assertEqual(response.status_code, 200)
+        told = json.loads(response.content)
+        self.assertNotEqual(told["session_id"], told["task_id"])
+        return told["status"] == "complete", told["session_id"]
 
-        sessions = SessionManager()
-        with self._patches(sessions, completes=completes), \
-                patch("agentx_ai.agent.resolve_agent_model", return_value="openrouter:acme/model"):
-            first = json.loads(post().content)
-            self.assertEqual(first["status"], status, first)
-            self.assertNotEqual(first["session_id"], first["task_id"])
-            again = post(session_id=first["session_id"])
-        self.assertEqual(again.status_code, 200)
-        self.assertEqual(json.loads(again.content)["session_id"], first["session_id"])
-        self._assert_one_session_with_both_turns(sessions, first["session_id"])
-
-    def _background_round_trip(self, *, completes: bool) -> None:
-        from contextlib import nullcontext
-
-        from agentx_ai.agent.core import Agent
-        from agentx_ai.agent.session import SessionManager
+    def _run_job(self, session_id=None) -> tuple[bool, str]:
+        """The same turn in the background."""
         from agentx_ai.background import chat_jobs
+
+        record = {
+            "job_id": "job-1", "message": self.MESSAGE, "model": "openrouter:acme/model",
+            "profile_id": "", "agent_profile_id": "", "session_id": session_id or "",
+            "use_memory": "0",
+        }
+        with patch.object(chat_jobs, "_update_job") as update:
+            chat_jobs._run_job(record)
+        ended = update.call_args_list[-1].kwargs
+        return ended["status"] == "done", ended["session_id"]
+
+    def _round_trip(self, play, *, completes: bool) -> None:
+        from agentx_ai.agent.session import SessionManager
         from agentx_ai.utils.responses import refuse_conversation_id
 
-        def run(job_id, session_id=""):
-            record = {
-                "job_id": job_id, "message": self.MESSAGE, "model": "openrouter:acme/model",
-                "profile_id": "", "agent_profile_id": "", "session_id": session_id,
-                "use_memory": "0",
-            }
-            with patch.object(chat_jobs, "_update_job") as update:
-                chat_jobs._run_job(record)
-            ended = update.call_args_list[-1].kwargs
-            self.assertEqual(ended["status"], "done" if completes else "failed", update.call_args_list)
-            return ended["session_id"]
-
         sessions = SessionManager()
-        model = patch.object(Agent, "resolve_model", return_value=(AgentToolSettingsTest._model(), "m", None))
-        with self._patches(sessions, completes=completes), model if completes else nullcontext(), \
-                patch("agentx_ai.views._resolve_turn_workspace", return_value=(None, False)), \
-                patch("agentx_ai.agent.profiles.get_profile_manager", return_value=MagicMock(get_profile=lambda _: None)):
-            recorded = run("job-1")
-            # The recorded id is accepted where a job is queued.
-            self.assertIsNone(refuse_conversation_id(recorded, "session_id"))
-            self.assertEqual(run("job-2", session_id=recorded), recorded)
-        self._assert_one_session_with_both_turns(sessions, recorded)
-        if completes:
-            replies = [m for m in sessions.get(recorded).get_messages()
-                       if m.role.value == "assistant"]
-            self.assertEqual(len(replies), 2)
+        with self._patches(sessions, completes=completes):
+            ended, session_id = play()
+            self.assertEqual(ended, completes)
+            # The id is accepted where it is sent back.
+            self.assertIsNone(refuse_conversation_id(session_id, "session_id"))
+            self.assertEqual(play(session_id), (completes, session_id))
+        self._assert_one_session_with_both_turns(sessions, session_id)
+        replies = [m for m in sessions.get(session_id).get_messages()
+                   if m.role.value == "assistant"]
+        self.assertEqual(len(replies), 2 if completes else 0)
 
     def test_agent_chat_answers_the_session_its_turns_are_stored_under(self) -> None:
-        self._agent_chat_round_trip(completes=True, status="complete")
+        self._round_trip(self._ask, completes=True)
 
     def test_agent_chat_answers_the_session_of_a_failed_turn(self) -> None:
-        self._agent_chat_round_trip(completes=False, status="failed")
+        self._round_trip(self._ask, completes=False)
 
     def test_a_background_job_records_the_session_its_turns_are_stored_under(self) -> None:
-        self._background_round_trip(completes=True)
+        self._round_trip(self._run_job, completes=True)
 
     def test_a_background_job_records_the_session_of_a_failed_turn(self) -> None:
-        self._background_round_trip(completes=False)
+        self._round_trip(self._run_job, completes=False)

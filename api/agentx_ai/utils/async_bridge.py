@@ -1,8 +1,8 @@
 """Run async coroutines from synchronous code.
 
-Several synchronous entry points (``Agent.chat()``, the
-RecallLayer's LLM techniques, trajectory compression, extraction convenience
-wrappers) need to call ``async def`` provider methods. This is the single,
+Several synchronous entry points (the RecallLayer's LLM techniques, trajectory
+compression, document ingestion, the built-in media tools) need to call
+``async def`` provider methods. This is the single,
 loop-aware bridge they share: if an event loop is already running we execute the
 coroutine in a dedicated thread (a fresh loop), otherwise we run it directly.
 

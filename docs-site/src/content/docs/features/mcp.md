@@ -77,8 +77,8 @@ remit. An allow-list keeps the few tools that AgentX itself tells an agent to go
 the rest of a long result, message or conversation, to look at an earlier picture, and to open a skill.
 The profile editor marks them as **kept**; block them if the agent should not have them.
 
-With **Enable Tools** off, the agent gets none of these, in a chat, a resumed plan, a background job and a
-delegated task alike. Delegation has its own switches: an agent that may hand work to others still can.
+With **Enable Tools** off, the agent gets none of these, in a chat, a background job and a delegated task
+alike. Delegation has its own switches: an agent that may hand work to others still can.
 
 With neither list set, the agent gets the tools of every connected server that lets it in, one per name,
 since a call names a tool and no server: a built-in one before a server's, and that of the server that connected

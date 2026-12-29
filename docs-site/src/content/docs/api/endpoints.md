@@ -561,34 +561,36 @@ Resets the memory **consolidation** stage models (extraction, relevance, contrad
 POST /api/agent/chat
 ```
 
-Conversational interaction with session management.
+Answers a message in one response. It plays the turn that [the stream](#chat-streaming) runs, so the agent has the same prompt, model, tools, memory, team and project, and it answers once the turn has ended and is stored.
 
 **Request:**
 ```json
 {
   "message": "What can you help me with?",
   "session_id": "550e8400-e29b-41d4-a716-446655440000",
-  "model": "claude-3-5-sonnet-latest",
-  "profile_id": "default",
-  "temperature": 0.7,
+  "agent_profile_id": "default",
   "use_memory": true
 }
 ```
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `message` | string | yes | — | User message |
+| `message` | string | yes | — | User message. Only the stream takes `images` or `audio` without one |
 | `session_id` | string | no | auto-generated | Conversation id for continuity: a UUID in its canonical form (lower-case, 8-4-4-4-12 hexadecimal digits), used exactly as given. Left out (an empty string counts as left out), the server makes one. Any other value, an upper-case digit included, is refused with `400` and a flat `{"error": "…"}` body before an agent is built, a stream opens or anything is stored |
-| `model` | string | no | Global Default Model | Model to use (`provider:model`). Unset: the Global Default Model, else the LM Studio floor; endpoints that take `agent_profile_id` try that profile's model first |
-| `profile_id` | string | no | `"default"` | Prompt profile ID |
-| `temperature` | float | no | `0.7` | Sampling temperature |
+| `agent_profile_id` | string | no | — | Agent profile that answers, with its prompt, model, tools and memory |
+| `model` | string | no | the agent's | Model to use (`provider:model`). Unset: the agent profile's model, then the Global Default Model, else the LM Studio floor |
+| `profile_id` | string | no | the agent's | Prompt profile ID |
+| `temperature` | float | no | the agent's, else `0.7` | Sampling temperature |
 | `use_memory` | bool | no | `true` | Enable memory recall/storage. `false` makes the conversation **ephemeral** — turns aren't persisted to the durable transcript at all (no reload survival, no extraction) |
+
+The other optional fields of [the stream](#chat-streaming) (`workflow_id`, `target_agent_id`, `workspace_id`, `thinking_pattern`, `images` and so on) work here too.
 
 **Response:**
 ```json
 {
   "task_id": "a1b2c3d4",
   "status": "complete",
+  "error": null,
   "response": "I can help you with...",
   "answer": "I can help you with...",
   "thinking": "Let me consider what this user needs...",
@@ -602,7 +604,19 @@ Conversational interaction with session management.
 }
 ```
 
-`session_id` in the response is the conversation the turns are stored under: the `session_id` sent, else the UUID of the session the server made. Send it back to continue the conversation. `task_id` is the turn's own short id, not a session id.
+`status` is `complete` or `failed`. A turn that fails is answered with `200` as well: `error` says why, and `answer` holds what there is of an answer, which may be nothing. `response` is the same text as `answer`. The response holds the text only: the tool calls, exhibits and plan steps of the turn are in the events of the stream and in the stored conversation.
+
+`session_id` in the response is the conversation the turn belongs to: the `session_id` sent, else the UUID of the session the server made. Send it back to continue the conversation. `task_id` is the turn's own short id, not a session id.
+
+`total_tokens` (and `tokens_used`, the same number) is what the provider counted, else an estimate. `reasoning_trace` and `reasoning_steps` are always `0`.
+
+| What was sent | What happens |
+|---------------|--------------|
+| `use_memory: false`, or an agent whose own memory is off | The turn completes and nothing is stored, as in the stream. The conversation goes on only while the server still holds its session |
+| A `session_id` that nothing knows | A conversation starts under that id |
+| An unknown `workflow_id` or `target_agent_id` | `failed`, and no model is asked. `session_id` is the one sent, or `null` |
+| A model that refuses, or breaks off in the final answer of a plan | `failed`, and nothing of the turn is stored, your message neither. `answer` holds what there is of an answer |
+| A model that breaks off in any other answer | `failed`, and what there is of it is stored with your message |
 
 ### Chat (Streaming)
 
@@ -610,7 +624,7 @@ Conversational interaction with session management.
 POST /api/agent/chat/stream
 ```
 
-Same request body as `/agent/chat`. Optional extras: `workflow_id` (run an Agent Alloy workflow — a "Team" in the UI), `target_agent_id` (route this turn to a specific agent by its Docker-style `agent_id`), `disable_delegation` (Solo mode — suppress ad-hoc delegation for this turn: no `delegate_to` tool, no roster prompt; ignored when `workflow_id` is set), `research_mode` (Research Mode — elevated per-turn search budget + a rigorous, evidence-grounded, self-reviewing research prompt that lands a durable cited report in the attached Project; forces the flat single-agent path; gated server-side by `research.enabled`), `thinking_pattern` (Thinking Patterns — per-turn override: `native` | `cot` | `step_back` | `reflection` | `deep_reflection` | `self_consistency`, legacy `tot`/`react` degrade honestly; unset ⇒ profile/auto chain; gated by `reasoning.chat_patterns_enabled`), `workspace_id` (attach a document workspace), `images` (**vision input** — an array of `{workspace_id, doc_id, media_type}` refs to images already uploaded via `POST /agent/chat/images`; a vision-capable model receives them as image blocks, a non-vision model gets the text only with a `status` notice), and `audio` (**audio input** — the same ref shape plus an optional cached `transcript`; capability-driven dual path: an audio-capable model hears natively-accepted containers ≤10MB as `input_audio` blocks, anything else is transcribed server-side via the shared Ambassador STT seam and inlined as a labeled transcript with `status: transcribing`/`audio_fallback` notices — the transcript persists onto the turn's metadata and is honored on resend, so a regenerate never re-transcribes). A media-only turn may send an empty `message`. Routing priority: `workflow_id` > `target_agent_id` > `agent_profile_id` > default; an unknown `target_agent_id` yields an `error` event. A `session_id` that is no UUID is refused with `400` (flat error body) before the run starts, as on `/agent/chat`. Returns Server-Sent Events (SSE).
+Same request body as `/agent/chat`. The optional fields of both: `workflow_id` (run an Agent Alloy workflow — a "Team" in the UI), `target_agent_id` (route this turn to a specific agent by its Docker-style `agent_id`), `disable_delegation` (Solo mode — suppress ad-hoc delegation for this turn: no `delegate_to` tool, no roster prompt; ignored when `workflow_id` is set), `research_mode` (Research Mode — elevated per-turn search budget + a rigorous, evidence-grounded, self-reviewing research prompt that lands a durable cited report in the attached Project; forces the flat single-agent path; gated server-side by `research.enabled`), `thinking_pattern` (Thinking Patterns — per-turn override: `native` | `cot` | `step_back` | `reflection` | `deep_reflection` | `self_consistency`, legacy `tot`/`react` degrade honestly; unset ⇒ profile/auto chain; gated by `reasoning.chat_patterns_enabled`), `workspace_id` (attach a document workspace), `images` (**vision input** — an array of `{workspace_id, doc_id, media_type}` refs to images already uploaded via `POST /agent/chat/images`; a vision-capable model receives them as image blocks, a non-vision model gets the text only with a `status` notice), and `audio` (**audio input** — the same ref shape plus an optional cached `transcript`; capability-driven dual path: an audio-capable model hears natively-accepted containers ≤10MB as `input_audio` blocks, anything else is transcribed server-side via the shared Ambassador STT seam and inlined as a labeled transcript with `status: transcribing`/`audio_fallback` notices — the transcript persists onto the turn's metadata and is honored on resend, so a regenerate never re-transcribes). A media-only turn may send an empty `message` here. Routing priority: `workflow_id` > `target_agent_id` > `agent_profile_id` > default; an unknown `target_agent_id` yields an `error` event. A `session_id` that is no UUID is refused with `400` (flat error body) before the run starts, as on `/agent/chat`. Returns Server-Sent Events (SSE).
 
 **Response:** `Content-Type: text/event-stream`
 
@@ -630,7 +644,7 @@ SSE events in order:
 | `error` | `{"error": "message", "code"?: "..."}` | On failure. `code` is a stable reason, present only for errors a client can act on: `no_model_chosen` (set the Global Default Model in Settings → Model Roles) and `no_provider_connected` (connect a provider in Settings → Model Providers first) |
 | `close` | `{}` | Run settled; tail ends |
 
-The streaming endpoint supports the same tool-use loop as the non-streaming endpoint (up to 10 rounds). Memory storage happens after the stream completes.
+A turn may call tools in up to 30 rounds. It is stored after the stream's last event.
 
 During a delegation (`delegation_*` events — see the [Agent Teams guide](../features/multi-agent.md)), a specialist's `exhibit` and `workspace_attached` events pass through **top-level** so the client renders them like any exhibit; `delegation_complete` carries an optional `exhibits` array (cap 5) used to rebuild the cards on conversation restore.
 
@@ -743,26 +757,9 @@ GET /api/agent/plans/{plan_id}/status?session_id=<sid>
 Reads the Redis-tracked state of a plan (status, completed count, per-subtask
 state) so a client can reconcile a persisted "running" plan after a reload.
 Returns `{ "found": false }` with HTTP 200 when the state has expired (1h TTL).
-The `resumable` flag is `true` when the plan is active with non-terminal work
-left and carries a structural snapshot.
-
-### Resume Plan
-
-```
-POST /api/agent/plans/{plan_id}/resume
-```
-
-Resumes an interrupted plan. Rebuilds it from Redis (`PlanStateStore.load_plan`)
-and continues executing only its not-yet-terminal subtasks, streaming SSE the
-same way the chat endpoint does (first event `plan_resumed`, then subtask events
-→ `plan_complete` → `done`). The run is detached (survives client disconnect)
-and the synthesis is persisted as an assistant turn. Single-agent only for now
-(alloy plan resumption is a follow-up). Returns `404` when the plan is not
-resumable (missing, expired, or already finished).
-
-Body: `{ "session_id": str, "agent_profile_id"?: str, "model"?: str, "temperature"?: number, "use_memory"?: bool }`
-
-`session_id` is required and must be a UUID (the conversation the synthesis is stored in); one that is no UUID is refused with `400` before the plan is read.
+The `resumable` flag is `true` when the plan is active or interrupted and one of
+its subtasks has no outcome yet. The app then offers to continue the plan, with
+an ordinary chat message that tells the agent what is done and what is left.
 
 ---
 

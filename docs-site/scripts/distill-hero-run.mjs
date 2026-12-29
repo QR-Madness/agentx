@@ -84,7 +84,7 @@ const heroRun = {
     { t: rel(first('delegation_tool_call')?.ms ?? base), actor: 'researcher', kind: 'tool', label: toolName, detail: `×${toolCalls} queries` },
     { t: rel(first('delegation_tool_result')?.ms ?? base), actor: 'researcher', kind: 'result', label: 'results', detail: `${toolCalls} searches · reading` },
     { t: rel(report.ms ?? base), actor: 'researcher', kind: 'report', label: 'work order', detail: `report → ${done.agent_name ?? 'lead'}`, edge: 'lead' },
-    { t: totalS, actor: 'lead', kind: 'merge', label: 'AgentResult', detail: `2 agents · ${toolCalls} tools · ${totalS}s` },
+    { t: totalS, actor: 'lead', kind: 'merge', label: 'answer', detail: `2 agents · ${toolCalls} tools · ${totalS}s` },
   ],
   stats: {
     model,

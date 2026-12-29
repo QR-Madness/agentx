@@ -170,8 +170,8 @@ def subtask_status(step: Subtask) -> SubtaskStatus:
 
 
 def build_plan_card(plan: TaskPlan, plan_id: str, status: str = "completed") -> dict:
-    """Durable plan-card metadata (persisted under ``asst_metadata["plan"]`` and
-    reused for resumed-plan cards) so a card renders identically live and on reload.
+    """Durable plan-card metadata (persisted under ``asst_metadata["plan"]``) so a
+    card renders identically live and on reload.
 
     Per-subtask ``status`` uses the client-facing vocabulary ``completed|failed|
     skipped`` (ABANDONED collapses into ``skipped``) — a deliberate serialization
@@ -217,48 +217,10 @@ class Subtask:
     description: str
     type: SubtaskType
     dependencies: list[int] = field(default_factory=list)
-    estimated_complexity: TaskComplexity = TaskComplexity.SIMPLE
     tools_needed: list[str] = field(default_factory=list)
     completed: bool = False
     result: str | None = None
-    goal_id: str | None = None  # For future subtask-level goal tracking
-
-    def to_dict(self) -> dict:
-        """Serialize for Redis storage.
-
-        Includes the full structure (type, dependencies, tools_needed,
-        complexity, goal_id) so a plan can be round-tripped and resumed
-        after a process death — not just rendered.
-        """
-        return {
-            "id": self.id,
-            "description": self.description,
-            "type": self.type.value,
-            "dependencies": self.dependencies,
-            "estimated_complexity": self.estimated_complexity.value,
-            "tools_needed": self.tools_needed,
-            "completed": self.completed,
-            "result": self.result,
-            "goal_id": self.goal_id,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> Subtask:
-        """Rehydrate a Subtask from its ``to_dict`` form (lenient about missing
-        optional keys so older snapshots still load)."""
-        return cls(
-            id=int(data["id"]),
-            description=data.get("description", ""),
-            type=SubtaskType(data.get("type", SubtaskType.GENERATION.value)),
-            dependencies=list(data.get("dependencies", [])),
-            estimated_complexity=TaskComplexity(
-                data.get("estimated_complexity", TaskComplexity.SIMPLE.value)
-            ),
-            tools_needed=list(data.get("tools_needed", [])),
-            completed=bool(data.get("completed", False)),
-            result=data.get("result"),
-            goal_id=data.get("goal_id"),
-        )
+    goal_id: str | None = None  # Linked goal in memory system
 
 
 @dataclass
@@ -267,37 +229,7 @@ class TaskPlan:
     task: str
     complexity: TaskComplexity
     steps: list[Subtask]
-    reasoning_strategy: str = "auto"
-    estimated_tokens: int = 0
     goal_id: str | None = None  # Linked goal in memory system
-    # Channel of the memory the plan's goals were opened on; whoever closes
-    # them builds its memory on this channel. None when no goal was opened.
-    memory_channel: str | None = None
-
-    def to_dict(self) -> dict:
-        """Serialize for Redis storage."""
-        return {
-            "task": self.task,
-            "complexity": self.complexity.value,
-            "steps": [s.to_dict() for s in self.steps],
-            "reasoning_strategy": self.reasoning_strategy,
-            "estimated_tokens": self.estimated_tokens,
-            "goal_id": self.goal_id,
-            "memory_channel": self.memory_channel,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> TaskPlan:
-        """Rehydrate a TaskPlan from its ``to_dict`` form (for plan resumption)."""
-        return cls(
-            task=data.get("task", ""),
-            complexity=TaskComplexity(data.get("complexity", TaskComplexity.SIMPLE.value)),
-            steps=[Subtask.from_dict(s) for s in data.get("steps", [])],
-            reasoning_strategy=data.get("reasoning_strategy", "auto"),
-            estimated_tokens=int(data.get("estimated_tokens", 0) or 0),
-            goal_id=data.get("goal_id"),
-            memory_channel=data.get("memory_channel"),
-        )
 
     def get_next_subtask(self) -> Subtask | None:
         """Get the next subtask that can be executed."""
@@ -342,7 +274,6 @@ class TaskPlanner:
     1. Analyzes task complexity
     2. Breaks down into subtasks
     3. Identifies dependencies
-    4. Suggests reasoning strategies
     
     Example usage:
         planner = TaskPlanner("anthropic:claude-3-5-sonnet-latest")
@@ -402,10 +333,8 @@ class TaskPlanner:
                         id=0,
                         description=task,
                         type=SubtaskType.GENERATION,
-                        estimated_complexity=TaskComplexity.SIMPLE,
                     )
                 ],
-                reasoning_strategy="cot",
             )
             return self._create_goal_for_plan(plan, memory)
 
@@ -438,17 +367,10 @@ class TaskPlanner:
                 max_tokens=self.max_tokens,
             )
 
-            steps = self._parse_plan(result.content)
-
-            # Determine best reasoning strategy
-            strategy = self._select_strategy(steps)
-
             plan = TaskPlan(
                 task=task,
                 complexity=complexity,
-                steps=steps,
-                reasoning_strategy=strategy,
-                estimated_tokens=result.usage.get("total_tokens", 0) if result.usage else 0,
+                steps=self._parse_plan(result.content),
             )
             return self._create_goal_for_plan(plan, memory)
 
@@ -465,7 +387,6 @@ class TaskPlanner:
                         type=SubtaskType.GENERATION,
                     )
                 ],
-                reasoning_strategy="cot",
             )
             return self._create_goal_for_plan(plan, memory)
     
@@ -535,8 +456,6 @@ class TaskPlanner:
             task=task,
             complexity=TaskComplexity.COMPLEX,
             steps=steps,
-            reasoning_strategy=self._select_strategy(steps),
-            estimated_tokens=result.usage.get("total_tokens", 0) if result.usage else 0,
         )
         logger.info(f"Planner pre-pass: main model composed {len(steps)} subtasks")
         return self._create_goal_for_plan(plan, memory)
@@ -695,9 +614,7 @@ class TaskPlanner:
             memory: Optional AgentMemory instance
 
         Returns:
-            The plan with goal_id set if memory was available, and
-            memory_channel set to the channel of the memory the goals were
-            opened on
+            The plan with goal_id set if memory was available
         """
         if memory is None:
             return plan
@@ -713,7 +630,6 @@ class TaskPlanner:
             )
             memory.add_goal(goal)
             plan.goal_id = goal.id
-            plan.memory_channel = memory.channel
             logger.debug(f"Created goal {goal.id} for task plan")
 
             # Create child goals for each subtask (skip if plan has only one step;
@@ -738,26 +654,3 @@ class TaskPlanner:
             logger.warning(f"Failed to create goal for plan: {e}")
 
         return plan
-
-    def _select_strategy(self, steps: list[Subtask]) -> str:
-        """Select the best reasoning strategy based on subtasks."""
-        # Count subtask types
-        type_counts = {}
-        for step in steps:
-            type_counts[step.type] = type_counts.get(step.type, 0) + 1
-        
-        # If tool use is prominent, use ReAct
-        if type_counts.get(SubtaskType.TOOL_USE, 0) >= len(steps) / 3:
-            return "react"
-        
-        # If analysis/decision heavy, use ToT
-        analysis_count = type_counts.get(SubtaskType.ANALYSIS, 0) + type_counts.get(SubtaskType.DECISION, 0)
-        if analysis_count >= len(steps) / 2:
-            return "tot"
-        
-        # If generation heavy with verification, use reflection
-        if type_counts.get(SubtaskType.GENERATION, 0) > 0 and type_counts.get(SubtaskType.VERIFICATION, 0) > 0:
-            return "reflection"
-        
-        # Default to CoT
-        return "cot"

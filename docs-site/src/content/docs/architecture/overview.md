@@ -87,10 +87,11 @@ graph TB
     V --> MI
     V --> TPL
 
+    V --> SM
+
     AC --> TE
-    AC --> PM
-    AC --> CM
     AC --> MI
+    SM --> CM
 
     TPL --> SEL
     TPL --> PR
@@ -107,49 +108,52 @@ graph TB
 
 ## Request Lifecycle
 
-A `POST /api/agent/chat` request follows this path:
+Every chat turn follows this path, however it was asked for. `POST /api/agent/chat/stream` sends its
+events as they happen, `POST /api/agent/chat` answers once the turn has ended and is stored, and a
+background job records what came of it.
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant V as views.py
+    participant V as views.chat_turn
+    participant S as SessionManager
     participant A as Agent
     participant PM as PromptManager
-    participant S as SessionManager
     participant M as AgentMemory
+    participant L as Context Ledger
     participant P as Provider
     participant MCP as ToolExecutor
 
-    C->>V: POST /agent/chat {message, model, profile_id, session_id}
-    V->>A: Agent(config)
-    A->>S: get_or_create(session_id)
-    A->>M: store_turn(user_turn)
-    A->>M: recall(query)
-    M-->>A: MemoryBundle
+    C->>V: message, session_id, agent_profile_id
+    V->>A: Agent(config from the request and the profile)
+    V->>S: get_or_create(session_id), read back from the transcript if cold
+    V->>A: resolve_model()
+    A-->>V: provider, model
 
-    A->>PM: get_system_prompt(profile_id)
-    PM-->>A: composed system prompt
-
-    A->>A: build messages (system + context + memory + user)
-    A->>A: _get_tools_for_provider() → MCP tools
+    V->>PM: get_system_prompt(profile_id)
+    PM-->>V: composed system prompt
+    V->>M: recall(message)
+    M-->>V: MemoryBundle
+    V->>L: prompt, memory, state, transcript
+    L-->>V: what fits the model's window
 
     loop Tool-use loop (max_tool_rounds)
-        A->>P: complete(messages, tools)
-        P-->>A: CompletionResult
+        V->>P: stream(messages, tools)
+        P-->>V: text, tool calls
+        V-->>C: chunk, tool_call and tool_result events
         alt has tool_calls
-            A->>MCP: call_tool_sync(name, args)
-            MCP-->>A: ToolResult
-            A->>A: append tool result to messages
+            V->>MCP: call_tool_sync(name, args)
+            MCP-->>V: ToolResult
+            V->>V: append tool result to messages
         else no tool_calls
-            Note over A: break loop
+            Note over V: break loop
         end
     end
 
-    A->>A: parse_output() → extract <think> tags
-    A->>S: add_message(assistant)
-    A->>M: store_turn(assistant_turn)
-    A-->>V: AgentResult
-    V-->>C: JSON response
+    V->>V: parse_output() → extract <think> tags
+    V->>S: add_message(assistant)
+    V-->>C: done event
+    V->>M: store_turns(user, tools, assistant)
 ```
 
 ## Module Index
@@ -159,7 +163,8 @@ sequenceDiagram
 | Agent | `agent/core.py` | Carries a turn's model, tools, memory and prompts | Per-request |
 | TaskPlanner | `agent/planner.py` | Decomposes tasks into subtasks with goal tracking | Per-request |
 | SessionManager | `agent/session.py` | Maintains conversation context across messages | Lazy singleton |
-| ContextManager | `agent/context.py` | Token budgeting, memory injection, summarization | Per-request |
+| Context Ledger | `agent/context_ledger.py` | Decides what fits into a turn's prompt | Stateless |
+| ContextManager | `agent/context.py` | Writes the digest of a conversation's older turns | Per-pass |
 | OutputParser | `agent/output_parser.py` | Extracts `<think>` tags from model output | Stateless |
 | Thinking patterns | `reasoning/chat_patterns.py` | Resolves the turn's thinking pattern (directives, pre-call, output floor) | Per-turn |
 | Providers | `providers/registry.py` | Model-to-provider resolution, model registry | Lazy singleton |

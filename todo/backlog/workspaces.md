@@ -78,7 +78,7 @@
       *passage*. Mirrors the shipped `tool_output_section` (list → fetch) + `tool_output_query`
       (semantic) pattern, just persisted.
 - [ ] **Manifest injected into context (stably)** — the tagged workspace's **file list** rides the
-      Slice-6 `assemble_turn_context` preamble as a **stable** system block (names + tags only, bounded;
+      Slice-6 `assemble_ledger` preamble as a **stable** system block (names + tags only, bounded;
       aligns with the "stable core, minimal transient" principle), so the agent always knows *what it
       has* before retrieving. This awareness is what makes it a workspace, not just a vector store.
 - [ ] **Ingestion (reuse, don't rebuild)** — parse (pdf/text/md/code) → **chunk**
