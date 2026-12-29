@@ -9716,7 +9716,7 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
              patch('agentx_ai.kit.agent_memory.audit.MemoryAuditLogger', return_value=audit):
             result = promote_to_global()
         raise_fact.assert_not_called()
-        gone.assert_called_once_with("Nara came first", said_at, user_id="u1")
+        gone.assert_called_once_with("f2", said_at, user_id="u1")
         _, *created = create_fact.call_args.args
         self.assertEqual(created, ["Nara came first", 0.9, "stated", "proj"])
         self.assertEqual(create_fact.call_args.kwargs, {"user_id": "u1", "source_id": "f2"})
@@ -10425,7 +10425,7 @@ class EpisodicContractTest(TestCase):
             "A note kept for every project.", "And who chairs it?",
             "On Tuesdays, in the east room.", "When does the committee meet?",
         ])
-        self.assertEqual(set(recent[0]), {"content", "role", "timestamp", "channel", "conversation_id"})
+        self.assertEqual(set(recent[0]), {"id", "content", "role", "timestamp", "channel", "conversation_id"})
         only_global = self.episodic.get_recent_turns(self.ada, hours=24, limit=10, channel="_global")
         self.assertEqual([t["content"] for t in only_global], ["A note kept for every project."])
         self.assertEqual(len(self.episodic.get_recent_turns(self.ada, hours=24, limit=2)), 2)
