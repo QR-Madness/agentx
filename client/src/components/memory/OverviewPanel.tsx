@@ -70,7 +70,7 @@ export function OverviewPanel({
                 className="mem-channel-row"
                 role="row"
                 onClick={() => onOpenChannel(name)}
-                title={`Browse ${name} entities`}
+                title={`Browse “${channelName(name)}”`}
               >
                 <span className="mem-channel-name" role="cell">{channelName(name)}</span>
                 <span role="cell">{counts.entities.toLocaleString()}</span>

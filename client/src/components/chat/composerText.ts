@@ -8,6 +8,8 @@
  * changes meaning.
  */
 
+import { withMod } from '../../lib/platform';
+
 export interface ComposerPlaceholderState {
   /** A turn is running: what is typed steers it. */
   running: boolean;
@@ -26,7 +28,7 @@ export function composerPlaceholder(state: ComposerPlaceholderState): string {
   if (state.expanded) {
     return state.isMobile
       ? 'Draft freely — the send button submits'
-      : 'Draft freely — Enter for a new line, Ctrl+Enter to send';
+      : `Draft freely — Enter for a new line, ${withMod('Enter')} to send`;
   }
   if (state.projectName) return `Message in ${state.projectName}…`;
   return `Message ${state.agentName || 'the agent'}…`;
@@ -57,5 +59,5 @@ export interface ComposerKeyHintState {
 export function composerKeyHint(state: ComposerKeyHintState): string | null {
   // A touch keyboard has its own return key, and an empty box raises no question yet.
   if (state.isMobile || state.draftLength === 0) return null;
-  return state.expanded ? 'Ctrl+Enter to send' : 'Shift+Enter for a new line';
+  return state.expanded ? `${withMod('Enter')} to send` : 'Shift+Enter for a new line';
 }

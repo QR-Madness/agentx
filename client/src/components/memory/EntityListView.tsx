@@ -2,11 +2,13 @@
 
 import { Users, RefreshCw } from 'lucide-react';
 import type { MemoryEntity, ApiError } from '../../lib/api';
+import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
 
 export function EntityListView({
-  entities, total, loading, error, selectedEntityId, onSelectEntity,
+  entities, total, loading, error, selectedEntityId, onSelectEntity, channelName = name => name,
 }: {
+  channelName?: (channel: string) => string;
   entities: MemoryEntity[];
   total: number;
   loading: boolean;
@@ -21,7 +23,7 @@ export function EntityListView({
   return (
     <div className="memory-list">
       <div className="memory-list-header">
-        <span>Name</span><span>Type</span><span>Channel</span><span>Salience</span><span>Last Accessed</span>
+        <span>Name</span><span>Type</span><span>Used in</span><span>Salience</span><span>Last Accessed</span>
       </div>
       {entities.map(entity => (
         <div
@@ -31,7 +33,7 @@ export function EntityListView({
         >
           <span className="entity-name">{entity.name}</span>
           <span className="entity-type badge">{entity.type}</span>
-          <span className="entity-channel">{entity.channel}</span>
+          <span className="entity-channel">{channelName(entity.channel)}</span>
           <span className="entity-salience">
             <div className="salience-bar">
               <div className="salience-fill" style={{ width: `${(entity.salience || 0) * 100}%` }} />
@@ -41,7 +43,7 @@ export function EntityListView({
           <span className="entity-accessed">{formatTimestamp(entity.last_accessed)}</span>
         </div>
       ))}
-      <div className="memory-list-footer">Showing {entities.length} of {total} entities</div>
+      <div className="memory-list-footer">Showing {entities.length} of {countOf(total, 'entity', 'entities')}</div>
     </div>
   );
 }

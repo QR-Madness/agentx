@@ -6242,12 +6242,15 @@ def memory_conversation_delete(request, conversation_id):
         }
 
         # Delete from the memory store: the conversation and its turns
+        # (what could not be deleted is never called deleted, and stays in the lists to try again)
+        remains = json_error("The conversation could not be deleted. Try again.", status=503)
         try:
             deleted_counts.update(
                 episodic_memory().delete_conversation(conversation_id, user_id=DEFAULT_USER_ID)
             )
         except Exception as e:
             logger.warning(f"Error deleting conversation from the memory store: {e}")
+            return remains
 
         # Delete the user's turns from the transcript
         try:
@@ -6257,6 +6260,7 @@ def memory_conversation_delete(request, conversation_id):
                 )
         except Exception as e:
             logger.warning(f"Error deleting conversation from PostgreSQL: {e}")
+            return remains
 
         # Delete from Redis: working memory for this conversation
         try:

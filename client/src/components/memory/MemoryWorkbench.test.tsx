@@ -105,7 +105,7 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
     const user = await openWorkbench();
 
     await user.click(screen.getByRole('button', { name: 'Consolidate' }));
-    await screen.findByText('Extracted 1 entities, 1 facts, 0 relationships');
+    await screen.findByText('Extracted 1 entity, 1 fact, 0 relationships');
 
     // One fetch on open and one refetch. Nothing else re-requests a list, because
     // the page, filters and selection are left as they were.
@@ -227,7 +227,7 @@ describe('MemoryWorkbench — what Extract asks before it runs', () => {
 
   it('says how much leaves live memory, and nothing of what stays when nothing does', async () => {
     const question = await ask(0);
-    expect(question).toHaveTextContent('removes it from live memory (7 items: 2 facts, 5 pg conversation logs)');
+    expect(question).toHaveTextContent('removes it from live memory (7 items; facts: 2, pg conversation logs: 5)');
     expect(question).not.toHaveTextContent('in the history');
     // The answer was no: the preview is all that was asked of the server.
     expect(api.extractMemory).toHaveBeenCalledTimes(1);

@@ -7,8 +7,9 @@ import { formatTimestamp } from './formatTimestamp';
 import { Button } from '../ui';
 
 export function StrategyDetail({
-  strategy, onClose,
+  strategy, onClose, channelName = name => name,
 }: {
+  channelName?: (channel: string) => string;
   strategy: MemoryStrategy;
   onClose: () => void;
 }) {
@@ -56,7 +57,7 @@ export function StrategyDetail({
       </div>
 
       <div className="entity-info">
-        <div className="info-row"><span className="label">Channel</span><span className="value">{strategy.channel}</span></div>
+        <div className="info-row"><span className="label">Used in</span><span className="value">{channelName(strategy.channel)}</span></div>
         <div className="info-row"><span className="label">Last Used</span><span className="value">{formatTimestamp(strategy.last_used)}</span></div>
       </div>
     </div>

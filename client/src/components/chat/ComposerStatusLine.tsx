@@ -13,6 +13,7 @@
 
 import type { ReactNode } from 'react';
 import type { ContextChipState } from '../../lib/contextChip';
+import { countOf } from '../../lib/format';
 import { composerKeyHint } from './composerText';
 
 interface ComposerStatusLineProps {
@@ -41,7 +42,7 @@ export function ComposerStatusLine({
         {/* The size of a draft is a fact about a draft: nothing to count, nothing shown. */}
         {draftLength > 0 && (
           <span className={draftLength > LONG_DRAFT_CHARS ? 'warning' : ''}>
-            {draftLength} chars · ~{Math.ceil(draftLength / 4)} tokens
+            {countOf(draftLength, 'char')} · ~{countOf(Math.ceil(draftLength / 4), 'token')}
           </span>
         )}
         {/* Context usage sits beside the draft's token estimate. Shown whenever

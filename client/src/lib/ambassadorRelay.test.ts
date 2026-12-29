@@ -27,7 +27,7 @@ describe('relayToActiveConversation', () => {
   it('reports a fold when the target has a running turn', () => {
     const send = vi.fn().mockReturnValue(true);
     const res = relayToActiveConversation('hi', { id: 't1', title: 'Atlas', activeRun: { runId: 'r1' } }, send);
-    expect(res).toEqual({ ok: true, note: 'Folded into the running turn.' });
+    expect(res).toEqual({ ok: true, note: 'Added to the turn that is running.' });
   });
 
   it('falls back to a generic name when the tab has no title', () => {

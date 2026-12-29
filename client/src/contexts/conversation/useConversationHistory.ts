@@ -211,12 +211,13 @@ export function useConversationHistory({
     if (!tab) return;
 
     // Delete from server if it has a sessionId
+    let failed: { err: unknown } | null = null;
     if (tab.sessionId) {
       try {
         await api.deleteConversation(tab.sessionId);
       } catch (err) {
         console.error('Failed to delete conversation from server:', err);
-        // Still close locally even if server delete fails
+        failed = { err }; // still close locally: the list has it, and the caller says so
       }
     }
 
@@ -225,6 +226,7 @@ export function useConversationHistory({
 
     // Refresh server list to remove it from past conversations
     refreshHistory();
+    if (failed) throw failed.err;
   }, [tabs, closeTab, refreshHistory]);
 
   // Delete a past conversation from server (not currently open as a tab)

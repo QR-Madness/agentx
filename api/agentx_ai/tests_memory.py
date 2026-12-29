@@ -1837,11 +1837,19 @@ class RemovingTurnsTest(TestCase):
         self.assertEqual(self._sent(user_id="ada"), (theirs, {"user_id": "ada"}))
         self.assertEqual(self._sent(user_id="ada", channels=["study"]),
                          (f"{theirs} AND channel = ANY(CAST(:channels AS text[]))", {"user_id": "ada", "channels": ["study"]}))
-        self.assertEqual(self._sent(user_id="ada", conversation_id="c1"),
-                         (f"{theirs} AND conversation_id = CAST(:conversation_id AS uuid)", {"user_id": "ada", "conversation_id": "c1"}))
+        chat = str(uuid4())
+        self.assertEqual(self._sent(user_id="ada", conversation_id=chat),
+                         (f"{theirs} AND conversation_id = CAST(:conversation_id AS uuid)", {"user_id": "ada", "conversation_id": chat}))
         for nobody in (None, "", " "):
             with self.subTest(nobody=nobody), self.assertRaises(ValueError):
                 self._sent(user_id=nobody)
+
+    def test_a_name_that_no_conversation_has_there_removes_nothing(self) -> None:
+        from agentx_ai.kit.agent_memory.memory import turn_log
+
+        session = MagicMock()
+        self.assertEqual(turn_log.remove(session, user_id="ada", conversation_id="c1"), 0)
+        session.execute.assert_not_called()
 
     def test_a_replacing_import_names_channels_as_the_store_does(self) -> None:
         from agentx_ai.kit.agent_memory.memory.portability_store import PortabilityStore
@@ -9577,6 +9585,19 @@ class MemoryViewsUseTheStoreTest(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["deleted"]["turns"], 3)
         self.assertEqual(res.json()["deleted"]["conversation"], 1)
+
+    def test_a_conversation_that_could_not_be_deleted_is_not_called_deleted(self):
+        TURNS = 'agentx_ai.kit.agent_memory.memory.turn_log.remove'
+        gone, down = {"turns": 3, "conversation": 1}, RuntimeError("the store is down")
+        for broken, delete, remove in (("the store", down, 0), ("the transcript", gone, down)):
+            with self.subTest(broken), \
+                 patch(f'{self.EPISODIC}.delete_conversation', side_effect=[delete]), \
+                 patch(TURNS, side_effect=[remove]) as transcript, \
+                 patch('agentx_ai.agent.conversation_meta.delete_meta') as delete_meta:
+                res = self.client.delete("/api/memory/conversations/c9")
+                self.assertEqual((res.status_code, res.json()["error"]), (503, "The conversation could not be deleted. Try again."))
+                delete_meta.assert_not_called()  # it keeps its title, and its place in the lists, until it is gone
+                self.assertEqual(transcript.called, delete is gone)
 
     def test_conversation_delete_names_the_owner(self):
         # The store deletes only the named user's conversation, so the handler has to

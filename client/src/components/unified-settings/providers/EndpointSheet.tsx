@@ -15,6 +15,7 @@ import { useState } from 'react';
 import { Check, Plus, Wifi, X } from 'lucide-react';
 import { api, apiErrorMessage } from '../../../lib/api';
 import type { ProviderTestResult } from '../../../lib/api';
+import { countOf } from '../../../lib/format';
 import { useNotify } from '../../../contexts/NotificationContext';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, Input } from '../../ui';
 
@@ -226,7 +227,7 @@ export function EndpointSheet({ open, onOpenChange, takenIds, onSaved }: Endpoin
           <p className={`connection-test ${result.reachable ? 'ok' : 'bad'}`}>
             {result.reachable ? <Check size={14} aria-hidden /> : <X size={14} aria-hidden />}
             {result.reachable
-              ? `Reached in ${result.elapsed_ms} ms — ${result.models_available.toLocaleString()} models.`
+              ? `Reached in ${result.elapsed_ms} ms — ${countOf(result.models_available, 'model')}.`
               : `Couldn't reach ${result.base_url} — ${result.error ?? 'no response'}.`}
           </p>
         )}

@@ -62,7 +62,7 @@ const escape = () =>
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   });
 
-const prompt = () => screen.queryByRole('dialog', { name: 'Discard unsaved changes?' });
+const prompt = () => screen.queryByRole('alertdialog', { name: 'Discard unsaved changes?' });
 
 async function open(key: 'workspaces' | 'memory', name: string) {
   act(() => { modal.openModal(SURFACES[key]); });

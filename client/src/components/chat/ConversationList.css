@@ -448,6 +448,12 @@
   line-clamp: 2;
 }
 
+/* The tint behind the row in use, and behind a ticked one, takes contrast from the faint text. */
+.history-item:is(.active, .selected) :is(.history-item-meta, .history-item-preview) {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
 .history-item-loading {
   flex-shrink: 0;
   color: var(--accent-color, var(--accent-primary));

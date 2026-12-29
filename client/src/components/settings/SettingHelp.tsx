@@ -13,6 +13,7 @@
 import { HelpCircle } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui';
 import type { SettingHelp as SettingHelpContent } from '../../lib/api';
+import { HelpText } from './HelpText';
 
 /** Long-form fields, in reading order. `summary` renders inline, not here. */
 const DETAIL_FIELDS: { key: keyof SettingHelpContent; label: string }[] = [
@@ -52,11 +53,11 @@ export function SettingHelp({ help, label }: SettingHelpProps) {
       </PopoverTrigger>
       <PopoverContent align="start" className="setting-help-panel w-80">
         <h4 className="setting-help-title">{label}</h4>
-        {help.summary && <p className="setting-help-summary">{help.summary}</p>}
+        {help.summary && <p className="setting-help-summary"><HelpText>{help.summary}</HelpText></p>}
         {details.map(({ key, label: heading }) => (
           <section key={key} className="setting-help-block">
             <h5 className="setting-help-heading">{heading}</h5>
-            <p className="setting-help-body">{help[key]}</p>
+            <p className="setting-help-body"><HelpText>{help[key] ?? ''}</HelpText></p>
           </section>
         ))}
       </PopoverContent>

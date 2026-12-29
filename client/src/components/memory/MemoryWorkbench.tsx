@@ -29,6 +29,7 @@ import { useNotify } from '../../contexts/NotificationContext';
 import { useEscapeToClose } from '../../contexts/ModalContext';
 import { downloadJson, readJsonFile, fileTimestamp } from '../../lib/fileTransfer';
 import { describeRun, learningIsOff } from '../../lib/learningRun';
+import { countOf } from '../../lib/format';
 import { JobsPanel } from '../JobsPanel';
 import { EntityListView } from './EntityListView';
 import { FactListView } from './FactListView';
@@ -182,7 +183,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
       const [e, f, r] = [learned?.entities, learned?.facts, learned?.relationships].map(n => Number(n ?? 0));
       const { kind, message } = describeRun(result);
       setConsolidateMessage(kind === 'success'
-        ? { type: 'success', text: `Extracted ${e} entities, ${f} facts, ${r} relationships` }
+        ? { type: 'success', text: `Extracted ${countOf(e, 'entity', 'entities')}, ${countOf(f, 'fact')}, ${countOf(r, 'relationship')}` }
         : { type: 'error', text: learningIsOff(learned) ? `${message} Turn it on in Settings, under Memory, Consolidation.` : message });
       setTimeout(() => setConsolidateMessage(null), 5000);
     } catch (err) {
@@ -207,14 +208,14 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
     if (!dry) { notifyError('Could not preview the extract', 'Extract failed'); return; }
     const total = Object.values(dry.counts).reduce((sum, n) => sum + n, 0);
     const ok = await confirm({
-      title: `Extract "${channel}"?`,
+      title: `Extract "${channelName(channel)}"?`,
       body: (
         <>
           <p>
             Exports this channel to the vault, <strong>verifies the artifact</strong>,
-            then <strong>removes it from live memory</strong> ({total} item{total === 1 ? '' : 's'}:
+            then <strong>removes it from live memory</strong> ({countOf(total, 'item')};
             {' '}{Object.entries(dry.counts).filter(([, n]) => n > 0)
-              .map(([k, n]) => `${n} ${k.replace(/_/g, ' ')}`).join(', ') || 'empty'}).
+              .map(([k, n]) => `${k.replace(/_/g, ' ')}: ${n.toLocaleString()}`).join(', ') || 'empty'}).
           </p>
           <p>The artifact stays on the server at <code>{dry.file}</code> — nothing is deleted unless it verifies.</p>
           {dry.transcript_rows_left > 0 && (
@@ -236,7 +237,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
       notifyError(receipt.error ?? 'Verify failed — nothing was deleted; the artifact was kept.', 'Extract aborted');
       return;
     }
-    notifySuccess(`Extracted ${channel} to the vault (${receipt.file})`, 'Extract complete');
+    notifySuccess(`Extracted ${channelName(channel)} to the vault (${receipt.file})`, 'Extract complete');
     setChannel(ALL_CHANNELS);
     setCurrentPage(1);
     clearSelection();
@@ -269,8 +270,8 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
     if (!result) { notifyError('Import failed', 'Import error'); return; }
     const created = Object.values(result.imported).reduce((sum, c) => sum + c.created, 0);
     notifySuccess(
-      `${importMode === 'replace' ? 'Replaced' : 'Merged'} memory — ${created} new record(s)` +
-        (result.recomputed_embeddings ? `, ${result.recomputed_embeddings} embeddings recomputed` : ''),
+      `${importMode === 'replace' ? 'Replaced' : 'Merged'} memory — ${countOf(created, 'new record')}` +
+        (result.recomputed_embeddings ? `, ${countOf(result.recomputed_embeddings, 'embedding')} recomputed` : ''),
       'Import complete',
     );
     setPendingImport(null);
@@ -335,6 +336,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 entities={entities} total={entitiesTotal ?? 0}
                 loading={entitiesLoading} error={entitiesError}
                 selectedEntityId={selectedEntityId} onSelectEntity={setSelectedEntityId}
+                channelName={channelName}
               />
             </div>
             <Pagination page={currentPage} hasNext={entitiesHasNext ?? false} onPageChange={setCurrentPage} />
@@ -342,6 +344,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
           selectedEntityId && (
             <EntityDetail
               entityId={selectedEntityId}
+              channelName={channelName}
               onClose={clearSelection}
               onDeleted={() => { clearSelection(); refreshEntities(); refreshStats(); }}
               onRefreshList={refreshEntities}
@@ -413,11 +416,12 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 strategies={strategies} total={strategiesTotal ?? 0}
                 loading={strategiesLoading} error={strategiesError}
                 selectedStrategyId={selectedStrategy?.id ?? null} onSelectStrategy={setSelectedStrategy}
+                channelName={channelName}
               />
             </div>
             <Pagination page={currentPage} hasNext={strategiesHasNext ?? false} onPageChange={setCurrentPage} />
           </>,
-          selectedStrategy && <StrategyDetail strategy={selectedStrategy} onClose={clearSelection} />,
+          selectedStrategy && <StrategyDetail strategy={selectedStrategy} channelName={channelName} onClose={clearSelection} />,
         );
 
       case 'procedures':
@@ -433,7 +437,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
             </div>
             <Pagination page={currentPage} hasNext={proceduresHasNext ?? false} onPageChange={setCurrentPage} />
           </>,
-          selectedProcedure && <ProcedureDetail procedure={selectedProcedure} onClose={clearSelection} />,
+          selectedProcedure && <ProcedureDetail procedure={selectedProcedure} channelName={channelName} onClose={clearSelection} />,
         );
 
       default:
@@ -460,7 +464,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 <SelectItem value={ALL_CHANNELS}>Everything</SelectItem>
                 {channels.map(c => (
                   <SelectItem key={c.name} value={c.name}>
-                    {c.label ?? c.name} · {c.item_counts.facts} facts
+                    {c.label ?? c.name} · {countOf(c.item_counts.facts, 'fact')}
                   </SelectItem>
                 ))}
               </SelectContent>

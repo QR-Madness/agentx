@@ -31,7 +31,7 @@ describe('EntityListView', () => {
       />
     );
     expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1 of 1 entities')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1 of 1 entity')).toBeInTheDocument();
   });
 
   it('shows loading state', () => {
@@ -74,7 +74,7 @@ describe('FactListView', () => {
       />
     );
     expect(screen.getByText('The sky is blue')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1 of 1 facts')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1 of 1 fact')).toBeInTheDocument();
   });
 
   it('shows the empty state', () => {
@@ -124,7 +124,7 @@ describe('StrategyListView', () => {
     );
     expect(screen.getByText('Search then summarize')).toBeInTheDocument();
     expect(screen.getByText('search')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1 of 1 strategies')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1 of 1 strategy')).toBeInTheDocument();
   });
 
   it('shows the empty state with the learning hint', () => {
@@ -136,5 +136,19 @@ describe('StrategyListView', () => {
     );
     expect(screen.getByText('No strategies found')).toBeInTheDocument();
     expect(screen.getByText(/learned from successful tool usage/)).toBeInTheDocument();
+  });
+});
+
+describe('the memory that a row belongs to', () => {
+  it('is called by its name, on every list', () => {
+    const named = (key: string) => ({ _global: 'All chats' })[key] ?? key;
+    const list = { total: 1, loading: false, error: null, channelName: named };
+    render(<>
+      <EntityListView {...list} entities={[entity]} selectedEntityId={null} onSelectEntity={vi.fn()} />
+      <FactListView {...list} facts={[fact]} selectedFactId={null} onSelectFact={vi.fn()} />
+      <StrategyListView {...list} strategies={[strategy]} selectedStrategyId={null} onSelectStrategy={vi.fn()} />
+    </>);
+    expect(screen.getAllByText('All chats')).toHaveLength(3);
+    expect(screen.queryByText('_global')).not.toBeInTheDocument();
   });
 });

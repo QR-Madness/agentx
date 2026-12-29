@@ -30,27 +30,34 @@ export function useDictation({ agentProfileId, onTranscript }: UseDictationOptio
   const recorderRef = useRef<AudioRecorder | null>(null);
   const [state, setState] = useState<DictationState>('idle');
   const [error, setError] = useState<string | null>(null);
+  // The same, known at once: a recording can be ended twice (by its time limit, then by letting go),
+  // and the next one waits until the last is written down.
+  const now = useRef<DictationState>('idle');
+  const go = useCallback((next: DictationState) => { now.current = next; setState(next); }, []);
+  const tries = useRef(0);
 
   const getRecorder = () => (recorderRef.current ??= new AudioRecorder());
 
   const start = useCallback(async () => {
+    if (now.current !== 'idle') return;
+    const thisTry = (tries.current += 1);
     setError(null);
-    setState((cur) => (cur === 'idle' ? 'recording' : cur));
+    go('recording');
     try {
       await getRecorder().start();
     } catch (err) {
-      setState('idle');
+      // It may have been let go by now, to answer the browser's question. This is still the reason.
+      if (thisTry !== tries.current) return;
       setError(err instanceof RecordingError ? err.message : 'Could not start recording.');
+      go('idle');
     }
-  }, []);
+  }, [go]);
 
   const stopAndTranscribe = useCallback(async () => {
     const recorder = recorderRef.current;
-    if (!recorder) {
-      setState('idle');
-      return;
-    }
-    setState('transcribing');
+    if (!recorder || now.current !== 'recording') return;
+    const opened = recorder.state === 'recording';
+    go('transcribing');
     let result;
     try {
       result = await recorder.stop();
@@ -60,8 +67,10 @@ export function useDictation({ agentProfileId, onTranscript }: UseDictationOptio
     if (!result || result.blob.size < 512) {
       // Empty/near-empty clip — usually the mic captured nothing or (on Linux) the
       // GStreamer audio codecs aren't installed. Surface it rather than no-op.
-      setError('No audio was captured — check your microphone (and, on Linux, the GStreamer codecs).');
-      setState('idle');
+      setError(opened
+        ? 'No audio was captured — check your microphone (and, on Linux, the GStreamer codecs).'
+        : 'The microphone was not open yet. Try again.');
+      go('idle');
       return;
     }
     try {
@@ -76,15 +85,15 @@ export function useDictation({ agentProfileId, onTranscript }: UseDictationOptio
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
-      setState('idle');
+      go('idle');
     }
-  }, [agentProfileId, onTranscript]);
+  }, [agentProfileId, onTranscript, go]);
 
   /** Abandon an in-progress recording without transcribing (retake / bail). */
   const cancel = useCallback(() => {
     recorderRef.current?.cancel();
-    setState('idle');
-  }, []);
+    go('idle');
+  }, [go]);
 
   return {
     state,

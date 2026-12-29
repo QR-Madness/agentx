@@ -4597,7 +4597,8 @@ paths:
         `conversation_meta` row (custom title / archived flag), and its sidecar
         families — structured state, rolling summary, and the ambassador's Inquiry
         thread (each best-effort; the response's `deleted.sidecars` lists what
-        cleared).
+        cleared). When the turns could not be deleted it answers 503 and leaves
+        the rest in place.
       parameters:
         - $ref: '#/components/parameters/ConversationId'
       responses:
@@ -4608,6 +4609,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '503':
+          description: Not all of it could be deleted. It stays in the lists, so that it can be tried again
 
   /memory/conversations/{conversation_id}/meta:
     patch:

@@ -11,8 +11,9 @@ import { useDismissGuard } from '../../hooks/useDismissGuard';
 import { Button, Input, Textarea } from '../ui';
 
 export function EntityDetail({
-  entityId, onClose, onDeleted, onRefreshList,
+  entityId, onClose, onDeleted, onRefreshList, channelName = name => name,
 }: {
+  channelName?: (channel: string) => string;
   entityId: string;
   onClose: () => void;
   onDeleted: () => void;
@@ -129,7 +130,7 @@ export function EntityDetail({
         <>
           <div className="entity-info">
             <div className="info-row"><span className="label">Type</span><span className="value badge">{entity.type}</span></div>
-            <div className="info-row"><span className="label">Channel</span><span className="value">{entity.channel}</span></div>
+            <div className="info-row"><span className="label">Used in</span><span className="value">{channelName(entity.channel)}</span></div>
             <div className="info-row">
               <span className="label">Salience</span>
               <span className="value">{((entity.salience || 0) * 100).toFixed(0)}%</span>

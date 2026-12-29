@@ -60,7 +60,7 @@ describe('entryModules', () => {
       },
     ];
     render(<EntryModules entry={{ toolCalls: calls }} ctx={ctx({ isLatest: false })} />);
-    expect(screen.getByText(/proposal expired/)).toBeInTheDocument();
+    expect(screen.getByText(/proposal has expired/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull();
   });
 

@@ -24,6 +24,7 @@ import {
 import { Checkbox } from '../ui/Checkbox';
 import { getAvatarIcon } from '../../lib/avatars';
 import { CONVERSATION_COLORS, conversationColorValue } from '../../lib/conversationColors';
+import { countOf } from '../../lib/format';
 import type { ConversationItem, RowHandlers } from '../../hooks/useConversationList';
 
 interface ConversationRowProps {
@@ -96,7 +97,7 @@ function ConversationRowImpl({
           </span>
         )}
         <span className="history-item-meta">
-          {item.messageCount} messages · {h.formatDate(item.lastMessageAt)}
+          {countOf(item.messageCount, 'message')} · {h.formatDate(item.lastMessageAt)}
         </span>
         {item.preview && <span className="history-item-preview">{item.preview}</span>}
       </div>

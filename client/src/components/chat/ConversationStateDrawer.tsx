@@ -57,7 +57,7 @@ const slotKey = (rows: Draft[]) =>
   JSON.stringify(rows.map((r) => [r.text.trim(), r.author, r.source_turn]));
 
 export function ConversationStateDrawer({ conversationId }: Props) {
-  const { state, loading } = useConversationState(conversationId);
+  const { state, loading, error } = useConversationState(conversationId);
   const { notifySuccess, notifyError } = useNotify();
 
   const [drafts, setDrafts] = useState<Record<ConversationStateSlot, Draft[]> | null>(null);
@@ -77,7 +77,15 @@ export function ConversationStateDrawer({ conversationId }: Props) {
     return <div className="conv-state"><p className="conv-state-loading">Loading state…</p></div>;
   }
   if (!drafts || !originals) {
-    return <div className="conv-state"><p className="conv-state-loading">No state yet.</p></div>;
+    return (
+      <div className="conv-state">
+        <p className="conv-state-loading">
+          {error
+            ? 'This could not be loaded. Close it and open it again.'
+            : 'Nothing noted yet. Once this chat is under way, its goals, decisions and open threads are listed here.'}
+        </p>
+      </div>
+    );
   }
 
   const editRow = (slot: ConversationStateSlot, id: string, text: string) =>

@@ -1381,7 +1381,8 @@ DELETE /api/memory/conversations/{conversation_id}
 Deletes a single conversation and its turns from all databases — plus its
 `conversation_meta` row and its sidecar families (structured state, rolling summary,
 and the ambassador's Inquiry thread; each best-effort — the response's
-`deleted.sidecars` lists what cleared). Nothing strands.
+`deleted.sidecars` lists what cleared). Nothing strands. When the turns could not be deleted
+it answers `503` and leaves the rest in place, so the conversation keeps its title.
 
 ### List Entities
 

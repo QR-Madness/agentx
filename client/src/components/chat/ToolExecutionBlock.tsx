@@ -7,6 +7,7 @@ import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { useModal } from '../../contexts/ModalContext';
 import { UserHistoryView } from '../memory/UserHistoryView';
 import type { UserHistoryFact, UserHistoryTurn } from '../../lib/api';
+import { countOf } from '../../lib/format';
 import { toolIconFor, toolLabelFor } from './toolDisplay';
 import './ToolExecutionBlock.css';
 
@@ -128,9 +129,9 @@ export function ToolExecutionBlock({
             <span className="tool-execution-name" title={toolName}>{label}</span>
             <span className="tool-execution-meta">
               <span>
-                {userHistory.turns.length} message{userHistory.turns.length === 1 ? '' : 's'}
+                {countOf(userHistory.turns.length, 'message')}
               </span>
-              {userHistory.facts.length > 0 && <span>{userHistory.facts.length} facts</span>}
+              {userHistory.facts.length > 0 && <span>{countOf(userHistory.facts.length, 'fact')}</span>}
             </span>
           </div>
           <button

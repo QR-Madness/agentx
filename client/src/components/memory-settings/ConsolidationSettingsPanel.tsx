@@ -15,6 +15,7 @@ import { useConfirm } from '../ui/ConfirmDialog';
 import { SettingsSection, SaveStatusChip } from '../settings/fields';
 import { useSettingsManifest } from '../unified-settings/SettingsManifestContext';
 import { describeRun } from '../../lib/learningRun';
+import { countOf } from '../../lib/format';
 import { SettingsPart, memoryFields } from './memoryFields';
 
 const CONSOLIDATE_JOBS: { id: string; label: string }[] = [
@@ -131,9 +132,9 @@ export function ConsolidationSettingsPanel({
     setResetting(true);
     try {
       const result = await api.resetMemory(deleteMemories);
-      let message = `Reset ${result.conversations_reset} conversations for reprocessing`;
+      let message = `Reset ${countOf(result.conversations_reset, 'conversation')} for reprocessing`;
       if (deleteMemories && result.memories_deleted !== undefined) {
-        message += `, deleted ${result.memories_deleted} memories`;
+        message += `, deleted ${countOf(result.memories_deleted, 'memory', 'memories')}`;
       }
       notifySuccess(message);
     } catch (err) {

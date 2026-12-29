@@ -15,6 +15,7 @@
 import { useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Eye, EyeOff, Trash2, Wifi, X } from 'lucide-react';
 import type { ProviderCatalogEntry, ProviderHealthEntry, ProviderTestResult } from '../../../lib/api';
+import { countOf } from '../../../lib/format';
 import { Badge, Button, Card, IconButton, Input, StatusDot } from '../../ui';
 import type { BadgeProps, StatusDotProps } from '../../ui';
 
@@ -71,7 +72,7 @@ function stateSummary(
       return health?.error ? `Not responding — ${health.error}` : 'Not responding.';
     case 'connected': {
       const count = health?.models_available;
-      return count ? `${count.toLocaleString()} models available` : 'Connected';
+      return count ? `${countOf(count, 'model')} available` : 'Connected';
     }
   }
 }
@@ -244,7 +245,7 @@ export function ProviderConnectionCard({
                 <X size={14} aria-hidden />
               )}
               {testResult.reachable
-                ? `Reached ${entry.label} in ${testResult.elapsed_ms} ms — ${testResult.models_available.toLocaleString()} models.`
+                ? `Reached ${entry.label} in ${testResult.elapsed_ms} ms — ${countOf(testResult.models_available, 'model')}.`
                 : `Couldn't reach ${testResult.base_url} — ${testResult.error ?? 'no response'}.`}
             </p>
           )}

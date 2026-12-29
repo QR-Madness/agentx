@@ -8,8 +8,9 @@ import { procedureHeadline } from './procedureLabel';
 import { Button } from '../ui';
 
 export function ProcedureDetail({
-  procedure, onClose,
+  procedure, onClose, channelName = name => name,
 }: {
+  channelName?: (channel: string) => string;
   procedure: MemoryProcedure;
   onClose: () => void;
 }) {
@@ -64,7 +65,7 @@ export function ProcedureDetail({
         {procedure.agent_id && (
           <div className="info-row"><span className="label">Agent</span><span className="value">{procedure.agent_id}</span></div>
         )}
-        <div className="info-row"><span className="label">Channel</span><span className="value">{procedure.channel}</span></div>
+        <div className="info-row"><span className="label">Used in</span><span className="value">{channelName(procedure.channel)}</span></div>
         <div className="info-row"><span className="label">Evidence</span><span className="value">{convRefs.length} conversation{convRefs.length === 1 ? '' : 's'}</span></div>
         <div className="info-row"><span className="label">Last Reinforced</span><span className="value">{formatTimestamp(procedure.last_reinforced)}</span></div>
       </div>

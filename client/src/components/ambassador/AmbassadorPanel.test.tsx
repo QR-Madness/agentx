@@ -5,7 +5,9 @@
  */
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModalContext, ModalEntryContext, type ModalInstance } from '../../contexts/ModalContext';
 
 const m = vi.hoisted(() => {
   const nothing = () => {};
@@ -14,6 +16,10 @@ const m = vi.hoisted(() => {
   return {
     tab, echo, nothing,
     offline: false,
+    writing: false,
+    gate: null as Promise<void> | null,
+    dispatched: 0,
+    mic: [] as string[],
     toasts: [] as string[],
     thread: [] as unknown[],
     heard: {} as object,
@@ -29,6 +35,7 @@ const m = vi.hoisted(() => {
   };
 });
 const answer = async <T,>(value: T) => {
+  await m.gate;
   if (m.offline) throw new Error('offline');
   return value;
 };
@@ -51,20 +58,29 @@ vi.mock('../../contexts/NotificationContext', () => {
 });
 vi.mock('../ui/ConfirmDialog', async (original) => ({ ...(await original<object>()), useConfirm: () => async () => true }));
 vi.mock('../../hooks/useSpeech', () => ({ useSpeech: () => m.speech }));
-vi.mock('../../hooks/useDictation', () => ({
-  useDictation: ({ onTranscript }: { onTranscript: (text: string) => void }) => {
-    m.say = onTranscript;
-    return { supported: true, recording: false, transcribing: false, error: null, start: m.nothing, stopAndTranscribe: m.nothing, cancel: m.nothing };
-  },
-}));
+vi.mock('../../hooks/useDictation', async () => {
+  const { useRef, useState } = await import('react');
+  return {
+    useDictation: ({ onTranscript }: { onTranscript: (text: string) => void }) => {
+      const [recording, setRecording] = useState(false);
+      m.say = onTranscript;
+      // New ones each time it is drawn, as in the real one. An old one would have the words answered elsewhere.
+      const draws = useRef(0);
+      const draw = (draws.current += 1);
+      const turn = (to: 'on' | 'off') => () => { m.mic.push(draw === draws.current ? to : `${to}, by an old one`); setRecording(to === 'on'); };
+      const mic = { start: turn('on'), stopAndTranscribe: turn('off') };
+      return { supported: true, recording, transcribing: m.writing, error: null, cancel: m.nothing, ...mic };
+    },
+  };
+});
 vi.mock('../../lib/api', async (original) => ({
   ...(await original<object>()),
   api: {
     getConfig: async () => ({}),
     listConversations: async () => ({ conversations: [{ conversation_id: 'c2', title: 'Garden plan' }] }),
     relayAmbassador: () => answer({ ok: true }),
-    dispatchAmbassador: () => answer({ ok: true, conversation_id: 'c3' }),
-    voiceCommand: async () => m.heard,
+    dispatchAmbassador: () => { m.dispatched += 1; return answer({ ok: true, conversation_id: 'c3' }); },
+    voiceCommand: async () => await m.heard,
   },
 }));
 import { AmbassadorPanel } from './AmbassadorPanel';
@@ -95,8 +111,9 @@ const say = (heard: object) => step(() => { m.heard = heard; m.say('and the seco
 describe('the names of the Deck’s two actions', () => {
   beforeEach(() => {
     localStorage.clear();
-    Object.assign(m, { offline: false, thread: [] });
+    Object.assign(m, { offline: false, writing: false, thread: [], gate: null, dispatched: 0 });
     m.toasts.length = 0;
+    m.mic.length = 0;
     m.tab.sessionId = 'c1';
     m.echo.ambassador.voiceMode = false;
   });
@@ -162,6 +179,269 @@ describe('the names of the Deck’s two actions', () => {
     await say({ action: 'tool', text: '', tool: proposal });
     await press('Start task');
     expect(m.toasts).toEqual(['Task started with Ada']);
+  });
+
+  it('by voice, a proposal that fails is not called done, and stays to be confirmed', async () => {
+    m.echo.ambassador.voiceMode = true;
+    await openDeck();
+    await say({ action: 'tool', text: '', tool: proposal });
+    m.offline = true;
+    await press('Start task');
+    expect(m.toasts).toEqual(['The task could not be started: offline']);
+    expect(screen.queryByText('Task started')).not.toBeInTheDocument();
+    m.offline = false;
+    await press('Start task');
+    expect(screen.getByText('Task started')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start task' })).not.toBeInTheDocument();
+  });
+
+  describe('a proposal that is being carried out', () => {
+    /** Holds the server's answer back until `reply` is called. */
+    let reply: () => Promise<void>;
+    beforeEach(() => {
+      let open = () => {};
+      m.gate = new Promise((resolve) => { open = resolve; });
+      reply = () => step(open);
+      m.echo.ambassador.voiceMode = true;
+    });
+    const strip = () => screen.queryByRole('button', { name: 'Start task' });
+
+    it('stays in sight and is not carried out twice', async () => {
+      await openDeck();
+      await say({ action: 'tool', text: '', tool: proposal });
+      await press('Start task');
+      expect(screen.getByText('One moment…')).toBeInTheDocument();
+      for (const button of [strip()!, screen.getByTitle('Discard'), screen.getByTitle('Re-record')]) {
+        // It has started: there is nothing left to take back. A disabled button would lose the keyboard focus.
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        expect(button).toBeEnabled();
+        await step(() => { fireEvent.click(button); });
+        expect(strip()).toBeInTheDocument();
+        expect(screen.getByText('One moment…')).toBeInTheDocument();
+      }
+      await reply();
+      expect([m.dispatched, strip()]).toEqual([1, null]);
+      expect(m.toasts).toEqual(['Task started with Ada']);
+    });
+
+    it('can be confirmed again after it failed', async () => {
+      await openDeck();
+      await say({ action: 'tool', text: '', tool: proposal });
+      await press('Start task');
+      m.offline = true;
+      await reply();
+      expect(strip()).toHaveAttribute('aria-disabled', 'false');
+      expect(screen.getByText('Review & confirm the proposal')).toBeInTheDocument();
+      await press('Start task');
+      expect(m.dispatched).toBe(2);
+    });
+
+    it('nor twice from the thread', async () => {
+      m.echo.ambassador.voiceMode = false;
+      m.thread = [{ kind: 'qa', id: 'q1', qa: {
+        qa_id: 'q1', question: 'Who could compare them?', answer: 'Ada could.', status: 'done',
+        toolCalls: [{ tool: 'dispatch_task', done: true, proposal }],
+      } }];
+      await openDeck();
+      await press('Start task with Ada');
+      await press('Start task with Ada');
+      await press('Dismiss');
+      expect(screen.queryByText('Proposal dismissed')).not.toBeInTheDocument();
+      await reply();
+      expect(m.dispatched).toBe(1);
+      expect(screen.getByText('Task started with Ada')).toBeInTheDocument();
+    });
+
+    it('does not come back over what is there by the time it fails', async () => {
+      await openDeck();
+      await say({ action: 'tool', text: '', tool: proposal });
+      await press('Start task');
+      await step(() => { fireEvent.keyDown(document.body, { code: 'Space', key: ' ' }); });  // a new question instead
+      m.offline = true;
+      await reply();
+      expect(m.toasts).toEqual(['The task could not be started: offline']);
+      expect(strip()).not.toBeInTheDocument();
+      expect(m.mic).toEqual(['on']);
+      await step(() => { fireEvent.keyUp(document.body, { code: 'Space', key: ' ' }); });
+      expect(m.mic).toEqual(['on', 'off']);
+    });
+
+    it('nor in another conversation', async () => {
+      const { rerender } = render(<AmbassadorPanel deckThreadId="deck:default" />);
+      await step(() => {});
+      await say({ action: 'tool', text: '', tool: proposal });
+      await press('Start task');
+      await step(() => { rerender(<AmbassadorPanel deckThreadId="deck:other" />); });
+      m.offline = true;
+      await reply();
+      expect(m.toasts).toHaveLength(1);
+      expect(strip()).not.toBeInTheDocument();
+    });
+  });
+
+  it('an answer stays with the conversation it was asked in', async () => {
+    m.echo.ambassador.voiceMode = true;
+    const { rerender } = render(<AmbassadorPanel deckThreadId="deck:default" />);
+    await step(() => {});
+    let answered = (_: object) => {};
+    m.heard = new Promise<object>((resolve) => { answered = resolve; });
+    await step(() => { m.say('archive this'); });
+    await step(() => { rerender(<AmbassadorPanel deckThreadId="deck:other" />); });
+    await step(() => { answered({ action: 'tool', text: '', tool: proposal }); });
+    expect(screen.queryByRole('button', { name: 'Start task' })).not.toBeInTheDocument();
+    expect(screen.getByText('Hold to talk')).toBeInTheDocument();  // and it waits for nothing here
+  });
+
+  describe('hold to talk', () => {
+    const space = (on: Element) => {
+      const left = fireEvent.keyDown(on, { code: 'Space', key: ' ' });
+      return fireEvent.keyUp(on, { code: 'Space', key: ' ' }) && left;  // whether the browser may act on it
+    };
+    beforeEach(() => { m.echo.ambassador.voiceMode = true; });
+
+    it('ends when the pointer lets go, also after an answer took the button’s place', async () => {
+      await openDeck();
+      await step(() => { fireEvent.pointerDown(screen.getByRole('button', { name: 'Hold to talk' })); });
+      await step(() => { fireEvent.pointerUp(document.body, { pointerId: 7 }); });  // another finger
+      await say({ action: 'tool', text: '', tool: proposal });
+      expect(screen.queryByRole('button', { name: 'Hold to talk' })).not.toBeInTheDocument();
+      await step(() => { fireEvent.pointerUp(document.body); });
+      await step(() => { fireEvent.pointerUp(document.body); });  // another click ends nothing
+      expect(m.mic).toEqual(['on', 'off']);
+    });
+
+    it('leaves Space to the button that the keyboard went to', async () => {
+      await openDeck();
+      await say({ action: 'tool', text: '', tool: proposal });
+      const start = screen.getByRole('button', { name: 'Start task' });
+      await step(() => { fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' }); start.focus(); });
+      await step(() => { expect(space(start)).toBe(true); });
+      expect([m.mic, screen.queryByRole('button', { name: 'Start task' })]).toEqual([[], start]);
+    });
+
+    it('takes Space after a click, though the clicked button has the focus', async () => {
+      await openDeck();
+      const button = screen.getByRole('button', { name: 'Voice settings' });
+      await step(() => { fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' }); fireEvent.pointerDown(button); button.focus(); });
+      await step(() => { expect(space(button)).toBe(false); });
+      expect(m.mic).toEqual(['on', 'off']);
+    });
+
+    it('leaves Space to a field and to a question on top', async () => {
+      await openDeck();
+      for (const [tag, role] of [['textarea', ''], ['div', 'alertdialog'], ['div', 'menu']]) {
+        const on = document.createElement(tag);
+        if (role) on.setAttribute('role', role);
+        on.tabIndex = 0;
+        document.body.append(on);
+        on.focus();
+        await step(() => { expect(space(on)).toBe(true); });
+        on.remove();
+      }
+      expect(m.mic).toEqual([]);
+    });
+
+    it('ends when the window is left, when the way to talk changes, and after a minute', async () => {
+      await openDeck();
+      const talk = () => step(() => { fireEvent.keyDown(document.body, { code: 'Space', key: ' ' }); });
+      await talk();
+      await step(() => { fireEvent.blur(window); });
+      expect(m.mic).toEqual(['on', 'off']);
+      await press('Voice settings');
+      await press('Toggle');
+      await talk();
+      await press('Hold');
+      expect(m.mic).toEqual(['on', 'off', 'on', 'off']);
+      vi.useFakeTimers();
+      try {
+        act(() => { fireEvent.keyDown(document.body, { code: 'Space', key: ' ' }); });
+        for (let seconds = 0; seconds < 60; seconds += 20) {
+          act(() => { vi.advanceTimersByTime(20_000); });
+          fireEvent.click(screen.getByRole('button', { name: 'Voice settings' }));  // the bar is drawn again
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(m.mic).toEqual(['on', 'off', 'on', 'off', 'on', 'off']);
+    });
+
+    /** The Ambassador beside the chat, and over it the pages that are open. The Deck has an Ambassador of its own. */
+    const app = (modals: ModalInstance[]) => (
+      <ModalContext.Provider value={{ modals } as unknown as ComponentProps<typeof ModalContext.Provider>['value']}>
+        <AmbassadorPanel />
+        {modals.some(({ id }) => id === 'deck') && <ModalEntryContext.Provider value="deck"><AmbassadorPanel deckThreadId="deck:default" /></ModalEntryContext.Provider>}
+      </ModalContext.Provider>
+    );
+
+    it('ends when a page opens over the bar', async () => {
+      const { rerender } = render(app([]));
+      for (const mode of ['hold', 'toggle']) {
+        if (mode === 'toggle') { await press('Voice settings'); await press('Toggle'); }
+        m.mic.length = 0;
+        await step(() => { fireEvent.keyDown(document.body, { code: 'Space', key: ' ' }); });
+        await step(() => { rerender(app([{ id: 'memory' } as ModalInstance])); });
+        expect(m.mic).toEqual(['on', 'off']);
+        await step(() => { fireEvent.keyUp(document.body, { code: 'Space', key: ' ' }); });
+        await step(() => { rerender(app([])); });
+        expect(m.mic).toEqual(['on', 'off']);
+      }
+    });
+
+    it('leaves Space to the button that the keyboard went to under a page', async () => {
+      const { rerender } = render(app([]));
+      await step(() => { rerender(app([{ id: 'memory' } as ModalInstance])); });
+      const button = screen.getByRole('button', { name: 'Voice settings' });
+      await step(() => { fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' }); button.focus(); });
+      await step(() => { rerender(app([])); });
+      await step(() => { expect(space(button)).toBe(true); });
+      expect(m.mic).toEqual([]);
+    });
+
+    it('is not heard by the bar under an open page', async () => {
+      const page = { id: 'deck' } as ModalInstance;
+      const { rerender } = render(app([]));
+      for (const open of [[], [page], []]) {
+        await step(() => { rerender(app(open)); });
+        m.mic.length = 0;
+        await step(() => { space(document.body); });
+        expect(m.mic).toEqual(['on', 'off']);
+      }
+    });
+
+    it('waits while the last words are written down', async () => {
+      await openDeck();
+      await say({ action: 'tool', text: '', tool: proposal });
+      m.writing = true;
+      await press('Voice settings');
+      await step(() => { space(document.body); });
+      expect(m.mic).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Start task' })).toBeInTheDocument();
+    });
+
+    it('is not begun by "retake": nothing would hold it', async () => {
+      await openDeck();
+      await say({ action: 'tool', text: '', tool: proposal });
+      await step(() => { fireEvent.click(screen.getByTitle('Re-record')); });
+      expect(m.mic).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Hold to talk' })).toBeInTheDocument();
+    });
+
+    it('says which way is chosen', async () => {
+      await openDeck();
+      await press('Voice settings');
+      await press('Toggle');
+      expect(['Hold', 'Toggle'].map((name) => screen.getByRole('button', { name }).getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+  });
+
+  it('says which one is on, to a screen reader too', async () => {
+    await openDeck();
+    const on = () => screen.getAllByRole('button', { pressed: true }).map((button) => button.textContent?.trim());
+    expect(on()).toEqual(['Ask']);
+    await press('Send to chat');
+    expect(on()).toEqual(['Send to chat']);
+    await press('Start task');
+    expect(on()).toEqual(['Start task']);
   });
 
   it('beside a chat too, with a conversation and without one', async () => {

@@ -5,6 +5,7 @@
 # source code stays strictly type-checked (baseline 0).
 # pyright: reportAttributeAccessIssue=false, reportCallIssue=false, reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportArgumentType=false, reportFunctionMemberAccess=false
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -15927,6 +15928,31 @@ class SettingsHelpTest(TestCase):
             "quietly — update this test with the reason if so.",
         )
 
+    def test_help_uses_only_the_marks_that_the_app_shows(self):
+        """`code`, **bold** and *emphasis*. The docs-site renders all of Markdown, the app no more than these (`HelpText.tsx`)."""
+        from pathlib import Path
+
+        import yaml
+
+        from agentx_ai import settings_help
+
+        texts: list[tuple[str, str]] = []
+
+        def collect(node: Any, path: str) -> None:
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    collect(value, f"{path}.{key}" if path else str(key))
+            elif isinstance(node, str):
+                texts.append((path, node))
+
+        source = Path(settings_help.__file__).with_name("settings_help.yaml")
+        collect(yaml.safe_load(source.read_text(encoding="utf-8")), "")
+        self.assertGreater(len(texts), 500)
+        for path, words in texts:
+            # A summary is shown as it is, in the overview and beside the section's name.
+            rest = words if path.endswith(".summary") else re.sub(r"`[^`]+`|\*\*[^*`]+\*\*|\*[^*`\s][^*`]*\*", "", words)
+            self.assertNotRegex(rest, r"[*`]|\]\(|<[a-z/]|(?<!\w)_[^_\s][^_]*_(?!\w)|(?m:^\s*(?:[-+]|#{1,6}|\d+[.)])\s)", path)
+
     def test_no_orphan_help_keys(self):
         """Help authored for a key that no longer exists is drift — it would
         render in the docs and never in the UI."""
@@ -19303,8 +19329,17 @@ class ConversationMetaEndpointTest(TestCase):
             res = self._patch("c1", {"title": "Ledger"})
         self.assertEqual(res.status_code, 503)
 
+    @staticmethod
+    def _stores():
+        """The conversation is gone from both stores: these tests are about the rest of it."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch("agentx_ai.kit.agent_memory.memory.episodic.EpisodicMemory.delete_conversation", return_value={}))
+        stack.enter_context(patch("agentx_ai.kit.agent_memory.connections.get_postgres_session"))
+        stack.enter_context(patch("agentx_ai.kit.agent_memory.memory.turn_log.remove", return_value=0))
+        return stack
+
     def test_conversation_delete_drops_the_meta_row(self):
-        with patch("agentx_ai.agent.conversation_meta.delete_meta") as delete_meta:
+        with self._stores(), patch("agentx_ai.agent.conversation_meta.delete_meta") as delete_meta:
             res = self.client.delete("/api/memory/conversations/c9")
         self.assertEqual(res.status_code, 200)
         delete_meta.assert_called_once_with("c9")
@@ -19312,7 +19347,8 @@ class ConversationMetaEndpointTest(TestCase):
     def test_conversation_delete_clears_the_sidecar_families(self):
         # DELETE must strand nothing: structured state, rolling summary, and the
         # ambassador's Inquiry thread all go with the conversation (close-out).
-        with patch("agentx_ai.agent.conversation_meta.delete_meta"), \
+        with self._stores(), \
+                patch("agentx_ai.agent.conversation_meta.delete_meta"), \
                 patch("agentx_ai.agent.conversation_state_storage.clear_state") as clear_state, \
                 patch("agentx_ai.agent.conversation_summary_storage.clear_summary") as clear_summary, \
                 patch("agentx_ai.agent.ambassador_storage.clear") as clear_thread:

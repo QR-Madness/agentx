@@ -25,6 +25,7 @@ import {
   findConfiguredServer,
   type CatalogEntry, type ServerDraft,
 } from '../../lib/connectorCatalog';
+import { countOf } from '../../lib/format';
 import { ServerForm } from './ServerForm';
 import { useAgentProfile } from '../../contexts/AgentProfileContext';
 
@@ -305,7 +306,7 @@ function ConnectorDialog({
     if (phase !== 'waiting') return;
     const s = mcp.servers.find(x => x.name === serverName);
     if (s?.status === 'connected') {
-      notify({ kind: 'success', title: `${entry.title} connected`, message: `${s.tools_count ?? 0} tools available.` });
+      notify({ kind: 'success', title: `${entry.title} connected`, message: `${countOf(s.tools_count ?? 0, 'tool')} available.` });
       onClose();
     } else if (s?.auth_state?.error) {
       setError(`Sign-in failed: ${s.auth_state.error}`);
@@ -425,7 +426,7 @@ function ConnectorDialog({
               <span>
                 <StatusDot tone={connected ? 'online' : existing.auth_state?.error ? 'error' : 'inactive'} />
                 {' '}Added as “{existing.name}” — {connected
-                  ? `connected · ${existing.tools_count ?? 0} tools`
+                  ? `connected · ${countOf(existing.tools_count ?? 0, 'tool')}`
                   : 'not connected'}
               </span>
             </div>

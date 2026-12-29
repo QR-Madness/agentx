@@ -21,6 +21,15 @@ describe('shortcutHint', () => {
     expect(await hintsIn({ agent: 'Macintosh; Intel Mac OS X', desktopApp: true })).toEqual(['⌘,', '⌘T', '⌘W']);
   });
 
+  it('is what the composer calls the key that sends', async () => {
+    for (const [agent, hint] of [['X11; Linux x86_64', 'Ctrl+Enter to send'], ['Macintosh; Intel Mac OS X', '⌘Enter to send']]) {
+      await hintsIn({ agent });
+      const { composerKeyHint, composerPlaceholder } = await import('../components/chat/composerText');
+      expect(composerKeyHint({ draftLength: 1, expanded: true, isMobile: false })).toBe(hint);
+      expect(composerPlaceholder({ running: false, expanded: true, isMobile: false })).toContain(hint);
+    }
+  });
+
   it('offers no key that a browser takes for its own tabs', async () => {
     expect(await hintsIn({ agent: 'X11; Linux x86_64' })).toEqual(['Ctrl+,', undefined, undefined]);
   });
