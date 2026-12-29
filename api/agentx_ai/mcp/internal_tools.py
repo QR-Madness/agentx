@@ -74,6 +74,14 @@ NAMED_IN_MESSAGES: frozenset[str] = frozenset({
 })
 
 
+# The built-in tools that read or change what memory holds: not offered while the agent's memory
+# is off (`Agent._may_use`).
+USE_MEMORY: frozenset[str] = frozenset({"recall_user_history", "remember_this", "forget"})
+_FACT_LENGTH = 500
+# As many facts are looked at for each message.
+_NEAREST = 12
+
+
 def is_retrieval_tool(name: str) -> bool:
     """Check if a tool retrieves stored content (should bypass size gating)."""
     return name in RETRIEVAL_TOOL_NAMES
@@ -521,6 +529,7 @@ def recall_user_history(
 
     facts = [
         {
+            "fact_id": f.get("id") if isinstance(f, dict) else getattr(f, "id", None),
             "claim": (f.get("claim") if isinstance(f, dict) else getattr(f, "claim", "")) or "",
             "confidence": (f.get("confidence") if isinstance(f, dict) else getattr(f, "confidence", 0.0)) or 0.0,
         }
@@ -1967,79 +1976,106 @@ def _memory_for_ctx():
 @register_tool(
     name="remember_this",
     description=(
-        "Mark a known fact as important so it survives memory decay and ranks "
-        "higher in future recall. Pass the `fact_id` from a fact you saw in the "
-        "injected memory context. Use when the user signals something matters "
-        "long-term (\"remember that…\", \"this is important\")."
+        "Carry out the user's wish to have something remembered for good, in every chat that shares this "
+        "memory. Call it when the user asks for that, or says yes after you have asked. It takes no "
+        "arguments: it reads the user's own messages. What memory knows is marked at once. What is new is "
+        "learned from the user's message within minutes, as is everything else that they say."
     ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "fact_id": {
-                "type": "string",
-                "description": "ID of the fact to boost (from injected memory context).",
-            },
-        },
-        "required": ["fact_id"],
-    },
+    input_schema={"type": "object", "properties": {}},
 )
-def remember_this(fact_id: str) -> dict[str, Any]:
-    """Boost a fact's salience via AgentMemory."""
-    if not fact_id or not fact_id.strip():
-        return {"error": "fact_id is required", "success": False}
-
-    memory, err = _memory_for_ctx()
-    if memory is None:
-        return err or {"error": "Memory system unavailable", "success": False}
-
-    try:
-        updated = memory.boost_salience(fact_id.strip())
-    except Exception as e:  # noqa: BLE001
-        return {"error": f"Boost failed: {e}", "success": False}
-
-    if updated is None:
-        return {"error": "Fact not found", "fact_id": fact_id, "success": False}
-    return {"fact_id": fact_id, "salience": updated.get("salience"), "success": True}
+def remember_this() -> dict[str, Any]:
+    """Have remembered for good what the user asks for in this chat, when memory knows it."""
+    return _as_the_user_asks()
 
 
 @register_tool(
     name="forget",
     description=(
-        "Forget a known fact. By default this is a soft retire — the fact is "
-        "marked as past and de-prioritized in recall, but kept for provenance. "
-        "Set `hard=true` to delete it permanently. Pass the `fact_id` from a "
-        "fact you saw in the injected memory context. Use when the user asks you "
-        "to forget something or corrects a now-wrong fact."
+        "Carry out the user's wish to have something forgotten, in every chat that shares this memory. "
+        "Call it when the user asks for that, or says yes after you have asked. It takes no arguments: it "
+        "reads the user's own messages, and only what they ask for is forgotten. It covers what was said "
+        "until now. If the user says it again later, it can be learned again. What has changed needs no "
+        "call: it is replaced once the user says the new one."
     ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "fact_id": {
-                "type": "string",
-                "description": "ID of the fact to forget (from injected memory context).",
-            },
-            "hard": {
-                "type": "boolean",
-                "description": "Permanently delete instead of soft-retiring.",
-                "default": False,
-            },
-        },
-        "required": ["fact_id"],
-    },
+    input_schema={"type": "object", "properties": {}},
 )
-def forget(fact_id: str, hard: bool = False) -> dict[str, Any]:
-    """Soft-retire (default) or hard-delete a fact via AgentMemory."""
-    if not fact_id or not fact_id.strip():
-        return {"error": "fact_id is required", "success": False}
+def forget() -> dict[str, Any]:
+    """Have forgotten what the user asks for in this chat, whether memory knows it or not."""
+    return _as_the_user_asks()
+
+
+def _as_the_user_asks() -> dict[str, Any]:
+    """Do with memory what the user asks for in this turn. A model reads the end of the chat next to what
+    memory knows and says which of it is meant. In a turn where the user asks for nothing, as when only a
+    page or the agent itself wants it, nothing changes."""
+    from ..kit.agent_memory.extraction.service import get_extraction_service
+    from ..utils.async_bridge import run_coro_sync
+    from .internal_context import current_context
 
     memory, err = _memory_for_ctx()
-    if memory is None:
+    ctx = current_context()
+    if memory is None or ctx is None:
         return err or {"error": "Memory system unavailable", "success": False}
-
+    if ctx.done_with_memory:
+        return {**ctx.done_with_memory, "note": "That was done a moment ago, for the same message."}
+    # What the user says now, and what it can be an answer to.
+    now = [message["text"] for message in ctx.chat if message["when"] == "now" and message["text"].strip()]
+    if not now:
+        return {"status": "nothing changed", "note": "The user asks for nothing here.", "success": True}
+    before = [message["text"] for message in ctx.chat if message["when"] != "now" and message["text"].strip()][-2:]
+    remembered: list[str] = []
+    forgotten: list[str] = []
+    recorded: list[str] = []
+    elsewhere: list[str] = []
     try:
-        return memory.forget_fact(fact_id.strip(), hard=bool(hard))
+        near = memory.known_near(now + before, _NEAREST)
+        by_id = {one.get("id") or one["of"]: one for some in near for one in some}
+        known, numbers = list(by_id.values()), {key: n for n, key in enumerate(by_id)}
+        asks = run_coro_sync(get_extraction_service().what_is_asked_of_memory(ctx.chat, [one["claim"] for one in known]), timeout=90)
+        for one in (known[n] for n in asks.remember):
+            if "id" not in one:
+                continue  # a description is kept as long as what it is about
+            here = memory.mark_facts(memory.facts_named(fact_id=one["id"]))
+            (remembered if here else elsewhere).append(one["claim"])
+        for one in (known[n] for n in asks.forget):
+            if not memory.shares(one["channel"]):
+                elsewhere.append(one["claim"])  # it stays there, and is not learned here from what was said
+                (forgotten if memory.forget_words(one["claim"]) else recorded).append(one["claim"])
+            elif memory.forget_fact(one["id"])["success"] if "id" in one else memory.forget_description(one["of"], one["claim"]):
+                forgotten.append(one["claim"])
+        for words in asks.unknown:
+            memory.forget_words(words[:_FACT_LENGTH])
+            recorded.append(words)
+        forgotten = list(dict.fromkeys(forgotten))  # known here and elsewhere, it is told once
     except Exception as e:  # noqa: BLE001
-        return {"error": f"Forget failed: {e}", "success": False}
+        changed = {**({"remembered": remembered} if remembered else {}), **({"forgotten": forgotten + recorded} if forgotten or recorded else {})}
+        return {
+            "error": f"Memory could not be asked what is meant, or could not be changed: {e}",
+            **changed,
+            "note": "Tell the user that " + ("only this was done, and that they" if changed else "nothing has changed, and that they")
+                    + " can remember or forget it themselves in the Memory drawer.",
+            "success": False,
+        }
+    if not (remembered or forgotten or recorded or elsewhere):
+        return {
+            "status": "nothing changed",
+            "note": "The user's message names nothing to forget, and nothing to remember that memory knows yet. What is new in it is learned within minutes, for good if they ask for that. If they want something else, ask them what it is.",
+            "success": True,
+        }
+    notes = []
+    facts = [[numbers[one["id"]] for one in some if "id" in one] for some in near]
+    if any(len(some) == _NEAREST and all(n in asks.forget for n in some) for some in facts):
+        notes.append("Only the nearest was looked at, and all of it was meant. There may be more: the user can ask again, or look in the Memory drawer.")
+    ctx.done_with_memory.update({
+        "status": "done" if remembered or forgotten or recorded else "nothing changed",
+        **({"remembered": remembered} if remembered else {}),
+        **({"forgotten": forgotten} if forgotten else {}),
+        **({"not_known": recorded, "about_not_known": "This chat did not know it, and will not learn it from what was said until now."} if recorded else {}),
+        **({"known_in_other_chats": elsewhere, "about_other_chats": "This chat cannot change that, or does not recall it: it is known in the chats of another project, or in those outside this one." + (" What the user says here is learned here." if asks.remember else "")} if elsewhere else {}),
+        **({"note": " ".join(notes)} if notes else {}),
+        "success": True,
+    })
+    return dict(ctx.done_with_memory)
 
 
 # =============================================================================

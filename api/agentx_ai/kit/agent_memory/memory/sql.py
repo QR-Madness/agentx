@@ -15,6 +15,16 @@ from sqlalchemy.orm import Session
 
 _ITERATIVE_SCAN = text("SET LOCAL hnsw.iterative_scan = relaxed_order")
 
+# The memory that a chat in `channel` shares: its own channel, and every one outside projects.
+# What another project has learned by itself is that project's own.
+SHARED_WITH = "({f}channel = :channel OR NOT starts_with({f}channel, '_project_'))"
+# Whose forgetting counts for what is learned in `channel`. What is learned outside projects comes to
+# all of them, so there it counts what any of them has forgotten.
+COUNTS_FOR = "({f}channel = :channel OR NOT starts_with({f}channel, '_project_') OR NOT starts_with(CAST(:channel AS text), '_project_'))"
+
+# When the fact `f` was said: with its message, and where that is gone, when it was stored.
+SAID_AT = "COALESCE((SELECT t.timestamp FROM memory_turns t WHERE t.user_id = f.user_id AND t.id = f.source_turn_id), f.created_at)"
+
 
 def require_user(user_id: str | None) -> str:
     """The owner of a row or a query. The memory tables have no rows without

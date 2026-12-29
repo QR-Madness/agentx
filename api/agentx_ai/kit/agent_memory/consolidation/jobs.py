@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
 from typing import Any, NamedTuple, TYPE_CHECKING, cast
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from uuid import uuid4
 import logging
 import json
@@ -15,7 +15,8 @@ from ..connections import get_postgres_session, RedisConnection
 from ..embedding_queue import _is_transient
 from ..embeddings import get_embedder
 from ..config import get_settings
-from ..extraction.service import get_extraction_service
+from ..extraction.service import ForgottenCheckFailed, get_extraction_service
+from ..memory.semantic import ALIKE, MARKED
 from ..models import Entity, compute_claim_hash, is_report
 from .metrics import ConsolidationMetrics
 
@@ -59,35 +60,110 @@ def _of_another_time(claim: str, temporal_context: str | None, fact: dict[str, A
     works there" is stored as "works there", with a past time."""
     return (
         compute_claim_hash(claim) == compute_claim_hash(fact["claim"])
-        and (temporal_context or "current") != (fact["temporal_context"] or "current")
+        and (temporal_context == "past") != (fact["temporal_context"] == "past")
     )
 
 
 def _nearly_the_same(
-    store: ConsolidationStore,
-    claim_embedding: list[float],
-    user_id: str,
-    channel: str,
-    threshold: float,
-    said_at: datetime | None = None,
+    store: ConsolidationStore, claim_embedding: list[float], user_id: str, channel: str, threshold: float,
 ) -> list[dict[str, Any]]:
     """
-    The facts that say nearly the same as a claim: those that score above `threshold`,
-    nearest first, those included that were forgotten since `said_at` (``forgotten`` says which).
+    The facts in use that say nearly the same as a claim: those that score above `threshold`,
+    nearest first.
 
-    The claim may repeat one of them, or say something else that sounds alike: another
-    value ("on Tuesday", "on Wednesday"), another thing ("a cat", "a dog"). Vectors do not
-    tell these apart, `ExtractionService.check_contradictions` does.
+    Whether one is repeated is the model's to say (`check_contradictions`): "on Tuesday"
+    and "on Wednesday" score far above any threshold that catches a repetition. When the
+    search fails there is none, so that a new fact is still stored.
     """
     try:
-        return store.similar_facts(claim_embedding, user_id, channel, threshold, 3, forgotten=True, said_at=said_at)
+        return store.similar_facts(claim_embedding, user_id, channel, threshold, 3)
     except Exception as e:
-        logger.warning(
-            f"Semantic duplicate check failed [{type(e).__name__}]: {e}. "
-            f"If the memory tables are missing, apply the schema: task db:migrate:pg "
-            f"(agentx migrate in the container)"
-        )
+        logger.warning(f"Semantic duplicate check failed: {e}")
         return []
+
+
+async def _says_what_was_forgotten(
+    store: ConsolidationStore, extraction_service, claim: str, embedding: list[float], user_id: str,
+    channel: str, metrics: ConsolidationMetrics, said_at: datetime | None = None, seen: list[str] | None = None,
+) -> str | None:
+    """The fact that the user has had forgotten since `said_at` (without a time: ever) and that a claim
+    says, in its words, in others or with more. When the model gives no clear answer, what sounds like it
+    counts; when it can't be asked, not at the second try either, `ForgottenCheckFailed` is raised.
+
+    What the claim was compared with goes into `seen`. The user may have more forgotten while the
+    model thinks, so this looks again until there is nothing new."""
+    seen = [] if seen is None else seen
+    while forgotten := store.forgotten_facts(embedding, user_id, channel, ALIKE, said_at, seen):
+        for fact in forgotten:
+            if compute_claim_hash(fact["claim"]) == compute_claim_hash(claim):
+                return fact["id"]
+        metrics.contradiction_calls += 1
+        alike = [fact["claim"] for fact in forgotten]
+        try:
+            says = await extraction_service.says_again(claim, alike)
+        except ForgottenCheckFailed:
+            says = await extraction_service.says_again(claim, alike)
+        if says is not False:
+            return forgotten[0]["id"]
+        seen += [fact["id"] for fact in forgotten]
+    return None
+
+
+def _stands_in(name: Any, sentences: list[str]) -> bool:
+    """Whether a name stands as a word in one of the sentences, whatever its case."""
+    words = str(name or "").strip()
+    return bool(words) and any(re.search(rf"(?<!\w){re.escape(words)}(?!\w)", said, re.IGNORECASE) for said in sentences)
+
+
+async def _leave_out_what_was_forgotten(
+    memory: AgentMemory, store: ConsolidationStore, extraction_service, found: Any, user_id: str, channel: str,
+    metrics: ConsolidationMetrics, turns: list[dict[str, Any]] | None = None,
+) -> None:
+    """Take from what was found in `turns` what the user has had forgotten since they were said: the claims,
+    the descriptions and the relations that say it. Without `turns` it counts whenever it was forgotten: no
+    agent brings it back. "Sister of" says what "User's sister is Ada" says, so whoever is named by what is
+    left out, or by what was forgotten, gets neither a description nor a relation.
+
+    Each claim that stays keeps what it was compared with (``checked``), so that nobody is asked twice.
+    Raises `ForgottenCheckFailed` when the model can't be asked."""
+    times = {turn.get("id"): _said_at(turn) for turn in turns or []}
+    said = [time for time in times.values() if time]
+    last = max(said, default=None)  # no forgetting lies between the messages that are read together
+    gone = [claim for claim, at in memory.semantic.forgotten_claims(user_id, channel, to_learn=True) if last is None or at >= last]
+    if not gone:
+        return
+
+    async def says_it(sentence: str, said_at: datetime | None, seen: list[str]) -> bool:
+        try:
+            vector = get_embedder().embed([sentence], timeout=_BG_EMBED_TIMEOUT_S)[0]
+        except Exception:  # noqa: BLE001
+            _require_embedder()
+            return False  # it fails for its own sake, and is not learned either
+        return bool(await _says_what_was_forgotten(store, extraction_service, sentence, vector, user_id, channel, metrics, said_at, seen))
+
+    stays = []
+    for fact in found.facts:
+        claim, seen = fact.get("claim"), []
+        if claim and await says_it(claim, times.get(fact.get("source_turn_id")) or last, seen):
+            gone.append(claim)
+            gone += [name for name in fact.get("entity_names") or [] if isinstance(name, str) and name.strip().lower() not in _THE_USER]
+            metrics.duplicates_skipped += 1
+            continue
+        fact["checked"] = seen
+        stays.append(fact)
+    found.facts = stays
+    for entity in found.entities:
+        name, description = entity.get("name"), entity.get("description")
+        if description and (_stands_in(name, gone) or await says_it(f"{name}: {description}", last, [])):
+            entity["description"] = None
+            if str(name).strip().lower() not in _THE_USER:
+                gone.append(str(name))
+    found.relationships = [r for r in found.relationships if not any(
+        str(r.get(end)).strip().lower() not in _THE_USER and _stands_in(r.get(end), gone) for end in ("source", "target"))]
+
+
+# Every claim names the user: that says nothing about whom it is about.
+_THE_USER = frozenset({"user", "the user"})
 
 
 def _get_contradiction_candidates(
@@ -205,6 +281,7 @@ def _handle_user_correction(
     user_id: str,
     channel: str,
     turn: dict[str, Any],
+    forgotten: str | None = None,
 ) -> bool:
     """
     Handle a user correction by finding and superseding the original fact.
@@ -216,6 +293,7 @@ def _handle_user_correction(
         user_id: User ID
         channel: Memory channel
         turn: The message that corrects it
+        forgotten: The fact that says the corrected value and was forgotten since, if there is one
 
     Returns:
         True if a fact was superseded
@@ -247,10 +325,11 @@ def _handle_user_correction(
     if store.said_later(original_fact["id"], user_id, said_at):
         return False  # an older message is read late: the fact is the newer word
     known = _known_word_for_word(store, correction.corrected_claim, user_id, channel, said_at) if correction.corrected_claim else None
-    if known:
+    there = forgotten or (known["id"] if known else None)
+    if there:
         # The new value is in use already, or it was replaced or forgotten since. The old one is wrong all the same.
-        store.said_again(known["id"], turn.get("id"), user_id, channel)
-        memory.semantic.retire_fact(original_fact["id"], known["id"], user_id, channel, said_at)
+        store.said_again(there, turn.get("id"), user_id, channel)
+        memory.semantic.retire_fact(original_fact["id"], there, user_id, channel, said_at)
         return True
     logger.info(f"Found fact to correct: {original_fact['claim'][:50]}...")
 
@@ -280,16 +359,22 @@ def _handle_user_correction(
     return False
 
 
-def _apply_correction(
-    memory: AgentMemory, store: ConsolidationStore, correction, user_id: str, channel: str,
+async def _apply_correction(
+    memory: AgentMemory, store: ConsolidationStore, extraction_service, correction, user_id: str, channel: str,
     turn: dict[str, Any], conv_id: str, metrics: ConsolidationMetrics, errors: list[str],
 ) -> bool:
     """`_handle_user_correction`, with a second try when it fails. Raises when the embedder is
     silent: then the messages wait. One that fails twice fails for its own sake."""
-    failure: Exception | None = None
+    claim, failure = correction.corrected_claim, None
     for _ in range(2):
         try:
-            return _handle_user_correction(memory, store, correction, user_id, channel, turn)
+            forgotten = await _says_what_was_forgotten(
+                store, extraction_service, claim, get_embedder().embed([claim], timeout=_BG_EMBED_TIMEOUT_S)[0],
+                user_id, channel, metrics, _said_at(turn),
+            ) if claim else None
+            return _handle_user_correction(memory, store, correction, user_id, channel, turn, forgotten)
+        except ForgottenCheckFailed:
+            raise  # nobody could say whether it may be learned: the message waits
         except Exception as e:  # noqa: BLE001
             failure = e
             _require_embedder()
@@ -306,6 +391,7 @@ def _handle_contradiction(
     contradiction,
     user_id: str,
     channel: str,
+    salience: float = 0.5,
 ) -> str:
     """
     Handle a contradiction between a new fact and an existing fact.
@@ -317,6 +403,7 @@ def _handle_contradiction(
         contradiction: ContradictionResult with resolution
         user_id: User ID
         channel: Memory channel
+        salience: The salience of a fact that takes the old one's place
 
     Returns:
         Action taken: 'superseded', 'skipped', 'flagged', 'stored'
@@ -334,6 +421,7 @@ def _handle_contradiction(
                 source="extraction",
                 source_turn_id=fact_dict.get("source_turn_id"),
                 temporal_context=fact_dict.get("temporal_context"),
+                salience=salience,
             )
 
             embedder = get_embedder()
@@ -1039,6 +1127,9 @@ class _FactStoreResult:
     skipped_duplicates: int = 0
     contradictions_found: int = 0
     skipped_contradictions: int = 0
+    # Messages that wait for the next pass, and why: something in them could not be checked. None when
+    # nobody knows which message it came from.
+    unread: dict[str | None, str] = field(default_factory=dict)
 
 
 def _outside_extracts(records: list[Any], what: str = "conversation") -> list[Any]:
@@ -1092,13 +1183,15 @@ def _fetch_pending_conversations(
 
 
 def _assemble_windows(
-    turns: list[dict[str, Any]], max_tokens: int, max_turns: int,
+    turns: list[dict[str, Any]], max_tokens: int, max_turns: int, forgotten: Sequence[datetime] = (),
 ) -> list[list[dict[str, Any]]]:
     """Greedy token/turn-budgeted window assembly (pure, order-preserving).
 
     Never splits a turn; a single turn over the token budget becomes its own
     window. Sized so worst-case extraction JSON stays inside the combined
-    stage's output cap.
+    stage's output cap. What was said before the user had something forgotten
+    (`forgotten`: when) and what was said after that are read separately: a
+    description comes from the whole window.
     """
     from ....tokens import estimate_tokens
 
@@ -1107,8 +1200,10 @@ def _assemble_windows(
     current_tokens = 0
     for turn in turns:
         turn_tokens = estimate_tokens(turn.get("content") or "")
+        before, now = _said_at(current[-1]) if current else None, _said_at(turn)
+        apart = before and now and any(before <= at < now for at in forgotten)
         if current and (current_tokens + turn_tokens > max_tokens
-                        or len(current) >= max_turns):
+                        or len(current) >= max_turns or apart):
             windows.append(current)
             current, current_tokens = [], 0
         current.append(turn)
@@ -1218,11 +1313,17 @@ async def _extract_windowed(
 
     # Correction detection stays per-turn (identical semantics to the legacy path).
     if settings.correction_detection_enabled:
-        for turn in kept:
+        for turn in list(kept):
             correction = await extraction_service.check_correction(turn["content"])
             metrics.correction_calls += 1
             if correction.is_correction:
-                if _apply_correction(memory, store, correction, user_id, channel, turn, conv_id, metrics, errors):
+                try:
+                    applied = await _apply_correction(memory, store, extraction_service, correction, user_id, channel, turn, conv_id, metrics, errors)
+                except ForgottenCheckFailed as e:
+                    out.extraction_failed = str(e)
+                    kept.remove(turn)  # it waits, and the others do not
+                    continue
+                if applied:
                     out.corrections_applied += 1
                     metrics.corrections_applied += 1
                 # Still extract from the turn — it may have new info
@@ -1232,7 +1333,8 @@ async def _extract_windowed(
         return out
 
     windows = _assemble_windows(
-        kept, settings.extraction_window_max_tokens, settings.extraction_window_max_turns)
+        kept, settings.extraction_window_max_tokens, settings.extraction_window_max_turns,
+        [at for _, at in memory.semantic.forgotten_claims(user_id, channel, to_learn=True)])
     overview = _get_conversation_overview(conv_id)
     name_by_agent = {a.get("agent_id"): a.get("name") for a in (roster or [])}
     registry_entities: dict[str, dict[str, Any]] = {}
@@ -1289,6 +1391,12 @@ async def _extract_windowed(
             out.extraction_failed = result.error or "no usable answer"
             logger.warning(f"Extraction failed for window in {conv_id}: {result.error}")
             return
+        if result.is_relevant:
+            try:
+                await _leave_out_what_was_forgotten(memory, store, extraction_service, result, user_id, channel, metrics, window)
+            except ForgottenCheckFailed as e:
+                out.extraction_failed = str(e)  # what is new would be lost, so this window waits
+                return
         # The window extracted cleanly (relevant or not) → its turns are poured
         # over exactly once; mark them so they're never re-consolidated.
         out.processed_turn_ids.extend(t["id"] for t in window if t.get("id"))
@@ -1331,7 +1439,12 @@ async def _extract_per_turn(
             correction = await extraction_service.check_correction(content)
             metrics.correction_calls += 1
             if correction.is_correction:
-                if _apply_correction(memory, store, correction, user_id, channel, turn, conv_id, metrics, errors):
+                try:
+                    applied = await _apply_correction(memory, store, extraction_service, correction, user_id, channel, turn, conv_id, metrics, errors)
+                except ForgottenCheckFailed as e:
+                    out.extraction_failed = str(e)
+                    continue  # this message waits
+                if applied:
                     out.corrections_applied += 1
                     metrics.corrections_applied += 1
                 # Still extract from the turn - it may have new info
@@ -1362,6 +1475,13 @@ async def _extract_per_turn(
             out.extraction_failed = combined_result.error or "no usable answer"
             logger.warning(f"Extraction failed for turn in {conv_id}: {combined_result.error}")
             continue  # Skip this turn but continue with others
+
+        if combined_result.is_relevant:
+            try:
+                await _leave_out_what_was_forgotten(memory, store, extraction_service, combined_result, user_id, channel, metrics, [turn])
+            except ForgottenCheckFailed as e:
+                out.extraction_failed = str(e)
+                continue  # this message waits
 
         # Extracted cleanly (relevant or not) → mark it processed-once.
         if turn.get("id"):
@@ -1457,7 +1577,11 @@ async def _store_facts_with_verification(
     The newest word counts: ``said_at`` is when the message with the fact was said. What was
     replaced or forgotten before then can be said again, and a fact never takes the place of one
     that was said later, in whatever order the messages are read. Without ``said_at`` it is new. A
-    known fact that is said again is as new as the message that says so."""
+    known fact that is said again is as new as the message that says so.
+
+    A claim that the user asked to keep (``remember``) becomes a key fact, or marks the known fact that
+    it repeats. One that says what the user has had forgotten since is left out, in whatever words the
+    check recognizes it; when that check fails, the messages wait."""
     settings = get_settings()
     res = _FactStoreResult()
 
@@ -1501,6 +1625,8 @@ async def _store_facts_with_verification(
             fact_memory, fact_channel = route(fact_dict)
             fact_entity_map = entity_maps.setdefault(fact_channel, {})
             said_at = fact_dict.get("said_at")
+            wanted = str(fact_dict.get("remember")).lower() == "true"
+            salience = MARKED if wanted else 0.5
 
             # The known fact that extraction says this claim refines, if it is in scope, in
             # use and not the newer word.
@@ -1521,11 +1647,45 @@ async def _store_facts_with_verification(
 
             # === Layer 1a: exact hash duplicate check (no LLM) ===
             known = _known_word_for_word(store, claim, user_id, fact_channel, said_at)
+            if known and known["in_use"] and not refined and not store.said_later(known["id"], user_id, said_at):
+                # "No longer works there" about a fact in the same words, which the model did not name.
+                same = fact_memory.semantic.get_fact_by_id(known["id"], user_id)
+                if same and _of_another_time(claim, fact_dict.get("temporal_context"), same):
+                    refined, refines_id = same, same["id"]
             if known and not (refined and _of_another_time(claim, fact_dict.get("temporal_context"), refined)):
                 store.said_again(known["id"], fact_dict.get("source_turn_id"), user_id, fact_channel)
+                if wanted:
+                    fact_memory.mark_facts(fact_memory.facts_named(claim))
                 res.skipped_duplicates += 1
                 metrics.duplicates_skipped += 1
                 logger.debug(f"Skipping hash duplicate: {claim[:50]}...")
+                continue
+
+            # Embedding needed for what follows; usually pre-batched above.
+            # NB: learn_fact re-embeds the claim internally — that second call is
+            # a dispatcher-cache hit, so don't "optimize" the cache away.
+            claim_embedding = claim_vectors.get(claim)
+            if claim_embedding is None:
+                claim_embedding = embedder.embed_single(claim)
+
+            seen: list[str] = fact_dict.get("checked") or []
+
+            async def forgotten(
+                claim: str = claim, embedding: list[float] = claim_embedding, said_at: datetime | None = said_at, seen: list[str] = seen,
+                channel: str = fact_channel,
+            ) -> bool:
+                """Whether the user has had this forgotten, meanwhile or in another project: a claim about the
+                agent goes to its own channel, which all of them share."""
+                if not await _says_what_was_forgotten(
+                    store, extraction_service, claim, embedding, user_id, channel, metrics, said_at, seen,
+                ):
+                    return False
+                res.skipped_duplicates += 1
+                metrics.duplicates_skipped += 1
+                logger.debug("Skipping a claim that says what was forgotten")
+                return True
+
+            if await forgotten():
                 continue
 
             # === Layer 1b: LLM-supplied refinement ===
@@ -1540,7 +1700,7 @@ async def _store_facts_with_verification(
                         'resolution': 'prefer_new',
                         'reason': 'llm_refinement',
                     })(),
-                    user_id, fact_channel,
+                    user_id, fact_channel, salience,
                 )
                 res.fact_count += 1
                 metrics.facts_stored += 1
@@ -1548,17 +1708,10 @@ async def _store_facts_with_verification(
                 logger.info(f"Refined fact {refines_id} via llm_refinement: {claim[:50]}...")
                 continue
 
-            # Embedding needed for layers 1b + 2; usually pre-batched above.
-            # NB: learn_fact re-embeds the claim internally — that second call is
-            # a dispatcher-cache hit, so don't "optimize" the cache away.
-            claim_embedding = claim_vectors.get(claim)
-            if claim_embedding is None:
-                claim_embedding = embedder.embed_single(claim)
-
             # 1c. Facts that say nearly the same (no LLM). What becomes of the claim is
             # decided below, by the model.
             near = _nearly_the_same(
-                store, claim_embedding, user_id, fact_channel, settings.semantic_duplicate_threshold, said_at,
+                store, claim_embedding, user_id, fact_channel, settings.semantic_duplicate_threshold,
             )
 
             # === Layer 2: Semantic Search for Contradiction Candidates (no LLM) ===
@@ -1584,26 +1737,33 @@ async def _store_facts_with_verification(
                         new_confidence=fact_dict.get("confidence"),
                     )
                     metrics.contradiction_calls += 1
+                    # That took a while.
+                    if await forgotten():
+                        continue
 
             # Nearly the same counts as a repetition when the model says so, and when nobody can tell.
-            if near and (verdict is None or not verdict.success or verdict.repeated_fact_id):
-                if verdict and verdict.repeated_fact_id:
-                    store.said_again(verdict.repeated_fact_id, fact_dict.get("source_turn_id"), user_id, fact_channel)
+            # What the user wants remembered marks the fact that it repeats, and is stored without one.
+            repeated = verdict.repeated_fact_id if verdict is not None else None
+            if near and (verdict is None or not verdict.success or repeated) and (
+                not wanted or (repeated and fact_memory.mark_facts(fact_memory.facts_named(fact_id=repeated)))
+            ):
+                if repeated:
+                    store.said_again(repeated, fact_dict.get("source_turn_id"), user_id, fact_channel)
                 res.skipped_duplicates += 1
                 metrics.duplicates_skipped += 1
                 metrics.semantic_duplicates_skipped += 1
                 logger.debug(f"Skipping semantic duplicate: {claim[:50]}...")
                 continue
 
-            # A forgotten fact can be repeated, but there is nothing in it to contradict. An
-            # answer that names no fact settles nothing: the new one is stored.
-            settled = {None, *(fact["id"] for fact in near if fact["forgotten"])}
-            if verdict is not None and verdict.has_contradiction and verdict.contradicting_fact_id not in settled:
+            # An answer that names no fact settles nothing: the new one is stored.
+            if verdict is not None and verdict.has_contradiction and verdict.contradicting_fact_id:
                 res.contradictions_found += 1
                 metrics.contradictions_found += 1
                 if store.said_later(verdict.contradicting_fact_id, user_id, said_at):
                     verdict = verdict.model_copy(update={"resolution": "prefer_old"})
-                action = _handle_contradiction(fact_memory, store, fact_dict, verdict, user_id, fact_channel)
+                elif wanted and verdict.resolution == "prefer_old":
+                    verdict = verdict.model_copy(update={"resolution": "flag_review"})  # the user has just asked for it
+                action = _handle_contradiction(fact_memory, store, fact_dict, verdict, user_id, fact_channel, salience)
                 if action == "skipped":
                     res.skipped_contradictions += 1
                     continue
@@ -1626,6 +1786,7 @@ async def _store_facts_with_verification(
                 source_turn_id=fact_dict.get("source_turn_id"),
                 entity_ids=entity_ids if entity_ids else None,
                 temporal_context=fact_dict.get("temporal_context"),
+                salience=salience,
             )
             res.fact_count += 1
             metrics.facts_stored += 1
@@ -1639,6 +1800,9 @@ async def _store_facts_with_verification(
                 if res.stored_fact_ids:
                     store.link_facts_to_conversation(conv_id, res.stored_fact_ids, user_id=user_id)
                 raise
+            if isinstance(e, ForgottenCheckFailed):  # nobody could say whether it may be learned
+                res.unread[fact_dict.get("source_turn_id")] = str(e)
+                continue
             logger.warning(f"Failed to store fact: {e}")
             metrics.storage_errors += 1
             errors.append(f"fact:{conv_id}:{e}")
@@ -1809,6 +1973,11 @@ async def _consolidate_user_conversation(
         user_id, channel, conv_id, metrics, errors,
     )
     store.drop_what_is_known_again(user_id)
+    if fact_result.unread:
+        errors.append(f"extraction:{conv_id}:{next(iter(fact_result.unread.values()))}")
+        extracted.processed_turn_ids = [
+            turn_id for turn_id in extracted.processed_turn_ids if None not in fact_result.unread and turn_id not in fact_result.unread
+        ]
 
     rel_count = _link_facts_and_relationships(
         store, conv_id, fact_result.stored_fact_ids, extracted.relationships,
@@ -1932,6 +2101,14 @@ async def _consolidate_assistant_conversation(
             unread = result.error or "no usable answer"
             continue  # leave unmarked → retries next sweep
 
+        if result.is_relevant:
+            try:
+                # Whenever it was forgotten: it may be in the answer that confirms it.
+                await _leave_out_what_was_forgotten(memory, store, extraction_service, result, user_id, active_channel, metrics)
+            except ForgottenCheckFailed as e:
+                unread = str(e)
+                continue  # leave unmarked → retries next sweep
+
         # Extracted cleanly → this assistant turn is poured over exactly once.
         if turn_id:
             processed_ids.append(turn_id)
@@ -1990,15 +2167,23 @@ async def _consolidate_assistant_conversation(
             fact_memory, fact_channel = route(fact_dict)
             fact_entity_map = entity_maps.setdefault(fact_channel, {})
 
-            if _known_word_for_word(store, claim, user_id, fact_channel):
+            known = _known_word_for_word(store, claim, user_id, fact_channel)
+            if known and known["in_use"]:
                 continue
 
-            entity_ids = _resolve_fact_entity_ids(
-                fact_memory, store, fact_dict.get("entity_names", []),
-                fact_entity_map, user_id, fact_channel, conv_id, metrics,
-            )
-
             try:
+                # No agent brings back what the user has had forgotten, whenever it says it: it may be
+                # in the answer that confirms the forgetting.
+                if known or await _says_what_was_forgotten(
+                    store, extraction_service, claim, memory.embedder.embed_single(claim), user_id, fact_channel, metrics,
+                    seen=fact_dict.get("checked"),
+                ):
+                    continue
+
+                entity_ids = _resolve_fact_entity_ids(
+                    fact_memory, store, fact_dict.get("entity_names", []),
+                    fact_entity_map, user_id, fact_channel, conv_id, metrics,
+                )
                 fact_memory.learn_fact(
                     claim=claim,
                     source="self_extraction",
@@ -2014,6 +2199,9 @@ async def _consolidate_assistant_conversation(
                 except _NotAnswering:  # this message and those after it wait
                     _finalize_turns([done for done in processed_ids if done != turn_id])
                     raise
+                if isinstance(e, ForgottenCheckFailed):  # nobody could say whether it may be learned: this message waits
+                    unread, processed_ids = str(e), [done for done in processed_ids if done != turn_id]
+                    continue
                 logger.warning(f"Self-extraction fact storage failed: {e}")
                 errors.append(f"self_fact:{conv_id}:{e}")
 

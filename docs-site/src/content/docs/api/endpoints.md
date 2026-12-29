@@ -1667,7 +1667,7 @@ Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (p
 | `/api/memory/entities/{entity_id}` | GET | Single entity detail |
 | `/api/memory/facts/{fact_id}` | GET | Single fact detail |
 | `/api/memory/facts/{fact_id}/remember` | POST | Make a fact a key fact ("remember this"), and bring it back if it was forgotten; `{to?}` clamped to [0,1] |
-| `/api/memory/facts/{fact_id}/forget` | POST | Forget a fact — soft-retire (default) or `{hard:true}` to delete |
+| `/api/memory/facts/{fact_id}/forget` | POST | Forget a fact and what says the same, in its channel and all outside projects (default), or delete it and its copies (`{hard:true}`) |
 | `/api/memory/facts/{fact_id}/entities` | POST/DELETE | Link/unlink an entity to a fact (`{entity_id}`, ABOUT edge); returns the fact's updated `{id,name,type}` entity list |
 | `/api/memory/facts/{fact_id}/provenance` | GET | Where the fact was learned (origin conversation + turn snippet) |
 | `/api/memory/consolidate/stream` | GET | Consolidation progress via SSE |

@@ -133,15 +133,23 @@ _RULE_TRIGGERS = re.compile(
 )
 
 
+# "Forget that I prefer …" takes a rule back; "don't forget that I prefer …" states one, and so does
+# what follows in a clause of its own ("I forget things, so always …").
+_TAKEN_BACK = re.compile(
+    r"(?<!n't )(?<!n’t )(?<!\bdont )(?<!\bnot )(?<!\bnever )\bforget\b(?:(?!\b(?:and|but|so|then)\b)[^.!?,;:\n])*$", re.IGNORECASE,
+)
+
+
 def detect_explicit_rule(message: str) -> str | None:
     """Return the rule clause if a message states a standing rule/preference, else None.
 
     Heuristic only (no LLM): matches imperative/preference phrasing and returns the
-    clause from the trigger to the end of its sentence (capped at 500 chars).
+    clause from the trigger to the end of its sentence (capped at 500 chars). What the
+    user asks to have forgotten is no rule.
     """
     if not message:
         return None
-    m = _RULE_TRIGGERS.search(message)
+    m = next((m for m in _RULE_TRIGGERS.finditer(message) if not _TAKEN_BACK.search(message[:m.start()])), None)
     if not m:
         return None
     # Clause = from the trigger phrase to the next sentence boundary (or end).

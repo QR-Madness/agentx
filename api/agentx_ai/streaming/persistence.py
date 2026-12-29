@@ -161,6 +161,10 @@ def build_steer_turns(
     return turns
 
 
+# How a specialist's report begins. An agent reads it as a user message, and the user has not said it.
+REPORT_HEADER = "[Work Order Report"
+
+
 def build_work_order_report_turns(
     conv_id: str,
     reports: list[dict],

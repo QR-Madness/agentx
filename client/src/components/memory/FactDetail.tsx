@@ -358,8 +358,7 @@ export function FactDetail({
             <div className="delete-confirm">
               <AlertTriangle size={14} />
               <span>
-                Forget this fact? It goes out of use, and you find it under “Forgotten”.
-                {fact.channel !== '_global' && ' If “All chats” has it too, forget it there as well.'}
+                Forget this fact? It goes out of use in every chat that shares it, and you find it under “Forgotten”.
               </span>
               <Button variant="secondary" onClick={handleForget} disabled={forgetting}>
                 {forgetting ? 'Forgetting...' : <><Check size={14} /> Confirm</>}

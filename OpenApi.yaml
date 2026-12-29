@@ -4859,9 +4859,11 @@ paths:
       summary: Forget a fact (soft-retire by default)
       description: >-
         Soft mode (default) retires the fact from recall and keeps it on record
-        with its provenance; the returned fact carries `forgotten_at`. On the
-        current store it is also marked `temporal_context: past` with its
-        confidence and salience lowered. `hard: true` deletes it permanently.
+        with its provenance; the returned fact carries `forgotten_at`. What says the
+        same goes with it, in the fact's own channel and in all outside projects.
+        Forgetting covers what was said until then: a later message can bring the
+        fact back. `hard: true` deletes the fact and its copies permanently. What
+        another project has learned by itself stays.
       parameters:
         - $ref: '#/components/parameters/FactId'
       requestBody:

@@ -113,20 +113,26 @@ async def build_and_cache_user_recap(
         facts, _ = memory.semantic.list_facts(
             user_id=user_id, channel=channel, offset=0, limit=max_facts, min_confidence=0.3, state="in_use",
         )
+        forgotten = memory.semantic.forgotten_claims(user_id, channel, to_learn=True)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"recap: facts unavailable: {e}")
-        facts = []
+        return None
 
     if not user_msgs and not facts:
         return None
 
     fact_lines = "\n".join(f"- {f.get('claim', '')}" for f in facts if f.get("claim"))
     msg_lines = "\n".join(
-        f"- {(t.get('content') or '')[:300]}" for t in user_msgs if t.get("content")
+        f"- {_day_and_time(t.get('timestamp'))}{(t.get('content') or '')[:300]}" for t in user_msgs if t.get("content")
     )
+    # The messages may still say what the user has had forgotten since.
+    said = [t["timestamp"] for t in user_msgs if t.get("timestamp")]
+    gone = [f"- {_day_and_time(at)}{claim}" for claim, at in forgotten if said and at >= min(said)]
     material = "\n\n".join(filter(None, [
         f"Known facts:\n{fact_lines}" if fact_lines else "",
         f"Recent user messages:\n{msg_lines}" if msg_lines else "",
+        "The user had this forgotten at the time given. Leave it out, unless they say it again later:\n" + "\n".join(gone)
+        if gone else "",
     ]))
 
     from ...providers.registry import get_registry
@@ -162,4 +168,14 @@ async def build_and_cache_user_recap(
     if not summary:
         return None
     set_cached_recap(user_id, channel, summary)
+    # Something may have been forgotten while the model wrote, and this recap may say it. Looked at
+    # after the recap is kept: a forgetting that comes later still drops it (`forget_words`).
+    if memory.semantic.forgotten_claims(user_id, channel, to_learn=True) != forgotten:
+        drop_cached_recaps(user_id)
+        return None
     return summary
+
+
+def _day_and_time(at: datetime | None) -> str:
+    """The day and time of something said or forgotten, for the front of its line."""
+    return f"[{at:%Y-%m-%d %H:%M}] " if at else ""

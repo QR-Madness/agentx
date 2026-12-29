@@ -72,12 +72,11 @@ describe('The page of a fact', () => {
     expect([offered(/^Remember$/), offered(/^Remembered$/)]).toEqual([true, false]);
   });
 
-  it.each([['_default', true], ['_global', false]])('asks before it forgets a fact in %s', (channel, copied) => {
-    show({ channel });
+  it('asks before it forgets a fact', () => {
+    show({ channel: '_default' });
     fireEvent.click(screen.getByRole('button', { name: /^Forget$/ }));
-    const question = screen.getByText(/^Forget this fact\?/);
-    expect(question).toHaveTextContent('It goes out of use, and you find it under “Forgotten”.');
-    expect(question.textContent?.includes('If “All chats” has it too, forget it there as well.')).toBe(copied);
+    expect(screen.getByText(/^Forget this fact\?/)).toHaveTextContent('It goes out of use in every chat that shares it, and you find it under “Forgotten”.');
+    expect(forget).not.toHaveBeenCalled();
   });
 
   it('says nothing about the state of a fact in use, and keeps it when the server refuses', async () => {

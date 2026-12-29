@@ -50,7 +50,7 @@ from sqlalchemy import text
 from ..models import Entity
 from ..query_utils import convert_all_datetimes
 from .scope import user_scope
-from .sql import embedder_name, nearest_rows, require_user, similarity, texts, vector_literal
+from .sql import COUNTS_FOR, SAID_AT, embedder_name, nearest_rows, require_user, similarity, texts, vector_literal
 
 # The turn markers the sweep stamps: the only names `mark_turns` takes.
 TURN_MARKERS = frozenset({"consolidated", "self_consolidated"})
@@ -85,11 +85,9 @@ _LEGACY_FACT = text(rf"""
      {_THE_LAST_WORD}
 """)  # noqa: S608 — a constant
 
-# A fact was said when its message was, and where that is gone, when it was stored.
-_SAID_AT = "COALESCE((SELECT t.timestamp FROM memory_turns t WHERE t.user_id = f.user_id AND t.id = f.source_turn_id), f.created_at)"
 # What an agent said is no later word than the user's.
 _SAID_LATER = text(f"""
-    SELECT {_SAID_AT} > CAST(:said_at AS timestamptz)
+    SELECT {SAID_AT} > CAST(:said_at AS timestamptz)
       FROM memory_facts f
      WHERE f.id = :fact_id AND f.source IS DISTINCT FROM 'self_extraction'
 """)  # noqa: S608 — a constant
@@ -101,7 +99,7 @@ _SAID_AGAIN = text(f"""
       JOIN memory_turns said ON said.user_id = known.user_id AND said.id = :turn_id
      WHERE known.id = :fact_id AND f.user_id = known.user_id AND {_LIVE.format(f='f.')}
        AND (f.id = known.id OR (f.claim_hash = known.claim_hash AND (f.channel = :channel OR NOT starts_with(f.channel, '_project_'))))
-       AND f.source IS DISTINCT FROM 'self_extraction' AND said.timestamp > {_SAID_AT}
+       AND f.source IS DISTINCT FROM 'self_extraction' AND said.timestamp > {SAID_AT}
 """)  # noqa: S608 — a constant
 
 # A forgotten fact that is known again in the same words, from what was said since. What it had
@@ -227,6 +225,7 @@ _MARK_TURNS = text("""
             OR encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = seen.digest)
 """)
 
+
 # A conversation has turns of both kinds, so it keeps a coarse mark for each.
 _MARK_USER_SWEEP = text("UPDATE memory_conversations SET consolidated = NOW() WHERE id = :conv_id")
 _MARK_ASSISTANT_SWEEP = text(
@@ -311,31 +310,44 @@ class ConsolidationStore:
         return [{**row, "similarity_score": 1.0} for row in rows]
 
     def similar_facts(
-        self, embedding: list[float], user_id: str, channel: str, threshold: float,
-        limit: int, *, forgotten: bool = False, said_at: datetime | None = None,
+        self, embedding: list[float], user_id: str, channel: str, threshold: float, limit: int,
     ) -> list[dict[str, Any]]:
-        """Those of the user's `limit` nearest facts in reach that score above
+        """Those of the user's `limit` nearest live facts in reach that score above
         `threshold` against `embedding`, nearest first: ``id``, ``claim``,
-        ``confidence``, ``temporal_context``, ``forgotten``, ``similarity_score``.
-        Superseded facts are left out, and forgotten ones unless `forgotten`: then
-        those that were forgotten since `said_at` count too, and all without a time."""
-        live = f"superseded_at IS NULL AND {_REPEATED}" if forgotten else _LIVE.format(f="")
+        ``confidence``, ``temporal_context``, ``similarity_score``."""
         with user_scope(require_user(user_id)) as session:
             nearest = nearest_rows(
                 session,
                 table="memory_facts",
-                columns="id, claim, confidence, temporal_context, forgotten_at",
-                where=f" AND {live} AND {_REACH.format(f='')}",
-                params={"channel": channel, **({"said_at": said_at} if forgotten else {})},
+                columns="id, claim, confidence, temporal_context",
+                where=f" AND {_LIVE.format(f='')} AND {_REACH.format(f='')}",
+                params={"channel": channel},
                 embedding=embedding,
                 limit=limit,
             )
-        found = []
-        for row in nearest:
-            score, forgotten_at = similarity(row.pop("distance")), row.pop("forgotten_at")
-            if score > threshold:
-                found.append({**row, "forgotten": forgotten_at is not None, "similarity_score": score})
-        return found
+        scored = [{"similarity_score": similarity(row.pop("distance")), **row} for row in nearest]
+        return [row for row in scored if row["similarity_score"] > threshold]
+
+    def forgotten_facts(
+        self, embedding: list[float], user_id: str, channel: str, likeness: float,
+        said_at: datetime | None = None, seen: list[str] | None = None, limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Those of the user's `limit` nearest forgotten facts, of all that count for what is learned in
+        `channel`, that are at least so like `embedding` (a plain cosine), nearest first: ``id`` and
+        ``claim``. With `said_at` only what was forgotten since. Those in `seen` are left out."""
+        with user_scope(require_user(user_id)) as session:
+            nearest = nearest_rows(
+                session,
+                table="memory_facts",
+                columns="id, claim",
+                where=f" AND forgotten_at IS NOT NULL AND {COUNTS_FOR.format(f='')}"
+                      " AND (CAST(:said_at AS timestamptz) IS NULL OR forgotten_at >= :said_at)"
+                      " AND id <> ALL(CAST(:seen AS text[]))",
+                params={"channel": channel, "said_at": said_at, "seen": texts(seen)},
+                embedding=embedding,
+                limit=limit,
+            )
+        return [row for row in nearest if 1.0 - row.pop("distance") >= likeness]
 
     def recent_facts(self, user_id: str, channel: str, limit: int) -> list[dict[str, Any]]:
         """The user's newest live facts in reach: ``id``, ``claim``, ``confidence``,

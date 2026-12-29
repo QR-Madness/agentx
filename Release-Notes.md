@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.371 -->
+<!-- release-version: 0.21.372 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -37,6 +37,6 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **Claude and OpenAI work again with your own key** — each message is answered, and sent once.
 - **Turns and plans are recorded reliably** — delegating keeps earlier turns; a plan closes its own goal.
 - **Settings** — asks for a default model once a provider connects; audio, speech and Web Search lists save.
-- **Memory keeps what you say** — short messages count; the newest word wins; no unrelated fact is replaced.
+- **Memory keeps what you say** — the newest word wins, and an agent can be told to forget.
 - **The release bundle starts again**, and its databases listen locally only: take its files.
 - **Security updates** — DOMPurify, Tauri, torch, Django, PyJWT and PDF reading; some connectors ask for a sign-in.

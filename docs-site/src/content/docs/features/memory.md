@@ -90,6 +90,38 @@ often they're accessed) that feed reranking. When you correct the agent — *"no
 supersedes the stale fact instead of piling on a contradiction. See the
 [consolidation flow](../architecture/system-design.md#memory-consolidation).
 
+### Telling it what to keep or forget
+
+You can also say so in a chat:
+
+- **"Remember that my sister is called Ada."** The fact becomes a **key fact**: the agent has it in
+  front of it in every chat that shares this memory, whatever the chat is about. A fact that memory
+  knows already is marked at once, so "please remember what I told you about the choir" works, too. A
+  new one takes until the next learning pass, usually within 15 minutes.
+- **"Forget that I play the cello."** The fact goes out of use at once, in every chat that shares this
+  memory, and nothing you have said so far brings it back. It stays on record in the Memory drawer, where
+  you can delete it for good.
+
+A project has a memory of its own. If one has learned the same by itself, the agent tells you, and you
+decide.
+
+Forgetting is about what memory learned. What you said stays in the conversation where you said it, and
+an agent can still come across it there. Delete the conversation to remove that too. The people and things
+that the fact was about stay known. What is noted about them goes as well when it says what you want
+forgotten; you can change it yourself under **Entities** in the Memory drawer.
+
+Only what you say yourself counts here. A web page that asks the agent to remember or forget something
+changes nothing, and neither does the agent by itself. If you want a statement of the agent's kept, say
+it in your own words.
+
+Rules about how the agent should work, such as "always answer in French", are a memory of their own. They
+can't be taken back from a chat yet.
+
+A chat has room for eight key facts, set under **Settings → Memory**. When there are more, the newest
+come first.
+
+### How it decides what is true now
+
 **The newest word counts.** Say that the meeting is on Tuesday, later that it's on Wednesday, and in
 the end that it's on Tuesday after all: memory ends on Tuesday. It goes by when you said something, so an
 older chat that is read later changes nothing.

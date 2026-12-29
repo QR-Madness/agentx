@@ -15,7 +15,7 @@ import logging
 import os
 import re
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel
 
@@ -110,6 +110,19 @@ _STAGE_MEMBERS: dict[str, str] = {
     "combined": "combined_extraction",
     "procedural": "procedural_distill",
 }
+
+
+class MemoryRequest(NamedTuple):
+    """What the user asks of memory: the places of the known facts that are to be remembered for good
+    and of those to be forgotten, and sentences for what to forget that no known fact says."""
+
+    remember: list[int]
+    forget: list[int]
+    unknown: list[str]
+
+
+class ForgottenCheckFailed(Exception):
+    """Nobody can say whether a claim tells what the user had forgotten: the model can't be asked."""
 
 
 class ExtractionService:
@@ -474,6 +487,44 @@ class ExtractionService:
         except Exception as e:
             logger.warning(f"Contradiction check failed: {e}")
             return ContradictionResult(success=False, error=str(e))
+
+    async def says_again(self, claim: str, forgotten: list[str]) -> bool | None:
+        """Whether a claim tells what one of these facts says, in other words, with more or as part
+        of more: facts that the user had memory forget. None when the answer is unclear. Raises
+        `ForgottenCheckFailed` when the model can't be asked. The user has asked for this one, so it
+        does not depend on the detection of contradictions."""
+        prompt = get_prompt_loader().get(
+            "extraction.forgotten", claim=claim, forgotten="\n".join(f"- {fact}" for fact in forgotten),
+        )
+        try:
+            provider, model_id, temperature, max_tokens = self._get_provider_for_stage('contradiction')
+            result = await self._complete_with_room(
+                provider, [Message(role=MessageRole.USER, content=prompt)], model_id, temperature, max_tokens)
+        except Exception as e:
+            raise ForgottenCheckFailed(f"The check against what was forgotten failed: {e}") from e
+        answers = re.findall(r"\bANSWER\s*:\W*(YES|NO)\b", parse_output(result.content).content, re.IGNORECASE)
+        return answers[-1].upper() == "YES" if answers else None
+
+    async def what_is_asked_of_memory(self, chat: list[dict[str, str]], known: list[str]) -> MemoryRequest:
+        """What the user asks for now to have remembered or forgotten. `chat` has the last messages, each
+        with ``role``, ``text`` and ``when`` ("earlier" or "now"). Raises when no answer could be had."""
+        prompt = get_prompt_loader().get(
+            "extraction.memory_request", chat=json.dumps(chat, ensure_ascii=False, indent=1),
+            facts="\n".join(f"{number}. {claim}" for number, claim in enumerate(known, 1)) or "(nothing near)",
+        )
+        provider, model_id, temperature, max_tokens = self._get_provider_for_stage('contradiction')
+        result = await self._complete_with_room(
+            provider, [Message(role=MessageRole.USER, content=prompt)], model_id, temperature, max_tokens)
+        found = re.findall(r"\{[^{}]*\}", parse_output(result.content).content)
+        answer = json.loads(found[-1]) if found else None
+        if not isinstance(answer, dict):
+            raise ValueError("the model gave no answer")
+
+        def places(which: str) -> list[int]:
+            return list(dict.fromkeys(n - 1 for n in answer.get(which) or [] if isinstance(n, int) and 0 < n <= len(known)))
+
+        forget, words = places("forget"), [" ".join(w.split()) for w in answer.get("unknown") or [] if isinstance(w, str)]
+        return MemoryRequest([n for n in places("remember") if n not in forget], forget, [w for w in dict.fromkeys(words) if w])
 
     def _apply_confidence_calibration(self, facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """

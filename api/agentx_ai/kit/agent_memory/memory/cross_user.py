@@ -59,6 +59,7 @@ from sqlalchemy.orm import Session
 from ..connections import get_postgres_session
 from ..models import compute_claim_hash
 from .scope import MEMORY_TABLES, system_scope, user_scope
+from .semantic import ALIKE
 from .sql import embedder_name, require_user, texts, vector_literal
 
 if TYPE_CHECKING:
@@ -192,7 +193,12 @@ _RESET_CONVERSATIONS = text("""
 _RESET_TURNS = text("UPDATE memory_turns SET consolidated_at = NULL WHERE consolidated_at IS NOT NULL")
 
 _PROMOTABLE_ENTITIES = text("""
-    SELECT e.user_id, e.id, e.name, e.type, e.description, e.salience, e.access_count,
+    SELECT e.user_id, e.id, e.name, e.type, e.salience, e.access_count,
+           -- It may say in short what the user has had forgotten about the same person or thing.
+           CASE WHEN EXISTS (
+               SELECT 1 FROM memory_facts gone
+                WHERE gone.user_id = e.user_id AND gone.forgotten_at IS NOT NULL
+                  AND position(lower(e.name) IN lower(gone.claim)) > 0) THEN NULL ELSE e.description END AS description,
            e.channel AS source_channel, mentions.conv_count
       FROM memory_entities e
       JOIN LATERAL (
@@ -226,7 +232,7 @@ _CREATE_GLOBAL_ENTITY = text("""
         (user_id, id, name, type, aliases, description, salience, channel, access_count,
          promoted_from, promoted_at, embedding, embedder)
     SELECT :user_id, :id, :name, COALESCE(CAST(:type AS text), src.type, 'Concept'),
-           COALESCE(src.aliases, '{}'), COALESCE(CAST(:description AS text), src.description),
+           COALESCE(src.aliases, '{}'), CAST(:description AS text),
            :salience, '_global', 0, ARRAY[CAST(:source AS text)], NOW(), src.embedding, src.embedder
       FROM (SELECT 1) AS one
       LEFT JOIN memory_entities src ON src.id = CAST(:source_id AS text)
@@ -249,15 +255,20 @@ _GLOBAL_FACT_WITH_CLAIM = text("""
      ORDER BY confidence DESC, id
      LIMIT 1
 """)
-# What was replaced or forgotten outside projects since then is not to be known in every chat again
-# because a project still has it.
-_OUT_OF_USE_SINCE = text("""
+# What was replaced outside projects, or forgotten anywhere, since then is not to be known in every chat
+# again because a project still has it. What sounds like something forgotten counts too: nobody is asked
+# here, and a fact that is not promoted is still known where it was said. An agent's own words bring back
+# nothing that was forgotten, whenever they were said.
+_SAME_WORDS = "(gone.claim_hash = f.claim_hash OR lower(btrim(gone.claim)) = lower(btrim(f.claim)))"
+_OUT_OF_USE_SINCE = text(f"""
     SELECT 1 FROM memory_facts f
-      JOIN memory_facts gone ON gone.user_id = f.user_id AND NOT starts_with(gone.channel, '_project_')
-                            AND (gone.claim_hash = f.claim_hash OR lower(btrim(gone.claim)) = lower(btrim(f.claim)))
-     WHERE f.id = :fact_id AND GREATEST(gone.superseded_at, gone.forgotten_at) >= CAST(:said_at AS timestamptz)
+      JOIN memory_facts gone ON gone.user_id = f.user_id
+     WHERE f.id = :fact_id AND (
+           (gone.forgotten_at >= CASE WHEN f.source = 'self_extraction' THEN '-infinity' ELSE CAST(:said_at AS timestamptz) END
+            AND ({_SAME_WORDS} OR (gone.embedder = f.embedder AND 1 - (gone.embedding <=> f.embedding) >= {ALIKE})))
+        OR (gone.superseded_at >= CAST(:said_at AS timestamptz) AND NOT starts_with(gone.channel, '_project_') AND {_SAME_WORDS}))
      LIMIT 1
-""")
+""")  # noqa: S608 — a constant; values are bound
 # What a rebuild keeps on record: what the user has had forgotten, and what that had replaced. The next
 # sweep reads every message again, and would learn both anew.
 _KEPT_FACTS = """
@@ -281,7 +292,10 @@ _CREATE_GLOBAL_FACT = text("""
          access_count, salience, temporal_context, promoted_from, promoted_at, embedding, embedder)
     SELECT :user_id, :id, :claim, :claim_hash, :confidence,
            COALESCE(CAST(:fact_source AS text), src.source, 'promotion'), src.source_turn_id,
-           '_global', 0, COALESCE(src.salience, 0.5), src.temporal_context,
+           '_global', 0,
+           -- What somebody marked in a project is a key fact there, not in every chat.
+           CASE WHEN starts_with(src.channel, '_project_') THEN LEAST(src.salience, 0.5)
+                ELSE COALESCE(src.salience, 0.5) END, src.temporal_context,
            ARRAY[CAST(:source_channel AS text)], NOW(), src.embedding, src.embedder
       FROM (SELECT 1) AS one
       LEFT JOIN memory_facts src ON src.id = CAST(:source_id AS text)
@@ -698,7 +712,8 @@ class CrossUserStore:
         return dict(row) if row else None
 
     def out_of_use_since(self, fact_id: str, said_at: datetime, user_id: str | None = None) -> bool:
-        """Whether what this fact of the user's says was replaced or forgotten outside projects since `said_at`."""
+        """Whether what this fact of the user's says was replaced outside projects, or forgotten anywhere,
+        since `said_at`."""
         with user_scope(require_user(user_id)) as session:
             gone = session.execute(_OUT_OF_USE_SINCE, {"fact_id": fact_id, "said_at": said_at})
             return gone.first() is not None
