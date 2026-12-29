@@ -32,8 +32,7 @@
    shrink_fn, mandatory)` and one allocator decides what fits — so a growing sidecar can no longer
    silently shrink the transcript (recall now yields to history). Per-block allocation report = the
    Context Inspector's data seam (logged). Settings: `salient_core_*`. **Follow-ups:** migrate the
-   `agent/core.py` + `alloy/executor.py` context builders to native ledger blocks (they keep the
-   byte-identical `assemble_turn_context` wrapper for now); surface the allocation report as a real
+   `alloy/executor.py` context builder to ledger blocks; surface the allocation report as a real
    Context Inspector view.
 4. **Finish the reliability guarantees** — (a) ~~extend the Slice-5 model fallback to the remaining
    feature sites~~ **shipped `[v0.21.92]`**: every feature site now resolves via

@@ -17974,7 +17974,7 @@ class CrossEncoderLoaderTest(TestCase):
 @skipUnless(docker_services_running(), "Docker services not running")
 class MemoryScopeContractTest(TestCase):
     """Memory objects built for different scopes in one process each keep to their own: a plan's
-    goals are closed on the channel the plan recorded, and agents with different channels and
+    goals are closed on the channel they were opened on, and agents with different channels and
     agent ids each store their exchange under their own.
 
     Users, conversations and channels are minted; everything stored under them is removed when
@@ -18032,9 +18032,7 @@ class MemoryScopeContractTest(TestCase):
         memory.embedder = MagicMock(embed_single=MagicMock(return_value=EpisodicContractTest._direction(0)))
         return agent
 
-    def test_a_plans_goals_are_closed_through_a_memory_built_on_the_channel_the_plan_recorded(self):
-        from agentx_ai import views
-        from agentx_ai.agent import Agent, AgentConfig
+    def test_a_plans_goals_are_closed_through_a_memory_on_the_channel_they_were_opened_on(self):
         from agentx_ai.agent.planner import Subtask, SubtaskType, TaskComplexity, TaskPlan, TaskPlanner
         from agentx_ai.kit.memory_utils import get_agent_memory
 
@@ -18051,24 +18049,15 @@ class MemoryScopeContractTest(TestCase):
             ],
         ), opener.memory)
         self.addCleanup(self._wipe_goals)  # runs before the user is forgotten
-        self.assertEqual(plan.memory_channel, channel)
         assert plan.goal_id is not None
-        stored = TaskPlan.from_dict(json.loads(json.dumps(plan.to_dict())))  # as the plan state keeps it
 
         on_global = get_agent_memory(user_id=self.ada, conversation_id=conversation, channel="_global")
         assert on_global is not None
-        self.assertFalse(on_global.complete_goal(stored.goal_id, result="closed from _global"))
+        self.assertFalse(on_global.complete_goal(plan.goal_id, result="closed from _global"))
 
-        profile = MagicMock(allowed_tools=None, blocked_tools=[], agent_id="ash",
-                            memory_channel="_global", default_model=None)
-        closer = Agent(AgentConfig(
-            **{**views._resume_config_kwargs(stored, conversation, profile, model="m", use_memory=True), "enable_tools": False},
-            user_id=self.ada,
-        )).memory
-        assert closer is not None
-        self.assertEqual(closer.channel, channel)
-        self.assertTrue(closer.complete_goal(stored.goal_id, result="2/2 steps completed"))
-        goal = closer.get_goal(stored.goal_id)
+        closer = self._agent(channel, "ash").memory
+        self.assertTrue(closer.complete_goal(plan.goal_id, result="2/2 steps completed"))
+        goal = closer.get_goal(plan.goal_id)
         assert goal is not None
         self.assertEqual((goal.status, goal.channel), ("completed", channel))
 

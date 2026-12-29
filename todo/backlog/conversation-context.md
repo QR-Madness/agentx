@@ -41,9 +41,9 @@
       gained a durable Postgres tier (`conversation_state` table, Alembic 0006) under the Redis hot
       cache: write-through on save, read-through + re-warm on a Redis miss — compaction coverage
       survives the 30-day TTL and a Redis wipe.
-- [ ] **Hydrate the Alloy / plan-executor paths** too — the streaming chat and the background
-      `Agent.chat` path now rehydrate + budget-fit; Alloy specialists are task-scoped by contract
-      (deliberate), but the plan-resume path still builds its own context.
+- [x] **Hydrate the Alloy / plan-executor paths** too — settled: every chat turn is `views.chat_turn`,
+      which rehydrates and budget-fits, and a plan runs inside of it; Alloy specialists are task-scoped by
+      contract (deliberate).
 - [x] **Digest expandability + >rehydrate-cap coverage** — shipped `[v0.21.205]`. The digest is a
       summary, not the record: `read_conversation(conversation_id="current", center_turn=N)` now pulls the
       verbatim turns behind it — served from the durable transcript (`conversation_logs` via

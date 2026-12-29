@@ -13,8 +13,8 @@ POST /api/agent/chat/stream
 
 See [API Endpoints: Chat (Streaming)](../api/endpoints.md#chat-streaming) for the full request/response reference.
 
-The body is the same as `POST /api/agent/chat` (`message` required; optional `session_id`,
-`model`, `profile_id`, `temperature`, `use_memory`). Two extras route the turn:
+The body is the same as that of `POST /api/agent/chat` (`message` required; optional `session_id`,
+`agent_profile_id`, `model`, `profile_id`, `temperature`, `use_memory`). Two more fields route the turn:
 
 - `workflow_id` — run a multi-agent [Agent Alloy](../features/multi-agent.md) workflow.
 - `target_agent_id` — route the turn to a specific agent by its Docker-style `agent_id`.
@@ -106,9 +106,10 @@ See [API Endpoints: List Detached Runs](../api/endpoints.md#list-detached-runs) 
 `runs` powers recovery surfaces (an inbox, a conversation picker) that offer to re-attach runs
 whose owning tab was closed. Cancellation is checked at event boundaries.
 
-## Prefer polling?
+## Prefer one response, or polling?
 
-For long jobs where you don't need live tokens, queue the turn instead and poll:
+When you don't need live tokens and can wait, `POST /api/agent/chat` plays the same turn and answers
+once it has ended. For long jobs, queue the turn instead and poll:
 
 ```
 POST /api/chat/background            → { "job_id": "…", "status": "queued" }

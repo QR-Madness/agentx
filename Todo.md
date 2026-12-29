@@ -11,7 +11,7 @@
 editing it; it stops, and puts `uv.lock` back, if your uv is older than the one that wrote the lock,
 since an older uv rewrites it in an older format). Completed work is tagged inline with the version it shipped in, e.g. `[v0.20.1]`.
 Bump the version when a unit of work completes — patch for additive/back-compat features, and
-bump `protocol_version` only on breaking API changes. Current: **0.21.367** (protocol 1).
+bump `protocol_version` only on breaking API changes. Current: **0.21.368** (protocol 1).
 Two pull requests written in parallel claim the same number, and the later one takes the next:
 `task versions:resolve` settles it when the merge conflicts, and CI's version check
 (`scripts/check_pr_version.py`) catches it when git merges the two silently.
@@ -46,7 +46,7 @@ Two pull requests written in parallel claim the same number, and the later one t
 | File | Contents |
 |------|----------|
 | [completed.md](todo/phases/completed.md) | Archived/complete phase stubs — **11** (deferred items), **12** (docs), **13** (UX overhaul), **14** (context gating), **17** (server management) |
-| [phase-15-plan-execution.md](todo/phases/phase-15-plan-execution.md) | Plan Execution — core complete; deferred follow-ups (parallel subtasks, Alloy resume, mid-tool cancel) |
+| [phase-15-plan-execution.md](todo/phases/phase-15-plan-execution.md) | Plan Execution — core complete; deferred follow-ups (parallel subtasks, mid-tool cancel) |
 | [phase-16-multi-agent.md](todo/phases/phase-16-multi-agent.md) | Multi-Agent + Ambassador — 16.x deferred, 16.6 foundation, **16.7 Ambassador v2** (the live planning) |
 | [phase-18-ux-memory.md](todo/phases/phase-18-ux-memory.md) | UX Improvements & Memory Tuning — prompt stack, ambassador-as-kind, profile control-center |
 | [phase-19-cloud-operation.md](todo/phases/phase-19-cloud-operation.md) | Cloud Operation ("cloud mainframe") — deployment shapes, memory-bundle ingest, tenancy, cost model |

@@ -155,25 +155,6 @@ describe('chat error → settings fix', () => {
     expect(messages.at(-1)).toMatchObject({ type: 'assistant', content: 'Both readings hold.' });
   });
 
-  it('clears its toast when a resumed plan gets going', () => {
-    const { attachNext, emit } = failTurn({ error: NO_MODEL, code: 'no_model_chosen' }, vi.fn());
-    attachNext('run-resume');
-    // A resumed run opens with plan_resumed rather than start, also sent once
-    // its model resolved.
-    expect(emit('plan_resumed', {
-      plan_id: 'plan-1',
-      task: 'Weigh two readings of the same passage',
-      subtask_count: 2,
-      complexity: 'moderate',
-      completed_count: 1,
-      progress: 0.5,
-      subtasks: [
-        { subtask_id: 0, description: 'State each reading', type: 'analysis', status: 'complete', result_preview: '' },
-        { subtask_id: 1, description: 'Compare their support', type: 'analysis', status: 'pending', result_preview: '' },
-      ],
-    })).toEqual([]);
-  });
-
   it('offers no button where Settings cannot be opened', () => {
     const { toast } = failTurn({ error: NO_MODEL, code: 'no_model_chosen' });
     expect(toast.action).toBeUndefined();

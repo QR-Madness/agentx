@@ -6,8 +6,7 @@ It reads two durable sources for a session and prints them side by side:
 
   1. Redis plan state (``PlanStateStore``): overall status, per-subtask status,
      completed/total counts, the cancel flag, remaining TTL, and a ``resumable``
-     verdict. This is what the resume endpoint + the in-conversation resume nudge
-     read.
+     verdict. This is what the in-conversation offer to resume reads.
   2. PostgreSQL ``conversation_logs`` rows for the session: turn_index, role,
      content length, and whether the row carries a ``plan`` metadata card. This
      is what conversation *restore* reads — if these rows are missing, the
@@ -80,7 +79,7 @@ class Command(BaseCommand):
         if not data:
             return None
         # `data` is a Redis hash with flat subtask:* fields; surface the digest
-        # plus the derived resumable/ttl verdicts the resume path relies on.
+        # plus the derived resumable/ttl verdicts the offer to resume relies on.
         subtasks = {}
         for key, value in data.items():
             k = key.decode() if isinstance(key, bytes) else key

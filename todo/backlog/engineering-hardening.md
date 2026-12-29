@@ -112,16 +112,11 @@
       reads (`plan_executor.py` `_completed_count`/`_subtask_status`/`_resume_plan_summary`/synthesis/
       dependency-skip + the byte-identical `views.py` plan-card duplicate) now route through them, and the
       two duplicated plan-card builders collapsed into one `build_plan_card`. **Deferred (own pass):** the
-      *authoritative `status` field on `Subtask`* — the result string still carries the sentinel (it's the
-      in-memory encoding bridged to Redis by `plan_state._overlay_result`); making the field authoritative
-      means threading it through every mutation + the resume overlay + `to_dict`/`from_dict`, a riskier
-      change kept out of the housekeeping bundle.
-- [ ] **Unify the plan executor's sync/async engines (optional)** — `execute()` and `execute_streaming()`
-      duplicate the subtask loop (select → run → mark/handle-failure → safety-net → synthesize). Parity is
-      now restored (safety net mirrored), but the two skeletons can still drift. **2026-12-22:** the sync
-      `execute()` (+ `_execute_subtask_sync`/`_compose_answer_sync`) lost its only caller when `Agent.run`
-      and `/api/agent/run` were removed; only a test drives it now, so deleting the sync engine settles
-      this item.
+      *authoritative `status` field on `Subtask`* — the result string still carries the sentinel; making
+      the field authoritative means threading it through every mutation, a riskier change kept out of the
+      housekeeping bundle.
+- [x] **Unify the plan executor's sync/async engines** — **settled.** `execute_streaming()` is the only
+      engine: the sync `execute()` had no caller left and is gone.
 - [x] **Extend the universal model fallback to the remaining feature sites** — **shipped `[v0.21.92]`
       (Foundation #4a).** Routed the chat stream, reasoning (CoT/ToT/ReAct/Reflection), drafting
       (candidate + pipeline stages), `agent/planner.py`, `plan_executor.py`, `agent/core.py`,
@@ -157,7 +152,7 @@
 - [ ] **Retire dead/legacy context knobs** — now that assembly is token-based: `Session.auto_summarize_at`
       has a dead `pass` branch, `Session.max_messages` is a vestigial count cap, `ContextConfig` defaults
       are stale (`summary_model="gpt-3.5-turbo"`, unused `tokens_per_message_estimate`), and the old
-      `ContextManager.prepare_context` is superseded by `assemble_turn_context`. Prune them and make the
+      `ContextManager.prepare_context` is superseded by `assemble_ledger`. Prune them and make the
       budget-header nudge reference the configurable `context.verbatim_budget_ratio` (it hardcodes "70%").
 - [ ] **Proactive provider-health refresh for the fallback path** — `registry._provider_health` (used to
       skip a known-down provider) is only populated when something calls `/api/providers/health` (the

@@ -1,6 +1,6 @@
 """Agent lifecycle hooks — a seam between the agent and side-effecting consumers.
 
-The agent emits lifecycle events (turn stored, tool used, goal complete) and
+The agent emits lifecycle events (tool used, goal complete) and
 subscribers react. Today the only subscriber is ``MemoryRecorder``, which
 performs the memory writes that used to be scattered (with their own try/except)
 through the agent. Moving them here lets a second agent — or a future
@@ -16,10 +16,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from ..kit.agent_memory.models import Turn
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +45,6 @@ class AgentHooks:
         return None
 
     def on_task_error(self, outcome: TaskOutcome) -> None:
-        return None
-
-    def on_turn(self, turn: Turn) -> None:
         return None
 
     def on_goal_complete(
@@ -127,14 +121,6 @@ class MemoryRecorder(AgentHooks):
                 )
             except Exception as e:
                 logger.warning(f"Failed to update goal status: {e}")
-
-    def on_turn(self, turn: Turn) -> None:
-        """Store the turn. The position it arrives with (``turn.index``) is
-        ignored: the store appends it after the conversation's last turn."""
-        try:
-            self._memory.store_turn(turn)
-        except Exception as e:
-            logger.warning(f"Failed to store turn in memory: {e}")
 
     def on_goal_complete(
         self, goal_id: str, status: str, result: str | None = None

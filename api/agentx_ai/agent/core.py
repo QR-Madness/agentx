@@ -3,8 +3,10 @@ Core Agent implementation.
 
 The Agent class carries a conversation's model, tools and memory:
 - Model resolution (``resolve_model``)
-- Tool execution via MCP (``_complete_with_tools``)
-- Context and memory management (``chat``)
+- Tool access and execution via MCP (``_get_tools_for_provider``, ``_execute_tool_calls``)
+- Lifecycle events for memory (``hooks``)
+
+A chat turn itself is ``views.chat_turn``, which drives these pieces.
 """
 
 import json
@@ -12,18 +14,13 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel
-
 from ..exceptions import ModelNotFoundError, NoModelChosenError, NoProviderConnectedError
-from ..providers.base import CompletionResult, Message, MessageRole, ModelProvider, ToolCall
+from ..providers.base import Message, MessageRole, ModelProvider, ToolCall
 from ..providers.registry import get_registry, ProviderRegistry
 from ..kit.memory_utils import get_agent_memory
-from ..kit.agent_memory.models import Turn
 from .hooks import AgentHooks, MemoryRecorder
-from ..utils.async_bridge import run_coro_sync
 from .tool_output_compressor import get_compressor
 from .tool_output_storage import store_tool_output
 
@@ -31,6 +28,7 @@ if TYPE_CHECKING:
     from ..mcp.client import MCPClientManager
     from ..mcp.tool_executor import ToolInfo, ToolResult
     from .models import AgentProfile
+    from .session import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +67,8 @@ def resolve_agent_model(
     ``FLOOR_MODEL`` and marks it, so ``Agent.resolve_model`` can say where to
     choose one.
 
-    Streaming chat, plan resume, ``/api/agent/chat``, background chat jobs and
-    the ``get_agent`` singleton all build their agent's model here. Each used to
-    keep its own copy of the chain, and two of them left out the global default,
-    so they ran on the floor even when the user had chosen a model.
+    A chat turn (``views.chat_turn``) and the ``get_agent`` singleton take their
+    agent's model from here.
     """
     from ..config import get_config_manager
 
@@ -88,9 +84,8 @@ def resolve_agent_model(
 def tool_settings(profile: AgentProfile | None) -> dict[str, Any]:
     """The ``AgentConfig`` arguments that say which tools an agent may use, from its profile.
 
-    A chat turn (streamed, or a background job's), a resumed plan and a delegated run
-    take them from here, so that an agent has the same tools wherever it works. The agent
-    id is one of them: a server's whitelist goes by it.
+    A chat turn and a delegated run take them from here, so that an agent has the same
+    tools wherever it works. The agent id is one of them: a server's whitelist goes by it.
     """
     if profile is None:
         return {}
@@ -102,40 +97,6 @@ def tool_settings(profile: AgentProfile | None) -> dict[str, Any]:
     if profile.agent_id:
         settings["agent_id"] = profile.agent_id
     return settings
-
-
-class AgentStatus(str, Enum):
-    """Status of an agent task."""
-    IDLE = "idle"
-    COMPLETE = "complete"
-    FAILED = "failed"
-
-
-class AgentResult(BaseModel):
-    """Result of an agent task."""
-    task_id: str
-    status: AgentStatus
-    answer: str
-    # The conversation the turns are stored under (`chat()` only): the session id
-    # given, else the UUID of the session it made.
-    session_id: str | None = None
-    
-    # Parsed output components
-    thinking: str | None = None  # Extracted thinking/reasoning content
-    has_thinking: bool = False
-    
-    # Execution details
-    plan_steps: int = 0
-    reasoning_steps: int = 0
-    tools_used: list[str] = []
-    models_used: list[str] = []
-    
-    # Metrics
-    total_tokens: int = 0
-    total_time_ms: float = 0.0
-    
-    # Trace for debugging
-    trace: list[dict[str, Any]] | None = None
 
 
 @dataclass
@@ -152,10 +113,6 @@ class AgentConfig:
     default_model: str = ""
     # Set by __post_init__, never passed: True when default_model is the floor.
     model_is_floor: bool = field(default=False, init=False)
-    
-    # Behavior settings
-    max_iterations: int = 20
-    timeout_seconds: float = 300.0
     
     # Capabilities
     enable_memory: bool = True
@@ -182,10 +139,6 @@ class AgentConfig:
     user_message_cache_ttl: int = 3600  # TTL for cached user messages (1 hour default)
     user_message_preview_chars: int = 2000  # Chars to keep in context after caching
 
-    # Context settings
-    max_context_tokens: int = 8000
-    summarize_threshold: int = 6000
-    
     # Prompt settings
     prompt_profile_id: str | None = None  # Use default if None
     agent_id: str | None = None  # Human-friendly agent identifier for self-memory channel
@@ -207,9 +160,8 @@ class Agent:
     """
     AgentX Core Agent.
     
-    Holds one agent's model, tools and memory. The streaming chat path, plan
-    execution and Agent Teams specialists drive its pieces directly;
-    ``chat()`` is the non-streaming turn.
+    Holds one agent's model, tools and memory. A chat turn, plan execution and
+    Agent Teams specialists drive its pieces directly.
 
     Example usage:
         agent = Agent(AgentConfig(
@@ -217,18 +169,16 @@ class Agent:
             enable_tools=True,
         ))
 
-        result = agent.chat("Weigh two readings of the same evidence.")
+        provider, model_id, _ = agent.resolve_model()
     """
     
     def __init__(self, config: AgentConfig, *, registry: ProviderRegistry | None = None):
         self.config = config
-        self.status = AgentStatus.IDLE
 
         # Core components (lazy-loaded). An injected registry takes precedence;
         # the `registry` property falls back to get_registry() when None.
         self._registry: ProviderRegistry | None = registry
-        self._context_manager = None
-        self._session_manager = None
+        self._session_manager: SessionManager | None = None  # set by the chat turn it serves
         self._memory = None
         self._mcp_client = None
         self._offered: dict[str, ToolInfo] | None = None  # the tools the model was offered, by name
@@ -714,340 +664,11 @@ class Agent:
             f"[OUTPUT TRUNCATED - {original_len:,} chars total, showing first {max_chars:,}]"
         )
 
-    def _complete_with_tools(
-        self,
-        provider,
-        model_id: str,
-        messages: list[Message],
-        tools: list[dict[str, Any]] | None,
-        *,
-        max_context_tokens: int | None = None,
-        **kwargs: Any,
-    ) -> tuple[CompletionResult, list[str]]:
-        """
-        Call provider.complete() in a tool-use loop.
-
-        If the model returns tool_calls, execute them, append results to
-        messages, and call again — up to max_tool_rounds iterations.
-        ``max_context_tokens`` is the in-turn trajectory-compression ceiling;
-        callers that resolved the model's real window pass it (``chat()``),
-        others fall back to the conservative ``config.max_context_tokens``.
-
-        Returns:
-            (final CompletionResult, list of tool names used)
-        """
-        tools_used: list[str] = []
-        trajectory_limit = max_context_tokens or self.config.max_context_tokens
-        
-        for _ in range(self.config.max_tool_rounds):
-            # Provider.complete is async; bridge it to this sync path (the chat
-            # that does not stream). 10 min covers slow local models pulling tools.
-            result = run_coro_sync(
-                provider.complete(
-                    messages,
-                    model_id,
-                    tools=tools,
-                    tool_choice="auto" if tools else None,
-                    **kwargs,
-                ),
-                timeout=600.0,
-            )
-            
-            if not result.tool_calls:
-                return result, tools_used
-            
-            # Model wants to call tools — build assistant + tool messages
-            tools_used.extend(tc.name for tc in result.tool_calls)
-            
-            # Add the assistant message with tool_calls attached
-            messages.append(Message(
-                role=MessageRole.ASSISTANT,
-                content=result.content or "",
-                tool_calls=[
-                    {"id": tc.id, "type": "function",
-                     "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)}}
-                    for tc in result.tool_calls
-                ],
-            ))
-            
-            # Extract task context from last user message for compression
-            task_context = ""
-            for msg in reversed(messages):
-                if msg.role == MessageRole.USER:
-                    task_context = msg.content[:500]
-                    break
-
-            # Execute and append results
-            tool_messages = self._execute_tool_calls(result.tool_calls, task_context=task_context)
-            messages.extend(tool_messages)
-
-            logger.info(
-                f"Tool round: executed {len(result.tool_calls)} tools "
-                f"({', '.join(tc.name for tc in result.tool_calls)})"
-            )
-
-            # Trajectory compression: consolidate older rounds if context is growing large
-            from ..streaming.trajectory_compression import compress_trajectory
-            if compress_trajectory(
-                messages, trajectory_limit, task_context,
-                active_model=self.config.default_model,
-            ):
-                logger.info("Trajectory compressed, continuing with reduced context")
-
-        # Exhausted rounds — do one final call without tools
-        logger.warning(f"Reached max tool rounds ({self.config.max_tool_rounds})")
-        result = run_coro_sync(provider.complete(messages, model_id, **kwargs), timeout=600.0)
-        return result, tools_used
-
-    def chat(
-        self,
-        message: str,
-        session_id: str | None = None,
-        profile_id: str | None = None,
-        **kwargs: Any,
-    ) -> AgentResult:
-        """
-        Handle a conversational message.
-
-        Maintains context across messages within a session.
-
-        Args:
-            message: The user message
-            session_id: Optional session ID for context
-            profile_id: Optional prompt profile ID to use
-            **kwargs: Additional parameters
-
-        Returns:
-            AgentResult with the response
-        """
-        task_id = str(uuid.uuid4())[:8]
-        start_time = time.time()
-
-        # Get or create session — use the process-wide singleton so history
-        # survives across per-request Agent instances.
-        from .session import get_session_manager
-        self._session_manager = get_session_manager()
-
-        session = self._session_manager.get_or_create(session_id)
-        conversation_id = session_id or session.id
-
-        # Rehydrate a cold session (new process / evicted) from durable history
-        # before the new turn is appended. Idempotent — a no-op on an already-live
-        # or already-hydrated session — so it never clobbers in-process state.
-        # (The stream hydrates separately in views.py.)
-        try:
-            from .conversation_history import hydrate_session_from_history
-            hydrate_session_from_history(session, conversation_id, token_budget=10_000_000)
-        except Exception as _hy_err:  # pragma: no cover - DB offline
-            logger.debug(f"Session rehydration skipped: {_hy_err}")
-
-        # Update memory with conversation context if available
-        if self.memory:
-            self.memory.conversation_id = conversation_id
-
-        # Add user message to session (full message for history)
-        user_message = Message(role=MessageRole.USER, content=message)
-        session.add_message(user_message)
-
-        # Store user turn in memory (full message)
-        if self.hooks:
-            user_turn = Turn(
-                conversation_id=conversation_id,
-                index=len(session.get_messages()) - 1,
-                role="user",
-                content=message,
-            )
-            self._dispatch("on_turn", user_turn)
-
-        # Get context from session (excluding current message for the prompt)
-        context = session.get_messages()[:-1]
-
-        # Retrieve relevant memories for context injection
-        memory_bundle = None
-        if self.memory:
-            try:
-                memory_bundle = self.memory.recall(
-                    query=message,
-                    top_k=self.config.memory_top_k,
-                    time_window_hours=self.config.memory_time_window_hours,
-                )
-            except Exception as e:
-                logger.warning(f"Failed to retrieve memories: {e}")
-
-        try:
-            provider, model_id, _ = self.resolve_model()
-
-            # Budget-fit assembly (window-aware): this path previously dumped
-            # the ENTIRE rehydrated session into the prompt — a long resumed
-            # conversation could exceed the provider window outright. Resolve
-            # the model's real window (per-model overrides win, like the
-            # streaming path) and fit the recent verbatim tail; persisted
-            # compaction coverage (state digest / legacy summary) rides as a
-            # system block so aged-out turns stay represented.
-            from ..config import get_config_manager, get_context_limit_overrides
-            from ..providers.capabilities import CATALOG_WARM_TIMEOUT, warm_catalog_for
-
-            # Warm first, as the streaming path does: a registry reload leaves
-            # the catalog empty, and a cold read is the provider's fallback
-            # window (8192 for a 1M model) and tool support, not the model's.
-            try:
-                run_coro_sync(
-                    warm_catalog_for(provider, model_id),
-                    timeout=CATALOG_WARM_TIMEOUT + 5.0,
-                )
-            except Exception as e:  # noqa: BLE001 — a cold catalog must never fail the chat
-                logger.debug(f"[chat] catalog warm skipped: {e}")
-            caps = provider.get_capabilities(model_id)
-            overrides = get_context_limit_overrides(model_id, provider.name)
-            context_window = overrides.get("context_window") or caps.context_window
-            max_tokens = kwargs.get("max_tokens", 2000)
-
-            # Get system prompt from prompt manager
-            from ..prompts import get_prompt_manager
-            prompt_manager = get_prompt_manager()
-            system_prompt = prompt_manager.get_system_prompt(
-                profile_id=profile_id or self.config.prompt_profile_id,
-                with_tools=self.has_tools(),
-            )
-
-            system_blocks = [Message(
-                role=MessageRole.SYSTEM,
-                content=system_prompt or "You are a helpful AI assistant.",
-            )]
-            try:
-                from .conversation_state_storage import render_state_block
-                coverage = render_state_block(conversation_id)
-                if coverage:
-                    system_blocks.append(
-                        Message(role=MessageRole.SYSTEM, content=coverage)
-                    )
-            except Exception as st_err:  # pragma: no cover — Redis offline
-                logger.debug(f"State block skipped (chat path): {st_err}")
-            if session.summary:
-                system_blocks.append(Message(
-                    role=MessageRole.SYSTEM,
-                    content=f"Earlier conversation summary: {session.summary}",
-                ))
-
-            from .context import ContextManager, ContextConfig
-            if self._context_manager is None:
-                self._context_manager = ContextManager(ContextConfig())
-            cfg_mgr = get_config_manager()
-            messages = self._context_manager.assemble_turn_context(
-                system_blocks=system_blocks,
-                history=context,
-                new_message=Message(role=MessageRole.USER, content=self.message_for_model(message, session_id)),
-                context_window=context_window,
-                reserved_tokens=max_tokens + 2000,
-                verbatim_ratio=float(cfg_mgr.get("context.verbatim_budget_ratio", 0.9)),
-                recent_floor=int(cfg_mgr.get("context.recent_floor", 4)),
-            )
-
-            # Inject memories into context
-            if memory_bundle:
-                messages = self._context_manager.inject_memory(messages, memory_bundle)
-
-            logger.info(f"Agent chat {task_id} using {model_id}")
-
-            # Get MCP tools for function calling
-            tools = self._get_tools_for_provider()
-
-            result, tools_used = self._complete_with_tools(
-                provider,
-                model_id,
-                messages,
-                tools,
-                max_context_tokens=max(context_window - max_tokens - 2000, 4096),
-                temperature=kwargs.get("temperature", 0.7),
-                max_tokens=max_tokens,
-            )
-
-            # Parse output to extract thinking tags
-            from .output_parser import parse_output
-            parsed = parse_output(result.content)
-
-            answer = parsed.content
-            thinking = parsed.thinking
-            total_tokens = result.usage.get("total_tokens", 0) if result.usage else 0
-
-            # Add assistant response to session (store parsed content)
-            session.add_message(Message(role=MessageRole.ASSISTANT, content=answer))
-
-            # Post-turn compaction pre-warm — the SAME target gate as the
-            # streaming path — so a conversation held here keeps its digest
-            # fresh instead of growing until a later fit drops turns.
-            try:
-                from .session import compaction_uses_state
-                input_budget = min(
-                    int(context_window * float(
-                        cfg_mgr.get("context.verbatim_budget_ratio", 0.9))),
-                    context_window - (max_tokens + 2000),
-                )
-                threshold = int(input_budget * float(
-                    cfg_mgr.get("context.summary_trigger_ratio", 0.85)))
-                recent_floor = int(cfg_mgr.get("context.recent_floor", 4))
-                if threshold > 0:
-                    if compaction_uses_state(cfg_mgr):
-                        run_coro_sync(self._session_manager.maybe_compact_to_state(
-                            session.id, token_threshold=threshold,
-                            recent_floor=recent_floor,
-                        ))
-                    else:
-                        run_coro_sync(self._session_manager.maybe_update_summary(
-                            session.id, token_threshold=threshold,
-                            recent_floor=recent_floor,
-                        ))
-            except Exception as pw_err:  # noqa: BLE001 — never fail the turn
-                logger.debug(f"Compaction pre-warm skipped (chat path): {pw_err}")
-
-            total_time = (time.time() - start_time) * 1000
-
-            # Store assistant turn in memory
-            if self.hooks:
-                assistant_turn = Turn(
-                    conversation_id=conversation_id,
-                    index=len(session.get_messages()) - 1,
-                    role="assistant",
-                    content=answer,
-                    token_count=total_tokens,
-                    agent_id=self.config.agent_id,
-                    metadata={
-                        "model": model_id,
-                        "latency_ms": total_time,
-                        "task_id": task_id,
-                        "agent_name": self.config.name,
-                    }
-                )
-                self._dispatch("on_turn", assistant_turn)
-
-            return AgentResult(
-                task_id=task_id,
-                session_id=conversation_id,
-                status=AgentStatus.COMPLETE,
-                answer=answer,
-                thinking=thinking,
-                has_thinking=parsed.has_thinking,
-                tools_used=tools_used,
-                models_used=[self.config.default_model],
-                total_tokens=total_tokens,
-                total_time_ms=total_time,
-            )
-
-        except Exception as e:
-            logger.error(f"Agent chat {task_id} failed: {e}")
-            return AgentResult(
-                task_id=task_id,
-                session_id=conversation_id,
-                status=AgentStatus.FAILED,
-                answer=f"Sorry, I encountered an error: {str(e)}",
-                total_time_ms=(time.time() - start_time) * 1000,
-            )
-    
     def get_status(self) -> dict[str, Any]:
         """Get the current agent status."""
         return {
             "name": self.config.name,
-            "status": self.status.value,
+            "status": "idle",  # the shared agent runs no task of its own
             "config": {
                 "default_model": self.config.default_model,
                 "enable_memory": self.config.enable_memory,

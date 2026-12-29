@@ -21,6 +21,7 @@ from .streaming import (
     DEFAULT_MAX_TOOL_ROUNDS,
     REASONING_DEFAULT_OUTPUT_TOKENS,
     STREAM_CLOSE_DELAY,
+    TURN_STORING_SECONDS,
     estimate_tokens,
     resolve_with_priority,
 )
@@ -120,42 +121,6 @@ def _project_memory_channel(workspace_id, session_id):
     :func:`_resolve_project_channel_workspace`."""
     project_ws = _resolve_project_channel_workspace(workspace_id, session_id)
     return f"_project_{project_ws}" if project_ws else None
-
-
-def _resume_config_kwargs(plan, session_id, agent_profile, *, model, use_memory) -> dict:
-    """The ``AgentConfig`` keyword arguments a plan resume builds its agent with.
-
-    Model: request > profile > global default (settings) > the floor, the shared
-    agent chain (see agent_chat_stream: without the settings default an unset
-    profile falls to the LM Studio floor, and ``resolve_model`` to
-    NoModelChosenError). Tools and agent id come from the profile. The memory
-    channel is the plan's (:func:`_resume_memory_channel`), so the run closes
-    the plan's goals on the channel they were opened on.
-    """
-    from .agent import resolve_agent_model, tool_settings
-
-    config_kwargs: dict = {"enable_memory": use_memory, **tool_settings(agent_profile)}
-    resolved_model = resolve_agent_model(model, agent_profile)
-    if resolved_model:
-        config_kwargs["default_model"] = resolved_model
-    resume_channel = _resume_memory_channel(plan, session_id)
-    if resume_channel:
-        config_kwargs["memory_channel"] = resume_channel
-    return config_kwargs
-
-
-def _resume_memory_channel(plan, session_id):
-    """The memory channel a resumed plan runs on, or None for the config default.
-
-    The channel the plan's goals were opened on (``TaskPlan.memory_channel``)
-    wins, so the resumed run closes them and stores its synthesis on the
-    channel of the run that composed the plan. A plan that records none falls back to the
-    conversation's project channel, then to the default.
-    """
-    recorded = getattr(plan, "memory_channel", None)
-    if recorded:
-        return recorded
-    return _project_memory_channel(None, session_id)
 
 
 def _resolve_turn_workspace(workspace_id, conv_id):
@@ -695,21 +660,6 @@ def _persist_exchange(
         except Exception as _uerr:  # pragma: no cover - best-effort
             logger.debug(f"chat usage-ledger record skipped: {_uerr}")
     return stored
-
-
-def _persist_resumed_plan_turn(
-    memory, conv_id: str, content: str, *, metadata: dict, model, agent_id,
-) -> None:
-    """Store a resumed plan's synthesis as one assistant turn of the conversation
-    (none for blank content that carries no plan card). The store allocates the
-    turn's position, after the conversation's last turn."""
-    from .streaming.persistence import build_assistant_turn
-
-    turn = build_assistant_turn(
-        conv_id, content, 0, metadata=metadata, model=model, agent_id=agent_id,
-    )
-    if turn is not None:
-        memory.store_turn(turn)
 
 
 def _append_coverage_read_blocks(blocks: list, session) -> None:
@@ -2464,7 +2414,11 @@ def get_agent():
 
 @csrf_exempt
 def agent_chat(request):
-    """Handle a conversational message with the agent."""
+    """Answer a message in one response: a chat turn, played to its end.
+
+    The body is that of the chat stream. A turn that fails is an answer too: its `status`
+    is `failed`, `error` says why, and `answer` holds what there is of one.
+    """
     if request.method == 'OPTIONS':
         return JsonResponse({}, status=200)
 
@@ -2473,55 +2427,36 @@ def agent_chat(request):
 
     try:
         data = json.loads(request.body.decode('utf-8'))
-        message = data.get("message")
-        if not message:
-            return JsonResponse({'error': 'Missing required field: message'}, status=400)
-
-        session_id = data.get("session_id")
-        model = data.get("model")
-        profile_id = data.get("profile_id")  # Prompt profile to use
-        _temperature = data.get("temperature", 0.7)  # Reserved for future Agent config
-        use_memory = data.get("use_memory", True)
-
     except json.JSONDecodeError as e:
         return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
+    if not data.get("message"):
+        return JsonResponse({'error': 'Missing required field: message'}, status=400)
 
     # The turns are stored under the session id: one that is no UUID is refused here.
+    session_id = data.get("session_id")
     refused = refuse_conversation_id(session_id, "session_id")
     if refused is not None:
         return refused
 
-    # Get agent, optionally with custom model and settings
-    from .agent import Agent, AgentConfig, resolve_agent_model
-    config_kwargs = {"enable_memory": use_memory}
-    if model:
-        logger.info(f"Using custom model for chat: {model}")
-    # Model: request > global default (Settings) > the floor, the chain every agent
-    # builder shares (this endpoint takes no agent profile; profile_id is a prompt
-    # profile). It used to read only the request model, so with LM Studio connected
-    # a chat sent without one ran on the floor even when a global default was set.
-    resolved_model = resolve_agent_model(model)
-    if resolved_model:
-        config_kwargs["default_model"] = resolved_model
-    # Note: temperature (_temperature) is reserved for future implementation
-    agent = Agent(AgentConfig(**config_kwargs))
-
-    result = agent.chat(message, session_id=session_id, profile_id=profile_id)
-
+    turn = play_chat_turn(data)
+    answer = turn.get("answer") or ""
+    tokens = turn.get("tokens") or 0
     return JsonResponse({
-        "task_id": result.task_id,
-        "status": result.status.value,
-        "response": result.answer,  # Alias for UI compatibility
-        "answer": result.answer,
-        "thinking": result.thinking,  # Extracted thinking content
-        "has_thinking": result.has_thinking,
+        "task_id": turn.get("task_id"),
+        "status": "complete" if turn["error"] is None else "failed",
+        "error": turn["error"],
+        "response": answer,  # Alias for UI compatibility
+        "answer": answer,
+        "thinking": turn.get("thinking"),  # Extracted thinking content
+        "has_thinking": turn.get("has_thinking", False),
         # The conversation the turns are stored under: sending it back continues it.
-        "session_id": result.session_id or session_id,
-        "reasoning_trace": result.reasoning_steps,
-        "reasoning_steps": result.reasoning_steps,
-        "tokens_used": result.total_tokens,
-        "total_tokens": result.total_tokens,
-        "total_time_ms": result.total_time_ms,
+        "session_id": turn.get("session_id") or session_id or None,
+        # No turn counts its reasoning steps: both are kept for compatibility.
+        "reasoning_trace": 0,
+        "reasoning_steps": 0,
+        "tokens_used": tokens,
+        "total_tokens": tokens,
+        "total_time_ms": turn["time_ms"],
     })
 
 
@@ -2556,23 +2491,27 @@ async def _resolve_model_budget(provider, model_id: str):
 
 
 def chat_turn(
-    data: dict[str, Any], outcome: dict[str, Any] | None = None, *, agent_chosen: bool = False,
-    asked_at: datetime | None = None,
+    data: dict[str, Any], outcome: dict[str, Any] | None = None, *,
+    agent_chosen: bool = False, unread: bool = False, asked_at: datetime | None = None,
 ) -> Callable[[], AsyncGenerator[str]]:
     """One chat turn, as the events of its stream. `data` is the body of a chat request.
 
-    Whatever runs a turn takes it from here: the chat endpoint, whose client follows the
-    events, and a background job, which nobody follows. A turn asks nothing of the request,
-    stores itself, and plays to its end whoever listens.
+    Whatever runs a turn takes it from here: the chat stream, whose client follows the
+    events, and `play_chat_turn`, for whoever wants only what came of it. A turn asks
+    nothing of the request, stores itself, and plays to its end whoever listens.
 
-    `outcome` is for a turn that nobody follows. It receives the conversation the turn is
-    stored under, and at the end its answer, tokens, time and `finish_reason`, the thread
-    that stores it (`storing`) and whether that worked (`stored`). Such a turn is kept in
-    the transcript even if its agent's memory is off: it can be read nowhere else.
+    `outcome` is for a turn whose events nobody follows. It receives the turn's `task_id`,
+    the conversation it is stored under, and at the end its answer and thinking, tokens,
+    time and `finish_reason`, the thread that stores it (`storing`) and whether that worked
+    (`stored`).
 
     `agent_chosen`: somebody gave the message to this agent, so an @name in it is about
-    whom it names, and not to them. `asked_at` is when the message came in, for one that
-    had to wait.
+    whom it names, and not to them.
+
+    `unread`: nobody waits for the answer either, so the turn is kept in the transcript
+    even if its agent's memory is off: it can be read nowhere else.
+
+    `asked_at` is when the message came in, for one that had to wait.
     """
     asked_at = asked_at or datetime.now(UTC)
     ended: dict[str, Any] = {} if outcome is None else outcome
@@ -2590,7 +2529,7 @@ def chat_turn(
     target_agent_id = data.get("target_agent_id")  # Route by Docker-style agent_id (16.2)
     temperature = data.get("temperature")  # None if not specified
     use_memory = data.get("use_memory", True)
-    kept_unread = outcome is not None and bool(use_memory)
+    kept_unread = unread and bool(use_memory)
     workflow_id = data.get("workflow_id")  # Optional Agent Alloy workflow
     workspace_id = data.get("workspace_id")  # Optional attached document workspace
     # Per-conversation Solo mode: suppress ad-hoc delegation for this turn
@@ -2625,7 +2564,7 @@ def chat_turn(
         user_images: list[ImageRef] = _parse_image_refs(raw_images)
         user_audio = _parse_audio_refs(raw_audio)
 
-        task_id = str(uuid.uuid4())[:8]  # Short ID for UI display
+        task_id = ended["task_id"] = str(uuid.uuid4())[:8]  # Short ID for UI display
         full_conversation_id = str(uuid.uuid4())  # Full UUID for database storage
         start_time = time.time()
         # Bound on every path: the GeneratorExit/finally persist handlers below may run
@@ -3244,7 +3183,7 @@ def chat_turn(
             # Send start event with enhanced metadata. Includes session_id so the
             # client can persist it on the tab at turn *start* (not just on done)
             # — otherwise a first-turn plan that's cancelled/interrupted mid-run
-            # has no session id to target cancel/resume against.
+            # has no session id to cancel it by, or to continue it in.
             start_data = {
                 'task_id': task_id,
                 'session_id': conv_id,
@@ -3511,8 +3450,8 @@ def chat_turn(
 
                 # Snapshot the plan so the in-chat plan card can be reconstructed
                 # on conversation restore (subtask-level turns aren't persisted;
-                # this summary is the durable record of the run). Shared with the
-                # resumed-plan card builder so both render identically.
+                # this summary is the durable record of the run). The card of an
+                # interrupted plan has the same builder, so both render identically.
                 from .agent.planner import build_plan_card
 
                 # reached here ⇒ the plan ran to completion
@@ -3623,6 +3562,7 @@ def chat_turn(
             ended.update(
                 answer=parsed.content, tokens=estimated_input + estimated_output, time_ms=total_time,
                 finish_reason=final_finish_reason,
+                thinking=parsed.thinking, has_thinking=parsed.has_thinking,
             )
 
             # Send completion event with enhanced metadata
@@ -3790,6 +3730,13 @@ def chat_turn(
 
         except Exception as e:
             logger.error(f"Streaming error: {e}")
+            if plan_result is not None and "answer" not in ended:
+                # The answer of a plan broke off: whoever waits for the turn gets what there is of it.
+                broken = parse_output(plan_result.full_content)
+                ended.update(
+                    answer=broken.content, thinking=broken.thinking, has_thinking=broken.has_thinking,
+                    tokens=plan_result.tokens_in + plan_result.tokens_out or len(plan_result.full_content) // 4,
+                )
             # `code` rides along when the error has one (NoModelChosenError →
             # "no_model_chosen"), so the client can offer the settings fix.
             yield f"event: error\ndata: {json.dumps(stream_error_payload(e))}\n\n"
@@ -3801,6 +3748,48 @@ def chat_turn(
                 pass
 
     return generate_sse
+
+
+def play_chat_turn(
+    data: dict[str, Any], *, agent_chosen: bool = False, unread: bool = False,
+    asked_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Play a chat turn to its end, and say what became of it. The arguments are those of
+    `chat_turn`; the result is its `outcome`, with `error`: why the turn failed, or None.
+
+    The turn is stored when this returns. It failed if it says so in an event or breaks off,
+    if the model gave up before the end, or if the answer could not be stored. `answer`
+    then holds what there is of one.
+    """
+    import time
+
+    outcome: dict[str, Any] = {}
+
+    async def play() -> str | None:
+        failure = None
+        turn = chat_turn(data, outcome, agent_chosen=agent_chosen, unread=unread, asked_at=asked_at)
+        async for event in turn():
+            if event.startswith("event: error\n"):
+                failure = str(json.loads(event.partition("data: ")[2]).get("error") or "the turn failed")
+        return failure
+
+    started = time.perf_counter()
+    try:
+        failure = asyncio.run(play())
+        if "storing" in outcome:
+            outcome["storing"].join(TURN_STORING_SECONDS)
+        if failure is None and outcome.get("stored") is False:
+            failure = "The answer could not be stored in its conversation."
+        if failure is None and outcome.get("finish_reason") == "error":
+            failure = "The model failed before the turn was complete."
+            if outcome.get("stored"):
+                failure += " What there is of it is in the conversation."
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 — the caller gets the reason
+        logger.exception("A chat turn broke off")
+        failure = str(exc) or type(exc).__name__
+    outcome.setdefault("time_ms", (time.perf_counter() - started) * 1000)
+    outcome["error"] = failure
+    return outcome
 
 
 @csrf_exempt
@@ -4857,189 +4846,13 @@ def agent_plan_status(request, plan_id):
         "subtask_count": _int("subtask_count"),
         "completed_count": _int("completed_count"),
         "cancel_requested": data.get("cancel_requested") == "1",
-        # True when the plan is active with non-terminal work left and carries a
-        # structural snapshot — i.e. POST .../resume would actually continue it.
+        # True when the plan is active or interrupted with work left: the app then
+        # offers to continue it, with an ordinary message.
         "resumable": store.is_resumable(plan_id),
         # Seconds until the Redis snapshot expires (how long it stays resumable).
         "ttl_seconds": store.get_ttl(plan_id),
         "subtasks": [subtasks[k] for k in sorted(subtasks)],
     })
-
-
-@csrf_exempt
-async def agent_plan_resume(request, plan_id):
-    """
-    POST /api/agent/plans/<plan_id>/resume — resume an interrupted plan.
-
-    Body: ``{session_id, agent_profile_id?, model?, temperature?, use_memory?}``
-
-    Rebuilds the plan from Redis (``PlanStateStore.load_plan``) and continues
-    executing only the not-yet-terminal subtasks, streaming SSE the same way the
-    chat endpoint does (``plan_resumed`` → subtask events → ``plan_complete`` →
-    ``done``). The run is detached (survives client disconnect) and the final
-    synthesis is persisted as an assistant turn so the completed plan survives a
-    reload. **Single-agent only** for now — alloy plan resumption is a follow-up
-    (the per-subtask ``delegate_to`` injection needs the workflow executor
-    re-attached).
-    """
-    if request.method == 'OPTIONS':
-        resp = JsonResponse({}, status=200)
-        resp['Access-Control-Allow-Headers'] = 'Content-Type'
-        return resp
-    if request.method != 'POST':
-        return JsonResponse({'error': 'Only POST requests allowed'}, status=405)
-
-    try:
-        data = json.loads(request.body.decode('utf-8')) if request.body else {}
-    except (ValueError, UnicodeDecodeError) as e:
-        return JsonResponse({'error': f'Invalid JSON: {e}'}, status=400)
-
-    session_id = data.get("session_id")
-    if not session_id:
-        return JsonResponse({'error': 'session_id required'}, status=400)
-    # The synthesis is stored as a turn of this conversation.
-    refused = refuse_conversation_id(session_id, "session_id")
-    if refused is not None:
-        return refused
-    agent_profile_id = data.get("agent_profile_id")
-    model = data.get("model")
-    temperature = data.get("temperature")
-    use_memory = data.get("use_memory", True)
-
-    from .agent.plan_state import PlanStateStore
-
-    store = PlanStateStore(session_id)
-    # Pre-check synchronously so a non-resumable plan returns a clean 404 rather
-    # than an SSE stream that immediately errors.
-    plan = store.load_plan(plan_id)
-    if plan is None:
-        return JsonResponse(
-            {'error': 'plan not resumable (missing, expired, or already cancelled)',
-             'plan_id': plan_id, 'session_id': session_id},
-            status=404,
-        )
-    if plan.is_complete():
-        # Active in Redis but every subtask is already terminal — nothing to run.
-        # Guard so resume never emits a hollow synthesis from no fresh work.
-        return JsonResponse(
-            {'error': 'plan already finished (no remaining subtasks to resume)',
-             'plan_id': plan_id, 'session_id': session_id},
-            status=404,
-        )
-
-    async def generate_sse():
-        import time
-        from .agent import Agent, AgentConfig
-        from .agent.session import get_session_manager
-        from .agent.profiles import get_profile_manager
-        from .agent.plan_executor import PlanExecutor, PlanResult
-        from .providers.capabilities import warm_catalog_for
-
-        start_time = time.time()
-        try:
-            profile_manager = get_profile_manager()
-            agent_profile = (
-                profile_manager.get_profile(agent_profile_id) if agent_profile_id
-                else profile_manager.get_default_profile()
-            )
-
-            config_kwargs = _resume_config_kwargs(
-                plan, session_id, agent_profile, model=model, use_memory=use_memory,
-            )
-            agent = Agent(AgentConfig(**config_kwargs))
-            agent._session_manager = get_session_manager()
-            session = agent._session_manager.get_or_create(session_id)
-            try:
-                from .agent.conversation_history import hydrate_session_from_history
-                hydrate_session_from_history(session, session.id, token_budget=10_000_000)
-            except Exception as _hy:  # pragma: no cover - DB offline
-                logger.debug(f"Resume rehydration skipped: {_hy}")
-
-            conv_id = session.id
-            if use_memory and agent.memory:
-                agent.memory.conversation_id = conv_id
-
-            provider, model_id, _ = agent.resolve_model()
-            await warm_catalog_for(provider, model_id)
-            tools = agent._get_tools_for_provider()
-            context = session.get_messages()  # inherited framing for synthesis
-
-            effective_temperature = cast(float, resolve_with_priority(
-                temperature,
-                agent_profile.temperature if agent_profile else None,
-                0.7,
-            ))
-
-            result = PlanResult()
-            executor = PlanExecutor(agent, store)
-            async for ev in executor.execute_streaming(
-                plan, provider, model_id, tools,
-                temperature=effective_temperature,
-                conversation_context=context,
-                result=result,
-                resume_plan_id=plan_id,
-            ):
-                yield ev
-
-            # Persist the synthesis as an assistant turn (no user turn — the
-            # original interrupted turn was already persisted) so the finished
-            # plan survives a reload with its plan card intact.
-            full_content = result.full_content
-            if use_memory and agent.memory and full_content.strip():
-                try:
-                    asst_meta = {
-                        "model": model_id,
-                        "provider": provider.name,
-                        "latency_ms": (time.time() - start_time) * 1000,
-                        "resumed": True,
-                        "plan": executor._resume_plan_summary(plan, result.plan_id),
-                    }
-                    _an = getattr(agent_profile, "name", None)
-                    if _an:
-                        asst_meta["agent_name"] = _an
-                    _persist_resumed_plan_turn(
-                        agent.memory, conv_id, full_content,
-                        metadata=asst_meta,
-                        model=model_id,
-                        agent_id=getattr(agent_profile, "agent_id", None),
-                    )
-                except Exception as _pe:
-                    logger.warning(f"Resume persist failed: {_pe}")
-
-            yield f"event: done\ndata: {json.dumps({
-                'session_id': conv_id,
-                'agent_name': getattr(agent_profile, 'name', None) or 'AgentX',
-                'agent_id': getattr(agent_profile, 'agent_id', None),
-                'model': model_id,
-                'provider': provider.name,
-                'total_time_ms': (time.time() - start_time) * 1000,
-                'resumed': True,
-            })}\n\n"
-            yield "event: close\ndata: {}\n\n"
-            return
-        except Exception as e:
-            logger.error(f"Plan resume error: {e}")
-            yield f"event: error\ndata: {json.dumps(stream_error_payload(e))}\n\n"
-            return
-
-    from .streaming.chat_run import start_chat_run, tail_chat_run
-
-    run_id = start_chat_run(
-        generate_sse,
-        user_id=_bg_user_id(request),
-        message=f"[resume plan {plan_id}]",
-        session_id=session_id,
-    )
-
-    async def _client_stream():
-        yield f"event: run_started\ndata: {json.dumps({'run_id': run_id})}\n\n"
-        async for ev in tail_chat_run(run_id):
-            yield ev
-
-    response = StreamingHttpResponse(_client_stream(), content_type='text/event-stream')
-    response['Cache-Control'] = 'no-cache'
-    response['X-Accel-Buffering'] = 'no'
-    return response
 
 
 # ============== Background Chat Endpoints ==============

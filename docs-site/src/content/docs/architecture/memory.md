@@ -398,7 +398,7 @@ CREATE TABLE memory_goals (
 - `TaskPlanner` creates a goal for a plan, and one sub-goal per step of a multi-step plan, when memory is provided
 - The plan executor closes each step's goal when the step ends: `completed`, `blocked` (the step failed) or `abandoned` (the step was skipped or the plan cancelled)
 - The plan executor closes the plan's goal when the plan ends: `completed` when at least one step completed, `blocked` when none did, `abandoned` when the plan is cancelled, or stopped while steps are still to run
-- A plan stopped before its steps are done also has the goals of its unfinished steps closed as `abandoned`; resuming it through `POST /api/agent/plans/{plan_id}/resume` settles those goals again when the resumed run ends, and a plan continued by a new chat message is a new plan with its own goals
+- A plan stopped before its steps are done also has the goals of its unfinished steps closed as `abandoned`; a chat message that continues it makes a new plan, with goals of its own
 
 #### memory_strategies and memory_procedures
 ```sql

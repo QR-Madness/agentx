@@ -1,8 +1,8 @@
 """
 Plan Execution Engine.
 
-Iterates TaskPlan subtasks respecting dependency order, executing each
-via the provider's streaming or synchronous completion with tool-use loops.
+Iterates TaskPlan subtasks respecting dependency order, streaming each
+through the tool-use loop of a chat turn.
 """
 
 import json
@@ -64,9 +64,9 @@ class PlanExecutor:
         """
         self.agent = agent
         self.state = state_store
-        # Conversation context inherited from the chat request. Set per-call
-        # via execute()/execute_streaming(); subtasks reuse only the system
-        # framing, synthesis reuses the full thread.
+        # Conversation context inherited from the chat request. Set per call by
+        # execute_streaming(); subtasks reuse only the system framing, synthesis
+        # reuses the full thread.
         self.conversation_context: list[Message] = []
 
     def _complete_subtask_goal(
@@ -99,7 +99,7 @@ class PlanExecutor:
         """Close the goal of every subtask that has not completed, then the plan's.
 
         Goal-state updates only: the subtasks themselves are left as they are, so
-        a stopped plan keeps its pending steps for a resume.
+        the state of a stopped plan still says which steps are left.
         """
         for step in plan.steps:
             if not step.completed:
@@ -147,121 +147,14 @@ class PlanExecutor:
         return n
 
     @staticmethod
-    def _subtask_status(step: Subtask) -> str:
-        """UI status from a subtask's terminal result sentinel (thin wrapper over
-        the shared :func:`subtask_status` so snapshots match the persistence path)."""
-        return subtask_status(step)
-
-    @staticmethod
     def _resume_plan_summary(plan: TaskPlan, plan_id: str, status: str = "interrupted") -> dict:
-        """Durable plan-card metadata for an interrupted/resumed plan — the shared
+        """Durable plan-card metadata for an interrupted plan — the shared
         :func:`build_plan_card` shape, carrying a top-level ``status`` (e.g.
         ``interrupted``) the client maps faithfully."""
         return build_plan_card(plan, plan_id, status)
 
-    @classmethod
-    def _subtask_snapshot(cls, plan: TaskPlan) -> list[dict]:
-        """Render the full subtask list for a ``plan_resumed`` event so a fresh
-        client (which never saw ``plan_start``) can paint already-done steps."""
-        snapshot = []
-        for step in plan.steps:
-            result = step.result or ""
-            snapshot.append({
-                "subtask_id": step.id,
-                "description": step.description,
-                "type": step.type.value,
-                "status": cls._subtask_status(step),
-                "result_preview": result[:200] if cls._subtask_status(step) == "complete" else "",
-            })
-        return snapshot
-
     # ------------------------------------------------------------------
-    # Synchronous execution (no production caller since Agent.run was removed)
-    # ------------------------------------------------------------------
-
-    def execute(self, plan: TaskPlan, context: list[Message] | None = None) -> str:
-        """
-        Execute a plan synchronously, returning the composed final answer.
-
-        Args:
-            plan: The task plan with subtasks
-            context: Optional conversation context messages (system prompts +
-                prior turns) inherited from the chat request. Subtasks see
-                only the system slice; synthesis sees the full thread.
-
-        Returns:
-            Composed answer string from all subtask results
-        """
-        self.conversation_context = context or []
-        plan_id = uuid4().hex[:8]
-        self.plan_id = plan_id
-        self.state.create(plan_id, plan)
-
-        cancelled = False
-        inflight: Subtask | None = None
-        terminated_cleanly = False
-        try:
-            while not plan.is_complete():
-                if self.state.is_cancel_requested(plan_id):
-                    cancelled = True
-                    break
-
-                subtask = plan.get_next_subtask()
-                if subtask is None:
-                    logger.warning("Plan deadlocked — no executable subtask found")
-                    break
-
-                self.state.update_subtask(plan_id, subtask.id, "running")
-                inflight = subtask
-
-                try:
-                    result = self._execute_subtask_sync(plan, subtask)
-                    plan.mark_complete(subtask.id, result)
-                    self.state.update_subtask(plan_id, subtask.id, "complete", result=result)
-                    self._complete_subtask_goal(
-                        subtask, "completed", result[:500] if result else None
-                    )
-                    inflight = None
-                    logger.info(f"Subtask {subtask.id} complete: {subtask.description[:60]}")
-                except Exception as e:
-                    logger.error(f"Subtask {subtask.id} failed: {e}")
-                    self._handle_failure(plan, plan_id, subtask, e)
-                    inflight = None
-
-                # Safety net (parity with execute_streaming): a selected subtask must
-                # reach a terminal state, else get_next_subtask could re-select it
-                # forever (defends against the historical id/index mismatch loop).
-                if not subtask.completed:
-                    logger.error(
-                        f"Subtask {subtask.id} did not reach a terminal state; "
-                        f"force-failing to prevent a loop."
-                    )
-                    self._handle_failure(
-                        plan, plan_id, subtask,
-                        RuntimeError("subtask did not complete"),
-                    )
-                    inflight = None
-
-            terminated_cleanly = True
-        finally:
-            # Parity with execute_streaming: an interrupt (CancelledError/
-            # KeyboardInterrupt) mid-subtask leaves a resumable state.
-            if not terminated_cleanly and not cancelled and inflight is not None:
-                self.state.update_subtask(plan_id, inflight.id, "pending")
-                self.state.mark_interrupted(plan_id)
-
-        if cancelled:
-            self._abandon_pending_subtasks(plan, plan_id)
-            self.state.mark_complete(plan_id, status="cancelled")
-            self.state.clear_cancel(plan_id)
-            return "[CANCELLED]"
-
-        final_answer = self._compose_answer_sync(plan)
-        self.state.mark_complete(plan_id)
-        return final_answer
-
-    # ------------------------------------------------------------------
-    # Async streaming execution (for views.py SSE endpoint)
+    # Execution, as part of a chat turn's stream
     # ------------------------------------------------------------------
 
     async def execute_streaming(
@@ -276,7 +169,6 @@ class PlanExecutor:
         max_context_tokens: int = 100000,
         conversation_context: list[Message] | None = None,
         result: PlanResult | None = None,
-        resume_plan_id: str | None = None,
     ) -> AsyncGenerator[str]:
         """
         Execute a plan as an async generator, yielding SSE event strings.
@@ -285,36 +177,27 @@ class PlanExecutor:
         reads the run's outputs off the ``result`` it passed in (a ``PlanResult``;
         one is created internally if omitted).
 
-        When ``resume_plan_id`` is set, the plan is assumed to be one rebuilt by
-        ``PlanStateStore.load_plan`` (terminal subtasks already marked complete).
-        Resumption reuses the existing Redis state (no fresh ``create``), emits a
-        ``plan_resumed`` snapshot instead of ``plan_start``, then runs the same
-        loop — which naturally skips completed subtasks and continues from the
-        first non-terminal one, so no completed work is replayed.
-
         Memory goals: when the step loop ends, the plan's goal is settled before
         the synthesis starts (``completed`` when at least one subtask completed,
         ``blocked`` when none did). A cooperative cancel closes it ``abandoned``.
         When the run is stopped before the loop ended (the generator is closed,
         its task is cancelled, or an error leaves the loop) with subtasks still to
         run, the plan's goal and the goal of every subtask not yet completed are
-        closed ``abandoned``; those subtasks stay pending, and a run resumed
-        through the resume endpoint settles the goals again at its own end. A stop
-        that finds every subtask with its outcome settles the plan's goal as the
-        end of the loop does.
+        closed ``abandoned``. Those subtasks stay pending, so the app can offer to
+        continue the plan; the message that continues it makes a new plan, with
+        goals of its own. A stop that finds every subtask with its outcome settles
+        the plan's goal as the end of the loop does.
 
         Yields:
-            SSE-formatted event strings (plan_start | plan_resumed, subtask_start,
-            chunk, tool_call, tool_result, subtask_complete, subtask_failed,
+            SSE-formatted event strings (plan_start, subtask_start, chunk,
+            tool_call, tool_result, subtask_complete, subtask_failed,
             plan_complete)
         """
         self.conversation_context = conversation_context or []
-        resuming = resume_plan_id is not None
-        plan_id = resume_plan_id if resuming else uuid4().hex[:8]
+        plan_id = uuid4().hex[:8]
         self.plan_id = plan_id
         start_time = time.time()
-        if not resuming:
-            self.state.create(plan_id, plan)
+        self.state.create(plan_id, plan)
 
         # Single caller-owned outputs object (full_content, tools, tokens, steers).
         self._result = result if result is not None else PlanResult()
@@ -327,23 +210,12 @@ class PlanExecutor:
         inflight: Subtask | None = None
         terminated_cleanly = False
         try:
-            if resuming:
-                yield _sse("plan_resumed", {
-                    "plan_id": plan_id,
-                    "task": plan.task[:200],
-                    "subtask_count": len(plan.steps),
-                    "complexity": plan.complexity.value,
-                    "completed_count": self._completed_count(plan),
-                    "progress": plan.get_progress(),
-                    "subtasks": self._subtask_snapshot(plan),
-                })
-            else:
-                yield _sse("plan_start", {
-                    "plan_id": plan_id,
-                    "task": plan.task[:200],
-                    "subtask_count": len(plan.steps),
-                    "complexity": plan.complexity.value,
-                })
+            yield _sse("plan_start", {
+                "plan_id": plan_id,
+                "task": plan.task[:200],
+                "subtask_count": len(plan.steps),
+                "complexity": plan.complexity.value,
+            })
 
             while not plan.is_complete():
                 if self.state.is_cancel_requested(plan_id):
@@ -436,17 +308,17 @@ class PlanExecutor:
             if not terminated_cleanly and not cancelled:
                 if inflight is not None:
                     # Mid-subtask: leave a resumable state instead of a stuck
-                    # 'running'. Reset the in-flight subtask so resume re-runs
-                    # it, and mark the plan interrupted.
+                    # 'running'. The in-flight subtask has no outcome, so it is
+                    # pending again, and the plan is interrupted.
                     self.state.update_subtask(plan_id, inflight.id, "pending")
                     self.state.mark_interrupted(plan_id)
                 if plan.is_complete():
-                    # Every subtask has its outcome, so nothing is left for a
-                    # resume: settle the plan's goal as the end of the loop does.
+                    # Every subtask has its outcome: settle the plan's goal as
+                    # the end of the loop does.
                     self._settle_plan_goal(plan)
                 else:
                     # Close the goals of the work that is left. The subtasks stay
-                    # pending; a resumed run settles these goals again at its end.
+                    # pending.
                     self._close_open_goals(
                         plan, "abandoned", "[INTERRUPTED: plan stopped before it finished]"
                     )
@@ -489,21 +361,6 @@ class PlanExecutor:
     # ------------------------------------------------------------------
     # Internal: subtask execution
     # ------------------------------------------------------------------
-
-    def _execute_subtask_sync(self, plan: TaskPlan, subtask: Subtask) -> str:
-        """Execute a single subtask synchronously using _complete_with_tools."""
-        messages = self._build_subtask_messages(plan, subtask)
-        provider, model_id, _ = self.agent.registry.resolve_with_fallback(
-            self.agent.config.default_model
-        )
-        use_tools = bool(subtask.tools_needed)
-        tools = self.agent._get_tools_for_provider() if use_tools else None
-
-        result, _ = self.agent._complete_with_tools(
-            provider, model_id, messages, tools,
-            temperature=0.7, max_tokens=2000,
-        )
-        return result.content
 
     async def _execute_subtask_streaming(
         self,
@@ -710,15 +567,6 @@ class PlanExecutor:
     # ------------------------------------------------------------------
     # Internal: answer synthesis
     # ------------------------------------------------------------------
-
-    def _compose_answer_sync(self, plan: TaskPlan) -> str:
-        """Compose final answer from subtask results via a single LLM call."""
-        messages = self._build_synthesis_messages(plan)
-        provider, model_id, _ = self.agent.registry.resolve_with_fallback(
-            self.agent.config.default_model
-        )
-        result = provider.complete(messages, model_id, temperature=0.5, max_tokens=4000)
-        return result.content
 
     async def _compose_answer_streaming(
         self,

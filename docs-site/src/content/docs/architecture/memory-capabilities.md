@@ -20,7 +20,7 @@ each one and how it feeds the others.
 | Procedural strategies | procedural | shipped | `record_tool_usage`, `detect_patterns` (`memory/procedural.py`) | active / `_self_` |
 | Procedural distillation + key procedures | procedural | shipped | encode (`stage_procedure_candidate`) → distill (`distill_procedures`) → `learn_procedure` + `get_reflex_procedures` (`memory/procedural.py`) | `_self_{agent_id}` (corrections) / channel (rules) |
 | Working memory | working | shipped | `WorkingMemory` (Redis, TTL) | active |
-| Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` (records the channel a plan's goals were opened on) | active, conversation-scoped |
+| Goal tracking | semantic | shipped | `add_goal` / `complete_goal` / `get_goals_for_conversation`; `TaskPlanner` | active, conversation-scoped |
 | Relevance + extraction | extraction | shipped | `ExtractionService.check_relevance_and_extract[_assistant]` | — |
 | Consolidation (episodic→semantic) | jobs | shipped | `consolidate_episodic_to_semantic()` (15-min) | global sweep |
 | Subject-aware attribution | extraction/jobs | shipped | `_resolve_agent_attribution`, `_resolve_subject_channel` | routes to subject's channel |
@@ -128,9 +128,8 @@ budget after the preamble blocks): a post-turn pre-warm (`context.summary_trigge
 0.85 — pays the summarizer call in idle time) and a just-in-time backstop right before
 assembly (within `context.verbatim_budget_ratio`, 0.9). One pass runs per over-budget turn
 (state compaction by default; the legacy prose summary is the flag-off fallback — no
-double-compression). Every compaction call site — before a streamed turn, after it, and in the
-chat that does not stream — routes through one shared target gate, so they can never compact into
-different objects.
+double-compression). Both compaction call sites — before a turn and after it — route through one
+shared target gate, so they can never compact into different objects.
 
 **Why rolling, not per-conversation.** Re-summarizing only the newly-aged-out turns (rather
 than re-summarizing the whole window at a checkpoint) keeps compaction incremental, and —
@@ -229,8 +228,7 @@ row-level security by user. Working memory is in Redis. The tables are listed in
 - **One memory object per run** — each agent run builds its `AgentMemory` for its own user,
   channel, agent and conversation (`kit/memory_utils.get_agent_memory` returns a new object
   per call); a delegation's specialist works on the executor's channel within the delegating
-  run's conversation, and a resumed plan runs on the channel its goals were opened on
-  (`TaskPlan.memory_channel`), so it closes them there.
+  run's conversation.
 
 ### Verification (interconnect: extraction → semantic)
 - **Fact verification** gates every new fact: claim-hash → the stored facts close to it → LLM

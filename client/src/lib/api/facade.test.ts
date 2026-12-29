@@ -191,7 +191,6 @@ describe('api facade', () => {
         "resetMemory",
         "resetPromptLayer",
         "resetPromptTemplate",
-        "resumePlan",
         "runJob",
         "saveCustomProvider",
         "scanOpenRouterAliases",
