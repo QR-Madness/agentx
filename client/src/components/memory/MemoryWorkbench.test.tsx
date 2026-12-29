@@ -8,6 +8,7 @@ import { MemoryWorkbench } from './MemoryWorkbench';
 // so each refetch shows up as another call to the matching list endpoint.
 const api = vi.hoisted(() => ({
   consolidateNow: vi.fn(),
+  exportMemory: vi.fn(),
   extractMemory: vi.fn(),
   importMemory: vi.fn(),
   getMemoryStats: vi.fn(),
@@ -95,16 +96,104 @@ async function openWorkbench() {
   const user = userEvent.setup();
   render(<MemoryWorkbench onClose={vi.fn()} />);
   await waitFor(() => LIST_FETCHERS.forEach(fetch => expect(fetch).toHaveBeenCalledTimes(1)));
-  // Refresh stays disabled until the stats have loaded.
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
   return user;
 }
+
+/** Choose one of the rare actions, from the Tools menu. */
+async function tool(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('button', { name: 'Memory tools' }));
+  await user.click(await screen.findByRole('menuitem', { name: new RegExp(`^${name}`) }));
+}
+
+describe('MemoryWorkbench — what it shows first', () => {
+  it('opens on the facts, and names what memory holds before the ways to look at it', async () => {
+    server.written = true;
+    await openWorkbench();
+    expect(await screen.findByText(fact.claim)).toBeInTheDocument();
+    const tabs = within(screen.getByRole('navigation', { name: 'Memory areas' })).getAllByRole('button');
+    expect(tabs.map(tab => tab.textContent)).toEqual(['Facts', 'Entities', 'Procedures', 'Strategies', 'Explore', 'History', 'Overview', 'Jobs']);
+    expect(tabs.map(tab => tab.getAttribute('aria-current'))).toEqual(['page', ...Array<null>(7).fill(null)]);
+  });
+
+  it('says that nothing was learned yet, and not that a search found nothing', async () => {
+    const user = await openWorkbench();
+    expect(await screen.findByText('Nothing learned yet')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('Search facts…'), 'committee');
+    expect(await screen.findByText('No facts found')).toBeInTheDocument();
+  });
+
+  it('keeps the rare actions behind one button, and says why one of them cannot run', async () => {
+    const user = await openWorkbench();
+    expect(screen.queryByRole('button', { name: /Consolidate|Export|Import|Extract|Refresh/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Memory tools' }));
+    const tools = await screen.findAllByRole('menuitem');
+    expect(tools.map(item => item.querySelector('span > span')?.textContent)).toEqual(['Consolidate now', 'Export', 'Import', 'Extract', 'Refresh']);
+    const extract = screen.getByRole('menuitem', { name: /^Extract/ });
+    expect(extract).toHaveAttribute('aria-disabled', 'true');
+    expect(extract).toHaveTextContent('Choose one memory first');
+    // The arrow keys reach it, so the reason is told; choosing it does nothing, and the menu stays.
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}');
+    expect(extract).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('menuitem', { name: /^Extract/ })).toBeInTheDocument();
+    expect(api.extractMemory).not.toHaveBeenCalled();
+  });
+
+  it('shows that new messages are being read, and then the result in the same place', async () => {
+    let finish = (_: unknown) => {};
+    api.consolidateNow.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const user = await openWorkbench();
+    await tool(user, 'Consolidate now');
+    expect(await screen.findByRole('status')).toHaveTextContent('Reading new messages…');
+    await user.click(screen.getByRole('button', { name: 'Memory tools' }));
+    const running = await screen.findByRole('menuitem', { name: /^Consolidate now/ });
+    expect(running).toHaveAttribute('aria-disabled', 'true');  // not twice at once
+    expect(running).toHaveTextContent('Running.');
+    await user.keyboard('{Escape}');
+    finish({ success: true, duration_ms: 1, errors: [], results: { consolidate: { entities: 0, facts: 2, relationships: 0 } } });
+    expect(await screen.findByText('Extracted 0 entities, 2 facts, 0 relationships')).toBeInTheDocument();
+    expect(screen.queryByText('Reading new messages…')).toBeNull();
+  });
+});
+
+describe('MemoryWorkbench — files', () => {
+  it('says that a file is being written, and does not write two at once', async () => {
+    let finish = (_: unknown) => {};
+    api.exportMemory.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const user = await openWorkbench();
+    await tool(user, 'Export');
+    expect(await screen.findByRole('status')).toHaveTextContent('Writing the file…');
+    await user.click(screen.getByRole('button', { name: 'Memory tools' }));
+    const running = await screen.findByRole('menuitem', { name: /^Export/ });
+    expect(running).toHaveAttribute('aria-disabled', 'true');
+    expect(running).toHaveTextContent('Running.');
+    await user.keyboard('{Escape}');
+    finish(null);  // no file is written here
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  });
+
+  it('exports what the picker shows', async () => {
+    const user = await openWorkbench();
+    api.exportMemory.mockResolvedValue(null);  // no file is written here
+    await tool(user, 'Export');
+    await waitFor(() => expect(api.exportMemory).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(api.exportMemory.mock.calls[0])).toContain('_all');
+  });
+
+  it('asks for a file to import', async () => {
+    const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const user = await openWorkbench();
+    await tool(user, 'Import');
+    expect(picker.mock.contexts.map(input => (input as HTMLInputElement).type)).toEqual(['file']);
+    picker.mockRestore();
+  });
+});
 
 describe('MemoryWorkbench — reloading after memory changes', () => {
   it('refetches facts, entities and the other lists after a successful Consolidate', async () => {
     const user = await openWorkbench();
 
-    await user.click(screen.getByRole('button', { name: 'Consolidate' }));
+    await tool(user, 'Consolidate now');
     await screen.findByText('Extracted 1 entity, 1 fact, 0 relationships');
 
     // One fetch on open and one refetch. Nothing else re-requests a list, because
@@ -131,7 +220,7 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
     });
     const user = await openWorkbench();
 
-    await user.click(screen.getByRole('button', { name: 'Consolidate' }));
+    await tool(user, 'Consolidate now');
     await screen.findByText('Consolidation failed: API request failed: Bad Request');
 
     await waitFor(() => LIST_FETCHERS.forEach(fetch => expect(fetch).toHaveBeenCalledTimes(2)));
@@ -147,7 +236,7 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
   ])('says so when %s', async (_case, consolidate, message) => {
     api.consolidateNow.mockResolvedValue({ success: true, duration_ms: 1, errors: [], results: { consolidate } });
     const user = await openWorkbench();
-    await user.click(screen.getByRole('button', { name: 'Consolidate' }));
+    await tool(user, 'Consolidate now');
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
 
@@ -157,7 +246,7 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
     expect(screen.queryByText(strategy.description)).not.toBeInTheDocument();
 
     server.written = true; // a scheduled consolidation wrote while the workbench was open
-    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await tool(user, 'Refresh');
 
     expect(await screen.findByText(strategy.description)).toBeInTheDocument();
     LIST_FETCHERS.forEach(fetch => expect(fetch).toHaveBeenCalledTimes(2));
@@ -194,7 +283,7 @@ describe('MemoryWorkbench — reloading after memory changes', () => {
     // The graph runs its own entity query: opening it adds exactly one fetch.
     await waitFor(() => expect(api.listMemoryEntities).toHaveBeenCalledTimes(2));
 
-    await user.click(screen.getByRole('button', { name: 'Consolidate' }));
+    await tool(user, 'Consolidate now');
 
     // Without leaving the tab, the graph's entity list picks up the new entity:
     // one refetch for the workbench's list and one for the graph's.
@@ -219,7 +308,7 @@ describe('MemoryWorkbench — what Extract asks before it runs', () => {
     const user = await openWorkbench();
     fireEvent.click(screen.getByRole('combobox', { name: 'Memory channel' }));
     fireEvent.click(await screen.findByRole('option', { name: /ledgers/ }));
-    await user.click(await screen.findByRole('button', { name: 'Extract' }));
+    await tool(user, 'Extract');
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
     render(<div data-testid="question">{confirm.mock.calls[0][0].body}</div>);
     return screen.getByTestId('question');
@@ -231,6 +320,22 @@ describe('MemoryWorkbench — what Extract asks before it runs', () => {
     expect(question).not.toHaveTextContent('in the history');
     // The answer was no: the preview is all that was asked of the server.
     expect(api.extractMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it('says what it is doing, before the question and after it', async () => {
+    const asked: Array<(answer: unknown) => void> = [];
+    api.listMemoryChannels.mockResolvedValue({ channels: [{ name: 'ledgers', is_default: false, item_counts: { turns: 5, entities: 0, facts: 2 } }] });
+    api.extractMemory.mockImplementation(() => new Promise(resolve => { asked.push(resolve); }));
+    confirm.mockResolvedValue(true);
+    const user = await openWorkbench();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Memory channel' }));
+    fireEvent.click(await screen.findByRole('option', { name: /ledgers/ }));
+    await tool(user, 'Extract');
+    expect(await screen.findByRole('status')).toHaveTextContent('Looking at what would be moved…');
+    asked[0]({ receipt: preview });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Moving this memory into a file on the server…'));
+    asked[1]({ receipt: { ...preview, dry_run: false, verified: true, wiped: true } });
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   });
 
   it.each([[1, '1 message stays in the history'], [3, '3 messages stay in the history']])(
@@ -322,12 +427,14 @@ describe('MemoryWorkbench — the facts by what became of them', () => {
     held = facts(21);
     const user = await openFacts();
     await user.click(screen.getByRole('button', { name: /Next/ }));
-    await user.click(await screen.findByText('Claim 21, in_use'));
+    await screen.findByText('Claim 21, in_use');
+    expect(screen.getByRole('button', { name: /Previous/ })).toBeEnabled();  // the last page leads back
+    await user.click(screen.getByText('Claim 21, in_use'));
     await user.click(screen.getByRole('button', { name: 'Forget' }));
     await user.click(screen.getByRole('button', { name: /Confirm/ }));
 
     expect(await screen.findByText('Claim 20, in_use')).toBeInTheDocument();
-    expect(screen.getByText('Page 1')).toBeInTheDocument();
+    expect(screen.queryByText(/^Page/)).toBeNull();  // one page, so there is nothing to turn
     // The page of the fact stays open, and Remember brings it back.
     await user.click(screen.getByRole('button', { name: 'Remember' }));
     await waitFor(() => expect(counts()).toEqual({ in_use: 21, replaced: 0, forgotten: 0 }));
@@ -342,11 +449,11 @@ describe('MemoryWorkbench — the facts by what became of them', () => {
     expect(lastAsked()).toMatchObject({ state: 'all', page: 1 });
 
     held = [];
-    await user.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(await screen.findByText('No facts found')).toBeInTheDocument();
+    await tool(user, 'Refresh');
+    expect(await screen.findByText('Nothing learned yet')).toBeInTheDocument();
     await choose(/^In use/);
     await waitFor(() => expect(lastAsked()).toMatchObject({ state: 'in_use' }));
-    expect(await screen.findByText('No facts found')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing learned yet')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Show all facts' })).toBeNull();
   });
 });

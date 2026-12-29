@@ -69,8 +69,8 @@ Never describe a hosted backend before one exists.
   - Chat, make an agent of your own, and watch memory recall and consolidation.
   - Nine screenshots (WebP, 364 KB in total), captured at 2× from a headless Chromium driven
     over CDP. Three of them (the first conversation, the coach's answer, recall) show the row
-    above the message box as it was before v0.21.369, with five chips. Retake them with the
-    next walkthrough.
+    above the message box as it was before v0.21.369, with five chips. A fourth (what AgentX learned) shows
+    Memory's old header. Retake them with the next walkthrough.
   - The walkthrough corrected the default-model guidance: Quick Start pointed at "Settings";
     Providers, Configuration and `.env.example` said `DEFAULT_MODEL` drives chat (it drives
     only `/api/agent/run`); and `.env.example`'s bare model name would be rejected.

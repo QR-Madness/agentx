@@ -1,4 +1,4 @@
-// Memory Workbench areas (top tab bar). `overview` is the landing tab;
+// Memory Workbench areas (top tab bar). `facts` is the landing tab;
 // `explore` is the graph canvas (formerly `graph`); `procedures` surfaces
 // distilled procedural memory.
 export type MemoryArea =

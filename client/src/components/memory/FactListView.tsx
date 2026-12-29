@@ -8,7 +8,7 @@ import { formatTimestamp } from './formatTimestamp';
 import { FACT_STATE_LABEL, sourceLabel } from './factWords';
 
 export function FactListView({
-  facts, total, loading, error, selectedFactId, onSelectFact, channelName = name => name, showState = false, onShowAll,
+  facts, total, loading, error, selectedFactId, onSelectFact, channelName = name => name, showState = false, nothingYet = false, onShowAll,
 }: {
   facts: MemoryFact[];
   total: number;
@@ -19,6 +19,8 @@ export function FactListView({
   channelName?: (channel: string) => string;
   /** Say of each fact what became of it: for a list that holds more than one kind. */
   showState?: boolean;
+  /** Memory holds no fact at all, in use or not. */
+  nothingYet?: boolean;
   /** Given when facts of another state match: the way to them from an empty list. */
   onShowAll?: () => void;
 }) {
@@ -27,7 +29,8 @@ export function FactListView({
   if (facts.length === 0) {
     return (
       <div className="memory-empty">
-        <FileText size={32} /><p>No facts found</p>
+        <FileText size={32} /><p>{nothingYet ? 'Nothing learned yet' : 'No facts found'}</p>
+        {nothingYet && <p className="hint">While learning is on, your agents read new messages about every 15 minutes. What is worth keeping appears here.</p>}
         {onShowAll && <Button variant="secondary" onClick={onShowAll}>Show all facts</Button>}
       </div>
     );

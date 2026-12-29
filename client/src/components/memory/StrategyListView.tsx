@@ -20,8 +20,8 @@ export function StrategyListView({
   if (error) return <div className="memory-error"><p>Failed to load strategies: {error.message}</p></div>;
   if (strategies.length === 0) return (
     <div className="memory-empty">
-      <Zap size={32} /><p>No strategies found</p>
-      <p className="hint">Strategies are learned from successful tool usage patterns</p>
+      <Zap size={32} /><p>No strategies yet</p>
+      <p className="hint">An agent learns which tools work for which task by using them.</p>
     </div>
   );
 
