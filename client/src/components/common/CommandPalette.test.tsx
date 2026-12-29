@@ -107,6 +107,7 @@ describe('CommandPalette', () => {
   });
 
   it.each([
+    ['c', 'Go to Chat'], // from the first letter on
     ['chat', 'Go to Chat'],
     ['chats', 'Go to Chat'],
     ['open chat', 'Go to Chat'],
@@ -117,6 +118,10 @@ describe('CommandPalette', () => {
     ['open agent profiles', 'Agent profiles'],
     ['create agent', 'Agent profiles'],
     ['memory', 'Open Memory'], // not the switch that turns it off for the chat
+    ['open facts', 'Open Memory'],
+    ['open entities', 'Open Memory'],
+    ['create team', 'Open Organization'],
+    ['new file', 'Open Projects'],
   ])('for "%s" Enter runs %s, the first result', (words, first) => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
     fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: words } });
