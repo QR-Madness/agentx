@@ -72,13 +72,14 @@ import {
   FieldTrigger,
 } from '../ui';
 import { useConfirm } from '../ui/ConfirmDialog';
-import { api } from '../../lib/api';
+import { api, apiErrorMessage } from '../../lib/api';
 import type {
   AmbassadorBriefing,
   AmbassadorQA,
   AmbassadorToolProposal,
 } from '../../lib/api';
 
+/** The composer's modes. On screen: "Ask", "Send to chat" (relay), "Start task" (dispatch). */
 type PanelMode = 'ask' | 'relay' | 'dispatch';
 
 /** Creative, conversation-scoped openers for a fresh Inquiry (fire as an ask). */
@@ -432,19 +433,19 @@ export function AmbassadorPanel({
     if (existing) {
       updateTab(existing.id, { messages: [...existing.messages, echo] });
       switchTab(existing.id);
-      return 'running here in the background';
+      return 'It runs in the background.';
     }
     try {
       await restoreConversation(cid, { seedUserMessage: task });
-      return 'its conversation is open';
+      return 'The conversation is open.';
     } catch {
       const tab = addTab();
       updateTab(tab.id, {
         sessionId: cid,
-        title: task.slice(0, 40) || 'Dispatched task',
+        title: task.slice(0, 40) || 'New task',
         messages: [echo],
       });
-      return 'the reply lands there when done';
+      return 'It runs in a new conversation.';
     }
   }, [tabs, updateTab, switchTab, restoreConversation, addTab]);
 
@@ -459,10 +460,10 @@ export function AmbassadorPanel({
           text: p.task ?? '',
           conversation_id: p.conversation_id || undefined,
         });
-        if (!res.ok || !res.conversation_id) throw new Error('Dispatch was rejected');
+        if (!res.ok || !res.conversation_id) throw new Error('The server did not accept it. Try again.');
         setProposalResolution(p.proposal_id, 'confirmed');
         setResolutionVersion((v) => v + 1);
-        notifySuccess(`Dispatched to ${p.agent_name ?? 'the worker'}`);
+        notifySuccess(`Task started with ${p.agent_name ?? 'the agent'}`);
         void openDispatchedTab(res.conversation_id, p.task ?? '').then(
           () => refreshHistory().catch(() => undefined),
         );
@@ -500,7 +501,7 @@ export function AmbassadorPanel({
       );
       void refreshHistory().catch(() => undefined);
     } catch (err) {
-      notifyError(err, 'Could not apply the proposal');
+      notifyError(err, p.action === 'dispatch' ? 'The task could not be started' : 'Could not apply the proposal');
     }
   }, [confirm, notifySuccess, notifyError, refreshHistory, openDispatchedTab]);
 
@@ -673,7 +674,7 @@ export function AmbassadorPanel({
       const target = isDeck ? deckRelayTarget?.id : conversationId;
       const plan = planRelay(target, activeTab);
       if (plan.mode === 'none') {
-        return { ok: false, note: isDeck ? 'Pick a conversation to relay into.' : 'Open a conversation to relay into.' };
+        return { ok: false, note: isDeck ? 'Choose a conversation to send to.' : 'Open a conversation to send to.' };
       }
       if (plan.mode === 'tab') {
         if (!relayToConversation(plan.tabId, t)) {
@@ -689,12 +690,20 @@ export function AmbassadorPanel({
         const res = await api.relayAmbassador({ conversation_id: target as string, text: t });
         return res.ok
           ? { ok: true, note: `Sent to ${title} — open it to see the reply.` }
-          : { ok: false, note: 'Could not relay to that conversation.' };
+          : { ok: false, note: 'Could not send to that conversation.' };
       } catch {
-        return { ok: false, note: 'Relay failed — try again.' };
+        return { ok: false, note: 'The message could not be sent. Try again.' };
       }
     },
     [isDeck, deckRelayTarget, conversationId, activeTab, relayToConversation, focusTitle],
+  );
+  // By voice there is nowhere to choose the conversation, so the note says where that is.
+  const relayByVoice = useCallback(
+    async (text: string): Promise<RelayOutcome> =>
+      isDeck && !deckRelayTarget
+        ? { ok: false, note: 'Choose a conversation first: open Text, then Send to chat.' }
+        : relay(text),
+    [isDeck, deckRelayTarget, relay],
   );
   const onAnswerPersisted = useCallback(() => {
     if (conversationId) void refresh(conversationId);
@@ -806,20 +815,20 @@ export function AmbassadorPanel({
     const text = input.trim();
     if (!text || !dispatchTarget || dispatching) return;
     setDispatching(true);
-    showFlash(`Dispatching to ${dispatchTarget.name}…`);
+    showFlash(`Starting the task with ${dispatchTarget.name}…`);
     try {
       const res = await api.dispatchAmbassador({ agent_id: dispatchTarget.agentId, text });
       if (res.ok && res.conversation_id) {
         setInput('');
         // Instant echo: the task shows as your user bubble at once (no poll-blank).
         const note = await openDispatchedTab(res.conversation_id, text);
-        showFlash(`Dispatched to ${dispatchTarget.name} — ${note}.`);
+        showFlash(`Task started with ${dispatchTarget.name}. ${note}`);
         void refreshHistory().catch(() => undefined);
       } else {
-        showFlash('Could not dispatch — try again.');
+        showFlash('The task could not be started. Try again.');
       }
-    } catch {
-      showFlash('Dispatch failed — try again.');
+    } catch (err) {
+      showFlash(`The task could not be started: ${apiErrorMessage(err)}`);
     } finally {
       setDispatching(false);
     }
@@ -1036,8 +1045,8 @@ export function AmbassadorPanel({
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
               <AmbassadorMark size={40} avatar={ambassadorProfile?.avatar} />
               <p className="max-w-[18rem] text-sm text-fg-muted">
-                Once a conversation is underway, the ambassador can answer, brief, and relay — in
-                parallel, without ever entering it.
+                Once a conversation is underway, you can ask about it here, get a briefing, or send
+                a message to the chat. The ambassador never writes there itself.
               </p>
             </div>
           ) : thread.length === 0 ? (
@@ -1143,15 +1152,16 @@ export function AmbassadorPanel({
           agentName={convAgentName}
           ambassadorName={ambassadorProfile?.name}
           activeConversation={activeConversation}
-          onRelay={relay}
+          onRelay={relayByVoice}
           onAnswerPersisted={onAnswerPersisted}
           onConfirmProposal={confirmProposal}
         />
       ) : (
         <div className="flex flex-col gap-2 border-t border-line p-3">
-          {/* Mode toggle — segmented control (Ask / Relay / Dispatch). Relay sends into an
-              existing conversation; Dispatch hands a task to a chosen worker (a new conversation). */}
-          <div className={`grid ${dispatchEnabled ? 'grid-cols-3' : 'grid-cols-2'} gap-1 rounded-lg bg-surface-sunken p-1 text-xs`}>
+          {/* Mode toggle — segmented control (Ask / Send to chat / Start task). "Send to chat" goes into
+              an existing conversation; "Start task" gives a task to a chosen agent (a new conversation).
+              The columns are equal until a label needs more: the dock can be 340px wide. */}
+          <div className={`grid ${dispatchEnabled ? 'grid-cols-[repeat(3,minmax(max-content,1fr))]' : 'grid-cols-2'} gap-1 rounded-lg bg-surface-sunken p-1 text-xs`}>
             <button
               type="button"
               onClick={() => setMode('ask')}
@@ -1166,7 +1176,7 @@ export function AmbassadorPanel({
               className="inline-flex items-center justify-center gap-1.5 rounded-md bg-transparent px-2 py-1.5 font-medium text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-fg data-[on=true]:shadow-sm"
               data-on={mode === 'relay' || undefined}
             >
-              <CornerUpRight size={12} /> Relay
+              <CornerUpRight size={12} /> Send to chat
             </button>
             {dispatchEnabled && (
               <button
@@ -1175,7 +1185,7 @@ export function AmbassadorPanel({
                 className="inline-flex items-center justify-center gap-1.5 rounded-md bg-transparent px-2 py-1.5 font-medium text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-fg data-[on=true]:shadow-sm"
                 data-on={mode === 'dispatch' || undefined}
               >
-                <Zap size={12} /> Dispatch
+                <Zap size={12} /> Start task
               </button>
             )}
           </div>
@@ -1189,13 +1199,13 @@ export function AmbassadorPanel({
                   className="flex items-center justify-between gap-1 rounded-md border border-line bg-surface-raised px-2 py-1 text-xs text-fg-secondary transition-colors hover:border-line-strong hover:text-fg"
                 >
                   <span className="truncate">
-                    {deckRelayTarget ? `Relay to: ${deckRelayTarget.title}` : 'Relay to: pick a conversation…'}
+                    {deckRelayTarget ? `Send to: ${deckRelayTarget.title}` : 'Send to: choose a conversation…'}
                   </span>
                   <ChevronDown size={13} className="shrink-0 opacity-70" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-72 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto">
-                <DropdownMenuLabel>Relay into…</DropdownMenuLabel>
+                <DropdownMenuLabel>Send to…</DropdownMenuLabel>
                 {deckConvs.length === 0 ? (
                   <p className="px-3 py-2 text-xs text-fg-muted">No conversations found.</p>
                 ) : (
@@ -1216,21 +1226,21 @@ export function AmbassadorPanel({
             </DropdownMenu>
           )}
 
-          {/* Dispatch needs a worker — pick any agent; the task opens a new conversation. */}
+          {/* A task needs an agent — any of them; the task opens a new conversation. */}
           {mode === 'dispatch' && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <FieldTrigger className="justify-between text-xs">
                   <span className="truncate">
-                    {dispatchTarget ? `Dispatch to: ${dispatchTarget.name}` : 'Dispatch to: pick a worker…'}
+                    {dispatchTarget ? `Start with: ${dispatchTarget.name}` : 'Start with: choose an agent…'}
                   </span>
                   <ChevronDown size={13} className="shrink-0 opacity-70" />
                 </FieldTrigger>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-72 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto">
-                <DropdownMenuLabel>Hand a task to…</DropdownMenuLabel>
+                <DropdownMenuLabel>Start with…</DropdownMenuLabel>
                 {workerProfiles.length === 0 ? (
-                  <p className="px-3 py-2 text-xs text-fg-muted">No worker agents found.</p>
+                  <p className="px-3 py-2 text-xs text-fg-muted">No agents found.</p>
                 ) : (
                   workerProfiles.map((p) => (
                     <DropdownMenuItem
@@ -1261,9 +1271,9 @@ export function AmbassadorPanel({
                     ? 'Ask about your agents and their work…'
                     : `Ask ${convAgentName ? `about ${convAgentName}` : 'about this conversation'}…`
                   : mode === 'dispatch'
-                    ? (dispatchTarget ? `Describe the task for ${dispatchTarget.name}…` : 'Pick a worker to hand a task to…')
+                    ? (dispatchTarget ? `Describe the task for ${dispatchTarget.name}…` : 'Choose an agent, then describe the task…')
                     : isDeck
-                      ? (deckRelayTarget ? `Message ${deckRelayTarget.title} as you…` : 'Pick a conversation to relay into…')
+                      ? (deckRelayTarget ? `Message ${deckRelayTarget.title} as you…` : 'Choose a conversation, then write your message…')
                       : runActive
                         ? `Tell ${convAgentName} something — folds into the running turn…`
                         : `Tell ${convAgentName} something — sent as your message…`
@@ -1289,7 +1299,7 @@ export function AmbassadorPanel({
               onClick={submit}
               disabled={!input.trim() || (mode === 'dispatch' && (!dispatchTarget || dispatching))}
               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-accent text-fg-inverse shadow-sm transition hover:brightness-110 active:brightness-95 disabled:opacity-40"
-              title={mode === 'ask' ? 'Ask the ambassador' : mode === 'dispatch' ? 'Dispatch the task' : 'Send to the conversation'}
+              title={mode === 'ask' ? 'Ask the ambassador' : mode === 'dispatch' ? 'Start the task' : 'Send your message to the chat'}
             >
               {mode === 'ask' ? <Send size={14} /> : mode === 'dispatch'
                 ? (dispatching ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />)

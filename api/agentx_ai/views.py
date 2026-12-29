@@ -4087,7 +4087,7 @@ def ambassador_dispatch(request):
     from .config import get_config_manager
 
     if not get_config_manager().get("ambassador.dispatch.enabled", True):
-        return JsonResponse({"error": "Dispatch is disabled in settings.", "code": "disabled"}, status=422)
+        return JsonResponse({"error": "Tasks are turned off in Settings → Ambassador.", "code": "disabled"}, status=422)
 
     agent_id = (data.get("agent_id") or "").strip()
     text = (data.get("text") or "").strip()
@@ -4105,7 +4105,7 @@ def ambassador_dispatch(request):
     # unknown id) resolves to None — never dispatch to a non-worker.
     profile = get_profile_manager().get_profile_by_agent_id(agent_id)
     if profile is None:
-        return JsonResponse({"ok": False, "error": "no such worker agent"}, status=400)
+        return JsonResponse({"ok": False, "error": "This agent no longer exists."}, status=400)
 
     conversation_id = (data.get("conversation_id") or "").strip()
     if conversation_id:

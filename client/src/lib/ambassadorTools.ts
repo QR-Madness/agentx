@@ -48,7 +48,7 @@ export function toolChipLabel(tool: string, args?: Record<string, unknown>): str
     case 'delete_conversation':
       return 'proposing a deletion';
     case 'dispatch_task':
-      return 'proposing a dispatch';
+      return 'proposing a task';
     default:
       return tool.replace(/_/g, ' ');
   }
@@ -74,8 +74,8 @@ export function proposalSentence(p: {
     case 'dispatch': {
       const task = (p.task ?? '').trim();
       const clipped = task.length > 120 ? task.slice(0, 120).trimEnd() + '…' : task;
-      const where = p.conversation_id ? ' (in an existing conversation)' : '';
-      return `Dispatch to ${p.agent_name ?? 'a worker'}${where}: "${clipped}"?`;
+      const where = p.conversation_id ? ' in an existing conversation' : '';
+      return `Start this task with ${p.agent_name ?? 'an agent'}${where}? "${clipped}"`;
     }
   }
 }

@@ -40,7 +40,7 @@ describe('relayToActiveConversation', () => {
     const send = vi.fn();
     const res = relayToActiveConversation('hi', null, send);
     expect(send).not.toHaveBeenCalled();
-    expect(res).toEqual({ ok: false, note: 'Open a conversation to relay into.' });
+    expect(res).toEqual({ ok: false, note: 'Open a conversation to send to.' });
   });
 
   it('surfaces a failure when the seam has no live handler', () => {

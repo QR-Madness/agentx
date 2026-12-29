@@ -1293,13 +1293,13 @@ Change the model or context depth when briefings are too shallow or too expensiv
 
 **Default:** `true` · **Set via:** `/api/config/update`
 
-**What it is.** Dispatch: minting a new conversation and running a chosen worker on a task headlessly, from the briefing side channel.
+**What it is.** "Start task" in the Ambassador: you choose an agent and describe a task, and the agent works on it in a new conversation, in the background.
 
-**How it works.** **Proposal-only.** The Ambassador can propose a dispatch; it cannot perform one. The task starts as *your* action after you pick a worker and confirm. Off hides the affordance and the endpoint refuses.
+**How it works.** **Proposal-only.** The Ambassador can propose a task; it cannot start one. The task starts as *your* action, when you send it or confirm the proposal. Off hides "Start task" beside "Ask", and the server refuses every task, also one that the Ambassador has proposed.
 
 **When to change it.** Leave it on — it is the one write-shaped thing the side channel offers, and it is gated by your confirmation. Turn it off if you want the Ambassador strictly read-only with no write-shaped affordance at all.
 
-**Managing it.** This does not weaken the belt's invariant: the tool still executes no write. Dispatch lands as a user turn, which is what keeps the audit trail honest about who started the work.
+**Managing it.** This does not weaken the belt's invariant: the tool still executes no write. The task lands as a user turn, which is what keeps the audit trail honest about who started the work.
 
 ### `ambassador.enabled`
 

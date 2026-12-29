@@ -15,6 +15,7 @@
 const RENAMED: [key: string, name: string][] = [
   ['salient_core', 'key_facts'],
   ['reflex_core', 'key_procedures'],
+  ['dispatch', 'start_task'],
 ];
 
 function titleCase(segment: string): string {

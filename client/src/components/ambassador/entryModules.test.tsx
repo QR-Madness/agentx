@@ -41,8 +41,8 @@ describe('entryModules', () => {
       },
     ];
     render(<EntryModules entry={{ toolCalls: calls }} ctx={ctx()} />);
-    expect(screen.getByText(/Dispatch to Atlas/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Dispatch' })).toBeInTheDocument();
+    expect(screen.getByText('Start this task with Atlas? "Survey the archive of open questions."')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start task with Atlas' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
   });
 

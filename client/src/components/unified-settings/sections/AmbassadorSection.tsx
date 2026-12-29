@@ -218,8 +218,8 @@ export default function AmbassadorSection() {
           <ToggleField
             checked={settings.dispatchEnabled}
             onChange={dispatchEnabled => update({ dispatchEnabled })}
-            label="Dispatch to workers"
-            hint="Let the ambassador hand a task to a worker you pick — it opens a new conversation with that agent and runs it. Off ⇒ the Dispatch option is hidden."
+            label='Enable "Start task"'
+            hint="Give a task to an agent you choose. It runs in a new conversation with that agent. When off, the button beside Ask is hidden and no task can be started."
             {...bind('dispatchEnabled')}
           />
         </div>

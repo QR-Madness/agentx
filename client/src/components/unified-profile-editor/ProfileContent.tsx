@@ -685,7 +685,7 @@ export function ProfileContent({
                         />
                         <OverridablePromptField
                           title="Voice-command routing"
-                          description="How it interprets spoken commands — answer, relay, or a confirm-first proposal."
+                          description="How it takes a spoken command: as a question to answer, a message to send to the chat, or an action for you to confirm."
                           defaultText={personaDefaults.voice}
                           override={voicePersona}
                           onChange={setVoicePersona}

@@ -76,8 +76,8 @@ export function AgentPanel({
         <h3 className="org-eyebrow">Place in the organization</h3>
         {isAmbassador ? (
           <p className="org-quiet">
-            The ambassador sits above the chain of command and outside it. It can dispatch work to
-            any agent, and no agent delegates to it.
+            The ambassador sits above the chain of command and outside it. It can start a task with
+            any agent once you confirm, and no agent delegates to it.
           </p>
         ) : placement.teams.length === 0 ? (
           <p className="org-quiet">

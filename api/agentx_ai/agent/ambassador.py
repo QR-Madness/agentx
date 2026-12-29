@@ -162,7 +162,7 @@ def _answer_persona(agent_name: str = "") -> str:
         "PRODUCED (tables, images, cited sources); search every conversation by keyword; see "
         "what the agents are doing right now and what they've cost; recall what they've "
         "learned; and — with the person's on-screen confirmation, never on your own — propose "
-        "renaming, archiving, or deleting a conversation, or dispatching a task to one of "
+        "renaming, archiving, or deleting a conversation, or starting a task with one of "
         "their agents. Go and look at what you need before you answer — don't answer about "
         "the conversation from memory.\n\n"
 
@@ -228,7 +228,7 @@ _TOOLS_NOTE = (
     "- rename_conversation / archive_conversation / delete_conversation — PROPOSE "
     "renaming, archiving/restoring, or permanently deleting a conversation; the person "
     "confirms on screen.\n"
-    "- dispatch_task — PROPOSE handing a self-contained task to one of the worker agents "
+    "- dispatch_task — PROPOSE a self-contained task for one of the agents "
     "(pick it with list_agents), in a NEW conversation or an existing one; the person "
     "confirms on screen. Use when they want work started, not just discussed.\n\n"
     "CARRY THE FACTS THROUGH: your reads surface concrete specifics — names, numbers, "
@@ -309,7 +309,7 @@ def _voice_command_persona(agent_name: str = "") -> str:
 
         'SAY-BACKS (the "text" for a tool action): name the concrete thing you are proposing, '
         'never a generic acknowledgement — "Proposing the rename to First Principles Review — '
-        'confirm it on screen", "Dispatching the survey of the archive to Atlas — confirm on '
+        'confirm it on screen", "Proposing that Atlas survey the archive — confirm it on '
         "screen\". Never claim it happened; it is a proposal until they confirm.\n\n"
 
         f"ROUTING JUDGEMENT: you CAN relay messages to {agent_ref} — any instruction or request "
@@ -1406,6 +1406,7 @@ class AmbassadorService:
         if action == "relay":
             return {"action": "relay", "text": text, "qa_id": None}
 
+        note = ""  # for the model alone: the thread keeps what the person said
         if action == "tool" and tool_payload is not None:
             # A conversation-management command → a *proposal* the person confirms
             # on screen (the confirmed-write doctrine; nothing executes here).
@@ -1420,8 +1421,8 @@ class AmbassadorService:
                 return {"action": "tool", "text": say_back, "tool": proposal, "qa_id": None}
             # Invalid args (e.g. delete without an id) — fall through to the
             # answer path so the person hears why nothing was filed.
-            transcript = (
-                f"{transcript}\n\n(Note: you tried to file a {tool_payload['tool']} proposal "
+            note = (
+                f"\n\n(Note: you tried to file a {tool_payload['tool']} proposal "
                 "but it was missing what it needs — explain what you'd need to proceed.)"
             )
 
@@ -1433,7 +1434,7 @@ class AmbassadorService:
             self._maybe_autotitle(conversation_id, transcript)
             store.create_qa(conversation_id, qa_id, transcript)
             answer = await self._answer_to_text(
-                conversation_id=conversation_id, qa_id=qa_id, question=transcript,
+                conversation_id=conversation_id, qa_id=qa_id, question=transcript + note,
                 agent_name=agent_name, artifacts=artifacts, profile=profile,
                 provider=provider, model_id=model_id, temperature=temperature, cfg=cfg,
                 active_conversation=active_conversation, user_id=user_id, spoken=True,

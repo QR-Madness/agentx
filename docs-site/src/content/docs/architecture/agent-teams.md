@@ -143,8 +143,8 @@ executes a write:
   `usage_report`, `recall_memory`.
 - **Writes are proposals:** `rename_conversation`, `archive_conversation`,
   `delete_conversation` and `dispatch_task` return a proposal that the client shows as a confirm
-  strip. The change lands only when you confirm, and a relayed or dispatched message lands as
-  your own user turn.
+  strip. The change lands only when you confirm, and a message sent to a chat or a task you
+  start lands as your own user turn.
 
 Voice goes through the neutral speech seam (`kit/speech.py`), using a provider's
 `/audio/speech` (TTS) and `/audio/transcriptions` (STT). A transcript routes through the same

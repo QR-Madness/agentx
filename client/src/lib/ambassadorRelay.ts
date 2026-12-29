@@ -60,7 +60,7 @@ export function relayToActiveConversation(
 ): RelayOutcome {
   const t = text.trim();
   if (!t) return { ok: false, note: 'Nothing to send.' };
-  if (!activeTab) return { ok: false, note: 'Open a conversation to relay into.' };
+  if (!activeTab) return { ok: false, note: 'Open a conversation to send to.' };
   if (!send(activeTab.id, t)) {
     return { ok: false, note: 'Could not send to the conversation.' };
   }

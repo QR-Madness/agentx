@@ -21353,12 +21353,32 @@ class AmbassadorVoiceCommandTest(TestCase):
         )
 
         async def _stream(messages, model_id, **kwargs):
+            self.asked = "\n".join(str(message.content) for message in messages)
             yield StreamChunk(content=answer_text, finish_reason="stop")
 
         provider.stream = _stream
         svc._registry = MagicMock()
         svc._registry.resolve_with_fallback.return_value = (provider, "anthropic:model", None)
         return svc
+
+    def test_the_thread_keeps_what_was_said_when_nothing_could_be_proposed(self):
+        """That the task named no agent is for the model to explain, and not part of the person's words."""
+        from agentx_ai.agent import ambassador_storage as a
+
+        svc = self._service('{"action": "tool", "tool": "dispatch_task", "args": {"task": "Survey the archive"}, "text": "Proposing it."}',
+                            answer_text="Which agent should do it?")
+        said = "have somebody survey the archive"
+        with patch.object(svc, "_resolve_profile", return_value=None), \
+             patch.object(svc, "_grounding_context", return_value=""), \
+             patch.object(svc, "_maybe_autotitle") as title, \
+             patch("agentx_ai.agent.ambassador.load_recent_turns", return_value=[]), \
+             patch("agentx_ai.agent.ambassador_tools.load_recent_labeled_turns", return_value=[]), \
+             patch.object(a, "_redis", return_value=_FakeKVRedis()):
+            result = asyncio.run(svc.route_voice_command("conv1", said))
+            kept = a.get_qa("conv1", result["qa_id"])
+        self.assertEqual((result["text"], kept["question"], kept["answer"]), ("Which agent should do it?", said, "Which agent should do it?"))
+        title.assert_called_once_with("conv1", said)
+        self.assertIn("missing what it needs", self.asked)
 
     def test_answer_routes_through_core_and_persists_qa(self):
         # classify → answer; the spoken answer is produced by the agentic core (stream),

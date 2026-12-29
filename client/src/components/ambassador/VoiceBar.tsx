@@ -201,7 +201,7 @@ export function VoiceBar({
         : speaking
           ? 'Speaking…'
           : relayDraft !== null
-            ? 'Review & send to the agent'
+            ? 'Review, then send to chat'
             : toolProposal !== null
               ? 'Review & confirm the proposal'
               : sent
@@ -313,7 +313,7 @@ export function VoiceBar({
               className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-fg-inverse shadow-sm transition hover:brightness-110 active:brightness-95"
             >
               <Check size={13} /> {toolProposal.action === 'delete' ? 'Delete…'
-                : toolProposal.action === 'dispatch' ? 'Dispatch' : 'Confirm'}
+                : toolProposal.action === 'dispatch' ? 'Start task' : 'Confirm'}
             </button>
           </div>
         </div>
@@ -351,7 +351,7 @@ export function VoiceBar({
               disabled={!relayDraft.trim()}
               className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-fg-inverse shadow-sm transition hover:brightness-110 active:brightness-95 disabled:opacity-40"
             >
-              <Send size={13} /> Send to agent
+              <Send size={13} /> Send to chat
             </button>
           </div>
         </div>
@@ -393,9 +393,9 @@ export function VoiceBar({
                 type="button"
                 onClick={() => setRelayDraft(lastTranscript.current)}
                 className="ml-1 bg-transparent text-fg-muted underline-offset-2 transition-colors hover:text-accent hover:underline"
-                title="Send what you said to the agent instead"
+                title="Send what you said to the chat instead"
               >
-                ↦ relay instead
+                ↦ send to chat instead
               </button>
             )}
           </span>
