@@ -492,6 +492,9 @@ class AlloyExecutor:
             agent_id=profile.agent_id,
             conversation_id=_conv,
             workspace_id=_ws,
+            # The user's own words, whoever reads them, and what was done for them.
+            chat=outer_ctx.chat if outer_ctx else [],
+            done_with_memory=outer_ctx.done_with_memory if outer_ctx else {},
         ))
 
         accumulated = ""

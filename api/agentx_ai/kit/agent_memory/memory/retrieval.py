@@ -264,13 +264,13 @@ class MemoryRetriever:
         except Exception as e:
             logger.debug(f"Cache set failed: {e}")
 
-    def invalidate_cache(self, user_id: str, channel: str) -> int:
+    def invalidate_cache(self, user_id: str, channel: str = "") -> int:
         """
         Invalidate retrieval cache for user/channel scope.
 
         Args:
             user_id: User ID
-            channel: Channel name
+            channel: Channel name; without one, every channel of the user's
 
         Returns:
             Number of keys invalidated

@@ -155,7 +155,7 @@ until then; each rename lands where its code is next written, and is ticked off 
 
 | | Was | Is | Lands | Why |
 |---|---|---|---|---|
-| [x] | `AgentMemory.remember(query)` | `AgentMemory.recall(query)` | Its own change | "Remember this" keeps a fact (`POST /memory/facts/{id}/remember`, the `remember_this` tool); retrieval was already recall everywhere else |
+| [x] | `AgentMemory.remember(query)` | `AgentMemory.recall(query)` | Its own change | "Remember this" keeps a fact (`POST /memory/facts/{id}/remember`); retrieval was already recall everywhere else |
 | [x] | Forgotten, coded as `temporal_context = 'past'` and salience 0.05 | `memory_facts.forgotten_at`, beside `superseded_at` | Alembic `0012`, at the start of 3c | A fact that is truly about the past and not very salient read as forgotten |
 | [x] | `memory_edges.label` | `predicate` | Alembic `0012` | It holds "works for" and "part of"; predicate is the standard word |
 | [x] | `consolidated` and `self_consolidated` on a turn | One `consolidated_at` | Alembic `0013`, with the sweep's store (3d-1) | They are times named like flags, and a turn's role already says which applies |

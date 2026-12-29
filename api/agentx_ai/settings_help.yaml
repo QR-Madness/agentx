@@ -815,8 +815,8 @@ memory:
       Chosen afresh for every message by salience, a measure from 0 to 1 of how much
       something matters, and not by a search. These are the things it would be absurd
       for the agent to have to look up — who you are, what you are working on — rather
-      than things it might need. A fact has to be marked for this: choose Remember on it
-      in the Memory drawer.
+      than things it might need. A fact has to be marked for this: ask the agent to
+      remember it, or choose Remember on it in the Memory drawer.
     why: >-
       Leave it on. It is what stops the agent needing a successful retrieval
       before it can behave as though it knows you.
@@ -829,7 +829,7 @@ memory:
       At most this many facts are added to the prompt automatically, and at most as
       many people and things.
     how: >-
-      Filled by salience, highest first.
+      Filled by salience, highest first, and among equals the newest first.
     why: >-
       Raise it when you have marked more facts than fit. Lower it, or set 0, to
       reclaim per-turn prompt space.
@@ -850,9 +850,9 @@ memory:
       unimportant. Lower it to 0.5 to let in facts that nobody has marked.
     manage: >-
       Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you
-      choose Remember on it in the Memory drawer, which sets 0.9. People and things
-      start at how sure the agent was of them, so many of them pass the bar by
-      themselves.
+      ask the agent to remember it, or choose Remember on it in the Memory drawer:
+      both set 0.9. People and things start at how sure the agent was of them, so many
+      of them pass the bar by themselves.
 
   # ── Entity linking (backfill) ──────────────────────────────────────────
   entity_linking_enabled:

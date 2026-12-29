@@ -264,6 +264,10 @@ class Procedure(BaseModel):
     last_reinforced: datetime | None = None
 
 
+# "No longer works there" is stored as "works there", with a past time, so a prompt has to give it.
+_TOLD_TIME = {"past": "in the past, no longer true; ", "future": "planned, not true yet; "}
+
+
 class MemoryBundle(BaseModel):
     """Aggregated retrieval result for context injection."""
 
@@ -321,16 +325,14 @@ class MemoryBundle(BaseModel):
 
         if self.facts:
             facts_text = "\n".join(
-                f"- {f['claim']} (confidence: {f['confidence']:.0%})"
+                f"- {f['claim']} ({_TOLD_TIME.get(f.get('temporal_context') or '', '')}confidence: {f['confidence']:.0%})"
                 for f in self.facts[:10]
             )
             sections.append(f"## Known Facts\n{facts_text}")
 
-        if self.entities:
-            entities_text = "\n".join(
-                f"- {e['name']} ({e['type']}): {e.get('description', 'N/A')}"
-                for e in self.entities[:10]
-            )
+        # A bare name tells the agent nothing, and it is what remains of somebody whom the user had forgotten.
+        if described := [e for e in self.entities if e.get("description")][:10]:
+            entities_text = "\n".join(f"- {e['name']} ({e['type']}): {e['description']}" for e in described)
             sections.append(f"## Relevant Entities\n{entities_text}")
 
         if self.active_goals:

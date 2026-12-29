@@ -15,6 +15,7 @@ const SOURCE_LABEL: Record<string, string> = {
   self_extraction: 'Noted by an agent',
   user_correction: 'Your correction',
   user_stated: 'You said so',
+  forget_request: 'You asked to forget it',
 };
 
 /** Where a fact comes from. A source that somebody typed in stays as it is. */

@@ -26,6 +26,7 @@ each one and how it feeds the others.
 | Subject-aware attribution | extraction/jobs | shipped | `_resolve_agent_attribution`, `_resolve_subject_channel` | routes to subject's channel |
 | Multi-agent attribution | jobs | shipped | `_ensure_agent_entities`; Agent entities | `_self_{agent_id}` per agent |
 | Fact verification | jobs | shipped | claim hash → the stored facts close to it → `check_contradictions` (repeats, contradicts or neither); the newest word counts | per channel, with `_global` |
+| Remember and forget on request | semantic / jobs | shipped | the `remember_this` and `forget` tools (`mcp/internal_tools.py`) have the user's own messages read (`ExtractionService.what_is_asked_of_memory`); extraction marks what is new (`remember`), and the sweep keeps out what was said before a forgetting (`_says_what_was_forgotten`) | remember: active, with `_global`; forget: active, and all outside projects |
 | Corrections / supersession | jobs | shipped | `check_correction`, `_handle_user_correction` | per channel |
 | Recall (5 techniques) | recall | shipped | `RecallLayer.recall` (hybrid, entity-centric, query-expansion, HyDE, self-query) | `[active, _self_, _global]` |
 | Two-stage rerank | recall | shipped | `RecallLayer._cross_encoder_stage` — 50-candidate pool → post-fusion cross-encoder, bounded demotion (cap 2); default-ON | `[active, _self_, _global]` |
@@ -73,6 +74,7 @@ graph TD
     T -->|steer / explicit rule| PC[(procedure_candidates<br/>encode)]
     PC -->|distill_procedures| PROC[(Procedures<br/>trigger + body)]
     PROC -->|key procedures: top-strength| AGENT
+    AGENT -->|remember or forget what the user's message names| SEM
 ```
 
 ## Conversation context lifecycle (per turn)
@@ -240,6 +242,15 @@ row-level security by user. Working memory is in Redis. The tables are listed in
 - **The newest word counts.** A claim is as old as its message, and a fact as new as the last one that says it. What was replaced or forgotten can be
   learned again from a later message and not from an earlier one, and an older message that is read
   late replaces nothing. A promoted fact is replaced in `_global` too, and the new one is shared there.
+- **Remember and forget on request.** Neither tool takes words from the agent: a model reads the user's
+  own messages and says which known facts they mean, so neither an agent nor a web page can change one.
+  A fact to remember is marked at once (salience 0.9, so it is a key fact). Extraction marks a new one in
+  the message that asks to keep it. To forget works for what memory doesn't know yet, too.
+  The fact goes out of use in the chat's own channel and in all
+  outside projects, and so do the descriptions that say it. The agent is told what another project has
+  learned by itself: that stays there. What a project has forgotten is not learned outside projects from older
+  messages either, since that would come back to it. Forgetting covers what was said
+  until then, in whatever words, also as a description or a relation; a model tells it apart from another value.
 
 ### Recall & retrieval (interconnect: semantic → agent prompt)
 - **RecallLayer** offers five techniques (hybrid BM25+vector, entity-centric, query

@@ -311,11 +311,14 @@ class Agent:
     def _may_use(self, tool: ToolInfo, server_gate: dict[str, bool]) -> bool:
         """Whether this agent may use a tool: its server's whitelist, then the profile's
         block and allow lists. An allow-list does not leave out a tool that the platform's
-        own messages name (``NAMED_IN_MESSAGES``); a block does."""
-        from ..mcp.internal_tools import INTERNAL_SERVER_NAME, NAMED_IN_MESSAGES
+        own messages name (``NAMED_IN_MESSAGES``); a block does. What reads or changes memory is for
+        an agent whose memory is on (``USE_MEMORY``)."""
+        from ..mcp.internal_tools import USE_MEMORY, INTERNAL_SERVER_NAME, NAMED_IN_MESSAGES
 
         # Servers that are not in the registry are allowed (the internal tools' "_internal").
         if server_gate.get(tool.server_name) is False or self._listed(tool, self.config.blocked_tools):
+            return False
+        if tool.server_name == INTERNAL_SERVER_NAME and tool.name in USE_MEMORY and not self.config.enable_memory:
             return False
         return self._chosen(tool) or (tool.server_name == INTERNAL_SERVER_NAME and tool.name in NAMED_IN_MESSAGES)
 

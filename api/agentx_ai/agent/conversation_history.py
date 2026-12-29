@@ -11,6 +11,7 @@ so a very long conversation doesn't load whole.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 from collections.abc import Callable, Sequence
@@ -538,6 +539,8 @@ def load_recent_turns(
     single most-recent turn even if it alone exceeds the budget. Empty on error or
     when there's no durable history.
     """
+    from ..streaming.persistence import REPORT_HEADER
+
     reader = reader or _default_reader
     try:
         rows = reader(conversation_id, max_rows)  # newest-first
@@ -556,6 +559,8 @@ def load_recent_turns(
     for row in rows:  # newest-first
         role, content = row[0], row[1] or ""
         metadata = row[2] if len(row) > 2 else None
+        if role == "user" and _is_report(metadata) and not content.startswith(REPORT_HEADER):
+            content = f"{REPORT_HEADER}]\n\n{content}"  # shortened before the header was kept
         tokens = estimate_tokens(content)
         if picked and used + tokens > token_budget:
             break
@@ -574,6 +579,16 @@ def load_recent_turns(
         used += tokens
     picked.reverse()  # chronological
     return picked
+
+
+def _is_report(metadata: Any) -> bool:
+    """Whether a stored user turn is a specialist's report and none of the user's words."""
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return False
+    return isinstance(metadata, dict) and bool(metadata.get("work_order_report"))
 
 
 def _vision_refeed_recent_turns() -> int:

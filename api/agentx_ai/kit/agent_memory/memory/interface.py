@@ -34,6 +34,7 @@ from .backend import (
 from .working import WorkingMemory
 from .retrieval import MemoryRetriever, RetrievalWeights
 from .recall import RecallLayer
+from .semantic import MARKED
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +289,8 @@ class AgentMemory:
         confidence: float = 0.8,
         entity_ids: list[str] | None = None,
         source_turn_id: str | None = None,
-        temporal_context: str | None = None
+        temporal_context: str | None = None,
+        salience: float = 0.5,
     ) -> Fact:
         """
         Add a fact to semantic memory.
@@ -300,6 +302,7 @@ class AgentMemory:
             entity_ids: Related entity IDs
             source_turn_id: Source turn ID
             temporal_context: Temporal context ("current", "past", "future", or None)
+            salience: How much it matters (0-1); `semantic.MARKED` for a key fact
 
         Returns:
             Created Fact object
@@ -317,6 +320,7 @@ class AgentMemory:
                 entity_ids=entity_ids or [],
                 source_turn_id=source_turn_id,
                 temporal_context=temporal_context,
+                salience=salience,
                 embedding=self.embedder.embed_single(claim)
             )
             fact_id = fact.id
@@ -496,15 +500,67 @@ class AgentMemory:
         return deleted
 
     def _drop_answers(self) -> None:
-        """Drop what is kept ready and may still say a fact that is gone: recalled answers and recaps."""
-        self._invalidate_retrieval_cache()
+        """Drop what is kept ready of the user's memory, for every channel: recalled answers and recaps."""
+        self.retriever.invalidate_cache(self.user_id)
         drop_cached_recaps(self.user_id)
 
     def bring_back_fact(self, fact_id: str) -> bool:
         """Put a fact back in use that the user had forgotten. Returns whether it was."""
-        return self.semantic.bring_back_fact(fact_id, self.user_id)
+        back = self.semantic.bring_back_fact(fact_id, self.user_id)
+        if back:
+            self._drop_answers()
+        return back
 
-    def boost_salience(self, fact_id: str, to: float = 0.9) -> dict[str, Any] | None:
+    def facts_named(self, words: str = "", *, fact_id: str = "") -> list[dict[str, Any]]:
+        """The facts in use that a sentence or an id names, in the channels this memory recalls
+        from, its own channel first: those that say just `words`, or the one by that id and
+        those that say the same."""
+        channels = self._default_recall_channels()
+        if fact_id:
+            words = next((f["claim"] for f in self.semantic.facts_named(self.user_id, channels, fact_id=fact_id)), "")
+        return self.semantic.facts_named(self.user_id, channels, claim=words) if words.strip() else []
+
+    def known_near(self, sayings: list[str], limit: int = 12) -> list[list[dict[str, Any]]]:
+        """What memory knows that is nearest to each thing that was said, other projects' too, for a model
+        that has to say which of it is meant: ``id``, ``claim`` and ``channel``. A prompt shows facts and
+        the descriptions of people and things, so both count; a description has ``of`` (its owner's id)
+        in place of ``id``."""
+        near = []
+        for vector in self.embedder.embed(sayings):
+            described = self.semantic.descriptions_near(vector, self.user_id, limit // 3)
+            near.append(self.semantic.facts_near(vector, self.user_id, limit)
+                        + [{"of": one["id"], "claim": one["claim"], "channel": one["channel"]} for one in described])
+        return near
+
+    def shares(self, channel: str) -> bool:
+        """Whether what a channel holds belongs to the memory that this chat shares: its own
+        channel and all that are outside projects."""
+        return channel == self.channel or not channel.startswith("_project_")
+
+    def mark_facts(self, known: list[dict[str, Any]]) -> bool:
+        """Make a key fact of one that is known (`facts_named`), wherever this memory recalls it
+        from. Within a project only the nearest is marked: its key facts are for its own chats.
+        Returns whether there was one."""
+        for fact in known[:1] if self.channel.startswith("_project_") else known:
+            self.boost_salience(fact["id"], to=max(MARKED, fact["salience"]))
+        return bool(known)
+
+    def forget_words(self, words: str) -> bool:
+        """Have what `words` say forgotten in the memory that this chat shares. Returns whether
+        memory knew it (`SemanticMemory.forget_claim`)."""
+        known = self.semantic.forget_claim(words, self.user_id, self.channel, self.embedder.embed_single)
+        self._drop_answers()
+        return known
+
+    def forget_description(self, entity_id: str, says: str) -> bool:
+        """Empty the description of a person or thing, and have what it says forgotten (`forget_words`).
+        Returns whether there is one by that id in the memory that this chat shares."""
+        found = self.semantic.blank_description(entity_id, self.user_id, self.channel)
+        if found:
+            self.forget_words(says)
+        return found
+
+    def boost_salience(self, fact_id: str, to: float = MARKED) -> dict[str, Any] | None:
         """
         Raise a fact's salience ("remember this") so it survives memory decay
         and ranks higher in recall. ``to`` is clamped to [0, 1]. Returns the

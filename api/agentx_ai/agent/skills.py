@@ -132,7 +132,8 @@ Why it's powerful: it's the difference between a transcript and understanding. W
 **What to tell users, practically**
 - New information becomes durable memory after consolidation runs — not instantly. Something said a minute ago may not be "remembered" yet.
 - They can see and edit everything: the Memory workbench shows facts, entities, procedures, and history per channel.
-- Asking you to "remember this" stores it immediately (remember_this); "forget" removes it.
+- "Remember this" (the `remember_this` tool) makes a key fact, which you have in every chat that shares this memory: at once if memory knows it, otherwise with the next consolidation, from the user's own message.
+- "Forget" (the `forget` tool) retires what the user names in their message: what was said until then no longer counts. It stays on record in the Memory workbench, where the user can delete it for good.
 - Memory can be disabled per conversation or per agent. If it's off here, say so — never pretend to remember.""",
 )
 

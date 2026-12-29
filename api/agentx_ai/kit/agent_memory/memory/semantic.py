@@ -25,16 +25,20 @@ import json
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import Entity, Fact
+from ..models import Entity, Fact, compute_claim_hash
 from ..query_utils import convert_all_datetimes
 from .scope import user_scope
 from .sql import (
+    COUNTS_FOR,
+    SAID_AT,
+    SHARED_WITH,
     channel_clause,
     embedder_name,
     nearest_rows,
@@ -57,6 +61,19 @@ _LIVE = "{f}superseded_at IS NULL AND {f}forgotten_at IS NULL"
 FACT_STATES = ("in_use", "replaced", "forgotten")
 _STATE = ("CASE WHEN {f}forgotten_at IS NOT NULL THEN 'forgotten' "
           "WHEN {f}superseded_at IS NOT NULL THEN 'replaced' ELSE 'in_use' END")
+
+# The salience of a fact that somebody marked ("remember this"). Nothing else raises a fact
+# above the 0.5 it starts with, so with the default bar the marked ones are the key facts.
+MARKED = 0.9
+# The source of what was never learned: the words of a request to forget (`SemanticMemory.forget_claim`).
+FORGET_REQUEST = "forget_request"
+# How alike two wordings of one fact are at the least, as a plain cosine (the thresholds in the
+# settings are on another scale, `sql.similarity`). Measured with bge-m3: the same thing in other
+# words 0.78 to 1.0, two facts about one person seldom above 0.71. A changed value ("on Tuesday",
+# "on Wednesday") is above 0.88, so this finds what may be meant and never says "the same".
+ALIKE = 0.75
+# So alike that two sentences say nearly the same (a plain cosine).
+NEARLY_THE_SAME = 0.9
 
 # What recall reads of a fact, and of an entity.
 _RECALLED_FACT = "id, claim, confidence, source, channel, salience, temporal_context, source_turn_id"
@@ -211,25 +228,27 @@ _SUPERSEDE = text("""
     UPDATE memory_facts
        SET superseded_at = :at, superseded_by_id = :new_id, confidence = 0.1
      WHERE id = :original_id
-    RETURNING channel
+    RETURNING channel, salience
 """)
 # A fact that every chat knows is on record in `_global` and where it was said, and is one fact: what
 # replaces it in one place replaces it in all of them. What another project knows is that project's.
-_SUPERSEDE_COPIES = text("""
+_SUPERSEDE_COPIES = text(f"""
     UPDATE memory_facts same
        SET superseded_at = :at, superseded_by_id = :new_id, confidence = 0.1
       FROM memory_facts f
      WHERE f.id = :original_id AND same.user_id = f.user_id AND same.claim_hash = f.claim_hash
        AND same.superseded_at IS NULL AND same.forgotten_at IS NULL
-       AND (same.channel = :channel OR NOT starts_with(same.channel, '_project_'))
+       AND {SHARED_WITH.format(f='same.')}
        AND EXISTS (SELECT 1 FROM memory_facts shared
                     WHERE shared.user_id = f.user_id AND shared.claim_hash = f.claim_hash
                       AND shared.channel = '_global' AND (shared.id = f.id
                           OR (shared.superseded_at IS NULL AND shared.forgotten_at IS NULL)))
-    RETURNING same.channel
-""")
-# What every chat knew is replaced for every chat, and not only where the new fact was said.
-_SHARE = text("""
+    RETURNING same.channel, same.salience
+""")  # noqa: S608 — a constant fragment; values are bound
+# What every chat knew is replaced for every chat, and not only where the new fact was said. What a
+# project says stays there if another one had something like it forgotten since: the claim has not been
+# compared with that, and nobody is asked here.
+_SHARE = text(f"""
     INSERT INTO memory_facts
         (user_id, id, claim, claim_hash, confidence, source, source_turn_id, channel, salience,
          temporal_context, supersedes_id, promoted_from, promoted_at, embedding, embedder)
@@ -241,7 +260,13 @@ _SHARE = text("""
                         WHERE shared.user_id = f.user_id AND shared.claim_hash = f.claim_hash
                           AND shared.channel = '_global'
                           AND shared.superseded_at IS NULL AND shared.forgotten_at IS NULL)
-""")
+       AND NOT (starts_with(f.channel, '_project_') AND EXISTS (
+               SELECT 1 FROM memory_facts gone
+                WHERE gone.user_id = f.user_id AND gone.forgotten_at >= {SAID_AT}
+                  AND starts_with(gone.channel, '_project_') AND gone.channel <> f.channel
+                  AND (gone.claim_hash = f.claim_hash
+                       OR (gone.embedder = f.embedder AND 1 - (gone.embedding <=> f.embedding) >= {ALIKE}))))
+""")  # noqa: S608 — constant fragments; values are bound
 
 _RECORD_SUPERSESSION = text("""
     INSERT INTO memory_edges (user_id, src_type, src_id, rel, dst_type, dst_id, channel, props)
@@ -286,20 +311,65 @@ _UPDATE_FACT = text("""
     RETURNING id
 """)
 
-_DELETE_FACT = text("DELETE FROM memory_facts WHERE id = :fact_id RETURNING id")
-# Forgetting twice is forgetting once: the first time stands.
-_BRING_BACK_FACT = text("""
-    UPDATE memory_facts SET forgotten_at = NULL
-     WHERE id = :fact_id AND forgotten_at IS NOT NULL
-    RETURNING id
-""")
-_FORGET_FACT = text("""
+# With what says the same outside projects. A project's fact takes along only the copy that was
+# made of it alone: what others said too stays theirs. And one that is out of use takes along none
+# that is in use: the user has said that again since.
+_DELETE_FACT = text(f"""
+    DELETE FROM memory_facts same USING memory_facts f
+     WHERE f.id = :fact_id AND same.user_id = f.user_id AND (same.id = f.id
+        OR (same.claim_hash = f.claim_hash AND NOT starts_with(same.channel, '_project_')
+            AND ({_LIVE.format(f='f.')} OR NOT {_LIVE.format(f='same.')})
+            AND (NOT starts_with(f.channel, '_project_') OR same.promoted_from = ARRAY[f.channel])))
+    RETURNING same.id
+""")  # noqa: S608 — a constant fragment; values are bound
+# A fact is forgotten by what it says, in all the memory that its channel shares (`SHARED_WITH`), and
+# comes back the same way. Forgetting covers what was said until then, so the last time counts.
+_FORGET = text(f"""
     UPDATE memory_facts
-       SET forgotten_at = COALESCE(forgotten_at, NOW())
-     WHERE id = :fact_id
+       SET forgotten_at = :at
+     WHERE id = CAST(:fact_id AS text)
+        OR (claim_hash = ANY(CAST(:claim_hashes AS text[])) AND superseded_at IS NULL AND {SHARED_WITH.format(f='')})
     RETURNING id
-""")
+""")  # noqa: S608 — a constant fragment; values are bound
+# The words of a request to forget are the agent's: they come back only by their id, which the user picks
+# in the Memory drawer, and are the user's from then on.
+_BRING_BACK = text(f"""
+    UPDATE memory_facts
+       SET forgotten_at = NULL, source = CASE source WHEN '{FORGET_REQUEST}' THEN 'user_stated' ELSE source END
+     WHERE forgotten_at IS NOT NULL AND (id = CAST(:fact_id AS text)
+        OR (claim_hash = ANY(CAST(:claim_hashes AS text[])) AND source IS DISTINCT FROM '{FORGET_REQUEST}'
+            AND superseded_at IS NULL AND {SHARED_WITH.format(f='')}))
+    RETURNING id
+""")  # noqa: S608 — a constant fragment; values are bound
+# "Ada: The user's sister" says what "User's sister is Ada" says. Nobody is asked here, so it has to say
+# nearly the same: "User's sister Ada visits on Friday" is not far from it either.
+_BLANK_DESCRIPTIONS = text(f"""
+    UPDATE memory_entities e
+       SET description = NULL
+      FROM memory_facts f
+     WHERE f.user_id = e.user_id AND f.id = ANY(CAST(:fact_ids AS text[]))
+       AND e.description IS NOT NULL AND e.type <> 'Agent' AND {SHARED_WITH.format(f='e.')}
+       AND e.embedder = f.embedder AND 1 - (e.embedding <=> f.embedding) >= {NEARLY_THE_SAME}
+""")  # noqa: S608 — constants; values are bound
+_BLANK_DESCRIPTION = text(f"""
+    UPDATE memory_entities e SET description = NULL
+     WHERE e.id = :entity_id AND {SHARED_WITH.format(f='e.')}
+    RETURNING 1
+""")  # noqa: S608 — a constant fragment; values are bound
+_FORGOTTEN_CLAIMS, _FORGOTTEN_CLAIMS_THAT_COUNT = (text(f"""
+    SELECT claim, forgotten_at FROM memory_facts
+     WHERE forgotten_at IS NOT NULL AND {whose.format(f='')}
+     ORDER BY forgotten_at DESC, id
+     LIMIT 300
+""") for whose in (SHARED_WITH, COUNTS_FOR))  # noqa: S608 — constant fragments; values are bound
 _FACT_EXISTS = text("SELECT 1 FROM memory_facts WHERE id = :fact_id")
+# Facts in use by id or by what they say, those of the channel named first before the others.
+_FACTS_NAMED = text(f"""
+    SELECT id, claim, source, channel, salience FROM memory_facts
+     WHERE channel = ANY(CAST(:channels AS text[])) AND {_LIVE.format(f='')}
+       AND (id = CAST(:fact_id AS text) OR claim_hash = ANY(CAST(:claim_hashes AS text[])))
+     ORDER BY array_position(CAST(:channels AS text[]), channel), salience DESC, id
+""")  # noqa: S608 — a constant fragment; values are bound
 
 _ENTITY_BY_ID = text("""
     SELECT id, name, type, channel, salience, description, aliases,
@@ -362,23 +432,27 @@ _ENTITY_RELATIONSHIPS = text("""
      LIMIT 50
 """)
 
-_SALIENT_FACTS = text("""
+# Each fact once: one that every chat knows is on record in several channels. What is about the past
+# is left out, unless somebody marked it.
+_SALIENT_FACTS = text(f"""
     SELECT id, claim, confidence, channel, salience, temporal_context
-      FROM memory_facts
-     WHERE channel = ANY(CAST(:channels AS text[]))
-       AND superseded_at IS NULL
-       AND forgotten_at IS NULL
-       AND COALESCE(temporal_context, 'current') <> 'past'
-       AND salience >= :min_salience
-       AND confidence >= :min_confidence
-     ORDER BY salience DESC, confidence DESC, id
+      FROM (SELECT DISTINCT ON (COALESCE(claim_hash, id))
+                   id, claim, confidence, channel, salience, temporal_context, created_at
+              FROM memory_facts
+             WHERE channel = ANY(CAST(:channels AS text[])) AND {_LIVE.format(f='')}
+               AND (COALESCE(temporal_context, 'current') <> 'past' OR salience >= {MARKED})
+               AND salience >= :min_salience
+               AND confidence >= :min_confidence
+             ORDER BY COALESCE(claim_hash, id), salience DESC, confidence DESC, id) AS facts
+     ORDER BY salience DESC, created_at DESC, confidence DESC, id
      LIMIT :limit
-""")
+""")  # noqa: S608 — constants; values are bound
 
 _SALIENT_ENTITIES = text("""
     SELECT id, name, type, channel, salience, description
       FROM memory_entities
      WHERE channel = ANY(CAST(:channels AS text[])) AND salience >= :min_salience
+       AND description <> ''  -- a prompt leaves out a bare name
      ORDER BY salience DESC, last_accessed DESC, id
      LIMIT :limit
 """)
@@ -427,6 +501,12 @@ def entity_slug(name: str) -> str:
     so in-batch and stored matching agree on what counts as "the same name".
     """
     return "".join(ch for ch in name.strip().lower() if ch.isalnum())
+
+
+def _hashes(words: str) -> list[str]:
+    """The hashes of a claim that says just `words`, with a full stop and without."""
+    said = " ".join(words.split()).rstrip(" .")
+    return [compute_claim_hash(said), compute_claim_hash(f"{said}.")] if said else []
 
 
 class SemanticMemory:
@@ -654,8 +734,8 @@ class SemanticMemory:
         marked superseded and drops to a confidence of 0.1, the new fact records
         what it supersedes and why, and takes over the original's entity links.
         One that every chat knew is replaced for all of them (`_SUPERSEDE_COPIES`), and
-        ``_global`` gets the new fact as well. `at` is when the new fact was said (now,
-        without one): what was said before that is old.
+        ``_global`` gets the new fact as well. What replaces a key fact is one. `at` is
+        when the new fact was said (now, without one): what was said before that is old.
         Returns the new fact, or None when the user has no fact by that id."""
         user = require_user(user_id)
         replaced = {
@@ -663,14 +743,15 @@ class SemanticMemory:
             "at": at or datetime.now(UTC),
         }
         with user_scope(user) as session:
-            held_in = self._supersede(session, replaced)
-            if not held_in:
+            held = self._supersede(session, replaced)
+            if not held:
                 logger.warning(f"Cannot supersede: fact {original_fact_id} not found")
                 return None
+            new_fact.salience = max(new_fact.salience, *(fact.salience for fact in held))
             session.execute(
                 _INSERT_FACT, {**self._fact_row(new_fact, user, channel), "supersedes_id": original_fact_id},
             )
-            if "_global" in held_in and channel != "_global":
+            if channel != "_global" and any(fact.channel == "_global" for fact in held):
                 session.execute(_SHARE, {"new_id": new_fact.id, "copy_id": str(uuid4())})
             session.execute(_RECORD_SUPERSESSION, {
                 "user_id": user,
@@ -698,17 +779,17 @@ class SemanticMemory:
         return new_fact
 
     @staticmethod
-    def _supersede(session: Session, replaced: dict[str, Any]) -> set[str]:
-        """Mark a fact and its copies replaced. Returns the channels they are in."""
-        held_in = set(session.execute(_SUPERSEDE, replaced).scalars())
-        return held_in | set(session.execute(_SUPERSEDE_COPIES, replaced).scalars()) if held_in else held_in
+    def _supersede(session: Session, replaced: dict[str, Any]) -> list[Any]:
+        """Mark a fact and its copies replaced. Returns the ``channel`` and ``salience`` of each."""
+        held = list(session.execute(_SUPERSEDE, replaced))
+        return held + list(session.execute(_SUPERSEDE_COPIES, replaced)) if held else held
 
     def retire_fact(self, fact_id: str, by_id: str, user_id: str, channel: str, at: datetime | None = None) -> None:
         """Mark a fact and its copies replaced, like `supersede_fact`, by one that is on record already.
         That one may be out of use itself: the user has had it forgotten since."""
         with user_scope(require_user(user_id)) as session:
-            held_in = self._supersede(session, {"original_id": fact_id, "new_id": by_id, "channel": channel, "at": at or datetime.now(UTC)})
-            if "_global" in held_in and channel != "_global":
+            held = self._supersede(session, {"original_id": fact_id, "new_id": by_id, "channel": channel, "at": at or datetime.now(UTC)})
+            if channel != "_global" and any(fact.channel == "_global" for fact in held):
                 session.execute(_SHARE, {"new_id": by_id, "copy_id": str(uuid4())})
 
     def get_fact_by_id(self, fact_id: str, user_id: str) -> dict[str, Any] | None:
@@ -769,46 +850,133 @@ class SemanticMemory:
         return self.get_fact_by_id(fact_id, user_id)
 
     def delete_fact(self, fact_id: str, user_id: str, channel: str = "_global") -> bool:
-        """Delete the user's fact and its links. True when there was one."""
+        """Delete the user's fact with its links and its copies (`_DELETE_FACT`). True when there was one."""
         with user_scope(require_user(user_id)) as session:
-            deleted = session.execute(_DELETE_FACT, {"fact_id": _text(fact_id)}).first() is not None
+            deleted = list(session.execute(_DELETE_FACT, {"fact_id": _text(fact_id)}).scalars())
         if deleted and self._audit_logger:
             self._audit_logger.log_write(
                 operation="delete",
                 memory_type="semantic",
                 user_id=user_id,
                 channel=channel,
-                record_ids=[fact_id],
+                record_ids=deleted,
                 metadata={"entity_kind": "fact"},
             )
-        return deleted
+        return bool(deleted)
+
+    def facts_named(
+        self, user_id: str, channels: list[str], *, fact_id: str = "", claim: str = "",
+    ) -> list[dict[str, Any]]:
+        """The user's facts in use in `channels` with this id, or that say just `claim`, apart
+        from case, spacing and a full stop. They come in the order of `channels`; each has
+        its ``id``, ``claim``, ``source``, ``channel`` and ``salience``."""
+        with user_scope(require_user(user_id)) as session:
+            rows = session.execute(_FACTS_NAMED, {
+                "channels": channels, "fact_id": _text(fact_id), "claim_hashes": _hashes(claim),
+            }).mappings().all()
+        return [dict(row) for row in rows]
+
+    def descriptions_near(self, embedding: list[float], user_id: str, limit: int) -> list[dict[str, Any]]:
+        """The user's described people and things that are nearest to `embedding`, in all channels:
+        ``id``, ``channel`` and ``claim``, which is what a prompt says of them. No agents."""
+        with user_scope(require_user(user_id)) as session:
+            rows = nearest_rows(
+                session, table="memory_entities", columns="id, name, description, channel",
+                where=" AND description IS NOT NULL AND type <> 'Agent'", params={}, embedding=embedding, limit=limit,
+            )
+        return [{"id": row["id"], "channel": row["channel"], "claim": f"{row['name']}: {row['description']}"} for row in rows]
+
+    def blank_description(self, entity_id: str, user_id: str, channel: str) -> bool:
+        """Empty the description of one person or thing in the memory that `channel` shares. Returns
+        whether there is one by that id."""
+        with user_scope(require_user(user_id)) as session:
+            return session.execute(_BLANK_DESCRIPTION, {"entity_id": _text(entity_id), "channel": channel}).first() is not None
+
+    def facts_near(self, embedding: list[float], user_id: str, limit: int) -> list[dict[str, Any]]:
+        """The user's facts in use that are nearest to `embedding`, in all channels: ``id``, ``claim``,
+        ``channel``. What says the same is one fact, except that what a project says
+        too is another. That is no recall, so none is stamped as accessed."""
+        with user_scope(require_user(user_id)) as session:
+            rows = nearest_rows(
+                session,
+                table="memory_facts",
+                columns="id, claim, channel",
+                where=f" AND {_LIVE.format(f='')}",
+                params={},
+                embedding=embedding,
+                limit=3 * limit,  # its copies are as close as the fact
+            )
+        near: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            row.pop("distance")
+            project = row["channel"] if row["channel"].startswith("_project_") else ""
+            near.setdefault((compute_claim_hash(row["claim"]), project), row)
+        return list(near.values())[:limit]
 
     def bring_back_fact(self, fact_id: str, user_id: str) -> bool:
-        """Put a forgotten fact back in use. Returns whether it was forgotten. One that a newer
-        fact has replaced stays replaced."""
+        """Put a forgotten fact back in use, with what says the same in the memory its channel
+        shares. Returns whether it was forgotten. One that a newer fact has replaced stays replaced."""
+        fact = self.get_fact_by_id(fact_id, user_id)
+        return bool(fact and self._bring_back(user_id, fact["channel"], [fact["claim_hash"]], fact["id"]))
+
+    def _bring_back(self, user_id: str, channel: str, claim_hashes: list[Any], fact_id: str = "") -> bool:
         with user_scope(require_user(user_id)) as session:
-            return session.execute(_BRING_BACK_FACT, {"fact_id": _text(fact_id)}).first() is not None
+            named = {"fact_id": fact_id, "claim_hashes": texts(claim_hashes), "channel": channel}
+            return session.execute(_BRING_BACK, named).first() is not None
 
     def forget_fact(self, fact_id: str, user_id: str, channel: str = "_global") -> dict[str, Any] | None:
-        """Retire the user's fact from recall and keep it on record: it is no
-        longer searched or among the key facts, and is still listed and
-        readable by its id. Nothing about it changes but ``forgotten_at``, and a
-        second call leaves the first time standing. Returns the fact, or None
-        when the user has none by that id."""
-        with user_scope(require_user(user_id)) as session:
-            found = session.execute(_FORGET_FACT, {"fact_id": _text(fact_id)}).first()
-        if found is None:
+        """Retire the user's fact from recall and keep it on record: it is no longer searched or
+        among the key facts, and is still listed and readable by its id. So does what says the same
+        in the memory its channel shares (`_FORGET`). Returns the fact, or None when the user has
+        none by that id."""
+        fact = self.get_fact_by_id(fact_id, user_id)
+        if fact is None:
             return None
-        if self._audit_logger:
+        self._forget(user_id, fact["channel"], [fact["claim_hash"]], fact["id"])
+        return self.get_fact_by_id(fact["id"], user_id)
+
+    def forget_claim(self, words: str, user_id: str, channel: str, embed: Callable[[str], list[float]]) -> bool:
+        """Have what `words` say forgotten: the user's facts that say just that, in the memory that
+        `channel` shares. With none on record the words themselves go there, forgotten from the
+        start (`FORGET_REQUEST`), so that the learning pass does not learn them from what was said
+        before: for a project in its own channel, otherwise in ``_global``. Returns whether memory
+        knew it."""
+        if self._forget(user_id, channel, _hashes(words)):
+            return True
+        request = Fact(claim=" ".join(words.split()), source=FORGET_REQUEST, embedding=embed(words))
+        row = self._fact_row(request, user_id, channel if channel.startswith("_project_") else "_global")
+        self._forget(user_id, channel, [], request.id, record=row)
+        return False
+
+    def _forget(
+        self, user_id: str, channel: str, claim_hashes: list[Any], fact_id: str = "", record: dict[str, Any] | None = None,
+    ) -> bool:
+        """Mark the facts with these hashes, or by this id, as forgotten, and empty the descriptions that
+        say the same. `record` is stored first: what is only there to be forgotten is never in use."""
+        with user_scope(require_user(user_id)) as session:
+            if record:
+                session.execute(_INSERT_FACT, record)
+            ids = list(session.execute(_FORGET, {
+                "fact_id": fact_id, "claim_hashes": texts(claim_hashes), "channel": channel, "at": datetime.now(UTC),
+            }).scalars())
+            session.execute(_BLANK_DESCRIPTIONS, {"fact_ids": ids, "channel": channel})
+        if ids and self._audit_logger:
             self._audit_logger.log_write(
                 operation="update",
                 memory_type="semantic",
                 user_id=user_id,
                 channel=channel,
-                record_ids=[fact_id],
+                record_ids=ids,
                 metadata={"entity_kind": "fact", "fields_updated": ["forgotten_at"]},
             )
-        return self.get_fact_by_id(fact_id, user_id)
+        return bool(ids)
+
+    def forgotten_claims(self, user_id: str, channel: str, *, to_learn: bool = False) -> list[tuple[str, datetime]]:
+        """What the user has had forgotten in the memory that `channel` shares and when, the last first.
+        `to_learn`: all that counts for what is learned there (`COUNTS_FOR`)."""
+        claims = _FORGOTTEN_CLAIMS_THAT_COUNT if to_learn else _FORGOTTEN_CLAIMS
+        with user_scope(require_user(user_id)) as session:
+            return [(row.claim, row.forgotten_at) for row in session.execute(claims, {"channel": channel})]
 
     def link_fact_to_entity(
         self, fact_id: str, entity_id: str, user_id: str,
@@ -995,8 +1163,8 @@ class SemanticMemory:
         user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """The user's most salient current facts in `channels`: the key facts that
-        ride every turn. Superseded and forgotten facts and facts about the past
-        are left out."""
+        ride every turn, each once, the newest first among equals. Superseded and
+        forgotten facts are left out, and facts about the past that nobody marked."""
         if not channels:
             return []
         with user_scope(require_user(user_id)) as session:

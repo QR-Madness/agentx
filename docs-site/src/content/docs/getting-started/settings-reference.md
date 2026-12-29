@@ -2766,7 +2766,7 @@ Turn learning off here, choose the model that reads your messages, or learn now 
 
 **What it is.** Key facts are the facts that matter most, and beside them the people and things that matter most. With the key procedures they are the agent's always-on memory: part of the prompt whatever your message is about, rather than looked up.
 
-**How it works.** Chosen afresh for every message by salience, a measure from 0 to 1 of how much something matters, and not by a search. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need. A fact has to be marked for this: choose Remember on it in the Memory drawer.
+**How it works.** Chosen afresh for every message by salience, a measure from 0 to 1 of how much something matters, and not by a search. These are the things it would be absurd for the agent to have to look up — who you are, what you are working on — rather than things it might need. A fact has to be marked for this: ask the agent to remember it, or choose Remember on it in the Memory drawer.
 
 **When to change it.** Leave it on. It is what stops the agent needing a successful retrieval before it can behave as though it knows you.
 
@@ -2780,7 +2780,7 @@ Turn learning off here, choose the model that reads your messages, or learn now 
 
 **What it is.** At most this many facts are added to the prompt automatically, and at most as many people and things.
 
-**How it works.** Filled by salience, highest first.
+**How it works.** Filled by salience, highest first, and among equals the newest first.
 
 **When to change it.** Raise it when you have marked more facts than fit. Lower it, or set 0, to reclaim per-turn prompt space.
 
@@ -2798,7 +2798,7 @@ Turn learning off here, choose the model that reads your messages, or learn now 
 
 **When to change it.** Raise it if the key facts are filling with things that are true but unimportant. Lower it to 0.5 to let in facts that nobody has marked.
 
-**Managing it.** Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you choose Remember on it in the Memory drawer, which sets 0.9. People and things start at how sure the agent was of them, so many of them pass the bar by themselves.
+**Managing it.** Default 0.6. A fact starts at 0.5, below the bar. It becomes a key fact when you ask the agent to remember it, or choose Remember on it in the Memory drawer: both set 0.9. People and things start at how sure the agent was of them, so many of them pass the bar by themselves.
 
 ### `semantic_duplicate_threshold`
 

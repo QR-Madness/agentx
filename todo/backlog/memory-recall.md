@@ -158,3 +158,16 @@ regression is not a win.
       retrieval-time brief but **don't write durable facts inline** (pollution risk); instead *queue*
       interesting discoveries for the existing 15-min consolidation, which owns durable writes.
 
+- [ ] **Taking a learned rule back from a chat.** "Forget that I prefer answers in French" forgets the fact.
+      A procedure that was learned from it stays in every prompt, and the Memory drawer can't retire one
+      either. `forget` could list the key procedures beside the facts; a rule that was taken back must then
+      not be distilled again from what was said before.
+- [ ] **Learning at once what the user asks to keep.** The mark is made by the next learning pass. A pass over
+      this one conversation (`consolidate_episodic_to_semantic(only_conversation_id=…)`) right after the turn
+      would make it seconds.
+- [ ] **Small gaps around a forgetting.** From messages before it, nobody whom the forgotten sentence names gets a
+      description, also when only a detail was forgotten (`_stands_in`). A description that is added to a known
+      person or thing keeps the vector of the name alone, so "forget who my sister is" may not find it among many
+      others. What an agent says by itself about another value of the same thing is never promoted
+      (`_OUT_OF_USE_SINCE`). And what a project knows and an ordinary chat has forgotten stays in the project, but
+      "Delete & rebuild" does not learn it again there.

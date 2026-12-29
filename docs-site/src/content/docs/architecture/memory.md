@@ -77,6 +77,9 @@ class SemanticMemory:
 - By relationship: `get_entity_graph` follows relationships between entities, up to three steps, and
   returns each related entity once, by its shortest path
 
+Salience says how much a fact matters. It starts at 0.5, and a fact that the user wants remembered is
+marked with 0.9. The key facts, those at 0.6 and more, are part of every chat's prompt.
+
 A forgotten fact stays on record with the time it was forgotten, and a superseded one with the time
 the newer one was said. Recall does not return them, and the fact listing still shows them.
 

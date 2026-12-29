@@ -2827,15 +2827,23 @@ def chat_turn(
         # streams don't see each other's bindings.
         from .mcp.internal_context import (
             InternalToolContext,
+            said,
             set_context as _set_internal_ctx,
             reset_context as _reset_internal_ctx,
         )
+        from .streaming.persistence import REPORT_HEADER
+
         _internal_ctx_token = _set_internal_ctx(InternalToolContext(
             user_id=(agent.config.user_id or "default"),
             channel=agent.config.memory_channel,
             agent_id=agent.config.agent_id,
             conversation_id=conv_id,
             workspace_id=workspace_id,
+            chat=[
+                said("assistant" if past.content.startswith(REPORT_HEADER) else past.role.value, past.content)
+                for past in session.get_messages()[:-1][-4:]
+                if past.role.value in ("user", "assistant") and isinstance(past.content, str)
+            ] + [said("user", message, now=True)],
         ))
 
         try:

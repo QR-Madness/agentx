@@ -18,6 +18,7 @@ from collections.abc import AsyncGenerator, Callable
 
 from ..agent.output_parser import strip_thinking
 from ..providers.base import Message, MessageRole
+from .persistence import REPORT_HEADER
 from .constants import (
     RATE_LIMIT_WAIT_SCHEDULE,
     SLOW_MODEL_FIRST_PING_SECONDS,
@@ -26,6 +27,7 @@ from .constants import (
 )
 from .helpers import estimate_tokens, truncate_tool_messages
 from .status import current_run_id, emit_status
+from ..mcp.internal_context import current_context
 from .steering import drain_steer_messages
 from .trajectory_compression import compress_trajectory
 
@@ -869,10 +871,8 @@ def _fold_completed_work_orders(
         raw_status = metrics.get("status") or "success"
         status = "completed" if raw_status == "success" else raw_status
         body = partial or metrics.get("error") or "[work order produced no output]"
-        report = (
-            f"[Work Order Report — {wo.target}, wo {wo.delegation_id}] "
-            f"status: {status}\n\n{body}"
-        )
+        header = f"{REPORT_HEADER} — {wo.target}, wo {wo.delegation_id}] status: {status}"
+        report = f"{header}\n\n{body}"
         # Same oversize handling as a blocking delegation result (sync; serial).
         if hasattr(agent, "handle_oversized_tool_output"):
             report = agent.handle_oversized_tool_output(
@@ -881,6 +881,8 @@ def _fold_completed_work_orders(
                 content=report,
                 task_context=wo.task_text,
             )
+        if not report.startswith(REPORT_HEADER):  # shortened: it must still be known for a report
+            report = f"{header}\n\n{report}"
         messages.append(Message(role=MessageRole.USER, content=report))
         if partial:
             result.delegations.append(partial)
@@ -1703,6 +1705,8 @@ async def _run_tool_loop(
                     messages.append(Message(role=MessageRole.ASSISTANT, content=folded))
                 for sm, at in steer_msgs:
                     messages.append(Message(role=MessageRole.USER, content=sm))
+                    if tool_ctx := current_context():
+                        tool_ctx.hear(sm)
                     result.steers.append({
                         "content": sm, "round": tool_round, "at": at,
                         "after_tools": [], "phase": "would_end",
@@ -1968,6 +1972,8 @@ async def _run_tool_loop(
         round_tool_names = [tc.name for tc in round_tool_calls]
         for sm, at in drain_steer_messages():
             messages.append(Message(role=MessageRole.USER, content=sm))
+            if tool_ctx := current_context():
+                tool_ctx.hear(sm)
             result.steers.append({
                 "content": sm, "round": tool_round, "at": at,
                 "after_tools": round_tool_names, "phase": "tool_boundary",
