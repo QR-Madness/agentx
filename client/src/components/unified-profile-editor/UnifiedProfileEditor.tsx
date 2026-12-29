@@ -119,6 +119,9 @@ export function UnifiedProfileEditor({
 
           <motion.div
             className="unified-profile-container"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Agent Profiles"
             variants={containerVariants}
             initial="initial"
             animate="animate"

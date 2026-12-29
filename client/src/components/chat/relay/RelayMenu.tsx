@@ -46,6 +46,7 @@ import { useConversation } from '../../../contexts/ConversationContext';
 import { useNotify } from '../../../contexts/NotificationContext';
 import { orphanedRuns } from '../../../contexts/conversation/orphanedRuns';
 import { DropdownPortal } from '../../ui/DropdownPortal';
+import { FocusReturn } from '../../../hooks/useFocusReturn';
 import { useIsMobile } from '../../../lib/hooks';
 import { RESEARCH_MODE, THINKING_MODE_LABELS } from '../../../lib/thinkingModes';
 import type { ChatOptions } from '../ChatOptionsMenu';
@@ -274,6 +275,12 @@ export function RelayMenu({
     return () => document.removeEventListener('keydown', onKey);
   }, [isOpen, isMobile, onClose]);
 
+  // It is rendered at the end of the page, so the Tab key would not lead into it from its button.
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (isOpen) panel.current?.focus({ preventScroll: true });
+  }, [isOpen, isMobile]);
+
   // Runs arrive a moment after the menu has opened, and must not move the rows. The popover
   // stands on the composer and grows upward, so there they go on top; a phone's sheet is as
   // tall as it may be and scrolls, so there they go to the end.
@@ -364,6 +371,8 @@ export function RelayMenu({
 
   const body = (
     <div
+      ref={panel}
+      tabIndex={-1}
       className={`relay-menu${isMobile ? ' relay-menu--sheet' : ''}`}
       role="dialog"
       aria-label="Relay: actions for this chat"
@@ -525,6 +534,7 @@ export function RelayMenu({
     if (!isOpen) return null;
     return createPortal(
       <div className="relay-sheet-backdrop" onClick={onClose}>
+        <FocusReturn />
         <div onClick={(e) => e.stopPropagation()}>{body}</div>
       </div>,
       document.body,

@@ -146,10 +146,12 @@ describe('OrgManager', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
     expect(container.ownerDocument.querySelector('.org-container')).toHaveClass('is-covered');
+    expect(container.ownerDocument.querySelector('.org-container')).toHaveAttribute('inert');
 
     state.modals = [{ component: 'orgManager' }];
     rerender(<OrgManager onClose={onClose} />);
     expect(container.ownerDocument.querySelector('.org-container')).not.toHaveClass('is-covered');
+    expect(container.ownerDocument.querySelector('.org-container')).not.toHaveAttribute('inert');
     fireEvent.keyDown(window, { key: 'Escape' });
     return vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   });

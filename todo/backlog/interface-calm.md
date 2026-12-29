@@ -131,9 +131,11 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
 - [x] **One search field in Settings** (item 7): on a wide screen only the navigation's. A phone,
       where the navigation is a page of its own, keeps the Overview's.
 - [ ] **One name for the chat page** (item 8).
-- [ ] **Keyboard focus and full-page surfaces.** Focus stays on the button that opened the surface,
-      behind it. Wanted: into the surface when it opens, back to that button when it closes. It
-      affects every surface of the shell.
+- [x] **Keyboard focus and full-page surfaces.** It goes into a page, drawer or dialog when that opens,
+      and back to the button when it closes, also from a menu, the command palette or a question. The
+      Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface
+      has a name to read out. Left: type somewhere while a page is still loading, and closing it goes
+      back to the button, not to the field.
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.

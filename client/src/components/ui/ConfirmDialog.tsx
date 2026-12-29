@@ -20,6 +20,7 @@ import {
   DialogDescription,
 } from './Dialog';
 import { Button } from './Button';
+import { FocusReturn } from '../../hooks/useFocusReturn';
 
 export interface ConfirmOptions {
   title: string;
@@ -58,6 +59,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       {children}
       <Dialog open={open} onOpenChange={(o) => { if (!o) settle(false); }}>
         <DialogContent role="alertdialog" showClose={false} className="max-w-md">
+          <FocusReturn />
           <DialogHeader>
             <DialogTitle>{opts?.title}</DialogTitle>
             {opts?.body && <DialogDescription>{opts.body}</DialogDescription>}

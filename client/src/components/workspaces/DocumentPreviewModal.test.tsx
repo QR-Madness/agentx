@@ -129,6 +129,26 @@ describe('DocumentPreviewModal unsaved edits', () => {
     document.getElementById('modal-root')?.remove();
   });
 
+  it('has the keyboard focus while it is open, and gives it back, also after a question', async () => {
+    act(() => { modal.openModal(SURFACES.workspaces); });
+    const opener = await screen.findByRole('button', { name: 'Open notes.md' });
+    act(() => opener.focus());
+    fireEvent.click(opener);
+    expect(screen.getByRole('dialog', { name: 'notes.md' })).toHaveFocus();
+    escape();
+    await waitFor(() => expect(opener).toHaveFocus());
+
+    fireEvent.click(opener);
+    fireEvent.click(await screen.findByRole('button', { name: /Edit/ }));
+    const editor = await screen.findByPlaceholderText('Write markdown…');
+    fireEvent.change(editor, { target: { value: 'Another draft' } });
+    act(() => editor.focus());
+    escape();
+    await answer('Discard');
+    await waitFor(() => expect(previewOpen()).toBe(false));
+    expect(opener).toHaveFocus();
+  });
+
   it('keeps a dirty draft when the drawer is dismissed by navigation, until discarded', async () => {
     const editor = await startEditing('# Field notes\n\nA second paragraph.');
 

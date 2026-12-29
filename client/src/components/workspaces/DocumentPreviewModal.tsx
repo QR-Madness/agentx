@@ -12,11 +12,12 @@
  * anything that dismisses the Projects drawer around it, asks before discarding.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Loader2, Pencil, Printer } from 'lucide-react';
 import { api, apiErrorMessage, toApiError, type WorkspaceDocument } from '../../lib/api';
 import { useNotify } from '../../contexts/NotificationContext';
 import { useDismissGuard } from '../../hooks/useDismissGuard';
+import { lendFocus, useFocusReturn } from '../../hooks/useFocusReturn';
 import { useIsMobile } from '../../lib/hooks';
 import { Badge, Button, Input, Textarea } from '../ui';
 import { ModalDialog } from '../modals/ModalDialog';
@@ -66,6 +67,13 @@ export function DocumentPreviewModal({
 }) {
   const notify = useNotify();
   const isMobile = useIsMobile();
+  // The keyboard goes into the preview, and back to what opened it: it is no entry of the modal stack.
+  const shown = useRef<HTMLDivElement>(null);
+  useFocusReturn();
+  useEffect(() => {
+    const dialog = shown.current?.closest<HTMLElement>('[role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) lendFocus(dialog);
+  }, []);
   // Track the live row locally: saves bump sha/status without reopening.
   const [doc, setDoc] = useState(initialDoc);
   const kind = useMemo(() => kindOf(doc), [doc]);
@@ -170,8 +178,8 @@ export function DocumentPreviewModal({
   }, [workspaceId, doc, notify]);
 
   return (
-    <ModalDialog size="xl" onClose={() => void close()}>
-      <div className={`flex min-h-0 flex-col ${isMobile ? 'h-full flex-1' : 'h-[80vh]'}`}>
+    <ModalDialog size="xl" name={doc.filename} onClose={() => void close()}>
+      <div ref={shown} className={`flex min-h-0 flex-col ${isMobile ? 'h-full flex-1' : 'h-[80vh]'}`}>
         <header className={`flex items-center gap-2 border-b border-line py-3 pr-12 ${isMobile ? 'flex-wrap px-3' : 'px-4'}`}>
           {renaming ? (
             <Input

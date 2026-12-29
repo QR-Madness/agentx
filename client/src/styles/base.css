@@ -502,6 +502,13 @@ select {
   z-index: 2000;
 }
 
+/* They hold the keyboard focus when they open. A ring around a whole page or menu says nothing. */
+.modal-layer,
+.modal-layer [role='dialog'],
+.relay-menu {
+  outline: none;
+}
+
 .modal-backdrop,
 .drawer-backdrop {
   position: fixed;

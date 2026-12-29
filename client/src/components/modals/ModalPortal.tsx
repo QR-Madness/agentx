@@ -2,9 +2,10 @@
  * ModalPortal — Renders the modal stack via React portal into #modal-root
  */
 
-import { lazy, Suspense, useEffect, type ComponentType } from 'react';
+import { lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useModal, ModalEntryContext, type ModalInstance } from '../../contexts/ModalContext';
+import { lendFocus, useFocusReturn } from '../../hooks/useFocusReturn';
 import { useAuth } from '../../contexts/AuthContext';
 import { DrawerPanel } from './DrawerPanel';
 import { ModalDialog } from './ModalDialog';
@@ -35,6 +36,22 @@ const MODAL_REGISTRY: Record<string, React.LazyExoticComponent<ComponentType<Mod
   toolOutputBrowser: lazy(() => import('./stubs').then(m => ({ default: m.ToolOutputBrowserContent }))),
   workspaces: lazy(() => import('./stubs').then(m => ({ default: m.WorkspacesDrawerContent }))),
   agentRoster: lazy(() => import('../chat/AgentRoster').then(m => ({ default: m.AgentRoster as unknown as ComponentType<ModalComponentProps> }))),
+};
+
+/** What a drawer or a dialog is called when a page is read aloud. A full-screen surface says it itself. */
+const NAMES: Record<string, string> = {
+  plans: 'Plans in progress',
+  sources: 'Sources',
+  consolidation: 'Memory consolidation',
+  ambassador: 'Ambassador',
+  toolOutput: 'Tool output',
+  toolOutputBrowser: 'Tool outputs',
+  alloyRunTrace: 'Team run trace',
+  changePassword: 'Change password',
+  conversations: 'Conversations',
+  conversationState: 'State of this conversation',
+  logs: 'Logs',
+  workspaces: 'Projects',
 };
 
 /**
@@ -81,7 +98,59 @@ const FULLSCREEN_SURFACES = new Set<string>([
   'orgManager',
 ]);
 
-function ModalRenderer({ modal }: { modal: ModalInstance }) {
+/**
+ * Moves the keyboard focus into a layer. It stands beside the layer's content, so it acts when that is
+ * there, not while it loads. The top bar stays in use above a full-screen surface, so this is no trap:
+ * the user can leave.
+ */
+function TakeFocus({ layer, place, top }: {
+  layer: RefObject<HTMLDivElement | null>; place: RefObject<HTMLElement | null>; top: boolean;
+}) {
+  useEffect(() => {
+    const shown = layer.current;
+    if (!shown || !top) return;
+    const take = () => {
+      if (shown.contains(document.activeElement)) return;  // a field in it has it
+      lendFocus(shown.querySelector<HTMLElement>('[role="dialog"]') ?? shown);
+    };
+    take();
+    // The menu that led here gives the focus to its button when it closes, and that can be later. The
+    // button is then the place to return to. Once only, and never against a question on top (a confirm
+    // dialog holds the focus): two that insist would pass it to and fro without end.
+    const given = (event: FocusEvent) => {
+      const to = event.target;
+      if (!(to instanceof HTMLElement) || to.closest('.modal-layer, [role="dialog"], [role="alertdialog"]')) return;
+      settle();
+      place.current = to;
+      take();
+    };
+    const settle = () => {
+      document.removeEventListener('focusin', given);
+      document.removeEventListener('keydown', settle, true);
+      document.removeEventListener('pointerdown', settle, true);
+    };
+    document.addEventListener('focusin', given);
+    document.addEventListener('keydown', settle, true);
+    document.addEventListener('pointerdown', settle, true);
+    return settle;
+  }, [layer, place, top]);
+  return null;
+}
+
+/** One entry of the stack, with the keyboard focus in it from the time it opens until it closes. */
+function ModalLayer({ modal, top }: { modal: ModalInstance; top: boolean }) {
+  const layer = useRef<HTMLDivElement>(null);
+  const place = useFocusReturn();
+  return (
+    <div ref={layer} className="modal-layer" data-modal={modal.component}>
+      <ModalEntryContext.Provider value={modal.id}>
+        <ModalRenderer modal={modal} onceShown={<TakeFocus layer={layer} place={place} top={top} />} />
+      </ModalEntryContext.Provider>
+    </div>
+  );
+}
+
+function ModalRenderer({ modal, onceShown }: { modal: ModalInstance; onceShown: ReactNode }) {
   const { closeModal } = useModal();
   const Component = MODAL_REGISTRY[modal.component];
 
@@ -100,6 +169,7 @@ function ModalRenderer({ modal }: { modal: ModalInstance }) {
       }
     >
       <Component {...modal.props} onClose={onClose} />
+      {onceShown}
     </Suspense>
   );
 
@@ -114,6 +184,7 @@ function ModalRenderer({ modal }: { modal: ModalInstance }) {
         position={modal.position as 'left' | 'right'}
         size={modal.size}
         showClose={showClose}
+        name={NAMES[modal.component]}
         onClose={onClose}
       >
         {content}
@@ -122,7 +193,7 @@ function ModalRenderer({ modal }: { modal: ModalInstance }) {
   }
 
   return (
-    <ModalDialog size={modal.size} showClose={showClose} onClose={onClose}>
+    <ModalDialog size={modal.size} showClose={showClose} name={NAMES[modal.component]} onClose={onClose}>
       {content}
     </ModalDialog>
   );
@@ -152,12 +223,8 @@ export function ModalPortal() {
   // `useEscapeToClose` close only the top entry.
   return createPortal(
     <>
-      {modals.map(modal => (
-        <div key={modal.id} className="modal-layer" data-modal={modal.component}>
-          <ModalEntryContext.Provider value={modal.id}>
-            <ModalRenderer modal={modal} />
-          </ModalEntryContext.Provider>
-        </div>
+      {modals.map((modal, at) => (
+        <ModalLayer key={modal.id} modal={modal} top={at === modals.length - 1} />
       ))}
     </>,
     portalRoot

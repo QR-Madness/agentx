@@ -381,14 +381,14 @@ export function OrgManager({ onClose, initialTeamId, initialAgentId }: OrgManage
   const agentCount = profiles.filter((p) => p.kind === 'agent').length;
 
   // The profile editor and the Roster open above this surface and are partly
-  // see-through, so step out of sight while one is up (`is-covered`); the state
-  // stays mounted and is there again when it closes.
+  // see-through, so step out of sight and out of reach while one is up (`is-covered`,
+  // `inert`); the state stays mounted and is there again when it closes.
   const covered = isTop ? '' : ' is-covered';
 
   return (
     <>
       <div className={`org-backdrop${covered}`} onClick={() => void close()} aria-hidden />
-      <div className={`org-container${covered}`} role="dialog" aria-label="Organization" aria-modal="true">
+      <div className={`org-container${covered}`} role="dialog" aria-label="Organization" aria-modal="true" inert={!isTop}>
         <header className="org-header">
           <div className="org-title-group">
             <h1 className="org-title">
