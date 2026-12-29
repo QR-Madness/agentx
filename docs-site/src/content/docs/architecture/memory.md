@@ -77,8 +77,8 @@ class SemanticMemory:
 - By relationship: `get_entity_graph` follows relationships between entities, up to three steps, and
   returns each related entity once, by its shortest path
 
-A forgotten or superseded fact stays on record with the time it happened; recall does not return
-it, and the fact listing still shows it.
+A forgotten fact stays on record with the time it was forgotten, and a superseded one with the time
+the newer one was said. Recall does not return them, and the fact listing still shows them.
 
 #### Procedural Memory (`memory/procedural.py`)
 Tracks tool usage and successful strategies:
@@ -185,6 +185,7 @@ LLM-based extraction of entities, facts, and relationships from conversation tex
 - **Subject attribution** — Each fact carries a `subject` (`user` / `agent` / `third_party`). Both user and assistant turns are extracted, and consolidation routes a fact by its subject — agent facts to `_self_{agent_id}`, user/third-party facts to the active channel — rather than by which turn it came from. This keeps the user's memory and the agent's self-knowledge from bleeding into each other.
 - **Bulletproof entity linking** — A fact's mentioned entity names resolve to `ABOUT` edges from the fact to each entity via batch map → name/alias/slug lookup → auto-created stub entity, so facts are never silently orphaned from their entities (`fact_entity_links_recovered` / `fact_entity_stubs_created` metrics track recoveries/stubs).
 - **Contradiction detection** — One LLM call compares a new fact with the stored facts close to it. A repetition in nearly the same words is left out; a contradiction is resolved via prefer_new, prefer_old, or flag_review; anything else is stored next to them
+- **Time** — A claim is as old as its message, and a fact as new as the last one that says it. A replaced or forgotten fact keeps out only what was said before that, and a claim never replaces a fact that was said later
 - **User correction handling** — Detects correction patterns ("actually...", "no, I meant..."); supersedes old facts, with a `SUPERSEDES` edge from the new fact to the old one
 - **Models** — Each step can have a model of its own (`combined_extraction_model` reads the messages). One without follows its [model role](../getting-started/settings-reference.md), then `feature_default_model`, then the default chat model
 - **Off switch** — With `extraction_enabled` off, the jobs that learn from chats do nothing. Messages stay unread and are learned from when it is on again

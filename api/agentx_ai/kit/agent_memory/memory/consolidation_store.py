@@ -12,10 +12,10 @@ every user, so that lives in the cross-user store.
 - **Every call names the user** whose conversation is being consolidated, and runs
   in that user's row-level-security scope.
 - **The similarity checks rank the user's own facts** (``nearest_rows``).
-- **A forgotten fact stays forgotten.** The duplicate checks still find it: said
-  again in the same words it is not stored afresh, and in nearly the same words
-  only if the model's check takes it for something else. There is nothing in it to
-  contradict or correct, so it cannot veto a new fact either.
+- **What went out of use counts against what was said before that.** The duplicate
+  checks still find a fact that was replaced or forgotten: a claim from before then
+  is not stored afresh. Said later, it is news. There is nothing in such a fact to
+  contradict or correct, so it cannot veto another value either.
 - **A turn has one mark**, ``consolidated_at`` (Alembic ``0013``). The marker a
   caller names says whose turns it is marking: ``consolidated`` marks user turns
   and ``self_consolidated`` assistant turns, so neither can mark the other's.
@@ -42,6 +42,7 @@ import json
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -59,21 +60,68 @@ _REACH = "({f}channel = :channel OR {f}channel = '_global')"
 # A fact a new claim can be weighed against: not superseded, and not forgotten.
 _LIVE = "{f}superseded_at IS NULL AND {f}forgotten_at IS NULL"
 
+# What a claim is a repetition of: a fact in use, and one that went out of use after the claim was
+# said. What was replaced or forgotten before that can be said again, and then the newest word
+# counts. Without a time for the claim, every fact on record counts.
+_REPEATED = "COALESCE(GREATEST(superseded_at, forgotten_at) >= CAST(:said_at AS timestamptz), TRUE)"
+
 # Whose turns each marker names (a test holds this to `TURN_MARKERS`).
 _ROLE_OF_MARKER = {"consolidated": "user", "self_consolidated": "assistant"}
 
+# The one in use first, then the one that went out of use last.
+_THE_LAST_WORD = f"ORDER BY {_LIVE.format(f='')} DESC, GREATEST(superseded_at, forgotten_at) DESC, id LIMIT 1"
+
 _FACT_WITH_HASH = text(f"""
-    SELECT 1 FROM memory_facts
-     WHERE claim_hash = :claim_hash AND {_REACH.format(f='')}
-     LIMIT 1
+    SELECT id, {_LIVE.format(f='')} AS in_use FROM memory_facts
+     WHERE claim_hash = :claim_hash AND {_REACH.format(f='')} AND {_REPEATED}
+     {_THE_LAST_WORD}
 """)  # noqa: S608 — a constant
 
 _LEGACY_FACT = text(rf"""
-    SELECT 1 FROM memory_facts
+    SELECT id, {_LIVE.format(f='')} AS in_use FROM memory_facts
      WHERE claim_hash IS NULL
        AND lower(btrim(claim, E' \t\n\r')) = :normalized_claim
-       AND {_REACH.format(f='')}
-     LIMIT 1
+       AND {_REACH.format(f='')} AND {_REPEATED}
+     {_THE_LAST_WORD}
+""")  # noqa: S608 — a constant
+
+# A fact was said when its message was, and where that is gone, when it was stored.
+_SAID_AT = "COALESCE((SELECT t.timestamp FROM memory_turns t WHERE t.user_id = f.user_id AND t.id = f.source_turn_id), f.created_at)"
+# What an agent said is no later word than the user's.
+_SAID_LATER = text(f"""
+    SELECT {_SAID_AT} > CAST(:said_at AS timestamptz)
+      FROM memory_facts f
+     WHERE f.id = :fact_id AND f.source IS DISTINCT FROM 'self_extraction'
+""")  # noqa: S608 — a constant
+# A fact that the user says again is as new as the message that says so, and so are its copies.
+_SAID_AGAIN = text(f"""
+    UPDATE memory_facts f
+       SET source_turn_id = said.id
+      FROM memory_facts known
+      JOIN memory_turns said ON said.user_id = known.user_id AND said.id = :turn_id
+     WHERE known.id = :fact_id AND f.user_id = known.user_id AND {_LIVE.format(f='f.')}
+       AND (f.id = known.id OR (f.claim_hash = known.claim_hash AND (f.channel = :channel OR NOT starts_with(f.channel, '_project_'))))
+       AND f.source IS DISTINCT FROM 'self_extraction' AND said.timestamp > {_SAID_AT}
+""")  # noqa: S608 — a constant
+
+# A forgotten fact that is known again in the same words, from what was said since. What it had
+# replaced counts as replaced by the new one.
+_DROP_WHAT_IS_KNOWN_AGAIN = text(f"""
+    WITH again AS (
+        SELECT gone.user_id, gone.id AS gone_id, min(fresh.id) AS fresh_id
+          FROM memory_facts gone
+          JOIN memory_facts fresh ON fresh.user_id = gone.user_id AND fresh.claim_hash = gone.claim_hash
+                                 AND fresh.channel = gone.channel AND fresh.created_at > gone.forgotten_at
+         WHERE gone.forgotten_at IS NOT NULL AND {_LIVE.format(f='fresh.')}
+         GROUP BY gone.user_id, gone.id
+    ), handed_on AS (
+        UPDATE memory_facts old SET superseded_by_id = again.fresh_id
+          FROM again
+         WHERE old.user_id = again.user_id AND old.superseded_by_id = again.gone_id
+           AND old.id NOT IN (SELECT gone_id FROM again)
+    )
+    DELETE FROM memory_facts gone USING again
+     WHERE gone.user_id = again.user_id AND gone.id = again.gone_id
 """)  # noqa: S608 — a constant
 
 # Driven from the entities named, through the facts about them: a user has far
@@ -214,24 +262,41 @@ class ConsolidationStore:
 
     # -- fact checks: one user's facts in a channel plus _global -----------------
 
-    def fact_with_hash_exists(self, user_id: str, channel: str, claim_hash: str) -> bool:
-        """Whether the user has a fact with this claim hash in reach of `channel`,
-        whatever became of it: a superseded or forgotten fact still counts."""
-        with user_scope(require_user(user_id)) as session:
-            found = session.execute(_FACT_WITH_HASH, {"claim_hash": claim_hash, "channel": channel})
-            return found.first() is not None
-
-    def legacy_fact_with_claim_exists(
-        self, user_id: str, channel: str, normalized_claim: str,
-    ) -> bool:
-        """Whether a fact stored without a claim hash has this claim, compared
-        lowercased and trimmed (`normalized_claim` arrives normalized). Every
-        fact is stored with its hash, so only an imported fact can lack one."""
+    def fact_with_hash(
+        self, user_id: str, channel: str, claim_hash: str, said_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """The user's fact with this claim hash in reach of `channel` that a claim said at
+        `said_at` repeats: the one in use, or else the last one that was replaced or
+        forgotten since. Without a time, whatever became of it. ``id`` and ``in_use``."""
         with user_scope(require_user(user_id)) as session:
             found = session.execute(
-                _LEGACY_FACT, {"normalized_claim": normalized_claim, "channel": channel},
-            )
-            return found.first() is not None
+                _FACT_WITH_HASH, {"claim_hash": claim_hash, "channel": channel, "said_at": said_at},
+            ).mappings().first()
+        return dict(found) if found else None
+
+    def legacy_fact_with_claim(
+        self, user_id: str, channel: str, normalized_claim: str, said_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """`fact_with_hash` for a fact stored without a claim hash: it has this claim, compared
+        lowercased and trimmed (`normalized_claim` arrives normalized). Every fact is stored
+        with its hash, so only an imported fact can lack one."""
+        with user_scope(require_user(user_id)) as session:
+            found = session.execute(_LEGACY_FACT, {
+                "normalized_claim": normalized_claim, "channel": channel, "said_at": said_at,
+            }).mappings().first()
+        return dict(found) if found else None
+
+    def said_again(self, fact_id: str, turn_id: str | None, user_id: str, channel: str) -> None:
+        """The user has said a known fact again, in this turn and in `channel`: a later turn
+        becomes its source, and that of its copies in the memory that the channel shares."""
+        with user_scope(require_user(user_id)) as session:
+            session.execute(_SAID_AGAIN, {"fact_id": fact_id, "turn_id": turn_id, "channel": channel})
+
+    def said_later(self, fact_id: str, user_id: str, said_at: datetime | None) -> bool:
+        """Whether the user's fact was said after `said_at`. No without a time or a fact, and
+        of what only an agent has said."""
+        with user_scope(require_user(user_id)) as session:
+            return bool(session.execute(_SAID_LATER, {"fact_id": fact_id, "said_at": said_at}).scalar())
 
     def facts_about_entities(
         self, entity_names: list[str], user_id: str, channel: str, limit: int,
@@ -247,20 +312,21 @@ class ConsolidationStore:
 
     def similar_facts(
         self, embedding: list[float], user_id: str, channel: str, threshold: float,
-        limit: int, *, forgotten: bool = False,
+        limit: int, *, forgotten: bool = False, said_at: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Those of the user's `limit` nearest facts in reach that score above
         `threshold` against `embedding`, nearest first: ``id``, ``claim``,
         ``confidence``, ``temporal_context``, ``forgotten``, ``similarity_score``.
-        Superseded facts are left out, and forgotten ones unless `forgotten`."""
-        live = "superseded_at IS NULL" if forgotten else _LIVE.format(f="")
+        Superseded facts are left out, and forgotten ones unless `forgotten`: then
+        those that were forgotten since `said_at` count too, and all without a time."""
+        live = f"superseded_at IS NULL AND {_REPEATED}" if forgotten else _LIVE.format(f="")
         with user_scope(require_user(user_id)) as session:
             nearest = nearest_rows(
                 session,
                 table="memory_facts",
                 columns="id, claim, confidence, temporal_context, forgotten_at",
                 where=f" AND {live} AND {_REACH.format(f='')}",
-                params={"channel": channel},
+                params={"channel": channel, **({"said_at": said_at} if forgotten else {})},
                 embedding=embedding,
                 limit=limit,
             )
@@ -372,6 +438,12 @@ class ConsolidationStore:
             return
         with user_scope(user) as session:
             session.execute(_LINK_FACTS, {"conv_id": conv_id, "fact_ids": ids})
+
+    def drop_what_is_known_again(self, user_id: str) -> None:
+        """Take the user's forgotten facts off the record that are in use again in the same
+        words and channel, because the user has said them since."""
+        with user_scope(require_user(user_id)) as session:
+            session.execute(_DROP_WHAT_IS_KNOWN_AGAIN)
 
     def mark_turns(
         self, turn_ids: list[str], prop: str, user_id: str | None = None,

@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -207,9 +209,38 @@ _ENTITY_NAMES_BY_FACT = text("""
 
 _SUPERSEDE = text("""
     UPDATE memory_facts
-       SET superseded_at = NOW(), superseded_by_id = :new_id, confidence = 0.1
+       SET superseded_at = :at, superseded_by_id = :new_id, confidence = 0.1
      WHERE id = :original_id
-    RETURNING id
+    RETURNING channel
+""")
+# A fact that every chat knows is on record in `_global` and where it was said, and is one fact: what
+# replaces it in one place replaces it in all of them. What another project knows is that project's.
+_SUPERSEDE_COPIES = text("""
+    UPDATE memory_facts same
+       SET superseded_at = :at, superseded_by_id = :new_id, confidence = 0.1
+      FROM memory_facts f
+     WHERE f.id = :original_id AND same.user_id = f.user_id AND same.claim_hash = f.claim_hash
+       AND same.superseded_at IS NULL AND same.forgotten_at IS NULL
+       AND (same.channel = :channel OR NOT starts_with(same.channel, '_project_'))
+       AND EXISTS (SELECT 1 FROM memory_facts shared
+                    WHERE shared.user_id = f.user_id AND shared.claim_hash = f.claim_hash
+                      AND shared.channel = '_global' AND (shared.id = f.id
+                          OR (shared.superseded_at IS NULL AND shared.forgotten_at IS NULL)))
+    RETURNING same.channel
+""")
+# What every chat knew is replaced for every chat, and not only where the new fact was said.
+_SHARE = text("""
+    INSERT INTO memory_facts
+        (user_id, id, claim, claim_hash, confidence, source, source_turn_id, channel, salience,
+         temporal_context, supersedes_id, promoted_from, promoted_at, embedding, embedder)
+    SELECT user_id, :copy_id, claim, claim_hash, confidence, source, source_turn_id, '_global', salience,
+           temporal_context, supersedes_id, ARRAY[channel], NOW(), embedding, embedder
+      FROM memory_facts f
+     WHERE id = :new_id AND superseded_at IS NULL AND forgotten_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM memory_facts shared
+                        WHERE shared.user_id = f.user_id AND shared.claim_hash = f.claim_hash
+                          AND shared.channel = '_global'
+                          AND shared.superseded_at IS NULL AND shared.forgotten_at IS NULL)
 """)
 
 _RECORD_SUPERSESSION = text("""
@@ -314,7 +345,7 @@ _ENTITY_FACTS = text("""
       FROM memory_edges x
       JOIN memory_facts f ON f.user_id = x.user_id AND f.id = x.src_id
      WHERE x.src_type = 'fact' AND x.rel = 'ABOUT' AND x.dst_type = 'entity' AND x.dst_id = :entity_id
-       AND (NOT :in_use OR (f.superseded_at IS NULL AND f.forgotten_at IS NULL))
+       AND f.superseded_at IS NULL AND f.forgotten_at IS NULL
      ORDER BY f.confidence DESC, f.id
      LIMIT 50
 """)
@@ -617,22 +648,30 @@ class SemanticMemory:
         user_id: str,
         channel: str = "_global",
         reason: str = "user_correction",
+        at: datetime | None = None,
     ) -> Fact | None:
         """Replace a fact with a corrected one, in one transaction: the original is
         marked superseded and drops to a confidence of 0.1, the new fact records
         what it supersedes and why, and takes over the original's entity links.
+        One that every chat knew is replaced for all of them (`_SUPERSEDE_COPIES`), and
+        ``_global`` gets the new fact as well. `at` is when the new fact was said (now,
+        without one): what was said before that is old.
         Returns the new fact, or None when the user has no fact by that id."""
         user = require_user(user_id)
+        replaced = {
+            "original_id": _text(original_fact_id), "new_id": new_fact.id, "channel": channel,
+            "at": at or datetime.now(UTC),
+        }
         with user_scope(user) as session:
-            found = session.execute(
-                _SUPERSEDE, {"original_id": _text(original_fact_id), "new_id": new_fact.id},
-            ).first()
-            if found is None:
+            held_in = self._supersede(session, replaced)
+            if not held_in:
                 logger.warning(f"Cannot supersede: fact {original_fact_id} not found")
                 return None
             session.execute(
                 _INSERT_FACT, {**self._fact_row(new_fact, user, channel), "supersedes_id": original_fact_id},
             )
+            if "_global" in held_in and channel != "_global":
+                session.execute(_SHARE, {"new_id": new_fact.id, "copy_id": str(uuid4())})
             session.execute(_RECORD_SUPERSESSION, {
                 "user_id": user,
                 "new_id": new_fact.id,
@@ -657,6 +696,20 @@ class SemanticMemory:
                 },
             )
         return new_fact
+
+    @staticmethod
+    def _supersede(session: Session, replaced: dict[str, Any]) -> set[str]:
+        """Mark a fact and its copies replaced. Returns the channels they are in."""
+        held_in = set(session.execute(_SUPERSEDE, replaced).scalars())
+        return held_in | set(session.execute(_SUPERSEDE_COPIES, replaced).scalars()) if held_in else held_in
+
+    def retire_fact(self, fact_id: str, by_id: str, user_id: str, channel: str, at: datetime | None = None) -> None:
+        """Mark a fact and its copies replaced, like `supersede_fact`, by one that is on record already.
+        That one may be out of use itself: the user has had it forgotten since."""
+        with user_scope(require_user(user_id)) as session:
+            held_in = self._supersede(session, {"original_id": fact_id, "new_id": by_id, "channel": channel, "at": at or datetime.now(UTC)})
+            if "_global" in held_in and channel != "_global":
+                session.execute(_SHARE, {"new_id": by_id, "copy_id": str(uuid4())})
 
     def get_fact_by_id(self, fact_id: str, user_id: str) -> dict[str, Any] | None:
         """One fact of the user's with the ids of the entities it is about, or
@@ -1129,17 +1182,16 @@ class SemanticMemory:
         }
 
     def get_entity_facts_and_relationships(
-        self, entity_id: str, user_id: str, depth: int = 2, *, in_use: bool = False,
+        self, entity_id: str, user_id: str, depth: int = 2,
     ) -> dict[str, Any]:
-        """An entity of the user's with the facts about it (most confident first,
+        """An entity of the user's with the facts in use about it (most confident first,
         at most 50) and its relationships to other entities (at most 50, each with
-        its name and its target). With `in_use`, without the facts that were replaced
-        or forgotten. `depth` is accepted and not used."""
+        its name and its target). `depth` is accepted and not used."""
         with user_scope(require_user(user_id)) as session:
             entity = session.execute(_ENTITY_BY_ID, {"entity_id": _text(entity_id)}).mappings().first()
             if entity is None:
                 return {"entity": None, "facts": [], "relationships": []}
-            facts = session.execute(_ENTITY_FACTS, {"entity_id": entity_id, "in_use": in_use}).mappings().all()
+            facts = session.execute(_ENTITY_FACTS, {"entity_id": entity_id}).mappings().all()
             relationships = session.execute(_ENTITY_RELATIONSHIPS, {"entity_id": entity_id}).all()
         return {
             "entity": _row(entity),

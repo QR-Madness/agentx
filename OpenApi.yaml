@@ -5432,6 +5432,10 @@ paths:
               properties:
                 delete_memories:
                   type: boolean
+                  description: >-
+                    Also delete all entities, facts and strategies. Forgotten facts stay on record,
+                    with the facts that they had replaced: the messages are read again, and would
+                    bring both back.
       responses:
         '200':
           description: Reset result

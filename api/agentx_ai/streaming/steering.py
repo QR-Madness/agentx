@@ -17,14 +17,15 @@ ambiently with no run_id threaded through its signature.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 from .status import current_run_id
 
 logger = logging.getLogger(__name__)
 
 
-def drain_steer_messages() -> list[str]:
-    """Drain the current run's pending steer messages (in order).
+def drain_steer_messages() -> list[tuple[str, datetime]]:
+    """Drain the current run's pending steer messages (in order), each with the time it came in.
 
     No-op (empty list) when no run is resolvable — e.g. the tool loop is driven
     standalone (plan exec) or in tests. Destructive: each message is returned

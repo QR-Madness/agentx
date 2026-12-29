@@ -4299,6 +4299,8 @@ class StreamingToolLoopTest(TestCase):
     per-stage helpers is provably behavior-preserving.
     """
 
+    ASKED = datetime(2026, 5, 4, 9, 30, tzinfo=UTC)  # when a steer came in
+
     class _FakeProvider:
         """Yields a pre-scripted list of chunks per stream() call."""
         def __init__(self, rounds):
@@ -4478,7 +4480,7 @@ class StreamingToolLoopTest(TestCase):
         # drain on the final round yields nothing.
         with patch(
             "agentx_ai.streaming.tool_loop.drain_steer_messages",
-            side_effect=[["also check Y"], []],
+            side_effect=[[("also check Y", self.ASKED)], []],
         ):
             self._run(
                 provider, agent, messages,
@@ -4499,7 +4501,7 @@ class StreamingToolLoopTest(TestCase):
         messages: list = []
         with patch(
             "agentx_ai.streaming.tool_loop.drain_steer_messages",
-            side_effect=[["do Z instead"], []],
+            side_effect=[[("do Z instead", self.ASKED)], []],
         ):
             _events, result = self._run(provider, agent, messages, None)
         # Ran a second round rather than ending after the first.
@@ -4517,6 +4519,7 @@ class StreamingToolLoopTest(TestCase):
         self.assertEqual(result.steers[0]["phase"], "would_end")
         self.assertEqual(result.steers[0]["content"], "do Z instead")
         self.assertEqual(result.steers[0]["after_tools"], [])
+        self.assertEqual(result.steers[0]["at"], self.ASKED)
 
     def test_steer_captured_on_result_at_boundary(self) -> None:
         """A boundary steer is captured on result.steers with the round's tools."""
@@ -4529,7 +4532,7 @@ class StreamingToolLoopTest(TestCase):
         agent = self._FakeAgent()
         with patch(
             "agentx_ai.streaming.tool_loop.drain_steer_messages",
-            side_effect=[["also check Y"], []],
+            side_effect=[[("also check Y", self.ASKED)], []],
         ):
             _events, result = self._run(
                 provider, agent, [],
@@ -4539,6 +4542,7 @@ class StreamingToolLoopTest(TestCase):
         self.assertEqual(result.steers[0]["phase"], "tool_boundary")
         self.assertEqual(result.steers[0]["after_tools"], ["search"])
         self.assertEqual(result.steers[0]["round"], 0)
+        self.assertEqual(result.steers[0]["at"], self.ASKED)
 
     @staticmethod
     def _fake_config(overrides: dict | None = None):
@@ -5165,11 +5169,14 @@ class SteerPersistenceTest(TestCase):
     def test_build_steer_turns_shape_and_metadata(self) -> None:
         from agentx_ai.streaming.persistence import build_steer_turns
 
+        read = datetime.now(UTC) - timedelta(minutes=3)
         steers = [
-            {"content": "also check Y", "round": 0, "after_tools": ["search"], "phase": "tool_boundary"},
+            {"content": "also check Y", "at": read, "round": 0, "after_tools": ["search"], "phase": "tool_boundary"},
             {"content": "do Z", "round": 1, "after_tools": [], "phase": "would_end"},
         ]
         turns = build_steer_turns("conv1", steers, 5, agent_id="bold-falcon", agent_name="Mobius")
+        self.assertEqual(turns[0].timestamp, read)
+        self.assertGreater(turns[1].timestamp, read)  # no time was noted: as old as its record
         self.assertEqual([t.index for t in turns], [5, 6])
         self.assertTrue(all(t.role == "user" for t in turns))
         self.assertTrue(all(t.agent_id is None for t in turns))  # producing agent unknown
@@ -5544,7 +5551,10 @@ class LiveSteeringStoreTest(MockRedisTestBase):
         self.mock_redis.exists.return_value = 1
         ok = self.store.push_steer("r1", "also check Y")
         self.assertTrue(ok)
-        self.mock_redis.rpush.assert_called_once_with(_queue_key("r1"), "also check Y")
+        (key, queued), _ = self.mock_redis.rpush.call_args
+        steer = json.loads(queued)
+        self.assertEqual((key, steer["content"]), (_queue_key("r1"), "also check Y"))
+        self.assertLess(abs((datetime.now(UTC) - datetime.fromisoformat(steer["at"])).total_seconds()), 60)
         # Trimmed to the most-recent STEER_MAXLEN entries.
         self.mock_redis.ltrim.assert_called_once_with(_queue_key("r1"), -STEER_MAXLEN, -1)
 
@@ -5556,10 +5566,11 @@ class LiveSteeringStoreTest(MockRedisTestBase):
     def test_drain_steer_reads_and_clears_atomically(self) -> None:
         from agentx_ai.streaming.chat_run import _queue_key
         pipe = MagicMock()
-        pipe.execute.return_value = [[b"first", b"second"], 1]
+        came = [datetime(2026, 5, 4, 9, minute, tzinfo=UTC) for minute in (30, 31)]
+        pipe.execute.return_value = [[json.dumps({"content": content, "at": at.isoformat()}).encode() for content, at in zip(("first", "second"), came, strict=True)], 1]
         self.mock_redis.pipeline.return_value = pipe
         out = self.store.drain_steer("r1")
-        self.assertEqual(out, ["first", "second"])
+        self.assertEqual(out, [("first", came[0]), ("second", came[1])])
         pipe.lrange.assert_called_once_with(_queue_key("r1"), 0, -1)
         pipe.delete.assert_called_once_with(_queue_key("r1"))
 
@@ -8658,7 +8669,10 @@ class UserRecapTest(MockRedisTestBase):
         from agentx_ai.mcp.internal_tools import recall_user_history
 
         mem = MagicMock()
-        mem.recall.return_value = MagicMock(relevant_turns=[], facts=[])
+        mem.recall.return_value = MagicMock(relevant_turns=[
+            {"id": "c2-1-user", "role": "user", "content": "I like trains.", "conversation_id": "c2"},
+            {"id": "c3-1-user-wo-report", "role": "user", "content": "[Work Order Report] Trains are late.", "conversation_id": "c3"},
+        ], facts=[])
 
         token = set_context(InternalToolContext(
             user_id="u1", channel="_default", agent_id=None, conversation_id="c1",
@@ -8675,6 +8689,8 @@ class UserRecapTest(MockRedisTestBase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["summary"], "Alice is a backend developer.")
+        self.assertIn("I like trains.", json.dumps(result))
+        self.assertNotIn("Work Order Report", json.dumps(result))  # a specialist's words are not the user's
 
 
 class ChatRunStoreTest(MockRedisTestBase):
@@ -11442,7 +11458,7 @@ class BackgroundTurnTest(TestCase):
 
     CONVERSATION = "0f6a2d1c-7b3e-4c58-9a41-d2e8b5c7f903"
 
-    def _turn(self, *, job: bool, reply: Any = "Ada does.", remembers: bool = False, chosen: bool = False, **body) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _turn(self, *, job: bool, reply: Any = "Ada does.", remembers: bool = False, chosen: bool = False, asked_at: datetime | None = None, **body) -> tuple[dict[str, Any], dict[str, Any]]:
         """A message to Ada in a conversation of a project, in a chat or in the background: what her model was sent, and what the job recorded (or what the chat's run was started with)."""
         from contextlib import ExitStack
 
@@ -11491,7 +11507,8 @@ class BackgroundTurnTest(TestCase):
             ):
                 stack.enter_context(stand_in)
             if job:
-                chat_jobs._run_job({**self._queued(**body), "job_id": "job-1", "agent_chosen": "1" if chosen else "0"})
+                waited = {"created_at": asked_at.isoformat()} if asked_at else {}
+                chat_jobs._run_job({**self._queued(**body), "job_id": "job-1", "agent_chosen": "1" if chosen else "0", **waited})
             else:
                 asyncio.run(views.agent_chat_stream(RequestFactory().post("/api/agent/chat/stream", data=json.dumps(body), content_type="application/json")))
                 asyncio.run(asyncio.wait_for(drain(), 60))
@@ -11526,17 +11543,19 @@ class BackgroundTurnTest(TestCase):
 
         from agentx_ai.agent.core import Agent
 
-        stored = []
+        stored, said_at, asked_at = [], [], datetime.now(UTC) - timedelta(minutes=30)
 
         def store(memory, conversation, turns, **_):
             time.sleep(0.3)
             stored.append((conversation, [(turn.role, turn.content) for turn in turns], turns[-1].metadata["agent_name"]))
+            said_at.append(turns[0].timestamp)
             return True
 
-        with patch.object(Agent, "memory", MagicMock(recall=MagicMock(return_value=None))), patch("agentx_ai.views._persist_exchange", side_effect=store):
-            _, recorded = self._turn(job=True, remembers=True)
+        with patch.object(Agent, "memory", MagicMock()), patch("agentx_ai.views._persist_exchange", side_effect=store):
+            _, recorded = self._turn(job=True, remembers=True, asked_at=asked_at)
         self.assertEqual(recorded["status"], "done")
         self.assertEqual(stored, [(self.CONVERSATION, [("user", "Who chairs?"), ("assistant", "Ada does.")], "Ada")])
+        self.assertEqual(said_at, [asked_at])  # as old as the message, though the job had to wait
 
     def test_a_turn_that_fails_is_recorded_as_failed(self) -> None:
         with self.assertLogs("agentx_ai", "WARNING"):

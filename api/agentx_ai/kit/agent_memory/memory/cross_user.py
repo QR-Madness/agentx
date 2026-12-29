@@ -48,7 +48,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import uuid4
@@ -233,22 +233,41 @@ _CREATE_GLOBAL_ENTITY = text("""
 """)
 
 _PROMOTABLE_FACTS = text("""
-    SELECT user_id, id, claim, confidence, access_count, source, channel AS source_channel
-      FROM memory_facts
-     WHERE channel <> '_global'
-       AND superseded_at IS NULL AND forgotten_at IS NULL
-       AND confidence >= :min_confidence
-       AND access_count >= :min_access
-     ORDER BY user_id, id
+    SELECT f.user_id, f.id, f.claim, f.confidence, f.access_count, f.source, f.channel AS source_channel,
+           COALESCE(t.timestamp, f.created_at) AS said_at
+      FROM memory_facts f
+      LEFT JOIN memory_turns t ON t.user_id = f.user_id AND t.id = f.source_turn_id
+     WHERE f.channel <> '_global'
+       AND f.superseded_at IS NULL AND f.forgotten_at IS NULL
+       AND f.confidence >= :min_confidence
+       AND f.access_count >= :min_access
+     ORDER BY f.user_id, f.id
 """)
-# Any `_global` fact with the claim counts as the copy, so none is minted beside
-# one the user forgot. A live one is preferred when there are several.
 _GLOBAL_FACT_WITH_CLAIM = text("""
     SELECT id, confidence FROM memory_facts
-     WHERE channel = '_global' AND claim = :claim
-     ORDER BY (forgotten_at IS NULL) DESC, (superseded_at IS NULL) DESC, confidence DESC, id
+     WHERE channel = '_global' AND claim = :claim AND superseded_at IS NULL AND forgotten_at IS NULL
+     ORDER BY confidence DESC, id
      LIMIT 1
 """)
+# What was replaced or forgotten outside projects since then is not to be known in every chat again
+# because a project still has it.
+_OUT_OF_USE_SINCE = text("""
+    SELECT 1 FROM memory_facts f
+      JOIN memory_facts gone ON gone.user_id = f.user_id AND NOT starts_with(gone.channel, '_project_')
+                            AND (gone.claim_hash = f.claim_hash OR lower(btrim(gone.claim)) = lower(btrim(f.claim)))
+     WHERE f.id = :fact_id AND GREATEST(gone.superseded_at, gone.forgotten_at) >= CAST(:said_at AS timestamptz)
+     LIMIT 1
+""")
+# What a rebuild keeps on record: what the user has had forgotten, and what that had replaced. The next
+# sweep reads every message again, and would learn both anew.
+_KEPT_FACTS = """
+    WITH RECURSIVE kept AS (
+        SELECT user_id, id FROM memory_facts WHERE forgotten_at IS NOT NULL
+        UNION
+        SELECT old.user_id, old.id FROM memory_facts old
+          JOIN kept ON kept.user_id = old.user_id AND old.superseded_by_id = kept.id
+    ) SELECT user_id, id FROM kept
+"""
 _RAISE_FACT = text("""
     UPDATE memory_facts
        SET confidence = :raised, last_promoted = NOW(),
@@ -432,7 +451,7 @@ _PENDING = """
 """
 _PENDING_USER = text(_PENDING.format(
     role="user", agent="",
-    turn="""jsonb_build_object('id', t.id, 'content', t.content, 'responder_agent_id', (
+    turn="""jsonb_build_object('id', t.id, 'content', t.content, 'said_at', t.timestamp, 'responder_agent_id', (
                 SELECT reply.agent_id FROM memory_turns reply
                  WHERE reply.user_id = t.user_id AND reply.conversation_id = t.conversation_id
                    AND reply.turn_index = t.turn_index + 1))""",
@@ -611,10 +630,10 @@ class CrossUserStore:
         return int(reset)
 
     def delete_semantic_memories(self) -> tuple[int, int, int]:
-        """DESTROY every fact, entity and strategy (turns and conversations stay).
-        Returns ``(facts, entities, strategies)`` deleted."""
+        """DESTROY every fact, entity and strategy (turns and conversations stay), but for
+        `_KEPT_FACTS`. Returns ``(facts, entities, strategies)`` deleted."""
         with system_scope() as session:
-            facts = _deleted(session, "memory_facts")
+            facts = _deleted(session, "memory_facts", f"WHERE (user_id, id) NOT IN ({_KEPT_FACTS})")
             entities = _deleted(session, "memory_entities")
             strategies = _deleted(session, "memory_strategies")
         return facts, entities, strategies
@@ -665,18 +684,24 @@ class CrossUserStore:
 
     def promotable_facts(self, min_confidence: float, min_access: int) -> list[Any]:
         """Live facts outside ``_global`` that meet the promotion bar, each with its
-        owner (``user_id``)."""
+        owner (``user_id``) and when it was said (``said_at``)."""
         with system_scope() as session:
             return _rows(session, _PROMOTABLE_FACTS, {
                 "min_confidence": min_confidence, "min_access": min_access,
             })
 
     def global_fact_with_claim(self, claim: str, user_id: str | None = None) -> Any | None:
-        """The user's ``_global`` fact with exactly this claim (its ``id`` and
-        ``confidence``), if any, forgotten or not."""
+        """The user's live ``_global`` fact with exactly this claim (its ``id`` and
+        ``confidence``), if any."""
         with user_scope(require_user(user_id)) as session:
             row = session.execute(_GLOBAL_FACT_WITH_CLAIM, {"claim": claim}).mappings().first()
         return dict(row) if row else None
+
+    def out_of_use_since(self, fact_id: str, said_at: datetime, user_id: str | None = None) -> bool:
+        """Whether what this fact of the user's says was replaced or forgotten outside projects since `said_at`."""
+        with user_scope(require_user(user_id)) as session:
+            gone = session.execute(_OUT_OF_USE_SINCE, {"fact_id": fact_id, "said_at": said_at})
+            return gone.first() is not None
 
     def raise_promoted_fact(
         self, fact_id: str, confidence: float, source_channel: str, user_id: str | None = None,

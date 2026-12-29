@@ -65,21 +65,8 @@
 - [ ] Improved Extraction Prompts — few-shot examples, better schema definitions, domain-specific tuning; version via `pipeline_version` so calibration/thresholds re-key automatically
 
 
-### The newest word counts `[found 2026-12-28, not built]`
+### Facts retired wrongly `[found 2026-12-28, set aside]`
 
-The learning pass weighs a new fact against the known ones without knowing when either was said. Each
-of the first three was seen in a whole pass on a real store, with a stand-in for the model.
-
-- [ ] **A value can't change back in the same words.** Tuesday, then Wednesday, then Tuesday again: the
-      check for exact duplicates counts a replaced fact, so memory stays on Wednesday. To learn every
-      replaced claim again is wrong too. It undoes a correction made in the same pass, and lets an older
-      conversation that is read later win. A claim may only come back if its message is later than the
-      one that replaced it. `_handle_user_correction` stores no `source_turn_id`, so it needs one first.
-- [ ] **An older conversation can win.** A sweep reads the newest conversation first, so a value from an
-      older one that is read after it counts as the new one.
-- [ ] **The copy of a replaced fact stays in `_global`,** in use beside the new value. To retire it is not
-      enough: other channels then have no value until the new one is promoted, and promotion takes the
-      retired copy for an existing one. The replacement has to be made in `_global` as well.
 - [ ] **A repair for facts that were retired wrongly before v0.21.358.** They are on record with the same
       reason as those replaced rightly, so the model would have to judge each pair again. Set aside: not
       worth the complexity.

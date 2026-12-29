@@ -19,6 +19,8 @@ import re
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, Any
 
+from .models import is_report
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -105,7 +107,7 @@ async def build_and_cache_user_recap(
     except Exception as e:  # noqa: BLE001
         logger.debug(f"recap: recent turns unavailable: {e}")
         turns = []
-    user_msgs = [t for t in turns if t.get("role") == "user"][:max_turns]
+    user_msgs = [t for t in turns if t.get("role") == "user" and not is_report(t.get("id"))][:max_turns]
 
     try:
         facts, _ = memory.semantic.list_facts(

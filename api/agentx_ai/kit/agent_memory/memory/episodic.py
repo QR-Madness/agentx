@@ -377,7 +377,7 @@ class EpisodicMemory:
         year), newest first, at most `limit` (capped at 500)."""
         filters = SQLFilterBuilder().add_channel_filter(channel)
         query = text(f"""
-            SELECT content, role, timestamp, channel, conversation_id
+            SELECT id, content, role, timestamp, channel, conversation_id
               FROM memory_turns
              WHERE timestamp > NOW() - make_interval(hours => :hours) {filters.build_inline()}
              ORDER BY timestamp DESC
