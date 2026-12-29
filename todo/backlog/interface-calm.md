@@ -32,7 +32,7 @@ that a control needs to read as a control (the field and chip borders) stays.
 | 5 | Titles of the full-screen surfaces | "Settings" and "Connectors & Tools" are set in a blue-to-violet gradient at display size | The largest, most colorful text on the screen is a label the user already chose | Small. Plain text at a heading size; keep the gradient for the brand mark and the Start greeting |
 | 6 | Memory: header | Six actions in a row, one of them a wide gradient button (Consolidate) | The loudest control is one used rarely; Export, Import and Extract are rarer still | Small. Consolidate as an ordinary primary button; the three transfers behind one "Transfer" menu |
 | 7 | Settings: Overview | Two search fields on one screen (the navigation's and the Overview's) | Two ways to do one thing, side by side, ask the user to choose | Small. One field; the navigation's filters the list as it does today |
-| 8 | Top bar | Six pills, with the chat page called "Agents" there and "Chat" in the palette | One place, two names | Trivial once a name is chosen |
+| 8 | Top bar | Six pills, with the chat page called "Agents" there and "Chat" in the palette | One place, two names | Trivial once a name is chosen. **Done** in v0.21.379: Chat |
 | 9 | Start, Dashboard, Connectors & Tools, the palette | Nothing that needs attention | — | — |
 
 #### In this change
@@ -135,7 +135,11 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       ways to look at memory itself.
 - [x] **One search field in Settings** (item 7): on a wide screen only the navigation's. A phone,
       where the navigation is a page of its own, keeps the Overview's.
-- [ ] **One name for the chat page** (item 8).
+- [x] **One name for the chat page** (item 8). It is **Chat**, in the bar and in the palette, which
+      take it from one place. A search for "agents" leads to the agents' own page.
+- [x] **The palette shows what Enter runs.** It scrolled to the entry chosen for the text before, which
+      hid the new first one, or a part of it, for 12 of the 20 words tried on a wide screen. And
+      "memory" opens Memory; it used to turn memory off for the chat.
 - [x] **Keyboard focus and full-page surfaces.** It goes into a page, drawer or dialog when that opens,
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface

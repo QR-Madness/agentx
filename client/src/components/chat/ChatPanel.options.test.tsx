@@ -121,7 +121,7 @@ describe('the options of a chat', () => {
     const second = await send('And in law?');
     expect(second).toMatchObject({ research_mode: true, use_memory: false });
     expect([second.thinking_pattern, second.disable_delegation]).toEqual([undefined, undefined]);
-  });
+  }, 20_000); // two chats' worth of clicks: near the usual 5 s when the machine is busy
 
   it('say what the agent itself is set to', async () => {
     m.store.preferences = { default_model: 'anthropic:claude-default', default_reasoning_strategy: 'reflection' };

@@ -60,7 +60,7 @@ describe('CommandPalette', () => {
 
   it('lists navigation, workspace, and theme actions when open', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
-    expect(screen.getByText('Go to Agents')).toBeInTheDocument();
+    expect(screen.getByText('Go to Chat')).toBeInTheDocument();
     expect(screen.getByText('Open Settings')).toBeInTheDocument();
     expect(screen.getByText('Open Logs')).toBeInTheDocument();
     expect(screen.getByText('Theme: Light')).toBeInTheDocument();
@@ -104,6 +104,41 @@ describe('CommandPalette', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
     fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: 'team' } });
     expect(screen.getAllByRole('option')[0]).toHaveTextContent('Open Organization');
+  });
+
+  it.each([
+    ['c', 'Go to Chat'], // from the first letter on
+    ['chat', 'Go to Chat'],
+    ['chats', 'Go to Chat'],
+    ['open chat', 'Go to Chat'],
+    ['go to agents', 'Go to Chat'], // the name it had before
+    ['go to agents ', 'Go to Chat'], // a phone's keyboard adds the space
+    ['agents', 'Agent profiles'],
+    ['open profile', 'Agent profiles'],
+    ['open agent profiles', 'Agent profiles'],
+    ['create agent', 'Agent profiles'],
+    ['memory', 'Open Memory'], // not the switch that turns it off for the chat
+    ['open facts', 'Open Memory'],
+    ['open entities', 'Open Memory'],
+    ['create team', 'Open Organization'],
+    ['new file', 'Open Projects'],
+  ])('for "%s" Enter runs %s, the first result', (words, first) => {
+    render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: words } });
+    const chosen = screen.getByRole('option', { selected: true });
+    expect(chosen).toHaveTextContent(first);
+    expect(chosen).toBe(screen.getAllByRole('option')[0]);
+  });
+
+  it('shows the results from the top, where the one is that Enter runs', async () => {
+    const frame = () => new Promise(requestAnimationFrame);
+    render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
+    await frame();
+    const list = screen.getByRole('listbox');
+    list.scrollTop = 300;
+    fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: 'model' } });
+    await frame();
+    expect(list.scrollTop).toBe(0);
   });
 
   it("finds the chat's switches by the names they had before", () => {

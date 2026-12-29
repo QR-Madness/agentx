@@ -9,6 +9,12 @@
 
 import type { ModalConfig } from '../contexts/ModalContext';
 
+/**
+ * The pages and their names, written once for the top bar, a phone's dock and the
+ * palette's "Go to …". The chat page keeps the id it had when it was called AgentX.
+ */
+export const PAGES = { start: 'Start', dashboard: 'Dashboard', agentx: 'Chat' } as const;
+
 export type SurfaceKey =
   | 'settings'
   | 'tools'

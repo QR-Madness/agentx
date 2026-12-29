@@ -45,7 +45,7 @@ tokens before you pick one.
 
 ## 3 · Have your first conversation
 
-Type into the box on the Start page, or open **Agents** in the top bar and start a new
+Type into the box on the Start page, or open **Chat** in the top bar and start a new
 conversation. You're talking to **AgentX**, the general assistant every install starts with.
 
 ![A first conversation](/images/first-session/first-conversation.webp)

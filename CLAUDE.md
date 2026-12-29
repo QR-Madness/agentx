@@ -72,7 +72,7 @@ The global prompt has no agent name — agent names are injected from the profil
 
 ```
 Tauri Client (React 19 + Vite)          Django API (port 12319)
-  TopBar → Start, Dashboard, AgentX       Agent Core (planner, session, context)
+  TopBar → Start, Dashboard, Chat         Agent Core (planner, session, context)
   ConversationTabs (browser-style)        ├── MCP Client (consume external tool servers)
   Drawers: Settings, Memory, Connectors   ├── Thinking Patterns (compiled into the chat turn)
   Modals: Prompt Library                  ├── Model Providers (LM Studio, Anthropic, OpenAI, OpenRouter, Vercel)
@@ -114,7 +114,7 @@ One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Dev
 The full **client surface map** lives in [`Development-Notes.md`](Development-Notes.md) — read it
 before touching a surface. The rules that must not drift:
 
-- 3 primary pages (Start, Dashboard, AgentX) routed via `RootLayout` + `TopBar`; gate pages `AuthPage` (`AGENTX_AUTH_ENABLED`) + `VersionMismatchPage`. TopBar's desktop **surface pills** (Deck, Memory, Projects) add no new `PageId`s — selected state derives from `useModal().isOpen`; pills are palette-only on mobile.
+- 3 primary pages (Start, Dashboard, Chat) routed via `RootLayout` + `TopBar`; gate pages `AuthPage` (`AGENTX_AUTH_ENABLED`) + `VersionMismatchPage`. TopBar's desktop **surface pills** (Deck, Memory, Projects) add no new `PageId`s — selected state derives from `useModal().isOpen`; pills are palette-only on mobile.
 - **Command palette is the primary command surface** — `components/common/CommandPalette.tsx` over the `hooks/useCommands.tsx` registry; palette + TopBar icons share `lib/surfaces.ts` so they can't drift.
 - Destructive actions use `ui/ConfirmDialog` (`useConfirm()`), never native `confirm`.
 - **Settings sections** build on `components/settings/fields/` + `useSettingsAutosave`; **secrets keep explicit Save**.

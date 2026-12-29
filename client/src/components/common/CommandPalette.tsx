@@ -3,9 +3,9 @@
  *
  * The single, primary command surface (the TopBar's Workspace overflow was
  * removed in favor of this). A thin `cmdk` renderer over the `useCommands()`
- * registry: cmdk owns fuzzy filtering, ranking, ↑↓/Enter, scroll-into-view and
- * ARIA; we add grouping, a "Recent" section (empty-query only), a theme group,
- * and a footer hint bar.
+ * registry: cmdk owns fuzzy filtering, ranking, ↑↓/Enter and ARIA; we add
+ * grouping, a "Recent" section (empty-query only), a theme group, results that
+ * show from the top, and a footer hint bar.
  *
  * Opened/closed by RootLayout (which owns page-navigation state + the global key
  * listener); the strip's search pill dispatches `agentx:toggle-command-palette`.
@@ -15,7 +15,7 @@
  * closes the palette and leaves the surface beneath open.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Command, defaultFilter } from 'cmdk';
 import { Search, Check, X } from 'lucide-react';
@@ -53,9 +53,21 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
   const [search, setSearch] = useState('');
   const commands = useCommands({ onNavigate, onClose });
 
+  const listRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (isOpen) setSearch('');
   }, [isOpen]);
+
+  // Enter runs the first entry, so the results are shown from the top. cmdk (1.1.1) sorts
+  // them and then scrolls to the entry chosen for the text before, because the new choice
+  // is not marked yet. That hid the new one; by the next frame cmdk is done.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      if (listRef.current) listRef.current.scrollTop = 0;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [search]);
 
   const byId = useMemo(() => new Map(commands.map(c => [c.id, c])), [commands]);
 
@@ -140,7 +152,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
               <X size={18} />
             </button>
           </div>
-          <Command.List className="cmdk-list">
+          <Command.List ref={listRef} className="cmdk-list">
             <Command.Empty className="cmdk-empty">No matching commands</Command.Empty>
 
             {recent.length > 0 && (
