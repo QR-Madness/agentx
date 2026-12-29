@@ -46,6 +46,7 @@ class PlanResult:
     tokens_out: int = 0
     steers: list[dict] = field(default_factory=list)
     plan_id: str = ""
+    cancelled: bool = False
 
 
 class PlanExecutor:
@@ -249,6 +250,9 @@ class PlanExecutor:
                         yield event_str
 
                     subtask_content = self._last_subtask_content
+                    if not subtask_content and self.state.is_cancel_requested(plan_id):
+                        inflight = None
+                        continue  # stopped before it said anything: abandoned with the steps after it
                     plan.mark_complete(subtask.id, subtask_content)
                     self.state.update_subtask(plan_id, subtask.id, "complete", result=subtask_content)
                     self._complete_subtask_goal(
@@ -324,6 +328,7 @@ class PlanExecutor:
                     )
 
         if cancelled:
+            self._result.cancelled = True
             self._abandon_pending_subtasks(plan, plan_id)
             self._complete_plan_goal(plan, "abandoned", "[ABANDONED: plan cancelled]")
             total_time = (time.time() - start_time) * 1000

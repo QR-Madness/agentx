@@ -210,7 +210,8 @@ def parse_json_body(
     request: HttpRequest,
 ) -> tuple[dict, JsonResponse | None]:
     """
-    Parse JSON body from request with error handling.
+    Parse JSON body from request with error handling. The body is an object: a list, a text
+    or a number is refused like one that is no JSON.
 
     Consolidates the repeated pattern:
         try:
@@ -241,11 +242,14 @@ def parse_json_body(
         content = request.body.decode("utf-8")
         if not content:
             return {}, json_error("No content provided")
-        return json.loads(content), None
-    except json.JSONDecodeError as e:
-        return {}, json_error(f"Invalid JSON: {str(e)}")
+        data = json.loads(content)
+        if not isinstance(data, dict):
+            return {}, json_error("Invalid JSON: the body must be an object")
+        return data, None
     except UnicodeDecodeError as e:
         return {}, json_error(f"Invalid encoding: {str(e)}")
+    except (ValueError, RecursionError) as e:  # no JSON, a number too long, or nested too deep
+        return {}, json_error(f"Invalid JSON: {str(e)}")
 
 
 def require_field(

@@ -2412,6 +2412,24 @@ def get_agent():
     return agent
 
 
+def _message_request(request, *instead: str) -> tuple[dict[str, Any], JsonResponse | None]:
+    """The body of a request that brings an agent a message, and why it is refused, if it is: it has no
+    message (nor any of the fields in `instead`), a field that must be a text is none, or the session id
+    is no UUID. The turns are stored under that id, so it is refused before one starts."""
+    from .kit.agent_memory.models import storable_text
+
+    data, refused = parse_json_body(request)
+    if refused is not None:
+        return data, refused
+    for field in ("message", "model", "agent_profile_id", "workflow_id", "workspace_id", "thinking_pattern"):
+        if not isinstance(data.get(field), str | None):
+            return data, json_error(f"{field} must be a text")
+    message = data["message"] = storable_text(data.get("message") or "")
+    if not message.strip() and not any(data.get(field) for field in instead):
+        return data, json_error("Missing required field: message")
+    return data, refuse_conversation_id(data.get("session_id"), "session_id")
+
+
 @csrf_exempt
 def agent_chat(request):
     """Answer a message in one response: a chat turn, played to its end.
@@ -2425,19 +2443,11 @@ def agent_chat(request):
     if request.method != 'POST':
         return JsonResponse({'error': 'Only POST requests allowed'}, status=405)
 
-    try:
-        data = json.loads(request.body.decode('utf-8'))
-    except json.JSONDecodeError as e:
-        return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
-    if not data.get("message"):
-        return JsonResponse({'error': 'Missing required field: message'}, status=400)
-
-    # The turns are stored under the session id: one that is no UUID is refused here.
-    session_id = data.get("session_id")
-    refused = refuse_conversation_id(session_id, "session_id")
+    data, refused = _message_request(request)
     if refused is not None:
         return refused
 
+    session_id = data.get("session_id")
     turn = play_chat_turn(data)
     answer = turn.get("answer") or ""
     tokens = turn.get("tokens") or 0
@@ -3454,8 +3464,7 @@ def chat_turn(
                 # interrupted plan has the same builder, so both render identically.
                 from .agent.planner import build_plan_card
 
-                # reached here ⇒ the plan ran to completion
-                plan_summary = build_plan_card(plan, plan_result.plan_id, "completed")
+                plan_summary = build_plan_card(plan, plan_result.plan_id, "cancelled" if plan_result.cancelled else "completed")
 
             elif image_mode:
                 # Direct image-generation turn (no tool loop): a picture, not text.
@@ -3807,19 +3816,10 @@ async def agent_chat_stream(request):
     if request.method != 'POST':
         return JsonResponse({'error': 'Only POST requests allowed'}, status=405)
 
-    try:
-        data = json.loads(request.body.decode('utf-8'))
-    except json.JSONDecodeError as e:
-        return JsonResponse({'error': f'Invalid JSON: {str(e)}'}, status=400)
-    if not data.get("message") and not data.get("images") and not data.get("audio"):
-        return JsonResponse({'error': 'Missing required field: message'}, status=400)
-
-    # The session id is the conversation id the turns are stored under: one that
-    # is no UUID is refused here, before the run starts.
-    session_id = data.get("session_id")
-    refused = refuse_conversation_id(session_id, "session_id")
+    data, refused = _message_request(request, "images", "audio")
     if refused is not None:
         return refused
+    session_id = data.get("session_id")
 
     # Run the turn detached from this connection: a daemon thread drives it to
     # completion (persisting turns regardless of whether a client is listening)
@@ -4702,14 +4702,10 @@ def agent_chat_run_steer(request, run_id):
     if request.method != "POST":
         return JsonResponse({"error": "POST required"}, status=405)
 
-    try:
-        body = json.loads(request.body or "{}")
-    except (ValueError, TypeError):
-        return JsonResponse({"error": "Invalid JSON body"}, status=400)
-
-    message = (body.get("message") or "").strip()
-    if not message:
-        return JsonResponse({"error": "message is required"}, status=400)
+    body, refused = _message_request(request)
+    if refused is not None:
+        return refused
+    message = body["message"].strip()
 
     from .streaming.chat_run import store
     from .streaming.tool_loop import _sse
@@ -4886,18 +4882,10 @@ def chat_background(request):
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
-    try:
-        data = json.loads(request.body.decode("utf-8"))
-    except json.JSONDecodeError as exc:
-        return JsonResponse({"error": f"Invalid JSON: {exc}"}, status=400)
-
-    message = data.get("message")
-    if not message or not message.strip():
-        return JsonResponse({"error": "Missing required field: message"}, status=400)
-    # The job stores its turns under the session id.
-    refused = refuse_conversation_id(data.get("session_id"), "session_id")
+    data, refused = _message_request(request)
     if refused is not None:
         return refused
+    message = data["message"]
 
     job_id = enqueue_background_chat(
         user_id=_bg_user_id(request),
