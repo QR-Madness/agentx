@@ -43,15 +43,15 @@ describe('TopBar', () => {
 
   it('names every button without its label, which a narrow bar hides', () => {
     show();
-    expect(names()).toEqual(['Start', 'Dashboard', 'Agents', 'Deck', 'Memory', 'Projects',
+    expect(names()).toEqual(['Start', 'Dashboard', 'Chat', 'Deck', 'Memory', 'Projects',
       'Memory consolidation', 'Search commands', 'Settings', 'Focus mode']);
   });
 
   it("keeps a phone's dock to five buttons, and two more while something runs", () => {
     show({ mobile: true });
-    expect(names()).toEqual(['Start', 'Dashboard', 'Agents', 'Search commands', 'Settings']);
+    expect(names()).toEqual(['Start', 'Dashboard', 'Chat', 'Search commands', 'Settings']);
     show({ mobile: true, learning: true, plan: true });
-    expect(names()).toEqual(['Start', 'Dashboard', 'Agents', 'Memory consolidation',
+    expect(names()).toEqual(['Start', 'Dashboard', 'Chat', 'Memory consolidation',
       '1 plan in progress', 'Search commands', 'Settings']);
     show({ mobile: true, focus: true });
     expect(names()).toContain('Exit focus mode');

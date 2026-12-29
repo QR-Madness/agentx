@@ -15,7 +15,7 @@
  * closes the palette and leaves the surface beneath open.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Command, defaultFilter } from 'cmdk';
 import { Search, Check, X } from 'lucide-react';
@@ -53,9 +53,21 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
   const [search, setSearch] = useState('');
   const commands = useCommands({ onNavigate, onClose });
 
+  const listRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (isOpen) setSearch('');
   }, [isOpen]);
+
+  // Enter runs the first entry, so the results are shown from the top. cmdk scrolls to
+  // its choice and sorts the entries after that, which left the choice out of sight;
+  // the next frame is when it has done both.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      if (listRef.current) listRef.current.scrollTop = 0;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [search]);
 
   const byId = useMemo(() => new Map(commands.map(c => [c.id, c])), [commands]);
 
@@ -140,7 +152,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
               <X size={18} />
             </button>
           </div>
-          <Command.List className="cmdk-list">
+          <Command.List ref={listRef} className="cmdk-list">
             <Command.Empty className="cmdk-empty">No matching commands</Command.Empty>
 
             {recent.length > 0 && (

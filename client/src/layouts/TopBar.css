@@ -372,19 +372,19 @@
 /* === Giving way ===
    Nothing in the bar may leave the window. As it gets narrower, the search pill becomes its
    icon first, then the pills lose their labels. Measured with a plan running, the bar needs
-   1045px with every label, 930px with the search icon and 615px with icons only. The window
+   1035px with every label, 915px with the search icon and 615px with icons only. The window
    buttons of the desktop app take 126px more, so there both steps come that much earlier.
-   Whoever adds something to the bar measures again. */
-@media (max-width: 1059px) {
+   Whoever adds something to the bar, or renames something in it, measures again. */
+@media (max-width: 1049px) {
   .toolbar-search-pill > :not(svg) { display: none; }
 }
-@media (max-width: 1185px) {
+@media (max-width: 1175px) {
   .top-bar--windowed .toolbar-search-pill > :not(svg) { display: none; }
 }
-@media (max-width: 944px) {
+@media (max-width: 929px) {
   .nav-pill-label { display: none; }
 }
-@media (max-width: 1070px) {
+@media (max-width: 1055px) {
   .top-bar--windowed .nav-pill-label { display: none; }
 }
 /* Up to 640px every button is 44px wide for a finger (base.css), the active page 52px. A

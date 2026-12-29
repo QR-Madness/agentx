@@ -29,7 +29,7 @@ import { MemoryIcon } from '../components/common/MemoryIcon';
 import { useModal } from '../contexts/ModalContext';
 import { usePlans } from '../contexts/PlansContext';
 import { useUIChrome } from '../contexts/UIChromeContext';
-import { SURFACES, dismissTabSurfaces } from '../lib/surfaces';
+import { PAGES, SURFACES, dismissTabSurfaces } from '../lib/surfaces';
 import { useIsMobile } from '../lib/hooks';
 import { useConsolidation } from '../contexts/ConsolidationContext';
 import { WindowControls } from './WindowControls';
@@ -37,7 +37,7 @@ import { showWindowControls, isMac, withMod } from '../lib/platform';
 import { api } from '../lib/api';
 import './TopBar.css';
 
-export type PageId = 'start' | 'dashboard' | 'agentx';
+export type PageId = keyof typeof PAGES;
 
 interface TopBarProps {
   activePage: PageId;
@@ -45,9 +45,9 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: { id: PageId; label: string; icon: React.ReactNode }[] = [
-  { id: 'start', label: 'Start', icon: <Home size={16} /> },
-  { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={16} /> },
-  { id: 'agentx', label: 'Agents', icon: <GalaxyIcon size={16} /> },
+  { id: 'start', label: PAGES.start, icon: <Home size={16} /> },
+  { id: 'dashboard', label: PAGES.dashboard, icon: <LayoutDashboard size={16} /> },
+  { id: 'agentx', label: PAGES.agentx, icon: <GalaxyIcon size={16} /> },
 ];
 
 export function TopBar({ activePage, onPageChange }: TopBarProps) {

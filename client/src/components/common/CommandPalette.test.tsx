@@ -60,7 +60,7 @@ describe('CommandPalette', () => {
 
   it('lists navigation, workspace, and theme actions when open', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
-    expect(screen.getByText('Go to Agents')).toBeInTheDocument();
+    expect(screen.getByText('Go to Chat')).toBeInTheDocument();
     expect(screen.getByText('Open Settings')).toBeInTheDocument();
     expect(screen.getByText('Open Logs')).toBeInTheDocument();
     expect(screen.getByText('Theme: Light')).toBeInTheDocument();
@@ -104,6 +104,28 @@ describe('CommandPalette', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
     fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: 'team' } });
     expect(screen.getAllByRole('option')[0]).toHaveTextContent('Open Organization');
+  });
+
+  it.each([
+    ['chat', 'Go to Chat'],
+    ['go to agents', 'Go to Chat'], // the name it had before
+    ['agents', 'Agent profiles'],
+    ['memory', 'Open Memory'], // not the switch that turns it off for the chat
+  ])('for "%s" puts %s first', (words, first) => {
+    render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: words } });
+    expect(screen.getAllByRole('option')[0]).toHaveTextContent(first);
+  });
+
+  it('shows the results from the top, where the one is that Enter runs', async () => {
+    const frame = () => new Promise(requestAnimationFrame);
+    render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
+    await frame();
+    const list = screen.getByRole('listbox');
+    list.scrollTop = 300;
+    fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: 'model' } });
+    await frame();
+    expect(list.scrollTop).toBe(0);
   });
 
   it("finds the chat's switches by the names they had before", () => {
