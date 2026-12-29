@@ -82,6 +82,10 @@ describe('The page of a fact', () => {
     show({});
     fireEvent.click(screen.getByRole('button', { name: /^Delete$/ }));
     expect(screen.getByText(/^Delete this fact for good\?/)).toHaveTextContent('keeps no record of it, so an older message can bring it back. “Forget” prevents that.');
+    cleanup();
+    show({ state: 'forgotten' });  // there is no "Forget" on its page
+    fireEvent.click(screen.getByRole('button', { name: /^Delete$/ }));
+    expect(screen.getByText(/^Delete this fact for good\?/)).toHaveTextContent('can bring it back. As long as it is only forgotten, that can’t happen.');
   });
 
   it('asks before it forgets a fact', () => {

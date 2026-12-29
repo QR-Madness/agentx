@@ -375,8 +375,8 @@ export function FactDetail({
             <div className="delete-confirm">
               <AlertTriangle size={14} />
               <span>
-                Delete this fact for good? Memory then keeps no record of it, so an older message can bring it back.
-                “Forget” prevents that.
+                Delete this fact for good? Memory then keeps no record of it, so an older message can bring it back.{' '}
+                {fact.state === 'forgotten' ? 'As long as it is only forgotten, that can’t happen.' : '“Forget” prevents that.'}
               </span>
               <Button variant="danger" onClick={handleDelete} disabled={deleting}>
                 {deleting ? 'Deleting...' : <><Check size={14} /> Confirm</>}

@@ -873,7 +873,7 @@ One word for each thing, in prose as in the interface. Where code or a setting k
 | **Promotion** | A fact or an entity that has proved itself in another channel is copied to `_global`. |
 | **Recall** | The search of memory for what a message is about. |
 | **Always-on memory** | What a chat's prompt carries whatever the message is about, while memory is on and the budget allows: the key facts and the key procedures, together the prompt block `stable_core`. When that does not fit, entities go first, then facts from the end of the list, and the key procedures last. A delegated specialist gets the key procedures only, direct mode neither. |
-| **Key facts** | The most salient current facts, and beside them the most salient entities (`get_salient_core`, the `salient_core_*` settings). A fact starts at 0.5, below the default bar of 0.6, so it becomes key when somebody marks it ("Remember" in the Memory drawer, "remember this" in a chat). |
+| **Key facts** | The most salient current facts, and beside them the most salient entities (`get_salient_core`, the `salient_core_*` settings). A fact starts at 0.5, below the default bar of 0.6, so it becomes key when somebody marks it ("Make key fact" on its page in Memory, "remember this" in a chat). |
 | **Key procedures** | Rules about how the user likes work done, learned from corrections and stated rules, those confirmed most often first (`get_reflex_procedures`, the `reflex_core_*` settings). |
 | **Conversation leads** | Pointers to past conversations that the agent may read (`read_conversation`). |
 | **Memory Core** | One or more channels as a file, by export or Extract. |
