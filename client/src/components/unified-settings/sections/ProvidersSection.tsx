@@ -437,7 +437,7 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
             </span>
             {modelCount > 0 && (
               <span>
-                <b>{modelCount.toLocaleString()}</b> models available
+                <b>{modelCount.toLocaleString()}</b> {modelCount === 1 ? 'model' : 'models'} available
               </span>
             )}
           </div>

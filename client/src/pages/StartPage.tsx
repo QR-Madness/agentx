@@ -25,6 +25,7 @@ import { AgentAvatar } from '../components/common/AgentAvatar';
 import { getDisplayTitle } from '../lib/conversationTitles';
 import { SURFACES } from '../lib/surfaces';
 import { whenSaid } from '../lib/when';
+import { countOf } from '../lib/format';
 import type { PageId } from '../layouts/TopBar';
 import './StartPage.css';
 import { Button } from '../components/ui';
@@ -120,7 +121,7 @@ export function StartPage({ onNavigate }: StartPageProps) {
       kind: 'tab',
       id: t.id,
       title: t.title,
-      subtitle: `${t.messages.length} messages · ${whenSaid(t.lastMessageAt)}`,
+      subtitle: `${countOf(t.messages.length, 'message')} · ${whenSaid(t.lastMessageAt)}`,
       preview: lastText(t.messages).slice(0, 160),
       lastAt: t.lastMessageAt,
     }));
@@ -131,7 +132,7 @@ export function StartPage({ onNavigate }: StartPageProps) {
         kind: 'server',
         id: c.conversation_id,
         title: getDisplayTitle(c.conversation_id, c.title),
-        subtitle: `${c.message_count} messages · ${whenSaid(c.last_message_at)}`,
+        subtitle: `${countOf(c.message_count, 'message')} · ${whenSaid(c.last_message_at)}`,
         preview: (c.preview || '').slice(0, 160),
         lastAt: c.last_message_at || '',
       }));

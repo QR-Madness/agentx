@@ -3,6 +3,7 @@
 import { FileText, RefreshCw } from 'lucide-react';
 import { Button } from '../ui';
 import type { MemoryFact, ApiError } from '../../lib/api';
+import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
 import { FACT_STATE_LABEL, sourceLabel } from './factWords';
 
@@ -53,7 +54,7 @@ export function FactListView({
           <span className="fact-created">{formatTimestamp(fact.created_at)}</span>
         </div>
       ))}
-      <div className="memory-list-footer">Showing {facts.length} of {total} facts</div>
+      <div className="memory-list-footer">Showing {facts.length} of {countOf(total, 'fact')}</div>
     </div>
   );
 }

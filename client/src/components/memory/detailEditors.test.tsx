@@ -80,7 +80,7 @@ function CaptureModalApi() {
 }
 
 const memoryOpen = () => !!document.querySelector('#modal-root > .modal-layer[data-modal="memory"]');
-const prompt = () => screen.queryByRole('dialog', { name: 'Discard unsaved changes?' });
+const prompt = () => screen.queryByRole('alertdialog', { name: 'Discard unsaved changes?' });
 
 const escape = () =>
   act(() => {

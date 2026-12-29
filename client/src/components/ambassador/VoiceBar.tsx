@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, Loader2, Settings2, Send, RotateCcw, CornerUpRight, X, Check } from 'lucide-react';
 import { useSpeech } from '../../hooks/useSpeech';
 import { useDictation } from '../../hooks/useDictation';
+import { useIsOnTop } from '../../contexts/ModalContext';
 import { api } from '../../lib/api';
 import { proposalSentence } from '../../lib/ambassadorTools';
 import type { AmbassadorActiveConversation, AmbassadorToolProposal } from '../../lib/api';
@@ -19,7 +20,15 @@ import type { AmbassadorActiveConversation, AmbassadorToolProposal } from '../..
 type PttMode = 'hold' | 'toggle';
 
 const PTT_KEY = 'agentx:voice:pttMode';
-const TOGGLE_MAX_MS = 60_000; // safety: never leave the mic open forever in toggle mode
+
+/** What the bar says once a proposal you confirmed has been carried out. */
+const PROPOSAL_DONE: Record<AmbassadorToolProposal['action'], string> = {
+  rename: 'Renamed', archive: 'Archived', unarchive: 'Restored', delete: 'Deleted', dispatch: 'Task started',
+};
+const MAX_TALK_MS = 60_000; // safety: never leave the mic open forever
+
+/** One finger, or the mouse. */
+const pointer = (e: { pointerId: number }) => `pointer ${e.pointerId}`;
 
 function readPref<T extends string>(key: string, fallback: T): T {
   try {
@@ -46,7 +55,7 @@ interface VoiceBarProps {
   onAnswerPersisted: () => void;
   /** Execute a confirmed conversation-management proposal (rename/archive/delete) —
    *  the panel owns the write + the destructive ConfirmDialog for deletes. */
-  onConfirmProposal: (p: AmbassadorToolProposal) => void | Promise<void>;
+  onConfirmProposal: (p: AmbassadorToolProposal) => Promise<boolean>;
 }
 
 export function VoiceBar({
@@ -74,16 +83,23 @@ export function VoiceBar({
   // same closure the text composer's flash gives.
   const [sent, setSent] = useState<string | null>(null);
   const lastTranscript = useRef('');
+  // The proposal that is being carried out.
+  const [carrying, setCarrying] = useState<AmbassadorToolProposal | null>(null);
+  // An answer belongs to the conversation it was asked in, and can come after a switch.
+  const conversationNow = useRef(conversationId);
 
   // Route a captured transcript through the ambassador's intent inference. The answer
   // (or the question) lands in the shared Inquiry stream — no separate caption log.
   const handleTranscript = useCallback(
     async (transcript: string) => {
-      lastTranscript.current = transcript;
-      setError(null);
-      setRelayDraft(null);
-      setToolProposal(null);
-      setRouting(true);
+      const isHere = () => conversationNow.current === conversationId;
+      if (isHere()) {
+        lastTranscript.current = transcript;
+        setError(null);
+        setRelayDraft(null);
+        setToolProposal(null);
+        setRouting(true);
+      }
       try {
         const res = await api.voiceCommand({
           conversation_id: conversationId,
@@ -91,6 +107,7 @@ export function VoiceBar({
           agent_name: agentName,
           active_conversation: activeConversation,
         });
+        if (!isHere()) return;
         if (res.action === 'relay') {
           setRelayDraft(res.text);
         } else if (res.action === 'tool' && res.tool) {
@@ -104,16 +121,17 @@ export function VoiceBar({
           onAnswerPersisted();
         }
       } catch {
-        setError('The ambassador could not process that.');
+        if (isHere()) setError('The ambassador could not process that.');
       } finally {
-        setRouting(false);
+        if (isHere()) setRouting(false);
       }
     },
     [conversationId, agentName, activeConversation, speech, onAnswerPersisted],
   );
 
   const dictation = useDictation({ agentProfileId, onTranscript: handleTranscript });
-  const { start: startCapture, stopAndTranscribe, cancel: cancelCapture, recording } = dictation;
+  const { start: startCapture, stopAndTranscribe, cancel: cancelCapture, recording, transcribing } = dictation;
+  const onTop = useIsOnTop();
 
   // Begin talking: unlock audio (gesture) + barge-in (cut off the ambassador).
   const beginTalk = useCallback(() => {
@@ -127,23 +145,57 @@ export function VoiceBar({
 
   const endTalk = useCallback(() => void stopAndTranscribe(), [stopAndTranscribe]);
 
+  // Hold to talk, with one finger or with Space: letting go ends it wherever that happens, also when
+  // an answer has taken the button's place meanwhile, and when the window is left.
+  const heldBy = useRef<string | null>(null);
+  const hold = useCallback((by: string) => { heldBy.current = by; beginTalk(); }, [beginTalk]);
+  const letGo = useCallback((by?: string) => {
+    if (heldBy.current === null || (by !== undefined && heldBy.current !== by)) return;
+    heldBy.current = null;
+    endTalk();
+  }, [endTalk]);
+  useEffect(() => {
+    const release = (e: globalThis.PointerEvent) => letGo(pointer(e));
+    const leave = () => letGo();
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    window.addEventListener('blur', leave);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      window.removeEventListener('blur', leave);
+    };
+  }, [letGo]);
+
   const toggleTalk = useCallback(() => {
     if (recording) void stopAndTranscribe();
     else beginTalk();
   }, [recording, stopAndTranscribe, beginTalk]);
 
-  // Toggle-mode safety: auto-stop a runaway open mic.
+  // Safety: auto-stop a runaway open mic. The bar is drawn again many times in that minute, each
+  // time with a new function, and that must not begin the minute anew.
+  const end = useRef(endTalk);
+  useEffect(() => { end.current = endTalk; }, [endTalk]);
   useEffect(() => {
-    if (pttMode !== 'toggle' || !recording) return;
-    const t = window.setTimeout(() => void stopAndTranscribe(), TOGGLE_MAX_MS);
+    if (!recording) return;
+    const t = window.setTimeout(() => end.current(), MAX_TALK_MS);
     return () => window.clearTimeout(t);
-  }, [pttMode, recording, stopAndTranscribe]);
+  }, [recording]);
+
+  // A page that opens over the bar ends the recording: no microphone stays open out of sight.
+  useEffect(() => {
+    if (onTop || !recording) return;
+    heldBy.current = null;
+    end.current();
+  }, [onTop, recording]);
 
   // Stop capture if the bar unmounts (tab switch / conversation change).
   useEffect(() => () => cancelCapture(), [cancelCapture]);
 
   // A new conversation is a clean slate for the transient bar state.
   useEffect(() => {
+    conversationNow.current = conversationId;
+    setRouting(false);
     setHasAnswer(false);
     setRelayDraft(null);
     setToolProposal(null);
@@ -152,35 +204,53 @@ export function VoiceBar({
     lastTranscript.current = '';
   }, [conversationId]);
 
-  // Keyboard: Space is push-to-talk (hold or toggle), ignored while typing.
+  // Keyboard: Space is push-to-talk (hold or toggle), unless it is for what has the focus: a field, a
+  // menu or a question on top, or a button that the keyboard went to. A button that was clicked keeps
+  // the focus too, and Space talks after a click. Under an open page the bar hears nothing: the page
+  // may be the Deck, which has a bar of its own.
+  const spaceTalks = useRef(false);
+  const tabbed = useRef(false);
   useEffect(() => {
-    const isTyping = () => {
+    const isForTheFocused = () => {
       const el = document.activeElement;
-      return (
-        el instanceof HTMLElement &&
-        (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)
-      );
+      if (!(el instanceof HTMLElement) || el.matches('[data-talk]')) return false;
+      return el.isContentEditable || el.matches('textarea, input, select')
+        || el.closest('[role="menu"], [role="alertdialog"]') !== null
+        || (tabbed.current && el.matches('button, a, [role="button"]'));
     };
     const down = (e: globalThis.KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat || isTyping()) return;
+      if (e.key === 'Tab') tabbed.current = true;
+      if (e.code !== 'Space' || !onTop) return;
+      if (e.repeat) {
+        if (spaceTalks.current) e.preventDefault(); // held down, it would scroll the page
+        return;
+      }
+      if (isForTheFocused()) return;
       e.preventDefault();
+      spaceTalks.current = true;
+      if (transcribing) return; // the last words are still being written down
       if (pttMode === 'toggle') toggleTalk();
-      else beginTalk();
+      else hold('space');
     };
     const up = (e: globalThis.KeyboardEvent) => {
-      if (e.code !== 'Space' || isTyping()) return;
+      if (e.code !== 'Space' || !spaceTalks.current) return;
       e.preventDefault();
-      if (pttMode === 'hold') endTalk();
+      spaceTalks.current = false;
+      letGo('space');
     };
+    const clicked = () => { tabbed.current = false; };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('pointerdown', clicked, true);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('pointerdown', clicked, true);
     };
-  }, [pttMode, beginTalk, endTalk, toggleTalk]);
+  }, [onTop, transcribing, pttMode, hold, letGo, toggleTalk]);
 
   const setMode = (mode: PttMode) => {
+    if (recording) void stopAndTranscribe(); // begun the other way, so nothing would end it
     setPttMode(mode);
     try {
       localStorage.setItem(PTT_KEY, mode);
@@ -189,9 +259,9 @@ export function VoiceBar({
     }
   };
 
-  const transcribing = dictation.transcribing;
   const speaking = speech.playingId !== null;
-  const busy = recording || transcribing || routing || speaking;
+  const isCarrying = carrying !== null && carrying === toolProposal;
+  const busy = recording || transcribing || routing || speaking || isCarrying;
   const status = recording
     ? 'Listening…'
     : transcribing
@@ -203,10 +273,10 @@ export function VoiceBar({
           : relayDraft !== null
             ? 'Review, then send to chat'
             : toolProposal !== null
-              ? 'Review & confirm the proposal'
+              ? isCarrying ? 'One moment…' : 'Review & confirm the proposal'
               : sent
                 ? sent
-                : 'Hold to talk';
+                : pttMode === 'hold' ? 'Hold to talk' : 'Tap to talk';
 
   const sendRelay = async () => {
     const text = (relayDraft ?? '').trim();
@@ -224,18 +294,19 @@ export function VoiceBar({
   const retake = () => {
     setRelayDraft(null);
     setToolProposal(null);
-    beginTalk();
+    if (pttMode === 'toggle') beginTalk(); // to be held, the button has to be there first
   };
 
   const confirmTool = async () => {
     const p = toolProposal;
+    // It stays until it is done, to confirm it again or to dismiss it.
     if (!p) return;
-    setToolProposal(null);
-    await onConfirmProposal(p);
-    const note =
-      p.action === 'rename' ? 'Renamed' :
-      p.action === 'archive' ? 'Archived' :
-      p.action === 'unarchive' ? 'Restored' : 'Done';
+    setCarrying(p);
+    const done = await onConfirmProposal(p);
+    setCarrying((cur) => (cur === p ? null : cur));
+    if (!done) return;
+    setToolProposal((cur) => (cur === p ? null : cur));
+    const note = PROPOSAL_DONE[p.action];
     setSent(note);
     window.setTimeout(() => setSent((cur) => (cur === note ? null : cur)), 2500);
   };
@@ -270,6 +341,7 @@ export function VoiceBar({
                   type="button"
                   onClick={() => setMode(m)}
                   data-on={pttMode === m || undefined}
+                  aria-pressed={pttMode === m}
                   className="rounded px-2 py-1 font-medium capitalize text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-fg data-[on=true]:shadow-sm"
                 >
                   {m === 'hold' ? 'Hold' : 'Toggle'}
@@ -283,6 +355,7 @@ export function VoiceBar({
       {error && <p className="text-xs text-error">{error}</p>}
 
       {toolProposal !== null ? (
+        // Its buttons stay in the keyboard's reach while it is carried out: a disabled one would lose the focus.
         <div className="flex flex-col gap-2 animate-in fade-in-0 slide-in-from-bottom-1 duration-200">
           <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-warning">
             <Check size={13} /> Proposal — confirm to apply
@@ -293,16 +366,18 @@ export function VoiceBar({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setToolProposal(null)}
-              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-overlay px-2 py-1.5 text-xs text-fg-secondary transition-colors hover:border-line-strong hover:text-fg"
+              onClick={() => !isCarrying && setToolProposal(null)}
+              aria-disabled={isCarrying}
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-overlay px-2 py-1.5 text-xs text-fg-secondary transition-colors hover:border-line-strong hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               title="Discard"
             >
               <X size={13} /> discard
             </button>
             <button
               type="button"
-              onClick={retake}
-              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-overlay px-2 py-1.5 text-xs text-fg-secondary transition-colors hover:border-line-strong hover:text-fg"
+              onClick={() => !isCarrying && retake()}
+              aria-disabled={isCarrying}
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-overlay px-2 py-1.5 text-xs text-fg-secondary transition-colors hover:border-line-strong hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               title="Re-record"
             >
               <RotateCcw size={13} /> retake
@@ -310,7 +385,8 @@ export function VoiceBar({
             <button
               type="button"
               onClick={() => void confirmTool()}
-              className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-fg-inverse shadow-sm transition hover:brightness-110 active:brightness-95"
+              aria-disabled={isCarrying}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-fg-inverse shadow-sm transition hover:brightness-110 active:brightness-95 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             >
               <Check size={13} /> {toolProposal.action === 'delete' ? 'Delete…'
                 : toolProposal.action === 'dispatch' ? 'Start task' : 'Confirm'}
@@ -363,14 +439,14 @@ export function VoiceBar({
             onPointerDown={(e) => {
               if (pttMode === 'hold') {
                 e.preventDefault();
-                beginTalk();
+                hold(pointer(e));
               }
             }}
-            onPointerUp={() => pttMode === 'hold' && endTalk()}
-            onPointerLeave={() => pttMode === 'hold' && recording && endTalk()}
+            onPointerLeave={(e) => letGo(pointer(e))}
             onClick={() => pttMode === 'toggle' && toggleTalk()}
+            data-talk
             data-active={recording || undefined}
-            className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-line bg-surface-raised text-fg-muted transition-colors hover:border-accent hover:text-accent data-[active=true]:border-accent data-[active=true]:bg-accent data-[active=true]:text-fg-inverse disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-12 w-12 shrink-0 touch-none items-center justify-center rounded-full border border-line bg-surface-raised text-fg-muted transition-colors hover:border-accent hover:text-accent data-[active=true]:border-accent data-[active=true]:bg-accent data-[active=true]:text-fg-inverse disabled:cursor-not-allowed disabled:opacity-40"
             aria-label={pttMode === 'hold' ? 'Hold to talk' : 'Tap to talk'}
             title={dictation.supported ? (pttMode === 'hold' ? 'Hold to talk' : 'Tap to talk') : 'Voice input is not supported here'}
           >

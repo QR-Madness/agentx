@@ -35,7 +35,7 @@ export interface EntryModuleCtx {
   isLatest: boolean;
   /** Bump = proposal resolutions changed in localStorage (re-render trigger). */
   resolutionVersion: number;
-  onConfirmProposal: (p: AmbassadorToolProposal) => void | Promise<void>;
+  onConfirmProposal: (p: AmbassadorToolProposal) => Promise<boolean>;
   onDismissProposal: (p: AmbassadorToolProposal) => void;
 }
 
@@ -105,7 +105,7 @@ function ProposalStrips({ entry, ctx }: { entry: EntrySurface; ctx: EntryModuleC
         if (!ctx.isLatest) {
           return (
             <span key={p.proposal_id} className="inline-flex items-center gap-1 text-[11px] text-fg-muted">
-              proposal expired — ask again to redo it
+              This proposal has expired. Ask again for a new one.
             </span>
           );
         }

@@ -45,6 +45,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const confirm = useCallback<ConfirmFn>((next) => {
+    resolver.current?.(false); // a question that another one replaces was not agreed to
     setOpts(next);
     setOpen(true);
     return new Promise<boolean>((resolve) => {
@@ -56,7 +57,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     <ConfirmContext.Provider value={confirm}>
       {children}
       <Dialog open={open} onOpenChange={(o) => { if (!o) settle(false); }}>
-        <DialogContent showClose={false} className="max-w-md">
+        <DialogContent role="alertdialog" showClose={false} className="max-w-md">
           <DialogHeader>
             <DialogTitle>{opts?.title}</DialogTitle>
             {opts?.body && <DialogDescription>{opts.body}</DialogDescription>}

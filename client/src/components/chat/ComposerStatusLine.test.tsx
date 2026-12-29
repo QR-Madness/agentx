@@ -25,6 +25,11 @@ describe('ComposerStatusLine', () => {
     expect(row.querySelector('.input-stats-figures')?.textContent).toBe('25 chars · ~7 tokens');
   });
 
+  it('counts one as one', () => {
+    const row = line(<ComposerStatusLine draftLength={1} expanded={false} isMobile={false} />);
+    expect(row.querySelector('.input-stats-figures')?.textContent).toBe('1 char · ~1 token');
+  });
+
   it('gives the send key in the expanded box and no key on a phone', () => {
     const expanded = line(<ComposerStatusLine draftLength={25} expanded isMobile={false} />);
     expect(expanded.querySelector('.input-stats-hint')?.textContent).toBe('Ctrl+Enter to send');

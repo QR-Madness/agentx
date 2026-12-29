@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -198,8 +199,11 @@ def remove(
         where.append("channel = ANY(CAST(:channels AS text[]))")
         params["channels"] = list(channels)
     if conversation_id is not None:
+        try:
+            params["conversation_id"] = str(UUID(conversation_id))
+        except ValueError:
+            return 0  # the transcript knows a conversation by its UUID, so it holds none of this name
         where.append("conversation_id = CAST(:conversation_id AS uuid)")
-        params["conversation_id"] = conversation_id
     gone = session.execute(text(f"DELETE FROM conversation_logs WHERE {' AND '.join(where)}"), params)  # noqa: S608 — fixed conditions, bound values
     return gone.rowcount or 0  # pyright: ignore[reportAttributeAccessIssue]
 

@@ -29,6 +29,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription,
 } from '../ui';
 import { openExternal } from '../../lib/openExternal';
+import { countOf } from '../../lib/format';
 import { ServerForm } from './ServerForm';
 import { ConnectorCatalogView } from './ConnectorCatalog';
 import { SkillsSection } from './SkillsSection';
@@ -281,7 +282,7 @@ function ServersView({ mcp }: { mcp: McpServersState }) {
       notify({
         kind: 'success',
         title: `${s.name} connected`,
-        message: `Signed in — ${s.tools_count ?? 0} tools available.`,
+        message: `Signed in — ${countOf(s.tools_count ?? 0, 'tool')} available.`,
       });
       clearAuthWait();
     } else if (s.auth_state?.error) {
@@ -364,7 +365,7 @@ function ServersView({ mcp }: { mcp: McpServersState }) {
               </div>
               <div className="meta">
                 {s.transport} · {s.status === 'connected'
-                  ? `${s.tools_count ?? 0} tools`
+                  ? countOf(s.tools_count ?? 0, 'tool')
                   : s.transport === 'stdio'
                     ? (s.command || 'no command')
                     : (s.url || 'no url')}

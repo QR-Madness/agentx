@@ -4,6 +4,7 @@
 
 import { ListChecks, RefreshCw } from 'lucide-react';
 import type { MemoryProcedure, ApiError } from '../../lib/api';
+import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
 import { procedureHeadline } from './procedureLabel';
 
@@ -53,7 +54,7 @@ export function ProcedureListView({
           <span className="procedure-reinforced">{formatTimestamp(procedure.last_reinforced)}</span>
         </div>
       ))}
-      <div className="memory-list-footer">Showing {procedures.length} of {total} procedures</div>
+      <div className="memory-list-footer">Showing {procedures.length} of {countOf(total, 'procedure')}</div>
     </div>
   );
 }

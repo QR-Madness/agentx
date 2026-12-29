@@ -67,7 +67,7 @@ export function relayToActiveConversation(
   return {
     ok: true,
     note: activeTab.activeRun?.runId
-      ? 'Folded into the running turn.'
+      ? 'Added to the turn that is running.'
       : `Sent to ${activeTab.title || 'the conversation'}.`,
   };
 }

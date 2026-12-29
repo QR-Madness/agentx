@@ -78,6 +78,7 @@ import type {
   AmbassadorQA,
   AmbassadorToolProposal,
 } from '../../lib/api';
+import { countOf } from '../../lib/format';
 
 /** The composer's modes. On screen: "Ask", "Send to chat" (relay), "Start task" (dispatch). */
 type PanelMode = 'ask' | 'relay' | 'dispatch';
@@ -410,7 +411,10 @@ export function AmbassadorPanel({
   // confirms. Resolution is client-side (localStorage) keyed by proposal_id so
   // a thread replay never resurrects a live strip.
   const [resolutionVersion, setResolutionVersion] = useState(0);
+  /** What is being carried out: neither done twice nor dismissed. */
+  const underWay = useRef(new Map<string, Promise<boolean>>());
   const dismissProposal = useCallback((p: AmbassadorToolProposal) => {
+    if (underWay.current.has(p.proposal_id)) return;
     setProposalResolution(p.proposal_id, 'dismissed');
     setResolutionVersion((v) => v + 1);
   }, []);
@@ -449,7 +453,8 @@ export function AmbassadorPanel({
     }
   }, [tabs, updateTab, switchTab, restoreConversation, addTab]);
 
-  const confirmProposal = useCallback(async (p: AmbassadorToolProposal) => {
+  /** Whether it was done: not when it failed, nor when you kept the conversation after all. */
+  const carryOut = useCallback(async (p: AmbassadorToolProposal): Promise<boolean> => {
     try {
       if (p.action === 'dispatch') {
         // The dispatch executes ONLY here, on your confirm — it lands as YOUR
@@ -467,7 +472,7 @@ export function AmbassadorPanel({
         void openDispatchedTab(res.conversation_id, p.task ?? '').then(
           () => refreshHistory().catch(() => undefined),
         );
-        return;
+        return true;
       }
       // The meta actions always carry their target (the server validates it in).
       const cid = p.conversation_id;
@@ -478,14 +483,14 @@ export function AmbassadorPanel({
         try {
           const res = await api.listConversations({ limit: 100, includeArchived: true });
           const row = res.conversations.find((c) => c.conversation_id === cid);
-          if (row) detail = `"${row.title}" (${row.message_count} messages)`;
+          if (row) detail = `"${row.title}" (${countOf(row.message_count, 'message')})`;
         } catch { /* fall back to the id */ }
         const ok = await confirm({
           title: 'Delete conversation?',
           body: `${detail} will be permanently removed from the server. This can't be undone.`,
           confirmLabel: 'Delete', danger: true,
         });
-        if (!ok) return;
+        if (!ok) return false;
         await api.deleteConversation(cid);
       } else if (p.action === 'rename') {
         await api.patchConversationMeta(cid, { title: p.title ?? '' });
@@ -500,10 +505,19 @@ export function AmbassadorPanel({
         p.action === 'unarchive' ? 'Conversation restored' : 'Conversation deleted',
       );
       void refreshHistory().catch(() => undefined);
+      return true;
     } catch (err) {
       notifyError(err, p.action === 'dispatch' ? 'The task could not be started' : 'Could not apply the proposal');
+      return false;
     }
   }, [confirm, notifySuccess, notifyError, refreshHistory, openDispatchedTab]);
+  const confirmProposal = useCallback((p: AmbassadorToolProposal): Promise<boolean> => {
+    const running = underWay.current.get(p.proposal_id);
+    if (running) return running;
+    const run = carryOut(p).finally(() => { underWay.current.delete(p.proposal_id); });
+    underWay.current.set(p.proposal_id, run);
+    return run;
+  }, [carryOut]);
 
   // Conversations the ambassador can be pointed at — the open tabs that have a saved
   // session (id + title). (Server-history conversations are a follow-up for the full
@@ -682,7 +696,7 @@ export function AmbassadorPanel({
         }
         return {
           ok: true,
-          note: activeTab?.activeRun?.runId ? 'Folded into the running turn.' : `Sent to ${activeTab?.title || 'the conversation'}.`,
+          note: activeTab?.activeRun?.runId ? 'Added to the turn that is running.' : `Sent to ${activeTab?.title || 'the conversation'}.`,
         };
       }
       const title = (isDeck ? deckRelayTarget?.title : focusTitle) || 'the conversation';
@@ -930,6 +944,7 @@ export function AmbassadorPanel({
         type="button"
         onClick={openVoiceTab}
         data-on={tab === 'voice' || undefined}
+        aria-pressed={tab === 'voice'}
         className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-accent data-[on=true]:shadow-sm"
         title="Immersive voice"
         aria-label="Voice"
@@ -940,6 +955,7 @@ export function AmbassadorPanel({
         type="button"
         onClick={openTextTab}
         data-on={tab === 'text' || undefined}
+        aria-pressed={tab === 'text'}
         className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-accent data-[on=true]:shadow-sm"
         title="Text"
         aria-label="Text"
@@ -1167,6 +1183,7 @@ export function AmbassadorPanel({
               onClick={() => setMode('ask')}
               className="inline-flex items-center justify-center gap-1.5 rounded-md bg-transparent px-2 py-1.5 font-medium text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-fg data-[on=true]:shadow-sm"
               data-on={mode === 'ask' || undefined}
+              aria-pressed={mode === 'ask'}
             >
               <Radio size={12} /> Ask
             </button>
@@ -1175,6 +1192,7 @@ export function AmbassadorPanel({
               onClick={() => setMode('relay')}
               className="inline-flex items-center justify-center gap-1.5 rounded-md bg-transparent px-2 py-1.5 font-medium text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-fg data-[on=true]:shadow-sm"
               data-on={mode === 'relay' || undefined}
+              aria-pressed={mode === 'relay'}
             >
               <CornerUpRight size={12} /> Send to chat
             </button>
@@ -1184,6 +1202,7 @@ export function AmbassadorPanel({
                 onClick={() => setMode('dispatch')}
                 className="inline-flex items-center justify-center gap-1.5 rounded-md bg-transparent px-2 py-1.5 font-medium text-fg-secondary transition-colors hover:text-fg data-[on=true]:bg-surface-raised data-[on=true]:text-fg data-[on=true]:shadow-sm"
                 data-on={mode === 'dispatch' || undefined}
+                aria-pressed={mode === 'dispatch'}
               >
                 <Zap size={12} /> Start task
               </button>
@@ -1273,10 +1292,10 @@ export function AmbassadorPanel({
                   : mode === 'dispatch'
                     ? (dispatchTarget ? `Describe the task for ${dispatchTarget.name}…` : 'Choose an agent, then describe the task…')
                     : isDeck
-                      ? (deckRelayTarget ? `Message ${deckRelayTarget.title} as you…` : 'Choose a conversation, then write your message…')
+                      ? (deckRelayTarget ? `Write your message for ${deckRelayTarget.title}…` : 'Choose a conversation, then write your message…')
                       : runActive
-                        ? `Tell ${convAgentName} something — folds into the running turn…`
-                        : `Tell ${convAgentName} something — sent as your message…`
+                        ? `Tell ${convAgentName || 'the agent'} something while it works…`
+                        : `Tell ${convAgentName || 'the agent'} something…`
               }
               className="max-h-32 flex-1 resize-none bg-transparent p-0 text-sm text-fg outline-none placeholder:text-fg-muted max-[600px]:text-base"
             />

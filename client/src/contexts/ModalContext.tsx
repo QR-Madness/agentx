@@ -156,6 +156,13 @@ export const ModalEntryContext = createContext<string | null>(null);
 let escapeSeq = 0;
 const listeningEscapes = new Set<number>();
 
+/** Whether nothing lies over the place that asks: the page while nothing is open, or the entry on top. */
+export function useIsOnTop(): boolean {
+  const entryId = useContext(ModalEntryContext);
+  const stack = useContext(ModalContext)?.modals ?? [];
+  return (stack[stack.length - 1]?.id ?? null) === entryId;
+}
+
 /**
  * Escape closes the stack entry this component renders in, but only while that
  * entry is the top of the stack and nothing above it has already taken the key.

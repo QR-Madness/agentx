@@ -22,6 +22,7 @@ import { getDisplayTitle, getMeta, patchMeta, useConversationMeta } from '../../
 import { useConfirm } from '../ui/ConfirmDialog';
 import { useIsMobile } from '../../lib/hooks';
 import { whenSaid } from '../../lib/when';
+import { countOf } from '../../lib/format';
 import { Badge, Button, IconButton, Input, SegmentedControl, Textarea } from '../ui';
 import { WorkspaceContainerCard } from './WorkspaceContainerCard';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
@@ -559,7 +560,7 @@ export function WorkspacesPanel({
                       {ws.id === attachedId && <Link2 size={12} className="shrink-0 text-accent" />}
                     </span>
                     <span className="block text-2xs text-fg-muted">
-                      {ws.document_count} files · {formatBytes(ws.used_bytes)}
+                      {countOf(ws.document_count, 'file')} · {formatBytes(ws.used_bytes)}
                     </span>
                   </button>
                   <IconButton
@@ -590,7 +591,7 @@ export function WorkspacesPanel({
                     {homeWs.name}
                   </span>
                   <span className="block text-2xs text-fg-muted">
-                    Personal media · {homeWs.document_count} files
+                    Personal media · {countOf(homeWs.document_count, 'file')}
                   </span>
                 </span>
               </button>
@@ -971,7 +972,7 @@ export function WorkspacesPanel({
                                 {getDisplayTitle(conv.conversation_id, conv.title)}
                               </span>
                               <span className="block font-mono text-2xs text-fg-muted">
-                                {whenSaid(conv.last_message_at)} · {conv.message_count} messages
+                                {whenSaid(conv.last_message_at)} · {countOf(conv.message_count, 'message')}
                               </span>
                             </button>
                             <IconButton

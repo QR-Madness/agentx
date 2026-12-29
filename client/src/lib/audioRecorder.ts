@@ -87,6 +87,10 @@ export class AudioRecorder {
   private chunks: Float32Array[] = [];
   private sampleRate = 48000;
   private recording = false;
+  /** Counts the starts, stops and cancels: a start that something came after opens no microphone. */
+  private turn = 0;
+  /** The last cancel: nobody waits for what became of a start before it. */
+  private cancelled = 0;
 
   get state(): RecorderState {
     return this.recording ? 'recording' : 'idle';
@@ -99,10 +103,12 @@ export class AudioRecorder {
     if (!isRecordingSupported() || !AudioCtx) {
       throw new RecordingError('Voice input is not supported here.', 'unsupported');
     }
+    const turn = ++this.turn;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
+      if (this.cancelled > turn) return;
       const name = (err as DOMException)?.name;
       if (name === 'NotAllowedError' || name === 'SecurityError') {
         throw new RecordingError('Microphone access was denied.', 'denied');
@@ -112,14 +118,27 @@ export class AudioRecorder {
       }
       throw new RecordingError('Could not start recording.', 'failed');
     }
-    this.stream = stream;
-    const ctx = new AudioCtx();
+    const closeMicrophone = () => stream.getTracks().forEach((track) => track.stop());
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtx();
+    } catch {
+      closeMicrophone();
+      throw new RecordingError('Could not start recording.', 'failed');
+    }
     // AudioContexts can start suspended until a gesture; start() is gesture-driven.
     try {
       await ctx.resume();
     } catch {
       /* already running */
     }
+    if (turn !== this.turn) {
+      // Let go before the microphone was open: it does not stay on.
+      closeMicrophone();
+      void ctx.close().catch(() => undefined);
+      return;
+    }
+    this.stream = stream;
     this.ctx = ctx;
     this.sampleRate = ctx.sampleRate;
     this.chunks = [];
@@ -142,6 +161,7 @@ export class AudioRecorder {
 
   /** Stop capturing and resolve the recorded audio as a WAV (or `null` if empty). */
   async stop(): Promise<RecordingResult | null> {
+    this.turn += 1;
     if (!this.recording) return null;
     this.recording = false;
     const chunks = this.chunks;
@@ -163,6 +183,7 @@ export class AudioRecorder {
 
   /** Abandon an in-progress capture and release the mic (retake / bail). */
   cancel(): void {
+    this.cancelled = this.turn += 1;
     this.recording = false;
     this.disconnect();
     void this.closeContext();

@@ -27,6 +27,7 @@ import {
 } from '../../lib/orgChart';
 import { orgPlacement } from '../../lib/orgPlacement';
 import { SURFACES } from '../../lib/surfaces';
+import { countOf } from '../../lib/format';
 import { Button } from '../ui/Button';
 import { useConfirm } from '../ui/ConfirmDialog';
 import { Input } from '../ui/Field';
@@ -65,10 +66,6 @@ function useMediaQuery(query: string): boolean {
     return () => mq.removeEventListener('change', handler);
   }, [query]);
   return matches;
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 export function OrgManager({ onClose, initialTeamId, initialAgentId }: OrgManagerProps) {
@@ -399,8 +396,8 @@ export function OrgManager({ onClose, initialTeamId, initialAgentId }: OrgManage
               Organization
             </h1>
             <span className="org-title-count">
-              {plural(model.managers.length, 'manager')} · {plural(model.teams.length, 'team')} ·{' '}
-              {plural(agentCount, 'agent')}
+              {countOf(model.managers.length, 'manager')} · {countOf(model.teams.length, 'team')} ·{' '}
+              {countOf(agentCount, 'agent')}
             </span>
           </div>
           <div className="org-header-actions">

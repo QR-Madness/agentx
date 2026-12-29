@@ -523,6 +523,10 @@
   color: var(--cosmic-amber, var(--feedback-warning));
 }
 
+.no-memo-banner svg {
+  flex-shrink: 0;
+}
+
 .no-memo-banner strong {
   color: var(--text-primary);
 }

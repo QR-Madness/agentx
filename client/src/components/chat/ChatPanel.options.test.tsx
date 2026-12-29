@@ -170,3 +170,29 @@ describe('the options of a chat', () => {
     expect(options).toHaveFocus();
   });
 });
+
+describe('the view of a chat', () => {
+  afterEach(cleanup);
+
+  it('stays on the greeting until there is something to follow, and then follows it', async () => {
+    const follow = vi.fn();
+    Element.prototype.scrollIntoView = follow;
+    m.store.sent.length = 0;
+    m.store.tab = { id: 't1', title: 'Moral luck', sessionId: null, messages: [] };
+    render(<ChatPanel />);
+    await settled();
+    expect(follow).not.toHaveBeenCalled();
+
+    // A small window: the greeting is longer than the view, and the user reads it from the top.
+    const list = document.querySelector('.chat-panel-messages')!;
+    Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+    act(() => { list.dispatchEvent(new Event('scroll')); });
+    expect(screen.queryByRole('button', { name: 'Jump to latest message' })).toBeNull();
+    act(() => { m.patch({ messages: [{ id: 'u1', type: 'user', content: 'Is luck a moral matter?' }] }); });
+    await settled();
+    expect(follow).toHaveBeenCalled();
+
+    act(() => { list.dispatchEvent(new Event('scroll')); });
+    expect(screen.getByRole('button', { name: 'Jump to latest message' })).toBeInTheDocument();
+  });
+});

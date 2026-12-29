@@ -2,11 +2,13 @@
 
 import { Zap, RefreshCw } from 'lucide-react';
 import type { MemoryStrategy, ApiError } from '../../lib/api';
+import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
 
 export function StrategyListView({
-  strategies, total, loading, error, selectedStrategyId, onSelectStrategy,
+  strategies, total, loading, error, selectedStrategyId, onSelectStrategy, channelName = name => name,
 }: {
+  channelName?: (channel: string) => string;
   strategies: MemoryStrategy[];
   total: number;
   loading: boolean;
@@ -26,7 +28,7 @@ export function StrategyListView({
   return (
     <div className="memory-list">
       <div className="memory-list-header strategies-header">
-        <span>Description</span><span>Tool Sequence</span><span>Success Rate</span><span>Channel</span><span>Last Used</span>
+        <span>Description</span><span>Tool Sequence</span><span>Success Rate</span><span>Used in</span><span>Last Used</span>
       </div>
       {strategies.map(strategy => (
         <div
@@ -46,11 +48,11 @@ export function StrategyListView({
             </div>
             <span>{((strategy.success_rate || 0) * 100).toFixed(0)}%</span>
           </span>
-          <span className="strategy-channel">{strategy.channel}</span>
+          <span className="strategy-channel">{channelName(strategy.channel)}</span>
           <span className="strategy-used">{formatTimestamp(strategy.last_used)}</span>
         </div>
       ))}
-      <div className="memory-list-footer">Showing {strategies.length} of {total} strategies</div>
+      <div className="memory-list-footer">Showing {strategies.length} of {countOf(total, 'strategy', 'strategies')}</div>
     </div>
   );
 }

@@ -71,7 +71,7 @@ function CaptureModalApi() {
 
 const drawerOpen = () => !!document.querySelector('#modal-root > .modal-layer[data-modal="workspaces"]');
 const previewOpen = () => !!screen.queryByText('notes.md');
-const prompt = () => screen.queryByRole('dialog', { name: 'Discard unsaved changes?' });
+const prompt = () => screen.queryByRole('alertdialog', { name: 'Discard unsaved changes?' });
 
 const escape = () =>
   act(() => {

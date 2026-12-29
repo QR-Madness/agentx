@@ -90,6 +90,7 @@ import { latestRun } from '../../lib/alloyTrace';
 import { useChatStream } from './useChatStream';
 import { attachWorkspaceOnce, getMeta, patchMeta, useConversationMeta } from '../../lib/conversationMeta';
 import { HOME_WORKSPACE_ID } from '../../lib/projectSync';
+import { withMod } from '../../lib/platform';
 import { WorkspaceBadge } from './WorkspaceBadge';
 import { WelcomeProjectRow } from './WelcomeProjectRow';
 import { fetchGlobalDefaultModel, fetchModelsOnce } from '../common/modelCatalog';
@@ -522,6 +523,14 @@ export function ChatPanel() {
   // bottom (the "can't escape the tail" bug under rapid streaming). Cleared on
   // the next frame so a swallowed event can never mute a later user gesture.
   const isProgrammaticScrollRef = useRef(false);
+  // Without messages there is nothing to follow: the greeting stays in view, and scrolling through it
+  // says nothing about the first answer.
+  const isEmpty = !activeTab?.messages.length;
+  const isEmptyRef = useRef(isEmpty);
+  useEffect(() => {
+    isEmptyRef.current = isEmpty;
+    if (isEmpty) setIsPinned(true);
+  }, [isEmpty]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     isProgrammaticScrollRef.current = true;
@@ -539,7 +548,7 @@ export function ChatPanel() {
     const el = messagesContainerRef.current;
     if (!el) return;
     const onScroll = () => {
-      if (isProgrammaticScrollRef.current) return;
+      if (isProgrammaticScrollRef.current || isEmptyRef.current) return;
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
       setIsPinned(distance < 24);
     };
@@ -555,12 +564,12 @@ export function ChatPanel() {
   // the growing content past the pin threshold and the tail "escapes" — and
   // its stream of animated scroll events is what fought user gestures.
   useEffect(() => {
-    if (isPinned) {
+    if (isPinned && !isEmpty) {
       isProgrammaticScrollRef.current = true;
       messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
       requestAnimationFrame(() => { isProgrammaticScrollRef.current = false; });
     }
-  }, [activeTab?.messages, streamingContent, isPinned]);
+  }, [activeTab?.messages, streamingContent, isPinned, isEmpty]);
 
   // Detach (not cancel) the stream when switching tabs / unmounting. The run
   // keeps executing server-side and is re-attached below when the tab is shown
@@ -1652,7 +1661,7 @@ export function ChatPanel() {
           title={
             composerExpanded
               ? 'Collapse — Enter sends again'
-              : 'Expand the drafting box — Enter makes a new line, Ctrl+Enter sends'
+              : `Expand the drafting box — Enter makes a new line, ${withMod('Enter')} sends`
           }
         >
           {composerExpanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}

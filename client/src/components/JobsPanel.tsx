@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useJobs, useJob } from '../lib/hooks';
 import { api, JobStatus } from '../lib/api';
+import { countOf } from '../lib/format';
 import { Button } from './ui';
 
 // Format duration for display
@@ -165,7 +166,7 @@ function JobRow({ job, onRefresh }: { job: JobStatus; onRefresh: () => void }) {
 
           <div className="job-info-row">
             <span className="info-label">Interval:</span>
-            <span className="info-value">{job.interval_minutes} minutes</span>
+            <span className="info-value">{countOf(job.interval_minutes, 'minute')}</span>
           </div>
 
           {job.last_error && (
@@ -188,7 +189,7 @@ function JobRow({ job, onRefresh }: { job: JobStatus; onRefresh: () => void }) {
                     )}
                     <span className="history-time">{formatTimestamp(entry.timestamp)}</span>
                     <span className="history-duration">{formatDuration(entry.duration_ms)}</span>
-                    <span className="history-items">{entry.items_processed} items</span>
+                    <span className="history-items">{countOf(entry.items_processed, 'item')}</span>
                     {entry.error && <span className="history-error">{entry.error}</span>}
                   </div>
                 ))}
