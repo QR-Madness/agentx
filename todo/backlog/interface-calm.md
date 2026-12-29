@@ -137,9 +137,9 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       where the navigation is a page of its own, keeps the Overview's.
 - [x] **One name for the chat page** (item 8). It is **Chat**, in the bar and in the palette, which
       take it from one place. A search for "agents" leads to the agents' own page.
-- [x] **The palette shows what Enter runs.** The results stayed scrolled to where the best one had
-      been before they were sorted, which hid it, or a part of it, for 12 of the 20 words tried on a
-      wide screen. And "memory" opens Memory; it used to turn memory off for the chat.
+- [x] **The palette shows what Enter runs.** It scrolled to the entry chosen for the text before, which
+      hid the new first one, or a part of it, for 12 of the 20 words tried on a wide screen. And
+      "memory" opens Memory; it used to turn memory off for the chat.
 - [x] **Keyboard focus and full-page surfaces.** It goes into a page, drawer or dialog when that opens,
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface

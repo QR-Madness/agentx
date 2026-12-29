@@ -57,7 +57,7 @@ Three primary pages with horizontal navigation:
 
 1. **Start** — Landing page with agent avatar and greeting
 2. **Dashboard** — Health status, memory stats, DB storage metrics
-3. **AgentX** — Main conversation workspace with browser-style tabs
+3. **Chat** — Main conversation workspace with browser-style tabs
 
 Two additional pages sit outside the main nav as gates: **AuthPage** (login / first-time
 setup, shown when `AGENTX_AUTH_ENABLED=true`) and **VersionMismatchPage** (shown when the

@@ -3,9 +3,9 @@
  *
  * The single, primary command surface (the TopBar's Workspace overflow was
  * removed in favor of this). A thin `cmdk` renderer over the `useCommands()`
- * registry: cmdk owns fuzzy filtering, ranking, ↑↓/Enter, scroll-into-view and
- * ARIA; we add grouping, a "Recent" section (empty-query only), a theme group,
- * and a footer hint bar.
+ * registry: cmdk owns fuzzy filtering, ranking, ↑↓/Enter and ARIA; we add
+ * grouping, a "Recent" section (empty-query only), a theme group, results that
+ * show from the top, and a footer hint bar.
  *
  * Opened/closed by RootLayout (which owns page-navigation state + the global key
  * listener); the strip's search pill dispatches `agentx:toggle-command-palette`.
@@ -59,9 +59,9 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
     if (isOpen) setSearch('');
   }, [isOpen]);
 
-  // Enter runs the first entry, so the results are shown from the top. cmdk scrolls to
-  // its choice and sorts the entries after that, which left the choice out of sight;
-  // the next frame is when it has done both.
+  // Enter runs the first entry, so the results are shown from the top. cmdk (1.1.1) sorts
+  // them and then scrolls to the entry chosen for the text before, because the new choice
+  // is not marked yet. That hid the new one; by the next frame cmdk is done.
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       if (listRef.current) listRef.current.scrollTop = 0;

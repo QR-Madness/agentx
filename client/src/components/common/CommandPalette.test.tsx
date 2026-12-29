@@ -108,13 +108,21 @@ describe('CommandPalette', () => {
 
   it.each([
     ['chat', 'Go to Chat'],
+    ['chats', 'Go to Chat'],
+    ['open chat', 'Go to Chat'],
     ['go to agents', 'Go to Chat'], // the name it had before
+    ['go to agents ', 'Go to Chat'], // a phone's keyboard adds the space
     ['agents', 'Agent profiles'],
+    ['open profile', 'Agent profiles'],
+    ['open agent profiles', 'Agent profiles'],
+    ['create agent', 'Agent profiles'],
     ['memory', 'Open Memory'], // not the switch that turns it off for the chat
-  ])('for "%s" puts %s first', (words, first) => {
+  ])('for "%s" Enter runs %s, the first result', (words, first) => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
     fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: words } });
-    expect(screen.getAllByRole('option')[0]).toHaveTextContent(first);
+    const chosen = screen.getByRole('option', { selected: true });
+    expect(chosen).toHaveTextContent(first);
+    expect(chosen).toBe(screen.getAllByRole('option')[0]);
   });
 
   it('shows the results from the top, where the one is that Enter runs', async () => {

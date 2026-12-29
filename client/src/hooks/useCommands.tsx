@@ -65,7 +65,8 @@ export interface Command {
    * value; defaults to `id`). cmdk scores a match at the start of the value above a
    * keyword match, so give it the everyday words a user types for the command when
    * a keyword it shares with other commands would otherwise tie them (groups break
-   * ties in `GROUP_ORDER`). Must be unique across commands.
+   * ties in `GROUP_ORDER`). Must be unique across commands. It takes the `id`'s place in
+   * the search, so words only the id had ("open …") go into the keywords.
    */
   searchValue?: string;
 }
@@ -106,7 +107,7 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
 
     const cmds: Command[] = [
       // Navigation
-      { id: 'nav-chat', group: 'Navigation', label: `Go to ${PAGES.agentx}`, searchValue: 'chat', icon: <MessageSquare size={16} />, keywords: ['agentx', 'conversation'], run: go('agentx') },
+      { id: 'nav-chat', group: 'Navigation', label: `Go to ${PAGES.agentx}`, searchValue: 'chat', icon: <MessageSquare size={16} />, keywords: ['agentx', 'conversation', 'chats', 'open chat'], run: go('agentx') },
       { id: 'nav-start', group: 'Navigation', label: `Go to ${PAGES.start}`, icon: <Home size={16} />, keywords: ['home'], run: go('start') },
       { id: 'nav-dashboard', group: 'Navigation', label: `Go to ${PAGES.dashboard}`, icon: <LayoutDashboard size={16} />, keywords: ['metrics', 'status'], run: go('dashboard') },
 
@@ -128,7 +129,7 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
       { id: 'open-workspaces', group: 'Workspace', label: 'Open Projects', icon: <FolderOpen size={16} />, keywords: ['workspaces', 'projects', 'files', 'documents', 'upload', 'rag', 'pdf', 'corpus', 'knowledge', 'instructions'], run: open('workspaces') },
       { id: 'open-teams', group: 'Workspace', label: 'Open Organization', searchValue: 'teams organization', icon: <Network size={16} />, keywords: ['organization', 'org', 'org chart', 'agent teams', 'team', 'teams', 'manage', 'manager', 'lead', 'members', 'chain of command', 'delegation', 'a2a', 'a2a manager', 'alloy', 'workflow'], run: open('teams') },
       { id: 'open-roster', group: 'Workspace', label: 'Browse agent roster', icon: <Bot size={16} />, keywords: ['roster', 'agents', 'org', 'organization', 'chart', 'manager', 'lead', 'team', 'chain of command', 'dossier', 'who'], run: open('roster') },
-      { id: 'open-profile', group: 'Workspace', label: 'Agent profiles', searchValue: 'agents agent profiles', icon: <BrainCircuit size={16} />, keywords: ['profile', 'profiles', 'agent', 'agents', 'persona', 'model', 'temperature', 'prompt', 'edit'], run: open('profileEditor') },
+      { id: 'open-profile', group: 'Workspace', label: 'Agent profiles', searchValue: 'agents agent profiles', icon: <BrainCircuit size={16} />, keywords: ['profile', 'profiles', 'agent', 'agents', 'open agent profiles', 'create new agent profile', 'persona', 'model', 'temperature', 'prompt', 'edit'], run: open('profileEditor') },
       { id: 'focus', group: 'Workspace', label: focusMode ? 'Exit focus mode' : 'Enter focus mode', hint: 'Zen', icon: focusMode ? <EyeOff size={16} /> : <Eye size={16} />, keywords: ['zen', 'immersive', 'hide', 'chrome'], run: () => { toggleFocusMode(); onClose(); } },
 
       // Theme — registry-driven: adding a theme to THEMES surfaces it here automatically.
