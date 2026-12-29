@@ -118,7 +118,8 @@ Rules about how the agent should work, such as "always answer in French", are a 
 can't be taken back from a chat yet.
 
 A chat has room for eight key facts, set under **Settings → Memory**. When there are more, the newest
-come first.
+come first. **Memory** in the top bar marks them with a star, and **Make key fact** on a fact's page
+makes one of any fact in use.
 
 ### How it decides what is true now
 
@@ -137,8 +138,9 @@ conversations.
 
 **Memory** in the top bar shows everything your agents have learned. It opens on the facts in use. Their
 filter leads to the ones that were replaced or forgotten: a replaced fact says what took its place, and
-**Remember** brings a forgotten one back. Forgetting covers what you have
+**Bring back** returns a forgotten one to use. Forgetting covers what you have
 said so far: a forgotten fact isn't learned again from older messages. If you mention it later, it can be.
+**Delete** removes a fact with its record, so an older message can bring it back.
 
 Beside the facts are the people and things they are about, the procedures and the strategies. **Explore**
 draws how they relate, **History** has what was said, **Overview** counts, and **Jobs** shows the work in the

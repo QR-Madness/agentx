@@ -5,7 +5,7 @@
 // before discarding it.
 
 import { useState, useCallback, useEffect } from 'react';
-import { RefreshCw, X, ArrowUpRight, Edit2, Trash2, Check, AlertTriangle, Star, Archive, History, Link2, Plus, Search } from 'lucide-react';
+import { RefreshCw, X, ArrowUpRight, Edit2, Trash2, Check, AlertTriangle, Star, Archive, ArchiveRestore, History, Link2, Plus, Search } from 'lucide-react';
 import {
   useUpdateMemoryFact,
   useDeleteMemoryFact,
@@ -18,7 +18,7 @@ import {
 } from '../../lib/hooks';
 import type { MemoryFact, MemoryFactEntity, FactProvenance } from '../../lib/api';
 import { formatTimestamp } from './formatTimestamp';
-import { sourceLabel } from './factWords';
+import { isKeyFact, sourceLabel } from './factWords';
 import { useDismissGuard } from '../../hooks/useDismissGuard';
 import {
   Button, Input, Textarea, Slider,
@@ -95,7 +95,6 @@ export function FactDetail({
   const [editMode, setEditMode] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [forgetConfirm, setForgetConfirm] = useState(false);
-  const [remembered, setRemembered] = useState(false);
   const [provenance, setProvenance] = useState<FactProvenance | null>(null);
   const [picking, setPicking] = useState(false);
 
@@ -113,7 +112,6 @@ export function FactDetail({
     setEditMode(false);
     setDeleteConfirm(false);
     setForgetConfirm(false);
-    setRemembered(false);
     setProvenance(null);
     setPicking(false);
   }, [fact.id]);
@@ -164,19 +162,16 @@ export function FactDetail({
     if (ok) onDeleted();
   }, [fact.id, deleteFact, onDeleted]);
 
+  // Brings a forgotten fact back as it was, and makes a key fact of one in use.
   const handleRemember = useCallback(async () => {
-    const result = await rememberFact(fact.id);
-    if (result) {
-      setRemembered(true);
-      onUpdated({ ...fact, ...result });  // the answer has no entities
-    }
+    const result = fact.state === 'forgotten' ? await rememberFact(fact.id, fact.salience) : await rememberFact(fact.id);
+    if (result) onUpdated({ ...fact, ...result });  // the answer has no entities
   }, [fact, rememberFact, onUpdated]);
 
   const handleForget = useCallback(async () => {
     const result = await forgetFact(fact.id, false);
     if (result?.success) {
       setForgetConfirm(false);
-      setRemembered(false);
       if (result.fact) onUpdated({ ...fact, ...result.fact });
       else onDeleted();
     }
@@ -246,7 +241,12 @@ export function FactDetail({
           )}
           {fact.state === 'forgotten' && (
             <p className="fact-state-note">
-              Forgotten. Agents don’t use it. Choose Remember to bring it back.
+              Forgotten. Agents don’t use it. You can bring it back.
+            </p>
+          )}
+          {isKeyFact(fact) && (
+            <p className="fact-state-note">
+              Key fact. Agents have it in front of them in every chat that shares it. There is room for a few, the newest first.
             </p>
           )}
           {fact.promoted_from && (
@@ -320,9 +320,13 @@ export function FactDetail({
             <Button variant="secondary" onClick={() => setEditMode(true)}>
               <Edit2 size={14} /> Edit
             </Button>
-            {fact.state !== 'replaced' && (
+            {fact.state === 'forgotten' ? (
+              <Button variant="secondary" onClick={handleRemember} disabled={remembering}>
+                <ArchiveRestore size={14} /> Bring back
+              </Button>
+            ) : fact.state !== 'replaced' && !isKeyFact(fact) && (
               <Button variant="ghost" onClick={handleRemember} disabled={remembering}>
-                <Star size={14} /> {remembered ? 'Remembered' : 'Remember'}
+                <Star size={14} /> Make key fact
               </Button>
             )}
             <Button variant="ghost" onClick={handleProvenance} disabled={loadingProvenance}>
@@ -370,7 +374,10 @@ export function FactDetail({
           {deleteConfirm && (
             <div className="delete-confirm">
               <AlertTriangle size={14} />
-              <span>Delete this fact for good?</span>
+              <span>
+                Delete this fact for good? Memory then keeps no record of it, so an older message can bring it back.
+                “Forget” prevents that.
+              </span>
               <Button variant="danger" onClick={handleDelete} disabled={deleting}>
                 {deleting ? 'Deleting...' : <><Check size={14} /> Confirm</>}
               </Button>

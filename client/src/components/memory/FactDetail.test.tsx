@@ -40,21 +40,21 @@ describe('The page of a fact', () => {
   it('names what took the place of a replaced fact, and does not offer to remember that one', () => {
     show({ state: 'replaced', replaced_by: 'The committee meets on Mondays' });
     expect(screen.getByText(/^Replaced/)).toHaveTextContent('Replaced by “The committee meets on Mondays”. Agents no longer use it.');
-    expect([offered(/^Remember/), offered(/^Forget/)]).toEqual([false, true]);
+    expect([offered(/^Make key fact/), offered(/^Bring back/), offered(/^Forget/)]).toEqual([false, false, true]);
   });
 
-  it('brings a forgotten fact back, with the entities it is about', async () => {
-    show({ state: 'forgotten' });
-    expect(screen.getByText(/^Forgotten\. Agents/)).toHaveTextContent('Choose Remember to bring it back.');
-    expect([offered(/^Remember/), offered(/^Forget/)]).toEqual([true, false]);
-    const { entities, ...answer } = { ...fact, salience: 0.9 };
+  it('brings a forgotten fact back as it was, with the entities it is about', async () => {
+    show({ state: 'forgotten', salience: 0.5 });
+    expect(screen.getByText(/^Forgotten\. Agents/)).toHaveTextContent('You can bring it back.');
+    expect([offered(/^Make key fact/), offered(/^Bring back/), offered(/^Forget/)]).toEqual([false, true, false]);
+    const { entities, ...answer } = { ...fact, salience: 0.5 };
     remember.mockResolvedValue(answer);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Remember/ })); });
-    expect(remember).toHaveBeenCalledWith('f1');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Bring back/ })); });
+    expect(remember).toHaveBeenCalledWith('f1', 0.5);
     expect(onUpdated).toHaveBeenCalledWith({ ...answer, entities });
   });
 
-  it('offers to remember a fact again that was remembered and then forgotten', async () => {
+  it('says that a fact is a key fact, once it is one and as long as it is in use', async () => {
     const Page = () => {
       const [shown, setShown] = useState(fact);
       return <FactDetail fact={shown} onClose={vi.fn()} onDeleted={vi.fn()} onUpdated={setShown} onNavigateEntity={vi.fn()} />;
@@ -62,14 +62,26 @@ describe('The page of a fact', () => {
     render(<ConfirmProvider><ModalProvider><Page /></ModalProvider></ConfirmProvider>);
     const press = (name: RegExp) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
     remember.mockResolvedValue({ ...fact, salience: 0.9 });
-    forget.mockResolvedValue({ success: true, mode: 'soft', fact_id: 'f1', fact: { ...fact, state: 'forgotten' } });
+    forget.mockResolvedValue({ success: true, mode: 'soft', fact_id: 'f1', fact: { ...fact, salience: 0.9, state: 'forgotten' } });
 
-    await press(/^Remember$/);
-    expect(offered(/^Remembered$/)).toBe(true);
+    expect(screen.queryByText(/^Key fact\./)).toBeNull();
+    await press(/^Make key fact$/);
+    expect(remember).toHaveBeenLastCalledWith('f1');
+    expect(screen.getByText(/^Key fact\./)).toHaveTextContent('Agents have it in front of them in every chat that shares it.');
+    expect(offered(/^Make key fact$/)).toBe(false);
     await press(/^Forget$/);
     await press(/Confirm/);
     expect(screen.getByText(/^Forgotten\. Agents/)).toBeInTheDocument();
-    expect([offered(/^Remember$/), offered(/^Remembered$/)]).toEqual([true, false]);
+    expect(screen.queryByText(/^Key fact\./)).toBeNull();
+    await press(/^Bring back$/);
+    expect(remember).toHaveBeenLastCalledWith('f1', 0.9);
+    expect(screen.getByText(/^Key fact\./)).toBeInTheDocument();
+  });
+
+  it('says what deleting does that forgetting does not', () => {
+    show({});
+    fireEvent.click(screen.getByRole('button', { name: /^Delete$/ }));
+    expect(screen.getByText(/^Delete this fact for good\?/)).toHaveTextContent('keeps no record of it, so an older message can bring it back. “Forget” prevents that.');
   });
 
   it('asks before it forgets a fact', () => {
@@ -83,7 +95,7 @@ describe('The page of a fact', () => {
     show({});
     expect(document.querySelector('.fact-state-note')).toBeNull();
     remember.mockResolvedValue(null);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Remember/ })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Make key fact/ })); });
     expect(onUpdated).not.toHaveBeenCalled();
   });
 });

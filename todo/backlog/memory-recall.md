@@ -165,6 +165,9 @@ regression is not a win.
 - [ ] **Learning at once what the user asks to keep.** The mark is made by the next learning pass. A pass over
       this one conversation (`consolidate_episodic_to_semantic(only_conversation_id=…)`) right after the turn
       would make it seconds.
+- [ ] **Making a key fact an ordinary one again.** The Memory page marks key facts with a star and can make
+      one, not undo it. The endpoint takes `{to: 0.5}` for one fact, but its copies outside projects stay marked,
+      and each chat reads the strongest of them. It has to lower them all, as `_FORGET` finds them.
 - [ ] **Small gaps around a forgetting.** From messages before it, nobody whom the forgotten sentence names gets a
       description, also when only a detail was forgotten (`_stands_in`). A description that is added to a known
       person or thing keeps the vector of the name alone, so "forget who my sister is" may not find it among many

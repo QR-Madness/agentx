@@ -1,6 +1,6 @@
 // ─── Plain words for what the store calls its facts by ───────────────────
 
-import type { FactState } from '../../lib/api';
+import type { FactState, MemoryFact } from '../../lib/api';
 
 export type FactStateFilter = FactState | 'all';
 
@@ -9,6 +9,10 @@ export const FACT_STATE_LABEL: Record<FactState, string> = {
   replaced: 'Replaced',
   forgotten: 'Forgotten',
 };
+
+/** A key fact is in front of the agents whatever a chat is about. Nothing but "remember this" raises one so high. */
+export const isKeyFact = (fact: Pick<MemoryFact, 'state' | 'salience'>): boolean =>
+  (fact.state ?? 'in_use') === 'in_use' && (fact.salience ?? 0) >= 0.6;
 
 const SOURCE_LABEL: Record<string, string> = {
   extraction: 'Found in a chat',
