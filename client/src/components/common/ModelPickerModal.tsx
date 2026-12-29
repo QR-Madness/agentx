@@ -319,6 +319,16 @@ export function ModelPickerModal({
     return () => window.removeEventListener('keydown', handler);
   }, [isOpen, onClose, visibleIds, confirmWith, pending]);
 
+  // The keyboard is the picker's while it is open. Left on the button behind it, Enter
+  // would press that button instead of choosing the model.
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const before = document.activeElement as HTMLElement | null;
+    page.current?.focus();
+    return () => before?.focus();
+  }, [isOpen]);
+
   // Keep the pending row visible: centered on first paint after load (so the
   // currently-selected model is in view on open), nearest-edge afterwards
   // (keyboard nav; a click never causes a jump since the row is on screen).
@@ -343,7 +353,9 @@ export function ModelPickerModal({
             onClick={onClose}
           />
           <motion.div
+            ref={page}
             className="model-picker-container"
+            role="dialog" aria-modal="true" aria-label="Choose a model" tabIndex={-1}
             variants={containerVariants}
             initial="initial" animate="animate" exit="exit"
           >

@@ -1688,13 +1688,13 @@ config:
       rigorous, self-reviewing research prompt that lands a cited report in the
       attached Project.
     how: >-
-      Off hides the Research chip in the composer everywhere, so no conversation
+      Off takes Research out of every chat's thinking menu, so no conversation
       can enter the mode. It does not affect ordinary web search, which keeps its
       own budget.
     why: >-
       Leave it on — it costs nothing until a conversation actually uses it. Turn it
       off on a shared or cost-sensitive install where you would rather no one could
-      start a multi-dollar research turn by clicking a chip.
+      start a multi-dollar research turn with a few clicks.
     manage: >-
       This is a global gate, not a default: turning it on does not put any
       conversation into research mode. Each conversation opts in.
@@ -1859,7 +1859,7 @@ config:
       scaffolding or from the model itself — that is what a kill-switch is for.
     manage: >-
       This is the global fallback. Each agent profile carries its own default, and
-      the composer chip overrides for a single conversation, so turning this off
+      a chat's options override it for one conversation, so turning this off
       is the only way to be certain no pattern runs anywhere.
 
   reasoning.cot_enabled:
@@ -3168,7 +3168,7 @@ config:
     summary: The reasoning pattern used when nothing else picks one.
     what: >-
       A global fallback in the pattern-resolution chain, below the per-agent
-      default and the per-conversation composer chip.
+      default and what a chat's options say.
     how: >-
       `auto` — the shipped value — lets the classifier choose per message. A
       named pattern pins it globally instead.
@@ -3307,7 +3307,7 @@ sections:
     why: >-
       Turn individual patterns off when they cost more time than they earn on
       your kind of work. These are the global fallbacks — per-agent defaults live
-      on the profile, and the composer chip overrides for one conversation.
+      on the profile, and a chat's options override it for one conversation.
 
   alloy:
     summary: Letting agents hand work to each other.

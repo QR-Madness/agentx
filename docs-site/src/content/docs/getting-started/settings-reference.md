@@ -868,7 +868,7 @@ Raise the threshold if simple requests are being over-planned; lower it if the a
 
 The reasoning patterns compiled into a live streamed turn: step-by-step chains, principles-first step-back, self-critiquing reflection, and consensus sampling. A classifier picks one per turn unless you pin it.
 
-Turn individual patterns off when they cost more time than they earn on your kind of work. These are the global fallbacks — per-agent defaults live on the profile, and the composer chip overrides for one conversation.
+Turn individual patterns off when they cost more time than they earn on your kind of work. These are the global fallbacks — per-agent defaults live on the profile, and a chat's options override it for one conversation.
 
 ### `reasoning.auto_classifier_enabled`
 
@@ -896,7 +896,7 @@ Turn individual patterns off when they cost more time than they earn on your kin
 
 **When to change it.** Leave it on. The patterns are what turn a fast answer into a considered one, and Auto only reaches for the expensive ones when the message warrants it. Turn it off to isolate whether a behaviour you dislike comes from the scaffolding or from the model itself — that is what a kill-switch is for.
 
-**Managing it.** This is the global fallback. Each agent profile carries its own default, and the composer chip overrides for a single conversation, so turning this off is the only way to be certain no pattern runs anywhere.
+**Managing it.** This is the global fallback. Each agent profile carries its own default, and a chat's options override it for one conversation, so turning this off is the only way to be certain no pattern runs anywhere.
 
 ### `reasoning.classifier_min_chars`
 
@@ -1443,9 +1443,9 @@ Raise the round limit for genuinely broad questions; lower it to stop research b
 
 **What it is.** The master switch for the whole feature: an elevated search budget plus a rigorous, self-reviewing research prompt that lands a cited report in the attached Project.
 
-**How it works.** Off hides the Research chip in the composer everywhere, so no conversation can enter the mode. It does not affect ordinary web search, which keeps its own budget.
+**How it works.** Off takes Research out of every chat's thinking menu, so no conversation can enter the mode. It does not affect ordinary web search, which keeps its own budget.
 
-**When to change it.** Leave it on — it costs nothing until a conversation actually uses it. Turn it off on a shared or cost-sensitive install where you would rather no one could start a multi-dollar research turn by clicking a chip.
+**When to change it.** Leave it on — it costs nothing until a conversation actually uses it. Turn it off on a shared or cost-sensitive install where you would rather no one could start a multi-dollar research turn with two clicks.
 
 **Managing it.** This is a global gate, not a default: turning it on does not put any conversation into research mode. Each conversation opts in.
 
@@ -2908,7 +2908,7 @@ Read-only plumbing, plus a few values set elsewhere in the app rather than on a 
 
 **Default:** `auto` · **Set via:** `/api/config/update` · Advanced — most installs never need to change this.
 
-**What it is.** A global fallback in the pattern-resolution chain, below the per-agent default and the per-conversation composer chip.
+**What it is.** A global fallback in the pattern-resolution chain, below the per-agent default and what a chat's options say.
 
 **How it works.** `auto` — the shipped value — lets the classifier choose per message. A named pattern pins it globally instead.
 

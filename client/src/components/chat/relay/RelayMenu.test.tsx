@@ -27,7 +27,7 @@ const props: ComponentProps<typeof RelayMenu> = {
   onAttachFile: vi.fn(), onAttachImage: vi.fn(), visionEnabled: true,
   onAttachAudio: vi.fn(), onRecordVoice: vi.fn(), audioEnabled: true,
   onOpenProject: vi.fn(), onAutoTitle: vi.fn(),
-  thinkingMode: '', onThinkingModeChange: vi.fn(), thinkingModeOptions: [],
+  thinkingMode: '', onThinkingModeChange: vi.fn(), thinkingModeOptions: [], ownThinking: null, agentRemembers: true,
   useMemory: true, canToggleMemory: true, onToggleMemory: vi.fn(),
   showSoloToggle: true, soloMode: false, onToggleSolo: vi.fn(),
   modelLabel: 'Default model', modelOverridden: false, onOpenModelPicker: vi.fn(),
@@ -43,27 +43,34 @@ const row = (name: RegExp) => [...screen.queryAllByRole('button', { name }), ...
 beforeEach(() => { Object.assign(state, { phone: false, jobs: [], runs: [] }); vi.clearAllMocks(); });
 
 describe('RelayMenu', () => {
-  it('has the actions in groups, and leaves what the chips do to the chips', async () => {
+  it('has the actions in groups, and leaves the chat’s settings to the Options panel', async () => {
     await show();
     expect(groups()).toEqual(['Attach or record', 'Conversation', 'Background']);
-    for (const name of [/^Thinking mode/, /^Model/]) expect(screen.queryByRole('button', { name })).toBeNull();
-    for (const name of [/^Memory/, /^Team/]) expect(screen.queryByRole('switch', { name })).toBeNull();
+    for (const name of [/^Thinking/, /^Model/]) expect(screen.queryByRole('button', { name })).toBeNull();
+    for (const name of [/^Memory/, /^Teammates/]) expect(screen.queryByRole('switch', { name })).toBeNull();
     expect(screen.queryByText('12% context')).toBeNull();
   });
 
-  it('has the chat controls on a phone, where the chips are hidden', async () => {
+  it('has the chat controls on a phone, where the Options panel is not', async () => {
     state.phone = true;
     await show();
     expect(groups()[0]).toBe('Chat controls');
-    expect(row(/^Thinking mode ?Auto/)).toBeEnabled();
+    expect(row(/^Thinking ?Auto/)).toBeEnabled();
     expect(row(/^Model ?Default model/)).toBeEnabled();
     expect(screen.getByText('12% context')).toBeInTheDocument();
-    expect(row(/^Team/)).toBeChecked();
-    expect(row(/^Team/)).toHaveClass('on');  // as its chip has
-    row(/^Team/).click();
+    expect(row(/^Teammates/)).toBeChecked();
+    expect(row(/^Teammates/)).not.toHaveClass('on');  // emphasis is for what was changed
+    row(/^Teammates/).click();
     expect(props.onToggleSolo).toHaveBeenCalledOnce();
     row(/^Memory/).click();
     expect(props.onToggleMemory).toHaveBeenCalledOnce();
+  });
+
+  it('marks a chat in which the agent works alone', async () => {
+    state.phone = true;
+    await show({ soloMode: true });
+    expect(row(/^Teammates ?Off/)).not.toBeChecked();
+    expect(row(/^Teammates/)).toHaveClass('on');
   });
 
   it('shows memory as set, not as unavailable, once the chat has started', async () => {

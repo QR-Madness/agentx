@@ -369,7 +369,7 @@ export default function OverviewSection({ onNavigate, onFocusSetting, onOpenTool
                 {!sectionLabels.has(sectionId) && (
                   <p className="settings-overview-note">
                     These aren't edited from Settings — they follow what you pick in
-                    the app itself, like the model chip on the composer.
+                    the app itself, like the model under a chat's Options.
                   </p>
                 )}
                 <ul className="settings-overview-list">

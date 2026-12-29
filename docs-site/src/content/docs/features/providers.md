@@ -26,8 +26,8 @@ discovered live from each provider's API, so the picker reflects what you can ac
 
 ## Which model runs a turn
 
-The active model is resolved top-down: an **explicit choice for the turn** (the model chip under
-the message box, or a per-request override) → the **agent profile's** default model → the
+The active model is resolved top-down: an **explicit choice for the turn** (**Model** under
+**Options** in the chat, or a per-request override) → the **agent profile's** default model → the
 **Global Default Model** (**Settings → Model Roles**) → a built-in LM Studio model. That last
 floor is why an install with only cloud providers needs a global default: without one, a
 conversation whose agent has no model of its own stops with "No model chosen", which points to

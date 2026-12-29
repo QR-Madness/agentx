@@ -14,16 +14,11 @@ import {
   Crown,
   Box,
   Orbit,
-  MemoryStick,
   Ghost,
-  Lock,
-  Cpu,
   X,
   ArrowRightLeft,
   PanelLeftOpen,
   AlertTriangle,
-  Users,
-  UserX,
   Telescope,
   Brain,
   Lightbulb,
@@ -32,14 +27,15 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { contextChipState, seedContextInfo, seedModelId } from '../../lib/contextChip';
+import { modelShortLabel } from '../../lib/modelLabel';
 import {
   RESEARCH_MODE,
-  THINKING_MODE_LABELS,
   availableThinkingModes,
   thinkingModeOf,
   thinkingModeTabPatch,
+  ownThinking,
 } from '../../lib/thinkingModes';
-import { ThinkingModeMenu } from './ThinkingModeMenu';
+import { ChatOptionsMenu, type ChatOptions } from './ChatOptionsMenu';
 import { MessageImages } from './MessageImages';
 import { MessageAudio } from './MessageAudio';
 import { AudioRecorder, RecordingError, isRecordingSupported } from '../../lib/audioRecorder';
@@ -303,12 +299,10 @@ export function ChatPanel() {
   // workspace (Document RAG), creating + attaching one if none exists.
   const [attachingFile, setAttachingFile] = useState(false);
   const docInputRef = useRef<HTMLInputElement>(null);
-  // Inline composer chips: effective model + whether the memory toggle is
+  // For the composer's options: effective model + whether the memory toggle is
   // still changeable (locks once the conversation has started).
   const effectiveModel = activeTab?.modelOverride || tabProfile?.defaultModel || '';
-  const modelLabel = effectiveModel
-    ? effectiveModel.split(/[:/]/).pop() || effectiveModel
-    : 'Default model';
+  const modelLabel = modelShortLabel(effectiveModel) ?? 'Default model';
   const canToggleMemory =
     !!activeTab && activeTab.messages.length === 0 && !activeTab.sessionId;
   const useMemory = !(activeTab?.noMemorization ?? false);
@@ -318,7 +312,7 @@ export function ChatPanel() {
     },
     [activeTab, updateTab],
   );
-  // Solo/Team chip: per-conversation ad-hoc delegation toggle. Unlike memory it
+  // Teammates or solo: per-conversation ad-hoc delegation toggle. Unlike memory it
   // never locks — delegation is per-turn with no consistency invariant.
   const soloMode = activeTab?.noDelegation ?? false;
   const setNoDelegation = useCallback(
@@ -331,7 +325,12 @@ export function ChatPanel() {
   // patterns AND Research Mode (mutually exclusive server-side — research
   // turns never stack a pattern). '' = Auto. Per-turn; never locks. The mode
   // derives the unchanged wire fields (`research_mode` / `thinking_pattern`).
-  const thinkingMode = thinkingModeOf(activeTab);
+  // Global Research Mode gate — decides whether the Research mode option shows.
+  const [researchEnabled, setResearchEnabled] = useState(true);
+  // Not inside a workflow either: team runs are their own mode.
+  const researchOffered = researchEnabled && !activeTab?.workflowId;
+  const chosenMode = thinkingModeOf(activeTab);
+  const thinkingMode = chosenMode === RESEARCH_MODE && !researchOffered ? '' : chosenMode;
   const setThinkingMode = useCallback(
     (mode: string) => {
       if (activeTab) updateTab(activeTab.id, thinkingModeTabPatch(mode));
@@ -355,13 +354,12 @@ export function ChatPanel() {
   // Global ad-hoc delegation gate — decides whether the Solo/Team chip shows at
   // all (read from the same one-shot config fetch as the vision flag).
   const [adhocDelegationEnabled, setAdhocDelegationEnabled] = useState(true);
-  // Global Research Mode gate — decides whether the Research mode option shows.
-  const [researchEnabled, setResearchEnabled] = useState(true);
   // Per-pattern gates from Settings → Intelligence → Thinking (reasoning.*):
   // disabled patterns drop out of the Mode menu (they'd silently no-op).
   const [patternGates, setPatternGates] = useState({
     patternsEnabled: true, cot: true, stepBack: true, reflection: true, selfConsistency: true,
   });
+  const [settingsPattern, setSettingsPattern] = useState<string>();
   useEffect(() => {
     let alive = true;
     api.getConfig()
@@ -373,6 +371,7 @@ export function ChatPanel() {
           (cfg.alloy as { allow_adhoc_delegation?: boolean })?.allow_adhoc_delegation ?? true,
         );
         setResearchEnabled((cfg.research as { enabled?: boolean })?.enabled ?? true);
+        setSettingsPattern((cfg.preferences as { default_reasoning_strategy?: string })?.default_reasoning_strategy);
         const reasoning = (cfg.reasoning ?? {}) as Record<string, unknown>;
         setPatternGates({
           patternsEnabled: (reasoning.chat_patterns_enabled as boolean | undefined) ?? true,
@@ -385,23 +384,42 @@ export function ChatPanel() {
       .catch(() => {});
     return () => { alive = false; };
   }, []);
-  // The Mode menu's offered options given the gates. Research is additionally
-  // suppressed inside a workflow (team runs are their own mode).
+  // The thinking menu's options given the gates.
   const thinkingModeOptions = useMemo(
     () => availableThinkingModes({
       ...patternGates,
-      research: researchEnabled && !activeTab?.workflowId,
+      research: researchOffered,
     }),
-    [patternGates, researchEnabled, activeTab?.workflowId],
+    [patternGates, researchOffered],
   );
   // Solo/Team visibility: only when delegation is actually possible this turn —
   // outside a workflow (a team run IS delegation), global gate on, and at least
-  // one other agent on the roster. Shared by the composer chip and the Relay tile.
+  // one other agent on the roster.
   const showSoloToggle =
     !activeTab?.workflowId && adhocDelegationEnabled &&
     profiles.some(p =>
       p.kind === 'agent' && p.availableForDelegation && p.agentId !== tabProfile?.agentId,
     );
+  // An agent whose own memory is off stores and recalls nothing, whatever the chat says.
+  const agentRemembers = tabProfile?.enableMemory !== false;
+  // How this chat runs. The composer's Options panel has these controls and, on a phone,
+  // the Relay menu.
+  const chatOptions: ChatOptions = {
+    modelLabel,
+    modelOverridden: !!activeTab?.modelOverride,
+    onOpenModelPicker: () => setShowModelPicker(true),
+    agentRemembers,
+    useMemory: agentRemembers && useMemory,
+    canToggleMemory: agentRemembers && canToggleMemory,
+    onToggleMemory: () => setNoMemorization(useMemory),
+    showSoloToggle,
+    soloMode,
+    onToggleSolo: () => setNoDelegation(!soloMode),
+    thinkingMode,
+    onThinkingModeChange: setThinkingMode,
+    thinkingModeOptions,
+    ownThinking: ownThinking(tabProfile?.reasoningStrategy, settingsPattern, thinkingModeOptions),
+  };
   const [modelSupportsVision, setModelSupportsVision] = useState<boolean | null>(null);
   const [modelHearsAudio, setModelHearsAudio] = useState<boolean | null>(null);
   useEffect(() => {
@@ -1357,9 +1375,8 @@ export function ChatPanel() {
         <div className="no-memo-banner" role="status">
           <Ghost size={14} />
           <span>
-            <strong>No Memorization is on.</strong> This conversation will not be
-            stored or recalled — treat its contents as ephemeral and avoid
-            relying on continuity later.
+            <strong>Memory is off.</strong> Nothing is learned from this chat, and it is gone once you
+            close it.
           </span>
         </div>
       )}
@@ -1380,7 +1397,7 @@ export function ChatPanel() {
             </h2>
             <p className="welcome-sub">
               {researchMode
-                ? 'Research Mode is armed — give me a question worth digging into.'
+                ? 'Research is on. What is worth digging into?'
                 : 'What are we thinking through today?'}
             </p>
             <div className="welcome-starters">
@@ -1587,68 +1604,7 @@ export function ChatPanel() {
             anchorRef={isMobile ? mobileAgentBtnRef : profileButtonRef}
           />
 
-          {/* Inline model chip — per-conversation model override */}
-          <button
-            className={`composer-chip ${activeTab?.modelOverride ? 'active' : ''}`}
-            onClick={() => setShowModelPicker(true)}
-            title={activeTab?.modelOverride ? 'Model (overridden for this chat)' : 'Model (from profile) — click to override'}
-          >
-            <Cpu size={12} />
-            <span>{modelLabel}</span>
-          </button>
-
-          {/* Memory toggle chip — locks once the conversation has started */}
-          <button
-            className={`composer-chip${activeTab?.noMemorization ? ' warn' : ''}${canToggleMemory ? '' : ' locked'}`}
-            onClick={() => canToggleMemory && setNoMemorization(!(activeTab?.noMemorization ?? false))}
-            disabled={!canToggleMemory}
-            title={
-              activeTab?.noMemorization
-                ? 'No Memorization is on — this chat is ephemeral'
-                : canToggleMemory
-                  ? 'Memorization on — click to make this chat ephemeral'
-                  : 'Memorization locked once the conversation has started'
-            }
-          >
-            {activeTab?.noMemorization ? <Ghost size={12} /> : <MemoryStick size={12} />}
-            <span>{activeTab?.noMemorization ? 'No memory' : 'Memory'}</span>
-            {!canToggleMemory && <Lock size={10} className="composer-chip-lock" aria-hidden />}
-          </button>
-
-          {/* Solo/Team chip — per-conversation ad-hoc delegation toggle.
-              Never locks (per-turn semantics). Visibility: showSoloToggle. */}
-          {showSoloToggle && (
-            <button
-              className={`composer-chip ${soloMode ? '' : 'active'}`}
-              onClick={() => setNoDelegation(!soloMode)}
-              title={
-                soloMode
-                  ? 'Solo — this agent handles everything itself; click to allow delegation to teammates'
-                  : 'Team — this agent may delegate subtasks to roster teammates; click to go solo'
-              }
-            >
-              {soloMode ? <UserX size={12} /> : <Users size={12} />}
-              <span>{soloMode ? 'Solo' : 'Team'}</span>
-            </button>
-          )}
-
-          {/* Thinking Mode chip — ONE per-conversation selection covering the
-              thinking patterns AND Research Mode (they're mutually exclusive
-              server-side; presenting them as one choice makes that visible).
-              Auto (default) lets the profile/auto chain decide. */}
-          <ThinkingModeMenu
-            value={thinkingMode}
-            onChange={setThinkingMode}
-            options={thinkingModeOptions}
-          >
-            <button
-              className={`composer-chip ${thinkingMode ? 'active' : ''}`}
-              title="Thinking mode — how the agent works this conversation (Auto picks per message; Research replaces thinking patterns)"
-            >
-              {researchMode ? <Telescope size={12} /> : <Brain size={12} />}
-              <span>{THINKING_MODE_LABELS[thinkingMode] ?? 'Thinking'}</span>
-            </button>
-          </ThinkingModeMenu>
+          <ChatOptionsMenu {...chatOptions} agentHasModel={!!tabProfile?.defaultModel} />
         </div>
         {(pendingImages.length > 0 || uploadingImages > 0 || pendingAudio.length > 0 ||
           uploadingAudio > 0 || recording) && (
@@ -1789,18 +1745,7 @@ export function ChatPanel() {
             onAutoTitle={handleAutoTitle}
             titleBlocked={activeTab?.messages.length ? undefined : 'No messages yet'}
             titling={titling}
-            thinkingMode={thinkingMode}
-            onThinkingModeChange={setThinkingMode}
-            thinkingModeOptions={thinkingModeOptions}
-            useMemory={useMemory}
-            canToggleMemory={canToggleMemory}
-            onToggleMemory={() => setNoMemorization(!(activeTab?.noMemorization ?? false))}
-            showSoloToggle={showSoloToggle}
-            soloMode={soloMode}
-            onToggleSolo={() => setNoDelegation(!soloMode)}
-            modelLabel={modelLabel}
-            modelOverridden={!!activeTab?.modelOverride}
-            onOpenModelPicker={() => setShowModelPicker(true)}
+            {...chatOptions}
             contextChip={contextChip}
             onOpenState={() =>
               openModal({ ...SURFACES.conversationState, props: { conversationId: activeTab?.sessionId } })

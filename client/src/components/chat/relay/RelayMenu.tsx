@@ -2,9 +2,9 @@
  * RelayMenu — what you can do with the conversation in front of you, behind the
  * composer's Orbit button: rows in groups (attach or record, the conversation,
  * the background), and the runs still going and the finished ones, when there
- * are any. Desktop: a popover above the composer, whose chips are the controls
- * for mode, memory, team and model. Phone: a bottom sheet that also has those
- * four, because the chip row is hidden there.
+ * are any. Desktop: a popover above the composer, whose Options panel has the
+ * chat's settings (thinking, memory, teammates, model). Phone: a bottom sheet
+ * that also has those four, because the composer's row is hidden there.
  *
  * A row at rest is plain. What is on has the accent, and memory off the warning
  * color: emphasis is for state (todo/backlog/interface-calm.md).
@@ -47,11 +47,12 @@ import { useNotify } from '../../../contexts/NotificationContext';
 import { orphanedRuns } from '../../../contexts/conversation/orphanedRuns';
 import { DropdownPortal } from '../../ui/DropdownPortal';
 import { useIsMobile } from '../../../lib/hooks';
-import { RESEARCH_MODE, THINKING_MODE_LABELS, type ThinkingModeOption } from '../../../lib/thinkingModes';
+import { RESEARCH_MODE, THINKING_MODE_LABELS } from '../../../lib/thinkingModes';
+import type { ChatOptions } from '../ChatOptionsMenu';
 import { ThinkingModeMenu } from '../ThinkingModeMenu';
 import './RelayMenu.css';
 
-interface RelayMenuProps {
+interface RelayMenuProps extends ChatOptions {
   isOpen: boolean;
   onClose: () => void;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
@@ -88,20 +89,6 @@ interface RelayMenuProps {
   /** Why there is no title to write yet; undefined when there is. */
   titleBlocked?: string;
   titling?: boolean;
-  // — The composer's chips, on a phone —
-  /** Unified thinking mode ('' = Auto … 'research'). */
-  thinkingMode: string;
-  onThinkingModeChange: (mode: string) => void;
-  thinkingModeOptions: ThinkingModeOption[];
-  useMemory: boolean;
-  canToggleMemory: boolean;
-  onToggleMemory: () => void;
-  showSoloToggle: boolean;
-  soloMode: boolean;
-  onToggleSolo: () => void;
-  modelLabel: string;
-  modelOverridden: boolean;
-  onOpenModelPicker: () => void;
   contextChip: { label: string; warn: boolean; title: string } | null;
   /** Open the Conversation State drawer (goals/decisions/threads). */
   onOpenState: () => void;
@@ -177,6 +164,8 @@ export function RelayMenu({
   thinkingMode,
   onThinkingModeChange,
   thinkingModeOptions,
+  ownThinking,
+  agentRemembers,
   useMemory,
   canToggleMemory,
   onToggleMemory,
@@ -390,15 +379,15 @@ export function RelayMenu({
 
       {!isMobile && runList}
 
-      {/* The composer's chips are these controls. A phone has no room for the chips,
-          so there, and only there, the menu has them. */}
+      {/* The composer's Options panel has these controls. A phone has no room for its
+          row, so there, and only there, the menu has them. */}
       {isMobile && (
         <RelayGroup title="Chat controls">
           <ThinkingModeMenu value={thinkingMode} onChange={onThinkingModeChange} options={thinkingModeOptions}>
             <RelayRow
               icon={thinkingMode === RESEARCH_MODE ? <Telescope size={16} /> : <Brain size={16} />}
-              label="Thinking mode"
-              note={THINKING_MODE_LABELS[thinkingMode] ?? 'Auto'}
+              label="Thinking"
+              note={THINKING_MODE_LABELS[thinkingMode] ?? ownThinking?.label ?? 'Auto'}
               on={!!thinkingMode}
               opens
             />
@@ -409,19 +398,19 @@ export function RelayMenu({
             note={useMemory ? 'On' : 'Off'}
             role="switch"
             aria-checked={useMemory}
-            warn={!useMemory}
+            warn={agentRemembers && !useMemory}
             locked={!canToggleMemory}
             onClick={onToggleMemory}
-            title={canToggleMemory ? undefined : 'Set for this chat when it started'}
+            title={!agentRemembers ? 'This agent has no memory' : canToggleMemory ? undefined : 'Set for this chat when it started'}
           />
           {showSoloToggle && (
             <RelayRow
               icon={soloMode ? <UserX size={16} /> : <Users size={16} />}
-              label="Team"
+              label="Teammates"
               note={soloMode ? 'Off' : 'On'}
               role="switch"
               aria-checked={!soloMode}
-              on={!soloMode}
+              on={soloMode}
               onClick={onToggleSolo}
               title="Whether this agent may hand work to its teammates"
             />

@@ -22,14 +22,15 @@ button beside the message box, holds what you can do with *this* conversation:
   message you're writing, and **Generate chat title**.
 - **Background:** run the next message in the background, and collect the runs that have finished.
 
-The chips above the message box set how the chat runs: the agent, the **model**, **Memory** on or
-off, [delegation](multi-agent.md) (**Team** or **Solo**), and the [thinking mode](reasoning.md) (the
-thinking patterns and Research Mode). The agent you pick is the same in all your chats. The rest
-applies to this conversation only.
+Above the message box you pick the agent. **Options**, beside it, sets how this chat runs: its
+**model**, **Memory** on or off, whether the agent may hand work to its
+[teammates](multi-agent.md), and its [thinking](reasoning.md) (the thinking patterns and Research
+Mode). What you change stays in view beside the button. The agent you pick is the same in all your
+chats. The rest applies to this conversation only.
 
 !!! note "On mobile"
-    There is no room for the chips on a phone, so the Relay has them there, as its first group:
-    **Chat controls**. The agent is the picture beside the message box.
+    There is no room for this row on a phone, so the Relay has the options there, as its first
+    group: **Chat controls**. The agent is the picture beside the message box.
 
 ## Reading a turn
 

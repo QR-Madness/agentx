@@ -21,6 +21,7 @@
   padding: 24px;
   overflow: hidden;
   pointer-events: none;
+  outline: none; /* it takes the focus as a page, not as a control */
 }
 .model-picker-container > * { pointer-events: auto; }
 
