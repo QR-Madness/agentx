@@ -18,6 +18,7 @@ interface MessageBubbleProps {
   message: ConversationMessage;
   agentName?: string;
   avatarId?: string;
+  continued?: boolean;
   onRegenerate?: () => void;
   onEdit?: (content: string) => void;
   onSubmitChoice?: (value: string, messageId: string) => void;

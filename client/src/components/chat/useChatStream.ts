@@ -125,6 +125,8 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
   // Set on subtask_start, cleared on subtask_complete/failed and plan end —
   // so synthesis content (streamed after the last subtask) stays untagged.
   const currentStepRef = useRef<PlanStepRef | null>(null);
+  // Who answers in this turn, as its `start` says: what is written before `done` needs the name too.
+  const speakerRef = useRef<string | undefined>(undefined);
   // The detached run currently attached to (for the Stop button's cancel call).
   const currentRunIdRef = useRef<string | null>(null);
 
@@ -149,7 +151,7 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
       content: cleanContent,
       thinking: thinking ?? undefined,
       timestamp: new Date().toISOString(),
-      agentName: optsRef.current.agentName,
+      agentName: speakerRef.current ?? optsRef.current.agentName,
       planStep: currentStepRef.current ?? undefined,
     };
     optsRef.current.appendMessage(msg);
@@ -180,6 +182,7 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
     delegationMessageIdsRef.current = new Map();
     exhibitMessageIdsRef.current = new Map();
     currentStepRef.current = null;
+    speakerRef.current = undefined;
     dispatch({ type: 'send_started' });
   }, []);
 
@@ -206,6 +209,8 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
         // The server sends `start` only after the turn's model resolved, so a
         // "No model chosen" toast from an earlier turn no longer applies.
         clearFixToast();
+        speakerRef.current = data.agent_name;
+        dispatch({ type: 'turn_started', speaker: data.agent_name ?? null });
         // Persist the session id on the tab at turn *start* (not just on done),
         // so a plan cancelled/interrupted mid-run still has a session to be cancelled
         // by, or continued in — critical on a brand-new conversation's first turn.
@@ -650,7 +655,7 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
             timestamp: new Date().toISOString(),
             thinking: data.thinking,
             latencyMs: data.total_time_ms,
-            agentName: data.agent_name ?? optsRef.current.agentName,
+            agentName: data.agent_name ?? speakerRef.current ?? optsRef.current.agentName,
             tokensInput: data.tokens_input ?? undefined,
             tokensOutput: data.tokens_output ?? undefined,
             costEstimate: data.cost_estimate ?? undefined,
@@ -700,6 +705,7 @@ export function useChatStream(opts: UseChatStreamOpts): UseChatStreamApi {
           type: 'assistant',
           content: `Sorry, I encountered an error: ${error}`,
           timestamp: new Date().toISOString(),
+          agentName: speakerRef.current ?? optsRef.current.agentName,
         };
         optsRef.current.appendMessage(msg);
 

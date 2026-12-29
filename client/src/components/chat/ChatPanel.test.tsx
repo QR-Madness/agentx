@@ -9,19 +9,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => {
   const nothing = () => {};
   const calls: string[] = [];
-  const tab = { id: 't1', title: 'Moral luck', sessionId: null as string | null, messages: [] };
+  const tab = { id: 't1', title: 'Moral luck', sessionId: null as string | null, messages: [] as object[] };
   const conversation = new Proxy({ activeTab: tab, tabs: [tab], activeTabId: 't1' } as Record<string, unknown>, {
     get: (known, name: string) => (name in known ? known[name] : (known[name] = nothing)),
   });
   return {
     calls, tab, conversation, nothing, offline: false, answered: Promise.resolve(),
     stream: {
-      state: { phase: 'idle', liveContent: '', activeDelegations: new Map(), activity: null },
+      state: { phase: 'idle', liveContent: '', speaker: null as string | null, activePlan: null as object | null, activeDelegations: new Map(), activity: null },
       send: (r: { message: string; images?: unknown[] }) => { calls.push(`turn: ${r.message}, images: ${r.images?.length ?? 0}`); },
       steer: (text: string) => { calls.push(`steer: ${text}`); },
       stop: nothing, attach: nothing, detach: nothing,
     },
-    agents: { activeProfile: { id: 'p', name: 'Ada', agentId: 'ada', kind: 'agent' }, profiles: [], getAgentName: () => 'Ada', getProfileById: () => null },
+    agents: { activeProfile: { id: 'p', name: 'Ada', agentId: 'ada', kind: 'agent' }, profiles: [] as object[], getAgentName: () => 'Ada', getProfileById: () => null },
     notify: { notify: nothing, notifyError: nothing, notifySuccess: nothing },
     modal: { openModal: nothing },
     ambassador: { briefingForMessage: nothing, ask: nothing },
@@ -67,6 +67,7 @@ vi.mock('./WorkspaceBadge', () => ({ WorkspaceBadge: () => null }));
 vi.mock('./MessageImages', () => ({ MessageImages: () => <i data-testid="image" /> }));
 import { ChatPanel } from './ChatPanel';
 import { patchMeta } from '../../lib/conversationMeta';
+import { AVATAR_OPTIONS } from '../../lib/avatars';
 
 const step = (what: () => void) => act(async () => { what(); await new Promise((resolve) => setTimeout(resolve, 5)); });
 const box = () => screen.getByRole('textbox');
@@ -88,8 +89,8 @@ describe('ChatPanel', () => {
     Element.prototype.scrollTo = m.nothing as never;
     Object.assign(m, { offline: false, answered: Promise.resolve() });
     m.calls.length = 0;
-    m.stream.state.phase = 'idle';
-    m.tab.sessionId = null;
+    Object.assign(m.stream.state, { phase: 'idle', liveContent: '', speaker: null, activePlan: null });
+    Object.assign(m.tab, { sessionId: null, messages: [] });
     patchMeta('t1', { workspaceId: undefined });
   });
   afterEach(cleanup);
@@ -110,6 +111,64 @@ describe('ChatPanel', () => {
     await step(() => fireEvent.click(screen.getByRole('button', { name: 'Cancel background mode' })));
     await step(() => fireEvent.click(sendButton()));
     expect(m.calls).toEqual(['turn: Which of the two is it?, images: 1']);
+  });
+
+  it('gives an answer that uses tools one name, while it is written and after', async () => {
+    const timestamp = '2026-05-28T00:00:00.000Z';
+    const names = () => [...document.querySelectorAll('.message-bubble.assistant')].map((part) => part.querySelector('.assistant-name')?.textContent ?? '');
+    const asked = { id: 'q', type: 'user', content: 'Is it so?', timestamp };
+    const said = { id: 'a', type: 'assistant', content: 'Let me look.', timestamp };
+    const used = { id: 't', type: 'tool_call', toolName: 'checkpoint', toolCallId: 'c', arguments: {}, status: 'completed', timestamp };
+    m.tab.messages = [asked];
+    m.stream.state.phase = 'streaming';
+    const { rerender } = render(<ChatPanel />);
+    const show = (messages: object[], liveContent = '') => { m.tab.messages = messages; m.stream.state.liveContent = liveContent; rerender(<ChatPanel />); };
+    expect(names()).toEqual(['Ada']);  // it thinks
+    show([asked], 'Let me');
+    expect(names()).toEqual(['Ada']);
+    show([asked, said, used]);
+    expect(names()).toEqual(['Ada', '']);
+    show([asked, said, used], 'It is');
+    expect(names()).toEqual(['Ada', '']);
+    m.stream.state.phase = 'idle';
+    show([asked, said, used, { ...said, id: 'b', content: 'It is so.' }, { ...asked, id: 'r' }, { ...said, id: 'd', content: 'Still.' }]);
+    expect(names()).toEqual(['Ada', '', 'Ada']);
+    // The same within a step of a plan.
+    const planStep = { planId: 'p', subtaskId: 0, subtaskIndex: 1, subtaskCount: 2, subtaskTitle: 'Look' };
+    show([asked, { ...said, planStep }, { ...used, planStep }, { ...said, id: 'b', planStep }, { ...said, id: 'd' }]);
+    fireEvent.click(screen.getByRole('button', { name: /Step 1/ }));
+    expect(names()).toEqual(['Ada', '', 'Ada']);
+    // What is written now in a step that runs goes on with it.
+    Object.assign(m.stream.state, { phase: 'streaming', activePlan: { subtasks: [{ subtaskId: 0, status: 'running' }] } });
+    show([asked, { ...said, planStep }, { ...used, planStep }], 'And');
+    expect(names()).toEqual(['Ada', '']);
+    m.stream.state.activePlan = { subtasks: [{ subtaskId: 0, status: 'completed' }] };
+    show([asked, { ...said, planStep }, { ...used, planStep }], 'So');
+    expect(names()).toEqual(['Ada', 'Ada']);
+  });
+
+  it('gives the answer of an agent that was called with "@" its own name and picture', async () => {
+    const timestamp = '2026-05-28T00:00:00.000Z';
+    const heads = () => [...document.querySelectorAll('.message-bubble.assistant')].map((part) => part.querySelector('.assistant-name')?.textContent ?? '');
+    const asked = { id: 'q', type: 'user', content: '@Bo, is it so?', timestamp };
+    const said = { id: 'a', type: 'assistant', content: 'Let me look.', agentName: 'Bo', timestamp };
+    const used = { id: 't', type: 'tool_call', toolName: 'checkpoint', toolCallId: 'c', arguments: {}, status: 'completed', timestamp };
+    const picture = () => document.querySelector('.assistant-avatar svg')?.getAttribute('class');
+    m.agents.profiles = [{ id: 'p', name: 'Ada', agentId: 'ada', kind: 'agent' }, { id: 'b', name: 'Bo', agentId: 'bo', kind: 'agent', avatar: AVATAR_OPTIONS[3].id }];
+    m.tab.messages = [asked];
+    m.stream.state.phase = 'streaming';
+    const { rerender } = render(<ChatPanel />);
+    const show = (messages: object[], state: object) => { m.tab.messages = messages; Object.assign(m.stream.state, state); rerender(<ChatPanel />); };
+    const ada = picture();
+    show([asked], { speaker: 'Bo' });  // it thinks
+    expect(heads()).toEqual(['Bo']);
+    const bo = picture();
+    expect(bo).not.toBe(ada);
+    show([asked], { liveContent: 'Let me' });
+    expect([heads(), picture()]).toEqual([['Bo'], bo]);
+    show([asked, said, used], { liveContent: 'It is' });
+    expect([heads(), picture()]).toEqual([['Bo', ''], bo]);
+    m.agents.profiles = [];
   });
 
   it('sends to the background while an answer is written, as the chip says', async () => {

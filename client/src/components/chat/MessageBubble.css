@@ -185,6 +185,16 @@
   background: var(--feedback-warning-tint);
 }
 
+/* The tools an answer uses are part of it. Below a text the row of its actions keeps its place, so little is added. */
+.message-bubble.assistant:has(+ .message-bubble.tool_call) {
+  padding-bottom: 0.25rem;
+}
+
+/* A later part of an answer: it goes on below the tools, on the same edge. */
+.message-bubble.assistant.continued {
+  padding: 0.25rem 0 0.875rem var(--chat-text-inset);
+}
+
 /* Tool, memory and exhibit rows carry no avatar and start on the text column. */
 .message-bubble.tool_call,
 .message-bubble.tool_result,
