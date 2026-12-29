@@ -5859,9 +5859,11 @@ class SubtaskStatusHelpersTest(TestCase):
         card = build_plan_card(plan, "plan-1", "interrupted")
         self.assertEqual(card["plan_id"], "plan-1")
         self.assertEqual(card["status"], "interrupted")
-        # Client vocabulary: real→completed, FAILED→failed, ABANDONED collapses to skipped.
-        self.assertEqual([s["status"] for s in card["subtasks"]],
-                         ["completed", "failed", "skipped", "completed"])
+        # Client vocabulary: real→completed, FAILED→failed, ABANDONED collapses to skipped. A step
+        # that never ran can still run while the plan can be resumed, and not after that.
+        for status, left in (("interrupted", "pending"), ("completed", "skipped"), ("cancelled", "skipped")):
+            self.assertEqual([s["status"] for s in build_plan_card(plan, "plan-1", status)["subtasks"]],
+                             ["completed", "failed", "skipped", left])
         # Only the real result counts; its preview shows, sentinels don't.
         self.assertEqual(card["completed_count"], 1)
         self.assertEqual(card["subtasks"][0]["result_preview"], "ok")
@@ -6194,6 +6196,25 @@ class PlanGoalLifecycleTest(TestCase):
         ])
         self.assertEqual(events[-1], "plan_cancelled")
         self.assertEqual(provider.stream_calls, 0)  # a cancelled plan has no synthesis
+
+    def test_a_step_that_a_cancel_stops_before_it_says_anything_is_not_completed(self) -> None:
+        from agentx_ai.agent.planner import build_plan_card
+
+        async def silent(provider, model_id, messages, tools, ag, *, result=None, **kw):
+            state.is_cancel_requested.return_value = True  # Cancel is pressed while the step runs
+            for nothing in ():
+                yield nothing
+
+        plan = self._plan([], [0])
+        ex, agent, state = self._executor()
+        events = self._run(ex, plan, self._Provider(), silent)
+
+        self.assertEqual(self._goal_updates(agent), [
+            ("g-0", "abandoned", self.CANCELLED), ("g-1", "abandoned", self.CANCELLED), ("g-main", "abandoned", self.CANCELLED),
+        ])
+        self.assertEqual((events[-1], ex._result.cancelled), ("plan_cancelled", True))
+        card = build_plan_card(plan, "plan-1", "cancelled")
+        self.assertEqual((card["completed_count"], [step["status"] for step in card["subtasks"]]), (0, ["skipped", "skipped"]))
 
     def test_a_stop_mid_step_abandons_the_open_goals_and_keeps_the_steps_pending(self) -> None:
         plan = self._plan([], [0], [1])
@@ -25628,6 +25649,32 @@ class ChatStreamConversationIdTest(_ConversationIdViewMixin, TestCase):
                 response, start, _, key = self._run(body)
                 self.assertEqual(response["Content-Type"], "text/event-stream")
                 self.assertTrue(is_conversation_id(key), key)
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint test; don't gate on local .env auth
+class MessageRequestTest(TestCase):
+    """The endpoints that bring an agent a message refuse what brings none, and start nothing."""
+
+    def test_a_request_that_brings_no_message_is_refused(self) -> None:
+        missing, no_object = "Missing required field: message", "Invalid JSON: the body must be an object"
+        for path, starts in (("/api/agent/chat", "agentx_ai.views.play_chat_turn"), ("/api/agent/chat/stream", "agentx_ai.streaming.chat_run.start_chat_run"),
+                             ("/api/chat/background", "agentx_ai.background.enqueue_background_chat"),
+                             ("/api/agent/chat/runs/r1/steer", "agentx_ai.streaming.chat_run.store.push_steer")):
+            for body, why in ((b"[]", no_object), (b'"Who chairs?"', no_object), (b"5", no_object), (b"null", no_object), (b"{", "Invalid JSON: "), (b"", "No content provided"),
+                              (b'{"message": "\xff"}', "Invalid encoding: "), (b"{}", missing), (b'{"message": "  "}', missing), (b'{"message": null, "images": []}', missing),
+                              (b'{"message": 5}', "message must be a text"), (b'{"message": ["Who chairs?"]}', "message must be a text"),
+                              (b'{"message": "Who chairs?", "model": true}', "model must be a text"), (b"1" * 5000, "Invalid JSON: "), (b"[" * 100_000, "Invalid JSON: ")):
+                with self.subTest(path, body=body), patch(starts) as started:
+                    response = self.client.post(path, data=body, content_type="application/json")
+                    self.assertEqual(response.status_code, 400)
+                    self.assertTrue(response.json()["error"].startswith(why), response.json())
+                    started.assert_not_called()
+
+    def test_half_a_character_is_no_reason_to_fail(self) -> None:
+        with patch("agentx_ai.background.enqueue_background_chat", return_value="j1") as enqueue:
+            response = self.client.post("/api/chat/background", data=rb'{"message": "Who chairs? \ud83d"}', content_type="application/json")
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(enqueue.call_args.kwargs["message"], "Who chairs? \ufffd")
 
 
 @override_settings(AGENTX_AUTH_ENABLED=False)  # endpoint test; don't gate on local .env auth

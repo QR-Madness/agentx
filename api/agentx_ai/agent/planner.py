@@ -174,16 +174,15 @@ def build_plan_card(plan: TaskPlan, plan_id: str, status: str = "completed") -> 
     card renders identically live and on reload.
 
     Per-subtask ``status`` uses the client-facing vocabulary ``completed|failed|
-    skipped`` (ABANDONED collapses into ``skipped``) — a deliberate serialization
+    skipped|pending`` (ABANDONED collapses into ``skipped``) — a deliberate serialization
     boundary distinct from the internal :class:`SubtaskStatus`.
     """
-    def _card_status(result: str | None) -> str:
-        st = classify_result(result)
-        if st == SubtaskStatus.FAILED:
-            return "failed"
-        if st in (SubtaskStatus.SKIPPED, SubtaskStatus.ABANDONED):
-            return "skipped"
-        return "completed"
+    def _card_status(step: Subtask) -> str:
+        st = subtask_status(step)
+        # An interrupted plan can be resumed: the steps that are left run then.
+        if st == SubtaskStatus.PENDING and status == "interrupted":
+            return "pending"
+        return "completed" if st == SubtaskStatus.COMPLETE else "failed" if st == SubtaskStatus.FAILED else "skipped"
 
     return {
         "plan_id": plan_id,
@@ -199,7 +198,7 @@ def build_plan_card(plan: TaskPlan, plan_id: str, status: str = "completed") -> 
                 "id": s.id,
                 "description": s.description,
                 "type": s.type.value,
-                "status": _card_status(s.result),
+                "status": _card_status(s),
                 "result_preview": (s.result or "")[:200]
                 if classify_result(s.result) is None
                 else "",
