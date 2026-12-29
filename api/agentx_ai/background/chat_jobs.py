@@ -197,7 +197,10 @@ def _run_job(job: dict[str, Any]) -> None:
     try:
         from ..views import chat_turn
 
-        turn = chat_turn(_request(job), outcome, agent_chosen=job.get("agent_chosen") == "1")
+        turn = chat_turn(
+            _request(job), outcome, agent_chosen=job.get("agent_chosen") == "1",
+            asked_at=datetime.fromisoformat(job["created_at"]) if job.get("created_at") else None,
+        )
         failure = asyncio.run(_play(turn))
         if "storing" in outcome:
             outcome["storing"].join(STORING_SECONDS)

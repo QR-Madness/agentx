@@ -466,6 +466,7 @@ def recall_user_history(
         }
 
     try:
+        from ..kit.agent_memory.models import is_report
         from ..kit.memory_utils import get_agent_memory
     except Exception as e:
         return {"error": f"Memory system unavailable: {e}", "success": False}
@@ -502,7 +503,7 @@ def recall_user_history(
     user_turns: list[dict[str, Any]] = []
     seen_conv_pairs: set[tuple[Any, Any]] = set()
     for t in bundle.relevant_turns or []:
-        if t.get("role") != "user":
+        if t.get("role") != "user" or is_report(t.get("id")):
             continue
         if ctx.conversation_id and t.get("conversation_id") == ctx.conversation_id:
             continue

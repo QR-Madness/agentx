@@ -25,7 +25,7 @@ each one and how it feeds the others.
 | Consolidation (episodic→semantic) | jobs | shipped | `consolidate_episodic_to_semantic()` (15-min) | global sweep |
 | Subject-aware attribution | extraction/jobs | shipped | `_resolve_agent_attribution`, `_resolve_subject_channel` | routes to subject's channel |
 | Multi-agent attribution | jobs | shipped | `_ensure_agent_entities`; Agent entities | `_self_{agent_id}` per agent |
-| Fact verification | jobs | shipped | claim hash → the stored facts close to it → `check_contradictions` (repeats, contradicts or neither) | per channel, with `_global` |
+| Fact verification | jobs | shipped | claim hash → the stored facts close to it → `check_contradictions` (repeats, contradicts or neither); the newest word counts | per channel, with `_global` |
 | Corrections / supersession | jobs | shipped | `check_correction`, `_handle_user_correction` | per channel |
 | Recall (5 techniques) | recall | shipped | `RecallLayer.recall` (hybrid, entity-centric, query-expansion, HyDE, self-query) | `[active, _self_, _global]` |
 | Two-stage rerank | recall | shipped | `RecallLayer._cross_encoder_stage` — 50-candidate pool → post-fusion cross-encoder, bounded demotion (cap 2); default-ON | `[active, _self_, _global]` |
@@ -239,6 +239,9 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   fact's *resolved* channel and `_global`, so a correction to one agent's directive is scoped to
   that agent.
 - **Corrections** (`check_correction`) supersede prior facts rather than duplicating them.
+- **The newest word counts.** A claim is as old as its message, and a fact as new as the last one that says it. What was replaced or forgotten can be
+  learned again from a later message and not from an earlier one, and an older message that is read
+  late replaces nothing. A promoted fact is replaced in `_global` too, and the new one is shared there.
 
 ### Recall & retrieval (interconnect: semantic → agent prompt)
 - **RecallLayer** offers five techniques (hybrid BM25+vector, entity-centric, query

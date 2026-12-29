@@ -122,7 +122,7 @@ export function ConsolidationSettingsPanel({
 
     const deleteMemories = await confirm({
       title: 'Also delete existing memories?',
-      body: 'Delete all existing entities, facts, and strategies, and rebuild from scratch? Choose "Keep memories" to keep existing memories and just reprocess conversations.',
+      body: 'Delete all existing entities, facts, and strategies, and rebuild from scratch? What you had forgotten stays forgotten. Choose "Keep memories" to keep existing memories and just reprocess conversations.',
       confirmLabel: 'Delete & rebuild',
       cancelLabel: 'Keep memories',
       danger: true,

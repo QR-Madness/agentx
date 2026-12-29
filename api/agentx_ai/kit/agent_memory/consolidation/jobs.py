@@ -16,7 +16,7 @@ from ..embedding_queue import _is_transient
 from ..embeddings import get_embedder
 from ..config import get_settings
 from ..extraction.service import get_extraction_service
-from ..models import Entity, compute_claim_hash
+from ..models import Entity, compute_claim_hash, is_report
 from .metrics import ConsolidationMetrics
 
 if TYPE_CHECKING:
@@ -31,32 +31,36 @@ logger = logging.getLogger(__name__)
 _BG_EMBED_TIMEOUT_S = 300.0
 
 
-def _is_duplicate_fact(store: ConsolidationStore, claim: str, user_id: str, channel: str) -> bool:
+def _said_at(turn: dict[str, Any]) -> datetime | None:
+    """When a message was said, as the store gives it."""
+    said_at = turn.get("said_at")
+    return datetime.fromisoformat(said_at) if isinstance(said_at, str) else None
+
+
+def _known_word_for_word(
+    store: ConsolidationStore, claim: str, user_id: str, channel: str, said_at: datetime | None = None,
+) -> dict[str, Any] | None:
     """
-    Check if memory has the claim word for word, whatever its case and spacing. A fact that
-    was replaced or forgotten counts.
+    The fact that says the claim word for word, whatever its case and spacing (``id``,
+    ``in_use``). A fact that was replaced or forgotten counts if the claim was said before
+    that. Said afterwards, the claim is news. Without a time every such fact counts.
 
     Uses claim_hash for indexed lookup when available, falls back to normalized
     string comparison for legacy facts without hash.
-
-    Args:
-        store: The sweep's ConsolidationStore
-        claim: The fact claim text
-        user_id: User ID
-        channel: Memory channel
-
-    Returns:
-        True if a duplicate exists
     """
-    claim_hash = compute_claim_hash(claim)
+    return (
+        store.fact_with_hash(user_id, channel, compute_claim_hash(claim), said_at)
+        or store.legacy_fact_with_claim(user_id, channel, " ".join(claim.lower().split()), said_at)
+    )
 
-    # Check for duplicate using indexed claim_hash (fast path)
-    if store.fact_with_hash_exists(user_id, channel, claim_hash):
-        return True
 
-    # Fallback check for legacy facts without claim_hash
-    normalized = " ".join(claim.lower().split())
-    return store.legacy_fact_with_claim_exists(user_id, channel, normalized)
+def _of_another_time(claim: str, temporal_context: str | None, fact: dict[str, Any]) -> bool:
+    """Whether a claim says of a fact, in the same words, that it is over or holds again. "No longer
+    works there" is stored as "works there", with a past time."""
+    return (
+        compute_claim_hash(claim) == compute_claim_hash(fact["claim"])
+        and (temporal_context or "current") != (fact["temporal_context"] or "current")
+    )
 
 
 def _nearly_the_same(
@@ -65,17 +69,18 @@ def _nearly_the_same(
     user_id: str,
     channel: str,
     threshold: float,
+    said_at: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """
     The facts that say nearly the same as a claim: those that score above `threshold`,
-    nearest first, forgotten ones included (``forgotten`` says which).
+    nearest first, those included that were forgotten since `said_at` (``forgotten`` says which).
 
     The claim may repeat one of them, or say something else that sounds alike: another
     value ("on Tuesday", "on Wednesday"), another thing ("a cat", "a dog"). Vectors do not
     tell these apart, `ExtractionService.check_contradictions` does.
     """
     try:
-        return store.similar_facts(claim_embedding, user_id, channel, threshold, 3, forgotten=True)
+        return store.similar_facts(claim_embedding, user_id, channel, threshold, 3, forgotten=True, said_at=said_at)
     except Exception as e:
         logger.warning(
             f"Semantic duplicate check failed [{type(e).__name__}]: {e}. "
@@ -199,6 +204,7 @@ def _handle_user_correction(
     correction,
     user_id: str,
     channel: str,
+    turn: dict[str, Any],
 ) -> bool:
     """
     Handle a user correction by finding and superseding the original fact.
@@ -209,6 +215,7 @@ def _handle_user_correction(
         correction: CorrectionResult with original_claim and corrected_claim
         user_id: User ID
         channel: Memory channel
+        turn: The message that corrects it
 
     Returns:
         True if a fact was superseded
@@ -236,6 +243,15 @@ def _handle_user_correction(
     original_fact = matching_facts[0]
     if compute_claim_hash(original_fact["claim"]) == compute_claim_hash(correction.corrected_claim or ""):
         return False  # corrected already: the message is read a second time
+    said_at = _said_at(turn)
+    if store.said_later(original_fact["id"], user_id, said_at):
+        return False  # an older message is read late: the fact is the newer word
+    known = _known_word_for_word(store, correction.corrected_claim, user_id, channel, said_at) if correction.corrected_claim else None
+    if known:
+        # The new value is in use already, or it was replaced or forgotten since. The old one is wrong all the same.
+        store.said_again(known["id"], turn.get("id"), user_id, channel)
+        memory.semantic.retire_fact(original_fact["id"], known["id"], user_id, channel, said_at)
+        return True
     logger.info(f"Found fact to correct: {original_fact['claim'][:50]}...")
 
     # Create new fact with corrected claim
@@ -244,6 +260,7 @@ def _handle_user_correction(
             claim=correction.corrected_claim,
             confidence=0.9,  # High confidence for user corrections
             source="user_correction",
+            source_turn_id=turn.get("id"),
         )
 
         # Generate embedding for new fact
@@ -256,6 +273,7 @@ def _handle_user_correction(
             user_id=user_id,
             channel=channel,
             reason="user_correction",
+            at=said_at,
         )
         return True
 
@@ -264,14 +282,14 @@ def _handle_user_correction(
 
 def _apply_correction(
     memory: AgentMemory, store: ConsolidationStore, correction, user_id: str, channel: str,
-    conv_id: str, metrics: ConsolidationMetrics, errors: list[str],
+    turn: dict[str, Any], conv_id: str, metrics: ConsolidationMetrics, errors: list[str],
 ) -> bool:
     """`_handle_user_correction`, with a second try when it fails. Raises when the embedder is
     silent: then the messages wait. One that fails twice fails for its own sake."""
     failure: Exception | None = None
     for _ in range(2):
         try:
-            return _handle_user_correction(memory, store, correction, user_id, channel)
+            return _handle_user_correction(memory, store, correction, user_id, channel, turn)
         except Exception as e:  # noqa: BLE001
             failure = e
             _require_embedder()
@@ -327,6 +345,7 @@ def _handle_contradiction(
                 user_id=user_id,
                 channel=channel,
                 reason="contradiction_prefer_new",
+                at=fact_dict.get("said_at"),
             ) is None:
                 return "stored"  # nothing to replace: the caller stores it like any other fact
             logger.info(f"Superseded contradicting fact: {contradiction.contradicting_fact_id}")
@@ -1203,7 +1222,7 @@ async def _extract_windowed(
             correction = await extraction_service.check_correction(turn["content"])
             metrics.correction_calls += 1
             if correction.is_correction:
-                if _apply_correction(memory, store, correction, user_id, channel, conv_id, metrics, errors):
+                if _apply_correction(memory, store, correction, user_id, channel, turn, conv_id, metrics, errors):
                     out.corrections_applied += 1
                     metrics.corrections_applied += 1
                 # Still extract from the turn — it may have new info
@@ -1312,7 +1331,7 @@ async def _extract_per_turn(
             correction = await extraction_service.check_correction(content)
             metrics.correction_calls += 1
             if correction.is_correction:
-                if _apply_correction(memory, store, correction, user_id, channel, conv_id, metrics, errors):
+                if _apply_correction(memory, store, correction, user_id, channel, turn, conv_id, metrics, errors):
                     out.corrections_applied += 1
                     metrics.corrections_applied += 1
                 # Still extract from the turn - it may have new info
@@ -1331,6 +1350,7 @@ async def _extract_per_turn(
             content,
             known_entities=scope_entities,
             known_facts=scope_facts,
+            source_turn_id=turn.get("id"),
             roster=roster,
             addressed_agent_id=addressed_agent_id,
         )
@@ -1424,7 +1444,7 @@ async def _store_facts_with_verification(
     store: ConsolidationStore, route, extraction_service, extracted_facts, entity_map,
     user_id, active_channel, conv_id, metrics, errors,
 ) -> _FactStoreResult:
-    """Run the fact pipeline (LLM-refine → hash gate → near and related facts
+    """Run the fact pipeline (hash gate → LLM-refine → near and related facts
     → LLM adjudication: a repetition, a contradiction or neither → store) over the
     extracted facts. Returns the stored fact ids plus per-conversation counters.
 
@@ -1432,7 +1452,12 @@ async def _store_facts_with_verification(
     fact's subject (user/agent/third_party) — not the turn it came from — decides
     its channel, so user facts and agent self-knowledge stay separated. All
     channel-scoped checks (dedup, contradiction, entity linking) run against the
-    fact's resolved target channel."""
+    fact's resolved target channel.
+
+    The newest word counts: ``said_at`` is when the message with the fact was said. What was
+    replaced or forgotten before then can be said again, and a fact never takes the place of one
+    that was said later, in whatever order the messages are read. Without ``said_at`` it is new. A
+    known fact that is said again is as new as the message that says so."""
     settings = get_settings()
     res = _FactStoreResult()
 
@@ -1475,45 +1500,52 @@ async def _store_facts_with_verification(
             fact_dict.setdefault("subject", "user")
             fact_memory, fact_channel = route(fact_dict)
             fact_entity_map = entity_maps.setdefault(fact_channel, {})
+            said_at = fact_dict.get("said_at")
 
-            # === Layer 0: LLM-supplied refinement ===
-            # If extraction marked this claim as refining a known fact, supersede
-            # directly via the existing PREFER_NEW path and skip the rest of the
-            # pipeline. Validates the target fact is in scope before acting.
+            # The known fact that extraction says this claim refines, if it is in scope, in
+            # use and not the newer word.
+            refined = None
             refines_id = fact_dict.get("refines_fact_id")
             if refines_id:
-                target = fact_memory.semantic.get_fact_by_id(refines_id, user_id)
-                target_channel = (target or {}).get("channel")
-                in_scope = bool(target) and target_channel in (fact_channel, "_global")
-                if in_scope:
-                    _handle_contradiction(
-                        fact_memory, store, fact_dict,
-                        type('Result', (), {
-                            'has_contradiction': True,
-                            'contradicting_fact_id': refines_id,
-                            'resolution': 'prefer_new',
-                            'reason': 'llm_refinement',
-                        })(),
-                        user_id, fact_channel,
-                    )
-                    res.fact_count += 1
-                    metrics.facts_stored += 1
-                    metrics.facts_superseded_by_refine += 1
-                    logger.info(f"Refined fact {refines_id} via llm_refinement: {claim[:50]}...")
-                    continue
+                target = fact_memory.semantic.get_fact_by_id(refines_id, user_id) or {}
+                if (
+                    target.get("channel") in (fact_channel, "_global") and target.get("state") == "in_use"
+                    and not store.said_later(refines_id, user_id, said_at)
+                ):
+                    refined = target
                 else:
                     logger.debug(
                         f"refines_fact_id {refines_id} not in scope; "
                         f"falling through to standard pipeline"
                     )
 
-            # === Layer 1: Fast Gate (no LLM) ===
-
-            # 1a. Exact hash duplicate check
-            if _is_duplicate_fact(store, claim, user_id, fact_channel):
+            # === Layer 1a: exact hash duplicate check (no LLM) ===
+            known = _known_word_for_word(store, claim, user_id, fact_channel, said_at)
+            if known and not (refined and _of_another_time(claim, fact_dict.get("temporal_context"), refined)):
+                store.said_again(known["id"], fact_dict.get("source_turn_id"), user_id, fact_channel)
                 res.skipped_duplicates += 1
                 metrics.duplicates_skipped += 1
                 logger.debug(f"Skipping hash duplicate: {claim[:50]}...")
+                continue
+
+            # === Layer 1b: LLM-supplied refinement ===
+            # Supersede directly via the existing PREFER_NEW path and skip the rest of the
+            # pipeline.
+            if refined:
+                _handle_contradiction(
+                    fact_memory, store, fact_dict,
+                    type('Result', (), {
+                        'has_contradiction': True,
+                        'contradicting_fact_id': refines_id,
+                        'resolution': 'prefer_new',
+                        'reason': 'llm_refinement',
+                    })(),
+                    user_id, fact_channel,
+                )
+                res.fact_count += 1
+                metrics.facts_stored += 1
+                metrics.facts_superseded_by_refine += 1
+                logger.info(f"Refined fact {refines_id} via llm_refinement: {claim[:50]}...")
                 continue
 
             # Embedding needed for layers 1b + 2; usually pre-batched above.
@@ -1523,10 +1555,10 @@ async def _store_facts_with_verification(
             if claim_embedding is None:
                 claim_embedding = embedder.embed_single(claim)
 
-            # 1b. Facts that say nearly the same (no LLM). What becomes of the claim is
+            # 1c. Facts that say nearly the same (no LLM). What becomes of the claim is
             # decided below, by the model.
             near = _nearly_the_same(
-                store, claim_embedding, user_id, fact_channel, settings.semantic_duplicate_threshold,
+                store, claim_embedding, user_id, fact_channel, settings.semantic_duplicate_threshold, said_at,
             )
 
             # === Layer 2: Semantic Search for Contradiction Candidates (no LLM) ===
@@ -1555,6 +1587,8 @@ async def _store_facts_with_verification(
 
             # Nearly the same counts as a repetition when the model says so, and when nobody can tell.
             if near and (verdict is None or not verdict.success or verdict.repeated_fact_id):
+                if verdict and verdict.repeated_fact_id:
+                    store.said_again(verdict.repeated_fact_id, fact_dict.get("source_turn_id"), user_id, fact_channel)
                 res.skipped_duplicates += 1
                 metrics.duplicates_skipped += 1
                 metrics.semantic_duplicates_skipped += 1
@@ -1567,6 +1601,8 @@ async def _store_facts_with_verification(
             if verdict is not None and verdict.has_contradiction and verdict.contradicting_fact_id not in settled:
                 res.contradictions_found += 1
                 metrics.contradictions_found += 1
+                if store.said_later(verdict.contradicting_fact_id, user_id, said_at):
+                    verdict = verdict.model_copy(update={"resolution": "prefer_old"})
                 action = _handle_contradiction(fact_memory, store, fact_dict, verdict, user_id, fact_channel)
                 if action == "skipped":
                     res.skipped_contradictions += 1
@@ -1702,11 +1738,15 @@ async def _consolidate_user_conversation(
     if roster:
         _ensure_agent_entities(store, memory_cache, user_id, roster)
 
-    # Filter turns by relevance and extract entities/facts
+    # Filter turns by relevance and extract entities/facts. A specialist's report is stored
+    # among the user's turns, and nobody said it: it counts as read, with nothing learned.
+    reports = [turn["id"] for turn in turns if is_report(turn.get("id"))]
     extracted = await _extract_from_conversation(
-        turns, memory, store, extraction_service, user_id, channel,
+        [turn for turn in turns if turn.get("id") not in reports],
+        memory, store, extraction_service, user_id, channel,
         conv_id, metrics, errors, roster=roster, default_agent_id=agent_id,
     )
+    extracted.processed_turn_ids.extend(reports)
     if extracted.extraction_failed:
         # Said once a conversation, for whoever started the run. Those turns are tried again.
         errors.append(f"extraction:{conv_id}:{extracted.extraction_failed}")
@@ -1761,10 +1801,14 @@ async def _consolidate_user_conversation(
     # lands in that agent's self channel, the rest in the active channel. (agent_id
     # and roster were resolved above.)
     route = _make_subject_router(memory_cache, user_id, channel, agent_id)
+    times = {turn.get("id"): _said_at(turn) for turn in turns}
+    for fact in extracted.facts:
+        fact["said_at"] = times.get(fact.get("source_turn_id"))
     fact_result = await _store_facts_with_verification(
         store, route, extraction_service, extracted.facts, entity_map,
         user_id, channel, conv_id, metrics, errors,
     )
+    store.drop_what_is_known_again(user_id)
 
     rel_count = _link_facts_and_relationships(
         store, conv_id, fact_result.stored_fact_ids, extracted.relationships,
@@ -1946,7 +1990,7 @@ async def _consolidate_assistant_conversation(
             fact_memory, fact_channel = route(fact_dict)
             fact_entity_map = entity_maps.setdefault(fact_channel, {})
 
-            if _is_duplicate_fact(store, claim, user_id, fact_channel):
+            if _known_word_for_word(store, claim, user_id, fact_channel):
                 continue
 
             entity_ids = _resolve_fact_entity_ids(
@@ -2567,7 +2611,7 @@ def promote_to_global() -> dict[str, Any]:
                         existing["id"], record["confidence"], source_channel, user_id=owner,
                     )
                     facts_updated += 1
-            else:
+            elif not store.out_of_use_since(record["id"], record["said_at"], user_id=owner):
                 # Create new fact in _global
                 new_id = str(uuid4())
                 store.create_global_fact(
@@ -2639,7 +2683,8 @@ def reset_consolidation(delete_memories: bool = False) -> dict[str, Any]:
 
     Args:
         delete_memories: If True, also delete all entities, facts, and relationships
-                        (but keep turns/conversations for their embeddings)
+                        (but keep turns/conversations for their embeddings, and what
+                        the user has had forgotten, so that it is not learned again)
 
     Returns:
         Dictionary with reset metrics

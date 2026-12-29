@@ -73,7 +73,7 @@ class ToolLoopResult:
     provider_cost: float = 0.0
     reasoning_tokens: int = 0
     tool_turns_data: list[dict] = field(default_factory=list)
-    # Mid-turn steers folded in (for persistence). Each: {content, round,
+    # Mid-turn steers folded in (for persistence). Each: {content, at, round,
     # after_tools, phase} where phase is "tool_boundary" or "would_end".
     steers: list[dict] = field(default_factory=list)
     # Background work-order reports folded in (`delegate_start`, for
@@ -1701,10 +1701,10 @@ async def _run_tool_loop(
                 folded = parse_output(round_content).content.strip() if round_content else ""
                 if folded:
                     messages.append(Message(role=MessageRole.ASSISTANT, content=folded))
-                for sm in steer_msgs:
+                for sm, at in steer_msgs:
                     messages.append(Message(role=MessageRole.USER, content=sm))
                     result.steers.append({
-                        "content": sm, "round": tool_round,
+                        "content": sm, "round": tool_round, "at": at,
                         "after_tools": [], "phase": "would_end",
                     })
                 emit_status("thinking")
@@ -1966,10 +1966,10 @@ async def _run_tool_loop(
         # Fold any mid-turn steer messages in as a fresh user turn at this safe
         # boundary so the next round responds to them (queued live-steering).
         round_tool_names = [tc.name for tc in round_tool_calls]
-        for sm in drain_steer_messages():
+        for sm, at in drain_steer_messages():
             messages.append(Message(role=MessageRole.USER, content=sm))
             result.steers.append({
-                "content": sm, "round": tool_round,
+                "content": sm, "round": tool_round, "at": at,
                 "after_tools": round_tool_names, "phase": "tool_boundary",
             })
 

@@ -90,6 +90,10 @@ often they're accessed) that feed reranking. When you correct the agent — *"no
 supersedes the stale fact instead of piling on a contradiction. See the
 [consolidation flow](../architecture/system-design.md#memory-consolidation).
 
+**The newest word counts.** Say that the meeting is on Tuesday, later that it's on Wednesday, and in
+the end that it's on Tuesday after all: memory ends on Tuesday. It goes by when you said something, so an
+older chat that is read later changes nothing.
+
 Short messages count too: "I'm vegan" is learned, "thanks" is not. If the embedding model can't be
 reached, the pass reads nothing, and your messages wait for the next one.
 
@@ -102,7 +106,8 @@ conversations.
 The **Memory drawer** is the window into everything the agent has stored — browse entities and
 their subgraphs, facts filtered by confidence, learned strategies, and per-channel counts. The list of
 facts shows those in use. Its filter leads to the ones that were replaced or forgotten: a replaced fact
-says what took its place, and **Remember** brings a forgotten one back.
+says what took its place, and **Remember** brings a forgotten one back. Forgetting covers what you have
+said so far: a forgotten fact isn't learned again from older messages. If you mention it later, it can be.
 
 Memory is also **portable.** Export all of it to a single JSON envelope and re-import it
 elsewhere — for backups, moving between instances, or hand-editing and pushing changes back:

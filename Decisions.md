@@ -186,12 +186,15 @@ check (`check_contradictions`) can tell: another day is as near to a sentence as
 are, and any two facts about one person are near. So vectors, shared entities and time marks only
 choose what the check is shown. A fact goes out of use when the check says that a new one contradicts
 it, when extraction names it as the one refined, when the user corrects it, or when it is forgotten.
-A new fact is left out when memory has it word for word (a replaced or forgotten fact counts), when
-the check says that the known one stands, and when it is nearly the same as a known one and the check
-calls it a repetition or can't be had.
+A new fact is left out when memory has it word for word, when the check says that the known one
+stands, and when it is nearly the same as a known one and the check calls it a repetition or can't be
+had.
+**The newest word counts.** A fact is as new as the last message that says it, whenever a pass reads
+it. What was replaced or forgotten speaks against a claim only if the claim is from before that, and
+no claim takes the place of one that was said after it. An agent's own statement brings nothing back.
 *A shortcut that spared "current" facts the check left one of eleven unrelated facts in use (removed
 in v0.21.358).*
-**Guard:** `FactsSideBySideTest` (`tests_memory.py`).
+**Guard:** `FactsSideBySideTest`, `NewestWordCountsTest` (`tests_memory.py`).
 
 ## Decisions
 

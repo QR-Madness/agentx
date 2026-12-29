@@ -233,7 +233,8 @@ extraction:
     KNOWN FACTS (already stored — do NOT re-extract; only emit NEW or REFINED claims):
     {known_facts}
 
-    ALREADY EXTRACTED FACTS FROM THIS CONVERSATION (do NOT re-extract these):
+    ALREADY EXTRACTED FACTS FROM THIS CONVERSATION (do NOT re-extract these, except one that the
+    user goes back to here after saying otherwise):
     {registry_facts}
 
     STEP 1 — RELEVANCE CHECK
@@ -279,7 +280,8 @@ extraction:
 
     SOURCE TURN
     Every fact carries "source_turn": the [Tn] number of the turn where it was
-    stated. A fact synthesized from several turns uses the turn that completes it.
+    stated. A fact synthesized from several turns uses the turn that completes it, and
+    one that several turns state uses the last of them.
 
     NEGATION
     Negation must be explicit in the claim — never emit the positive form for a denial.

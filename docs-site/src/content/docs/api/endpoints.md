@@ -1594,7 +1594,7 @@ Clears consolidated timestamps from all conversations, allowing reprocessing.
 {"delete_memories": true}
 ```
 
-When `delete_memories` is true, also deletes all entities, facts, and strategies. Useful when extraction logic has changed.
+When `delete_memories` is true, also deletes all entities, facts, and strategies. Useful when extraction logic has changed. Forgotten facts stay on record, with the facts that they had replaced: the messages are read again, and would bring both back.
 
 ### Export Memory
 

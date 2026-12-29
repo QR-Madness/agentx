@@ -28,6 +28,12 @@ def _prefix_trigger(trigger: str) -> str:
     return f"When {t}"
 
 
+def is_report(turn_id: Any) -> bool:
+    """Whether a turn is a specialist's report (`streaming.persistence.build_work_order_report_turns`):
+    it is stored among the user's turns, and the user said none of it."""
+    return "user-wo-report" in str(turn_id)
+
+
 def compute_claim_hash(claim: str) -> str:
     """
     Compute a hash of the normalized claim for duplicate detection.

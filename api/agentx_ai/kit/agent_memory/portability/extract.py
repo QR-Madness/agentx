@@ -28,7 +28,8 @@ grace window).
 
 While an extract runs, its channels are **consolidation-frozen** via Redis keys
 (``extract_freeze:{user_id}:{channel}``), so that a sweep does not write to them
-mid-extract and have it refused. Deeper write-freezes (``store_turn``) are deliberately
+mid-extract and have it refused. A fact that is shared with another channel can still
+be replaced from there: then the extract is refused, and nothing is deleted. Deeper write-freezes (``store_turn``) are deliberately
 deferred — see ``todo/backlog/cores.md``.
 
 The verify step is envelope-agnostic on purpose: it compares whatever families the

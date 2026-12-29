@@ -211,7 +211,7 @@ class ChatRunStore:
             if not client.exists(_state_key(run_id)):
                 return False
             key = _queue_key(run_id)
-            client.rpush(key, message)
+            client.rpush(key, json.dumps({"content": message, "at": datetime.now(UTC).isoformat()}))
             # Keep only the most recent STEER_MAXLEN pending messages.
             client.ltrim(key, -STEER_MAXLEN, -1)
             client.expire(key, RUN_TTL_SECONDS)
@@ -220,8 +220,9 @@ class ChatRunStore:
             logger.warning(f"chat_run push_steer failed: {e}")
             return False
 
-    def drain_steer(self, run_id: str) -> list[str]:
-        """Atomically read + clear the run's pending steer messages (in order)."""
+    def drain_steer(self, run_id: str) -> list[tuple[str, datetime]]:
+        """Atomically read + clear the run's pending steer messages (in order), each with
+        the time it came in."""
         try:
             client = _redis()
             key = _queue_key(run_id)
@@ -229,7 +230,8 @@ class ChatRunStore:
             pipe.lrange(key, 0, -1)
             pipe.delete(key)
             items, _ = pipe.execute()
-            return [_decode(m) for m in items]
+            steers = [json.loads(_decode(m)) for m in items]
+            return [(steer["content"], datetime.fromisoformat(steer["at"])) for steer in steers]
         except Exception as e:
             logger.warning(f"chat_run drain_steer failed: {e}")
             return []

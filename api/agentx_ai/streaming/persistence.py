@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -49,7 +50,10 @@ def build_user_turn(
     *,
     turn_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    said_at: datetime | None = None,
 ):
+    """Build the user's Turn. `said_at` is when the message came in. The turn is stored once the
+    answer is there, and what happened in between came after the message."""
     from ..kit.agent_memory.models import Turn
 
     return Turn(
@@ -59,7 +63,13 @@ def build_user_turn(
         content=content,
         index=index,
         metadata=metadata or {},
+        **_at(said_at),
     )
+
+
+def _at(said_at: datetime | None) -> dict[str, Any]:
+    """The time of a turn, where it is known. Without one a turn is as old as its record."""
+    return {"timestamp": said_at} if said_at else {}
 
 
 def build_tool_turns(
@@ -118,7 +128,8 @@ def build_steer_turns(
     """Build `user` Turns for mid-turn steers, carrying a procedural-ready marker.
 
     Each steer records which round/tools it followed so a future consolidation job
-    can mine user-intervention patterns ("redirected after web_search in round 2").
+    can mine user-intervention patterns ("redirected after web_search in round 2"),
+    and when it came in (``at``), which is the time of its turn.
     The steered agent is recorded in metadata (a user turn has no producing agent,
     so `Turn.agent_id` stays None).
     """
@@ -144,6 +155,7 @@ def build_steer_turns(
                 content=s.get("content", ""),
                 index=start_index + offset,
                 metadata=metadata,
+                **_at(s.get("at")),
             )
         )
     return turns

@@ -30,7 +30,7 @@ from pathlib import Path
 from collections.abc import Callable, Sequence
 from typing import Any
 from unittest import skipUnless
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from uuid import uuid4
 from zlib import crc32
 
@@ -1215,7 +1215,7 @@ class ConsolidationPipelineTest(TestCase):
              patch.object(mod, '_batch_store_entities', return_value=1), \
              patch.object(mod, '_batch_store_relationships', return_value=0), \
              patch.object(mod, '_require_embedder'), \
-             patch.object(mod, '_is_duplicate_fact', return_value=is_duplicate), \
+             patch.object(mod, '_known_word_for_word', return_value={"id": "known", "in_use": True} if is_duplicate else None), \
              patch.object(mod, '_nearly_the_same', return_value=[]), \
              patch.object(mod, '_get_contradiction_candidates', return_value=[]):
             result = asyncio.run(consolidate_episodic_to_semantic())
@@ -2519,7 +2519,7 @@ class ConsolidationCorrectionHandlerTest(TestCase):
             is_correction=True, original_claim="   ", corrected_claim="The committee meets on Thursdays",
         )
         handled = consolidation_jobs_module._handle_user_correction(
-            MagicMock(), store, correction, "user-123", "_default",
+            MagicMock(), store, correction, "user-123", "_default", {},
         )
         self.assertFalse(handled)
         store.facts_containing.assert_not_called()
@@ -9695,11 +9695,12 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
         self.assertTrue(result["errors"][0].startswith("entity:Nara:"))
 
     def test_fact_promotion_leaves_a_stronger_global_copy_alone(self):
+        said_at = datetime.now(UTC)
         facts = [
             {"id": "f1", "user_id": "u1", "claim": "Kyoto was the capital", "confidence": 0.7,
-             "access_count": 3, "source": "inferred", "source_channel": "proj"},
+             "access_count": 3, "source": "inferred", "source_channel": "proj", "said_at": said_at},
             {"id": "f2", "user_id": "u1", "claim": "Nara came first", "confidence": 0.9,
-             "access_count": 4, "source": "stated", "source_channel": "proj"},
+             "access_count": 4, "source": "stated", "source_channel": "proj", "said_at": said_at},
         ]
         copies = {("Kyoto was the capital", "u1"): {"id": "g1", "confidence": 0.8}}
 
@@ -9709,11 +9710,13 @@ class ConsolidationJobsUseTheStoreTest(TestCase):
         with patch(f'{self.CU}.promotable_entities', return_value=[]), \
              patch(f'{self.CU}.promotable_facts', return_value=facts), \
              patch(f'{self.CU}.global_fact_with_claim', side_effect=stronger), \
+             patch(f'{self.CU}.out_of_use_since', return_value=False) as gone, \
              patch(f'{self.CU}.raise_promoted_fact') as raise_fact, \
              patch(f'{self.CU}.create_global_fact') as create_fact, \
              patch('agentx_ai.kit.agent_memory.audit.MemoryAuditLogger', return_value=audit):
             result = promote_to_global()
         raise_fact.assert_not_called()
+        gone.assert_called_once_with("f2", said_at, user_id="u1")
         _, *created = create_fact.call_args.args
         self.assertEqual(created, ["Nara came first", 0.9, "stated", "proj"])
         self.assertEqual(create_fact.call_args.kwargs, {"user_id": "u1", "source_id": "f2"})
@@ -10422,7 +10425,7 @@ class EpisodicContractTest(TestCase):
             "A note kept for every project.", "And who chairs it?",
             "On Tuesdays, in the east room.", "When does the committee meet?",
         ])
-        self.assertEqual(set(recent[0]), {"content", "role", "timestamp", "channel", "conversation_id"})
+        self.assertEqual(set(recent[0]), {"id", "content", "role", "timestamp", "channel", "conversation_id"})
         only_global = self.episodic.get_recent_turns(self.ada, hours=24, limit=10, channel="_global")
         self.assertEqual([t["content"] for t in only_global], ["A note kept for every project."])
         self.assertEqual(len(self.episodic.get_recent_turns(self.ada, hours=24, limit=2)), 2)
@@ -11765,6 +11768,21 @@ class SemanticContractTest(TestCase):
         self.assertEqual(ids([f"nobody-{self.tag}", self.room.id, self.chair.id], 10), room_then_chair)
         self.assertEqual(ids(room_first, 0), [])
 
+    def test_replacing_a_shared_fact_leaves_the_rest_of_the_record_alone(self):
+        """A copy that went out of use before stays as it is, and what every chat knows by then is not stored twice."""
+        tuesdays, wednesdays, mondays = (f"The committee meets on {day} {self.tag}" for day in ("Tuesdays", "Wednesdays", "Mondays"))
+        replaced, forgotten = self._fact(tuesdays), self._fact(tuesdays, channel=f"minutes-{self.tag}")
+        by = self.semantic.supersede_fact(replaced.id, Fact(claim=wednesdays, source="extraction"), self.ada, channel=self.channel)
+        self.semantic.forget_fact(forgotten.id, self.ada, channel=f"minutes-{self.tag}")
+        shared = self._fact(tuesdays, channel="_global")
+        self._fact(mondays, channel="_global")
+        self.semantic.supersede_fact(shared.id, Fact(claim=mondays, source="extraction"), self.ada, channel=self.channel)
+        states = [self.semantic.get_fact_by_id(fact.id, self.ada) for fact in (replaced, forgotten, shared)]
+        self.assertEqual([fact["state"] for fact in states], ["replaced", "forgotten", "replaced"])
+        self.assertEqual((states[0]["superseded_by_id"], states[1]["superseded_at"]), (by.id, None))
+        self.assertEqual(self._rows(self.ada, "SELECT channel, count(*) FROM memory_facts WHERE claim = :claim GROUP BY channel ORDER BY channel", claim=mondays),
+                         sorted([("_global", 1), (self.channel, 1)]))
+
     def test_the_salient_core_is_the_most_salient_current_facts_and_entities(self):
         self._cast()
         high = self._fact("She prefers mornings", salience=0.9)
@@ -11923,14 +11941,13 @@ class SemanticContractTest(TestCase):
         self.assertEqual([self.semantic.bring_back_fact(fact, self.ada) for fact in (tea.id, tuesdays.id, tea.id, "no-such-fact")], [True, True, False, False])
         self.assertEqual([self.semantic.get_fact_by_id(fact.id, self.ada)["state"] for fact in (tea, tuesdays)], ["in_use", "replaced"])
 
-    def test_the_page_of_an_entity_shows_the_facts_in_use(self):
-        """Asked for that. The learning pass is shown all of them."""
+    def test_an_entity_comes_with_the_facts_in_use_about_it(self):
+        """On its page, and for the learning pass, whose model is told not to learn again what it is shown."""
         self._cast()
         kept, forgotten = (self._fact(claim, about=(self.chair,)) for claim in ("Ada Lovelace was born in spring", "Ada Lovelace likes tea"))
         self.semantic.forget_fact(forgotten.id, self.ada, channel=self.channel)
-        def shown(**more) -> set[str]:
-            return {fact["id"] for fact in self.semantic.get_entity_facts_and_relationships(self.chair.id, self.ada, **more)["facts"]}
-        self.assertEqual((shown(in_use=True), shown()), ({kept.id}, {kept.id, forgotten.id}))
+        shown = self.semantic.get_entity_facts_and_relationships(self.chair.id, self.ada)["facts"]
+        self.assertEqual([fact["id"] for fact in shown], [kept.id])
 
     def test_facts_are_listed_by_confidence_with_the_entities_they_are_about(self):
         self._cast()
@@ -13024,19 +13041,94 @@ class ConsolidationContractTest(TestCase):
         hers = self._fact("The clerk keeps the minutes", axis=63, user=self.grace)
         with self.open_store() as store:
             def held(fact: Fact, channel: str | None = None) -> bool:
-                return store.fact_with_hash_exists(self.ada, channel or self.channel, fact.claim_hash)
+                return store.fact_with_hash(self.ada, channel or self.channel, fact.claim_hash)
 
             self.assertTrue(held(here))
             self.assertTrue(held(shared))  # `_global` is always in reach
             self.assertFalse(held(elsewhere))
             self.assertTrue(held(elsewhere, channel="somewhere-else"))
             self.assertFalse(held(hers))  # another user's fact
-            self.assertFalse(store.fact_with_hash_exists(self.ada, self.channel, "0" * 16))
+            self.assertFalse(store.fact_with_hash(self.ada, self.channel, "0" * 16))
             # Superseded or forgotten, the claim is still held: it is not stored afresh.
             self._replace(here, "The committee meets on Thursdays", axis=64)
             self.semantic.forget_fact(shared.id, self.ada, channel="_global")
             self.assertTrue(held(here))
             self.assertTrue(held(shared))
+
+    def test_a_fact_that_went_out_of_use_counts_against_what_was_said_before_that(self):
+        said, later = datetime.now(UTC) - timedelta(minutes=5), datetime.now(UTC) + timedelta(minutes=5)
+        forgotten, replaced, held = (self._fact(claim, axis=axis) for claim, axis in (
+            ("The archive closes at noon", 61), ("The committee meets on Tuesdays", 60), ("The clerk keeps the minutes", 63)))
+        legacy = Fact(claim="the annex is cold", source="extraction", embedding=self._direction(65))
+        legacy.claim_hash = None
+        self.semantic.store_fact(legacy, user_id=self.ada, channel=self.channel)
+        for fact in (forgotten, legacy):
+            self.semantic.forget_fact(fact.id, self.ada, channel=self.channel)
+        self._replace(replaced, "The committee meets on Thursdays", axis=64)
+        with self.open_store() as store:
+            def counts(fact: Fact) -> list[bool]:
+                return [store.fact_with_hash(self.ada, self.channel, fact.claim_hash, at) is not None for at in (said, later, None)]
+
+            self.assertEqual([counts(fact) for fact in (forgotten, replaced, held)], [[True, False, True], [True, False, True], [True, True, True]])
+            at = self.semantic.get_fact_by_id(forgotten.id, self.ada)["forgotten_at"]
+            self.assertEqual(store.fact_with_hash(self.ada, self.channel, forgotten.claim_hash, datetime.fromisoformat(at)), {"id": forgotten.id, "in_use": False})
+            self.assertEqual(store.fact_with_hash(self.ada, self.channel, held.claim_hash, said), {"id": held.id, "in_use": True})
+            self.assertEqual([store.legacy_fact_with_claim(self.ada, self.channel, legacy.claim, at) is not None for at in (said, later, None)], [True, False, True])
+            self.assertEqual([len(store.similar_facts(self._direction(61), self.ada, self.channel, 0.9, 3, forgotten=True, said_at=at))
+                              for at in (said, later, None)], [1, 0, 1])
+            # A fact with no message is as old as its record.
+            self.assertEqual([store.said_later(held.id, self.ada, at) for at in (said, later, None)], [True, False, False])
+            self.assertEqual([store.said_later(held.id, self.grace, said), store.said_later("no-such-fact", self.ada, said)], [False, False])
+            stored = datetime.fromisoformat(self.semantic.get_fact_by_id(held.id, self.ada)["created_at"])
+            self.assertFalse(store.said_later(held.id, self.ada, stored))  # at the same time is not later
+            # Of two in the same words the one in use counts.
+            again = self._fact(forgotten.claim, axis=61)
+            self.assertEqual(store.fact_with_hash(self.ada, self.channel, forgotten.claim_hash, said), {"id": again.id, "in_use": True})
+
+    def test_a_fact_that_is_said_again_moves_to_the_later_message(self):
+        """With its copies, where the channel shares them. An agent's own word is never the user's."""
+        first, second = self._turns("user", "user")
+        claim, project = "The clerk keeps the minutes", f"_project_{self.tag}"
+        with self.scope.user_scope(self.ada) as session:
+            for turn, minutes in ((first, -60), (second, 1)):
+                session.execute(text("UPDATE memory_turns SET timestamp = NOW() + make_interval(mins => :minutes) WHERE id = :id"), {"id": turn.id, "minutes": minutes})
+        said_here = {channel: self._fact(claim, axis=63, channel=channel, source_turn_id=first.id) for channel in (self.channel, "_global", project)}
+        noted = Fact(claim=claim, source="self_extraction", embedding=self._direction(63))
+        self.semantic.store_fact(noted, user_id=self.ada, channel="_self_clerk")
+
+        def sources() -> list[str | None]:
+            facts = [self.semantic.get_fact_by_id(fact.id, self.ada) for fact in (*said_here.values(), noted)]
+            return [fact["source_turn_id"] for fact in facts]
+
+        with self.open_store() as store:
+            store.said_again(said_here["_global"].id, second.id, self.grace, self.channel)
+            store.said_again(said_here["_global"].id, None, self.ada, self.channel)
+            self.assertEqual(sources(), [first.id] * 3 + [None])
+            store.said_again(said_here["_global"].id, second.id, self.ada, self.channel)
+            self.assertEqual(sources(), [second.id, second.id, first.id, None])
+            store.said_again(said_here["_global"].id, first.id, self.ada, self.channel)  # an older one, read late
+            self.assertEqual(sources(), [second.id, second.id, first.id, None])
+            store.said_again(said_here[project].id, second.id, self.ada, project)
+            self.assertEqual(sources(), [second.id] * 3 + [None])
+
+    def test_what_is_known_again_goes_off_the_forgotten_record(self):
+        """If it was learned since, in the same channel. What it had replaced is then replaced by the new one."""
+        old = self._fact("The committee meets on Tuesdays", axis=60)
+        gone = self._replace(old, "The committee meets on Thursdays", axis=61)
+        kept = [self._fact("The archive closes at noon", axis=62), self._fact("The clerk keeps the minutes", axis=63)]
+        double = self._fact(kept[0].claim, axis=62)  # from before the forgetting
+        self._fact(kept[1].claim, axis=63, channel="somewhere-else")
+        for fact in (gone, *kept):
+            self.semantic.forget_fact(fact.id, self.ada, channel=self.channel)
+        with self.scope.user_scope(self.ada) as session:  # only this one, whatever says the same
+            session.execute(text("UPDATE memory_facts SET forgotten_at = NULL WHERE id <> ALL(:ids)"), {"ids": [gone.id, *(fact.id for fact in kept)]})
+            session.execute(text("UPDATE memory_facts SET created_at = NOW() + interval '1 minute' WHERE channel = 'somewhere-else'"))
+        again = self._fact(gone.claim, axis=61)
+        with self.open_store() as store:
+            store.drop_what_is_known_again(self.ada)
+        self.assertIsNone(self.semantic.get_fact_by_id(gone.id, self.ada))
+        self.assertEqual(self.semantic.get_fact_by_id(old.id, self.ada)["superseded_by_id"], again.id)
+        self.assertEqual([self.semantic.get_fact_by_id(fact.id, self.ada)["state"] for fact in (*kept, double)], ["forgotten", "forgotten", "in_use"])
 
     def test_a_fact_without_a_hash_is_found_by_its_claim(self):
         legacy = Fact(claim="  The Clerk keeps the minutes ", source="extraction", embedding=self._direction(65))
@@ -13045,12 +13137,12 @@ class ConsolidationContractTest(TestCase):
         self._fact("The chair opens the meeting", axis=66)
         claim = "the clerk keeps the minutes"
         with self.open_store() as store:
-            self.assertTrue(store.legacy_fact_with_claim_exists(self.ada, self.channel, claim))
-            self.assertFalse(store.legacy_fact_with_claim_exists(self.ada, "somewhere-else", claim))
-            self.assertFalse(store.legacy_fact_with_claim_exists(self.grace, self.channel, claim))
+            self.assertTrue(store.legacy_fact_with_claim(self.ada, self.channel, claim))
+            self.assertFalse(store.legacy_fact_with_claim(self.ada, "somewhere-else", claim))
+            self.assertFalse(store.legacy_fact_with_claim(self.grace, self.channel, claim))
             # A fact that has a hash is the hash check's to find.
             self.assertFalse(
-                store.legacy_fact_with_claim_exists(self.ada, self.channel, "the chair opens the meeting"),
+                store.legacy_fact_with_claim(self.ada, self.channel, "the chair opens the meeting"),
             )
 
     def test_a_near_fact_may_be_repeated_and_a_distant_one_may_not(self):
@@ -13269,8 +13361,8 @@ class ConsolidationContractTest(TestCase):
         entity = Entity(name="Whose is this?", type="Concept")
         with self.open_store() as store:
             calls = (
-                lambda: store.fact_with_hash_exists("", self.channel, "h"),
-                lambda: store.legacy_fact_with_claim_exists("", self.channel, "a claim"),
+                lambda: store.fact_with_hash("", self.channel, "h"),
+                lambda: store.legacy_fact_with_claim("", self.channel, "a claim"),
                 lambda: store.facts_about_entities(["someone"], "", self.channel, 5),
                 lambda: store.similar_facts(vector, "", self.channel, 0.5, 5),
                 lambda: store.recent_facts("", self.channel, 5),
@@ -13338,7 +13430,7 @@ class ConsolidationContractTest(TestCase):
         self.semantic.forget_fact(fact.id, self.ada, channel=self.channel)
         vector = self._direction(91)
         with self.open_store() as store:
-            self.assertTrue(store.fact_with_hash_exists(self.ada, self.channel, fact.claim_hash))
+            self.assertTrue(store.fact_with_hash(self.ada, self.channel, fact.claim_hash))
             self.assertEqual([row["id"] for row in store.similar_facts(vector, self.ada, self.channel, 0.92, 3, forgotten=True)], [fact.id])
             about = store.facts_about_entities(["east room"], self.ada, self.channel, 10)
             self.assertEqual([row["id"] for row in about], [kept.id])
@@ -13708,8 +13800,13 @@ class LearningPassTestCase(TestCase):
             session.execute(text("DELETE FROM conversation_logs WHERE user_id = :user"), {"user": user_id})
 
     def _known(self, claim: str, channel: str | None = None, user: str | None = None, **values) -> str:
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
         fact = Fact(claim=claim, embedding=self._vector(claim), **{"source": "extraction", **values})
         self.memory.semantic.store_fact(fact, user_id=user or self.user, channel=channel or self.channel)
+        with user_scope(user or self.user) as session:
+            session.execute(text("UPDATE memory_facts SET created_at = COALESCE(:at, created_at) WHERE id = :id"),
+                            {"at": values.get("created_at"), "id": fact.id})
         return fact.id
 
     def _facts(self, field: str = "salience") -> dict[str, Any]:
@@ -13721,38 +13818,41 @@ class LearningPassTestCase(TestCase):
                 f"SELECT claim, {field} FROM memory_facts "  # noqa: S608 — a constant of the test
                 "WHERE superseded_at IS NULL AND forgotten_at IS NULL ORDER BY created_at, id")))
 
-    def _said(self, *turns: tuple) -> list[Turn]:
-        """Store an exchange: each turn is its role, its text and what is noted with it."""
-        stored = [Turn(conversation_id=self.conversation, index=0, role=role, content=content, metadata=noted,
+    def _said(self, *turns: tuple, at: datetime | None = None, channel: str | None = None) -> list[Turn]:
+        """Store an exchange: each turn is its role, its text and what is noted with it. `at` is when it was said (now)."""
+        stored = [Turn(conversation_id=self.conversation, index=0, role=role, content=content, metadata=noted, timestamp=at or datetime.now(UTC),
+                       id=f"{self.conversation}-{uuid4().hex}-{'user-wo-report' if 'work_order_report' in noted else role}",
                        agent_id=self.agent if role == "assistant" else None) for role, content, noted in turns]
-        return self.memory.episodic.store_turns(stored, user_id=self.user, channel=self.channel, agent_id=self.agent)
+        return self.memory.episodic.store_turns(stored, user_id=self.user, channel=channel or self.channel, agent_id=self.agent)
 
-    def _learn(self, finds: dict[str, list[str]], *, weigh: Any = None, **settings) -> list[str]:
-        """One pass, with a model that finds these claims in these messages, each a present fact, and judges each
-        next to the known ones as `weigh` says (by default: nothing to do with each other). Returns what it was shown."""
+    def _learn(self, finds: dict[str, list[Any]], *, weigh: Any = None, **settings) -> list[str]:
+        """One pass, with a model that finds these claims in these messages, each a present fact unless it says more, and judges
+        each next to the known ones as `weigh` says (by default: nothing to do with each other). Returns what it was shown."""
         shown = self._stand_in_model(finds, weigh)
         self.assertEqual(self._sweep(**settings)["errors"], [])
         return shown
 
-    def _stand_in_model(self, finds: dict[str, list[str]], weigh: Any = None) -> list[str]:
+    def _stand_in_model(self, finds: dict[str, list[Any]], weigh: Any = None) -> list[str]:
         """Put the model of `_learn` in place. Returns the list that it fills with what it is shown."""
         from agentx_ai.kit.agent_memory.extraction.service import CombinedExtractionResult
 
         shown: list[str] = []
 
-        def found(contents: list[str], **more) -> CombinedExtractionResult:
-            shown.extend(contents)
-            claims = [claim for content in contents for claim in finds.get(content, [])]
-            facts = [{"claim": claim, "confidence": 0.9, "temporal_context": "current", **more} for claim in claims]
-            return CombinedExtractionResult(is_relevant=bool(claims), success=True, facts=facts)
+        def found(turns: list[dict[str, Any]], **more) -> CombinedExtractionResult:
+            shown.extend(turn["content"] for turn in turns)
+            facts = [{"confidence": 0.9, "temporal_context": "current", "source_turn_id": turn["turn_id"], **more,
+                      **({"claim": claim} if isinstance(claim, str) else claim)}
+                     for turn in turns for claim in finds.get(turn["content"], [])]
+            return CombinedExtractionResult(is_relevant=bool(facts), success=True, facts=facts)
 
         self.model = MagicMock()
         self.model.is_heuristic_skip.side_effect = ExtractionService.is_heuristic_skip
         self.model.check_correction = AsyncMock(return_value=MagicMock(is_correction=False))
-        self.model.check_relevance_and_extract_window = AsyncMock(side_effect=lambda turns, **_: found([turn["content"] for turn in turns]))
-        self.model.check_relevance_and_extract = AsyncMock(
-            side_effect=lambda content, **_: found([] if ExtractionService.is_heuristic_skip(content) else [content]))
-        self.model.check_relevance_and_extract_assistant = AsyncMock(side_effect=lambda content, **_: found([content], subject="user"))
+        self.model.check_relevance_and_extract_window = AsyncMock(side_effect=lambda turns, **_: found(turns))
+        self.model.check_relevance_and_extract = AsyncMock(side_effect=lambda content, source_turn_id, **_: found(
+            [] if ExtractionService.is_heuristic_skip(content) else [{"content": content, "turn_id": source_turn_id}]))
+        self.model.check_relevance_and_extract_assistant = AsyncMock(
+            side_effect=lambda content, source_turn_id, **_: found([{"content": content, "turn_id": source_turn_id}], subject="user"))
         self.model.check_contradictions = AsyncMock(side_effect=weigh or (lambda *_, **__: ContradictionResult()))
         return shown
 
@@ -14065,12 +14165,13 @@ class FactsSideBySideTest(LearningPassTestCase):
                 self.assertEqual(set(self._facts("temporal_context").values()), {"current"})
 
     def _beside(self, verdict: ContradictionResult | None, *, forgotten: bool = False, **settings) -> list[str]:
-        """What is in use after the pass found the other day, when the model judges the two days like this. Its `*` stands for the known fact."""
+        """What is in use after the pass found the other day, when the model judges the two days like this. Its `*` stands for the known fact.
+        With `forgotten` the user has had that one forgotten since the message."""
         self._wipe(self.user)
         self.old = self._known(self.TUESDAYS)
+        self._said(("user", self.MESSAGE, {}))
         if forgotten:
             self.memory.forget_fact(self.old)
-        self._said(("user", self.MESSAGE, {}))
         if verdict is not None:
             named = {field: self.old for field in ("repeated_fact_id", "contradicting_fact_id") if getattr(verdict, field) == "*"}
             verdict = verdict.model_copy(update=named)
@@ -14110,8 +14211,8 @@ class FactsSideBySideTest(LearningPassTestCase):
         self._learn({self.MESSAGE: [self.MONDAYS]}, weigh=lambda *_, **__: ContradictionResult(repeated_fact_id=related))
         self.assertEqual(list(self._facts()), ["The committee has twelve members", self.MONDAYS])
 
-    def test_a_forgotten_fact_does_not_come_back_in_other_words(self):
-        """And it does not stand in the way of another value: there is nothing left in it to contradict."""
+    def test_what_was_said_before_a_forgetting_does_not_bring_it_back_in_other_words(self):
+        """And the forgotten fact does not stand in the way of another value: there is nothing left in it to contradict."""
         clash = {"has_contradiction": True, "contradicting_fact_id": "*"}
         for title, verdict, in_use in (
             ("the same", ContradictionResult(repeated_fact_id="*"), []),
@@ -14132,6 +14233,266 @@ class FactsSideBySideTest(LearningPassTestCase):
         self._learn({self.MESSAGE: [self.MONDAYS]}, contradiction_max_candidates=2)
         shown = [fact["claim"] for fact in self.model.check_contradictions.await_args.args[1]]
         self.assertEqual((shown[0], len(shown)), (self.TUESDAYS, 2))
+
+
+class SpecialistsReportTest(LearningPassTestCase):
+    """A specialist's report is stored among the user's turns. The user has said none of it."""
+
+    REPORT = "[Work Order Report] The committee is dissolved."
+
+    def test_nothing_is_learned_from_it(self):
+        """It counts as read."""
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+
+        for more in ([("user", "Ask Bo to look into it.", {})], []):
+            for windowing in (True, False):
+                with self.subTest(alone=not more, windowing=windowing):
+                    self._said(*more, ("user", self.REPORT, {"work_order_report": True}))
+                    shown = self._learn({self.REPORT: ["The committee is dissolved"]}, extraction_windowing_enabled=windowing)
+                    self.assertEqual((shown, self._facts()), ([content for _, content, _ in more], {}))
+                    self.assertEqual(CrossUserStore().pending_user_conversations(self.conversation), [])  # nothing is left to read
+
+    def test_the_recap_does_not_take_it_for_the_users_words(self):
+        from agentx_ai.kit.agent_memory import recap
+
+        self.addCleanup(recap.drop_cached_recaps, self.user)
+        self._said(("user", "We meet on Mondays.", {}), ("user", self.REPORT, {"work_order_report": True}))
+        model = MagicMock(complete=AsyncMock(return_value=MagicMock(content="The committee meets on Mondays.")))
+        with patch("agentx_ai.providers.registry.get_registry") as registry:
+            registry.return_value.resolve_with_fallback.return_value = (model, "m", None)
+            asyncio.run(recap.build_and_cache_user_recap(self.memory))
+        self.assertEqual(model.complete.await_args.args[0][1].content, "Recent user messages:\n- We meet on Mondays.")
+
+
+class NewestWordCountsTest(LearningPassTestCase):
+    """What the user said last counts, in whatever order the messages are read. A message is as old as its place on the clock
+    says, not as the pass that reads it. The stand-in for the model holds that two days for one meeting contradict each other, and
+    that a sentence repeats the one it begins with."""
+
+    TUESDAYS = "The committee meets in the east room at noon on Tuesdays"
+    MONDAYS = "The committee meets in the east room at noon on Mondays"
+    TEA = "Ada drinks green tea in the morning"
+
+    @staticmethod
+    def _weigh(claim: str, known: list[dict[str, Any]], **_) -> ContradictionResult:
+        if same := next((fact["id"] for fact in known if claim.startswith(fact["claim"])), None):
+            return ContradictionResult(repeated_fact_id=same)
+        other_day = next((fact["id"] for fact in known if " noon on " in fact["claim"] and " noon on " in claim), None)
+        return ContradictionResult(has_contradiction=other_day is not None, contradicting_fact_id=other_day, resolution="prefer_new")
+
+    def _tell(self, minutes: int, *claims: Any, role: str = "user", channel: str | None = None) -> None:
+        """Somebody says this so many minutes from now (before now, below zero), and the pass will find these claims in it."""
+        words = f"Something was said {len(self.told)} messages after the first one of this long conversation between the two of them."
+        self.told[words] = list(claims)
+        self._said((role, words, {}), at=datetime.now(UTC) + timedelta(minutes=minutes), channel=channel)
+
+    def _read(self, **settings) -> list[str]:
+        """What is in use after a pass over what was told and not read yet."""
+        self._learn(self.told, weigh=self._weigh, **settings)
+        return list(self._facts())
+
+    def _afresh(self) -> None:
+        self._wipe(self.user)
+        self.told: dict[str, list[Any]] = {}
+
+    def setUp(self):
+        super().setUp()
+        self._afresh()
+
+    def test_a_value_can_change_back(self):
+        for windowing in (True, False):
+            for at_once in (True, False):
+                with self.subTest(windowing=windowing, at_once=at_once):
+                    self._afresh()
+                    for minutes, day in ((-30, self.TUESDAYS), (-20, self.MONDAYS), (-10, self.TUESDAYS)):
+                        self._tell(minutes, day)
+                        if not at_once:
+                            self._read(extraction_windowing_enabled=windowing)
+                    self.assertEqual(self._read(extraction_windowing_enabled=windowing), [self.TUESDAYS])
+
+    def test_an_older_message_that_is_read_late_does_not_win(self):
+        for refines in (False, True):
+            with self.subTest(refines=refines):
+                self._afresh()
+                self._tell(-10, self.MONDAYS)
+                self._read()
+                known = self._facts("id")[self.MONDAYS]
+                self._tell(-20, {"claim": self.TUESDAYS, **({"refines_fact_id": known} if refines else {})})
+                self.assertEqual(self._read(), [self.MONDAYS])
+
+    def test_a_refinement_takes_the_place_of_a_fact_in_use(self):
+        """Not of one that the user has had forgotten since."""
+        for forgotten in (False, True):
+            with self.subTest(forgotten=forgotten):
+                self._afresh()
+                self._tell(-10, self.TUESDAYS)
+                self._read()
+                known, refined = self._facts("id")[self.TUESDAYS], f"{self.TUESDAYS} sharp"
+                self._tell(-5, {"claim": refined, "refines_fact_id": known})
+                if forgotten:
+                    self.memory.forget_fact(known)
+                self.assertEqual(self._read(), [] if forgotten else [refined])
+
+    def test_a_refinement_that_was_forgotten_since_is_left_out(self):
+        """It names a fact that is still in use, and says what the user has had forgotten."""
+        self._tell(-10, "The committee meets")
+        self._read()
+        self._tell(-5, {"claim": self.MONDAYS, "refines_fact_id": self._facts("id")["The committee meets"]})
+        self.memory.forget_fact(self._known(self.MONDAYS))
+        self.assertEqual(self._read(), ["The committee meets"])
+
+    def test_what_is_over_takes_the_place_of_what_was(self):
+        """"I no longer do" is stored in the words of the fact it ends, with a past time. It can hold again, too."""
+        for windowing in (True, False):
+            with self.subTest(windowing=windowing):
+                self._afresh()
+                for channel in (self.channel, "_global"):
+                    self._known(self.TEA, channel, temporal_context="current")
+                for minutes, when, news in ((5, "past", True), (6, "past", False), (7, "current", True)):
+                    before = self._facts("id")[self.TEA]
+                    self._tell(minutes, {"claim": self.TEA, "temporal_context": when, "refines_fact_id": before})
+                    self._read(extraction_windowing_enabled=windowing)
+                    in_use = self._rows("SELECT channel, temporal_context FROM memory_facts WHERE superseded_at IS NULL ORDER BY channel")
+                    self.assertEqual(sorted(in_use), sorted([("_global", when), (self.channel, when)]))
+                    self.assertEqual(self._facts("id")[self.TEA] != before, news)
+
+    def test_a_fact_is_as_new_as_the_message_that_said_it_last(self):
+        """In other words too, and in the copy that every chat knows. What an agent says adds nothing to that."""
+        for role, again, in_use in (("user", self.TUESDAYS, self.TUESDAYS), ("user", f"{self.TUESDAYS} sharp", self.TUESDAYS), ("assistant", self.TUESDAYS, self.MONDAYS)):
+            with self.subTest(role=role, again=again):
+                self._afresh()
+                self._tell(-30, self.TUESDAYS)
+                self._read()
+                self._rows("UPDATE memory_facts SET created_at = created_at - interval '30 minutes' RETURNING id")
+                self._known(self.TUESDAYS, "_global", source_turn_id=self._facts("source_turn_id")[self.TUESDAYS])
+                self._tell(-10, again, role=role)
+                self._read()
+                self._tell(-20, self.MONDAYS)
+                self.assertEqual(set(self._read()), {in_use})
+
+    def test_what_was_replaced_says_when_the_new_word_was_said(self):
+        self._known(self.TUESDAYS)
+        self._tell(5, self.MONDAYS)
+        self.assertEqual(self._read(), [self.MONDAYS])
+        [(replaced_at, said_at)] = self._rows("""
+            SELECT f.superseded_at, t.timestamp FROM memory_facts f JOIN memory_facts n ON n.user_id = f.user_id AND n.id = f.superseded_by_id
+              JOIN memory_turns t ON t.user_id = n.user_id AND t.id = n.source_turn_id""")
+        self.assertEqual(replaced_at, said_at)
+
+    def test_a_forgotten_fact_can_be_said_again(self):
+        """What was said before the forgetting stays out. Said later, it is learned like anything new, and is no longer among the forgotten."""
+        for title, minutes, in_use, forgotten in (("before", -5, [], 1), ("after", 5, [self.TEA], 0)):
+            for windowing in (True, False):
+                with self.subTest(title, windowing=windowing):
+                    self._afresh()
+                    self.memory.forget_fact(self._known(self.TEA))
+                    self._tell(minutes, self.TEA)
+                    self.assertEqual(self._read(extraction_windowing_enabled=windowing), in_use)
+                    self.assertEqual(self._rows("SELECT count(*) FROM memory_facts WHERE forgotten_at IS NOT NULL"), [(forgotten,)])
+
+    def test_an_answer_brings_nothing_back(self):
+        """What an agent says is no word of the user's, whenever it says it."""
+        self.memory.forget_fact(self._known(self.TEA))
+        self._tell(5, self.TEA, role="assistant")
+        self.assertEqual(self._read(), [])
+
+    def test_a_correction_is_as_old_as_its_message(self):
+        for title, minutes, in_use in (("said since", 5, [self.MONDAYS]), ("said before", -5, [self.TUESDAYS])):
+            with self.subTest(title):
+                self._afresh()
+                self._known(self.TUESDAYS)
+                self._tell(minutes)
+                self._stand_in_model({}, self._weigh)
+                self.model.check_correction = AsyncMock(return_value=CorrectionResult(
+                    is_correction=True, original_claim=self.TUESDAYS, corrected_claim=self.MONDAYS))
+                self.assertEqual(self._sweep()["errors"], [])
+                self.assertEqual(list(self._facts()), in_use)
+                message = self._rows("SELECT id, timestamp FROM memory_turns")
+                self.assertEqual(self._rows("""SELECT n.source_turn_id, f.superseded_at FROM memory_facts f
+                    JOIN memory_facts n ON n.user_id = f.user_id AND n.id = f.superseded_by_id"""), message if in_use == [self.MONDAYS] else [])
+
+    def test_what_every_chat_knew_is_replaced_for_every_chat(self):
+        """A fact that was shared is on record in several places. Whichever of them the check names, wherever the new word was
+        said, all of them go but another project's, and every chat knows the new one."""
+        regular, project, other = self.channel, f"_project_{self.tag}", f"_project_other-{self.tag}"
+        for said_in, named in ((regular, regular), (regular, "_global"), (project, project), (project, "_global")):
+            with self.subTest(said_in=said_in, named=named):
+                self._afresh()
+                known = {channel: self._known(self.TUESDAYS, channel) for channel in ("_global", regular, project, other)}
+                verdict = ContradictionResult(has_contradiction=True, contradicting_fact_id=known[named], resolution="prefer_new")
+                self._tell(5, self.MONDAYS, channel=said_in)
+                self._learn(self.told, weigh=AsyncMock(return_value=verdict))
+                in_use = self._rows("SELECT channel, claim FROM memory_facts WHERE superseded_at IS NULL")
+                old = [(channel, self.TUESDAYS) for channel in {project, other} - {said_in}]
+                self.assertEqual(sorted(in_use), sorted([("_global", self.MONDAYS), (said_in, self.MONDAYS), *old]))
+
+    def test_what_is_not_shared_is_replaced_where_it_was_said(self):
+        project = f"_project_{self.tag}"
+        for channel in (self.channel, project):
+            self._known(self.TUESDAYS, channel)
+        self._tell(5, self.MONDAYS, channel=project)
+        self._read()
+        self.assertEqual(sorted(self._rows("SELECT channel, claim FROM memory_facts WHERE superseded_at IS NULL")),
+                         sorted([(self.channel, self.TUESDAYS), (project, self.MONDAYS)]))
+
+    def test_a_corrected_value_that_was_forgotten_since_stays_out(self):
+        """The one that the user called wrong is replaced all the same, for every chat."""
+        for channel in (self.channel, "_global"):
+            self._known(self.TUESDAYS, channel, created_at=datetime.now(UTC) - timedelta(hours=1))
+        self._tell(-5)
+        self.memory.forget_fact(forgotten := self._known(self.MONDAYS))
+        self._stand_in_model({}, self._weigh)
+        self.model.check_correction = AsyncMock(return_value=CorrectionResult(
+            is_correction=True, original_claim=self.TUESDAYS, corrected_claim=self.MONDAYS))
+        self.assertEqual(self._sweep()["errors"], [])
+        self.assertEqual(self._facts(), {})
+        self.assertEqual(self._rows("SELECT superseded_by_id FROM memory_facts WHERE forgotten_at IS NULL"), [(forgotten,)] * 2)
+        self.assertEqual(self.memory.semantic.get_fact_by_id(forgotten, self.user)["state"], "forgotten")
+
+    def test_a_corrected_value_that_is_known_is_not_stored_twice(self):
+        """It takes the place of the wrong one, for every chat too, and is as new as the correction."""
+        an_hour_ago = datetime.now(UTC) - timedelta(hours=1)
+        for channel in (self.channel, "_global"):
+            self._known(self.TUESDAYS, channel, created_at=an_hour_ago)
+        right = self._known(self.MONDAYS, created_at=an_hour_ago)
+        self._tell(-5)
+        self._stand_in_model({}, self._weigh)
+        self.model.check_correction = AsyncMock(return_value=CorrectionResult(
+            is_correction=True, original_claim=self.TUESDAYS, corrected_claim=self.MONDAYS))
+        self.assertEqual(self._sweep()["errors"], [])
+        [(message,)] = self._rows("SELECT id FROM memory_turns")
+        self.assertEqual(self._rows("SELECT channel, claim, source_turn_id FROM memory_facts WHERE superseded_at IS NULL ORDER BY channel <> '_global'"),
+                         [("_global", self.MONDAYS, message), (self.channel, self.MONDAYS, message)])
+        self.assertEqual(self._rows("SELECT DISTINCT superseded_by_id FROM memory_facts WHERE superseded_at IS NOT NULL"), [(right,)])
+
+    @skipUnless(sterile_store(), "deletes what every user of the store knows")
+    def test_a_rebuild_ends_where_it_was(self):
+        """What was forgotten stays forgotten, and does not give way to what it had replaced."""
+        from agentx_ai.kit.agent_memory.memory.cross_user import CrossUserStore
+
+        for forgotten, in_use in ((True, []), (False, [self.MONDAYS])):
+            with self.subTest(forgotten=forgotten):
+                self._afresh()
+                for minutes, day in ((-30, self.TUESDAYS), (-20, f"{self.TUESDAYS[:-8]}Fridays"), (-10, self.MONDAYS)):
+                    self._tell(minutes, day)
+                    self._read()
+                if forgotten:
+                    self.memory.forget_fact(self._facts("id")[self.MONDAYS])
+                store = CrossUserStore()
+                store.delete_semantic_memories()
+                store.reset_consolidation_markers()
+                self.assertEqual(self._read(), in_use)
+
+    def test_an_agents_later_word_does_not_outweigh_the_users(self):
+        self._known(self.TUESDAYS, source="self_extraction")
+        self._tell(-5, self.MONDAYS)
+        self.assertEqual(self._read(), [self.MONDAYS])
+
+    def _rows(self, sql: str, **values) -> list[tuple]:
+        from agentx_ai.kit.agent_memory.memory.scope import user_scope
+
+        with user_scope(self.user) as session:
+            return [tuple(row) for row in session.execute(text(sql), values)]
 
 
 @skipUnless(sterile_store() and postgres_running(), "needs a sterile store")
@@ -14465,11 +14826,15 @@ class CrossUserContractTest(TestCase):
         self.procedural.learn_strategy(
             "compare the sources first", "comparing sources", [], user_id=self.ada, channel=self.channel,
         )
+        forgotten = self._fact(f"The clerk prefers mornings {self.tag}", axis=3)
+        self.semantic.forget_fact(forgotten.id, self.ada, channel=self.channel)
         before = self.store.count_conversations()
         facts, entities, strategies = self.store.delete_semantic_memories()
         self.assertGreaterEqual(min(facts, entities, strategies), 1)
         self.assertIsNone(self.semantic.get_fact_by_id(fact.id, self.ada))
         self.assertIsNone(self.semantic.get_entity_by_id(room.id, self.ada))
+        # The messages will be read again, so what was forgotten stays on record as that.
+        self.assertEqual(self.semantic.get_fact_by_id(forgotten.id, self.ada)["state"], "forgotten")
         self.assertEqual(self.store.count_conversations(), before)
         self.assertEqual(self.store.delete_semantic_memories(), (0, 0, 0))
 
@@ -14519,7 +14884,7 @@ class CrossUserContractTest(TestCase):
         found = [dict(row) for row in self.store.promotable_facts(0.8, 2) if row["user_id"] == self.ada]
         self.assertEqual(found, [{
             "id": fact.id, "user_id": self.ada, "claim": claim, "confidence": 0.9, "access_count": 3,
-            "source": "extraction", "source_channel": self.channel,
+            "source": "extraction", "source_channel": self.channel, "said_at": ANY,
         }])
         self.assertNotIn(unread.id, [row["id"] for row in self.store.promotable_facts(0.8, 2)])
 
@@ -14779,9 +15144,10 @@ class CrossUserContractTest(TestCase):
             (conversation, self.ada, self.channel, "ash"),
         )
         self.assertEqual([dict(turn) for turn in record["turns"]], [
-            {"id": turns[0].id, "content": "Turn 0", "responder_agent_id": "ash"},
-            {"id": turns[2].id, "content": "Turn 2", "responder_agent_id": "ash"},
+            {"id": turn.id, "content": said, "said_at": ANY, "responder_agent_id": "ash"}
+            for turn, said in ((turns[0], "Turn 0"), (turns[2], "Turn 2"))
         ])
+        self.assertEqual([datetime.fromisoformat(turn["said_at"]) for turn in record["turns"]], [turns[0].timestamp, turns[2].timestamp])
         self.assertIn(conversation, [row["conversation_id"] for row in self.store.pending_user_conversations(None)])
 
         replies = self.store.pending_assistant_conversations(conversation)
@@ -15423,10 +15789,45 @@ class CrossUserContractTest(TestCase):
         orphans = {row["fact_id"] for row in self.store.orphan_facts(1000) if row["user_id"] == self.ada}
         self.assertNotIn(forgotten.id, orphans)
         self.assertNotIn(replaced.id, orphans)
-        # A forgotten `_global` copy still counts as the copy: none is minted beside it.
+        # A forgotten `_global` copy is no copy to raise.
         self.store.create_global_fact("copy", forgotten.claim, 0.9, None, self.channel, user_id=self.ada)
         self.semantic.forget_fact("copy", self.ada, channel="_global")
-        self.assertEqual(self.store.global_fact_with_claim(forgotten.claim, user_id=self.ada)["id"], "copy")
+        self.assertIsNone(self.store.global_fact_with_claim(forgotten.claim, user_id=self.ada))
+
+    def test_a_project_brings_back_nothing_that_went_out_of_use_since(self):
+        """It may still have what was replaced or forgotten elsewhere. Said there afterwards, it is news for every chat."""
+        from agentx_ai.kit.agent_memory.consolidation.jobs import promote_to_global
+
+        def shared() -> list[tuple]:
+            """What a promotion makes known to every chat, of the facts of this test."""
+            with patch.object(type(self.store), "promotable_entities", return_value=[]):
+                self.assertEqual(promote_to_global()["errors"], [])
+            return self._rows(self.ada, "SELECT claim FROM memory_facts WHERE channel = '_global' AND superseded_at IS NULL AND forgotten_at IS NULL")
+
+        project, claim = f"_project_{self.tag}", f"The annex is unheated {self.tag}"
+        for title, went in (("forgotten", lambda here: self.semantic.forget_fact(here.id, self.ada, channel=self.channel)),
+                            ("replaced", lambda here: self.semantic.supersede_fact(
+                                here.id, Fact(claim=f"The annex is heated {self.tag}", source="extraction"), self.ada, channel=self.channel))):
+            with self.subTest(title):
+                self._wipe(self.ada)
+                _conversation, turns = self._conversation("user")
+                here, there = self._fact(claim, axis=0, confidence=0.99), self._fact(claim, axis=0, confidence=0.99, channel=project)
+                self._put(self.ada, "fact", there.id, access_count=50)
+                went(here)
+                self.assertEqual(shared(), [])
+                # What counts is when it was said there, not when it was stored.
+                later = datetime.now(UTC) + timedelta(minutes=1)
+                self._put(self.ada, "fact", there.id, created_at=later, source_turn_id=turns[0].id)
+                self.assertEqual(shared(), [])
+                self._put(self.ada, "fact", here.id, claim_hash=None)  # as an old import may leave it
+                self.assertEqual(shared(), [])
+                self._put(self.ada, "fact", there.id, source_turn_id=None)
+                self.assertEqual(shared(), [(claim,)])
+        self._wipe(self.ada)
+        one, two = (self._fact(claim, axis=0, confidence=0.99, channel=channel) for channel in (project, f"{project}-2"))
+        self._put(self.ada, "fact", two.id, access_count=50)
+        self.semantic.forget_fact(one.id, self.ada, channel=project)  # one project's word is not another's
+        self.assertEqual(shared(), [(claim,)])
 
     def test_a_decay_in_passes_reaches_every_row_once(self):
         from agentx_ai.kit.agent_memory.memory import cross_user as module

@@ -42,7 +42,7 @@ from .utils.responses import (
     require_methods,
     stream_error_payload,
 )
-from datetime import UTC
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -372,8 +372,6 @@ def _research_blocks(research_active: bool) -> list:
     """
     if not research_active:
         return []
-    from datetime import datetime
-
     from .agent.context_ledger import LedgerBlock
     from .config import get_config_manager
     from .prompts import get_prompt
@@ -2158,8 +2156,6 @@ def openrouter_oauth_callback(request, nonce: str):
     `reload_providers`, which bridges async internally — running that from inside
     an async view would nest event loops for no benefit.
     """
-    from datetime import datetime
-
     from .config import get_config_manager
     from .providers import openrouter_oauth as oauth
     from .providers.registry import reload_providers
@@ -2561,6 +2557,7 @@ async def _resolve_model_budget(provider, model_id: str):
 
 def chat_turn(
     data: dict[str, Any], outcome: dict[str, Any] | None = None, *, agent_chosen: bool = False,
+    asked_at: datetime | None = None,
 ) -> Callable[[], AsyncGenerator[str]]:
     """One chat turn, as the events of its stream. `data` is the body of a chat request.
 
@@ -2574,8 +2571,10 @@ def chat_turn(
     the transcript even if its agent's memory is off: it can be read nowhere else.
 
     `agent_chosen`: somebody gave the message to this agent, so an @name in it is about
-    whom it names, and not to them.
+    whom it names, and not to them. `asked_at` is when the message came in, for one that
+    had to wait.
     """
+    asked_at = asked_at or datetime.now(UTC)
     ended: dict[str, Any] = {} if outcome is None else outcome
     message = data.get("message") or ""
     # Vision input: refs to already-uploaded images (workspace_id/doc_id/media_type).
@@ -3369,7 +3368,7 @@ def chat_turn(
                                 r.model_dump(exclude_none=True) for r in user_audio
                             ]
                         _user_turn_meta = _user_turn_meta or None
-                        turns = [build_user_turn(conv_id, message, idx, metadata=_user_turn_meta)]
+                        turns = [build_user_turn(conv_id, message, idx, metadata=_user_turn_meta, said_at=asked_at)]
                         idx += 1
                         tool_turns, idx = build_tool_turns(conv_id, tool_turns_data, idx)
                         turns += tool_turns
@@ -4279,8 +4278,6 @@ async def avatar_generate(request):
     from .kit.workspaces import repository
     from .kit.workspaces.service import WorkspaceError, store_media
 
-    from datetime import datetime
-
     ext = _IMAGE_EXT.get(result.content_type, "png")
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     ws = repository.ensure_home_workspace(_bg_user_id(request))
@@ -4346,8 +4343,6 @@ def chat_image_upload(request):
 
     raw = upload.read()
     ext = _MEDIA_UPLOAD_EXT.get(content_type, "png" if kind == "image" else "bin")
-    from datetime import datetime
-
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     ws = repository.ensure_home_workspace(_bg_user_id(request))
     try:
@@ -6151,7 +6146,6 @@ def memory_channels(request):
 
             # Channel is created implicitly when first item is added
             # For now, just confirm it's valid and doesn't exist
-            from datetime import datetime
             return JsonResponse({
                 "name": channel_name,
                 "created_at": datetime.now(UTC).isoformat(),
@@ -6701,7 +6695,6 @@ def memory_entity_graph(request, entity_id):
             entity_id=entity_id,
             user_id=DEFAULT_USER_ID,
             depth=depth,
-            in_use=True,
         )
 
         if not result.get("entity"):
