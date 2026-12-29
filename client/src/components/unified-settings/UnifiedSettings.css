@@ -94,12 +94,9 @@
 }
 
 .unified-settings-header h1 {
-  font-size: 32px;
-  font-weight: 700;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-primary);
   margin: 0;
 }
 
@@ -1675,10 +1672,6 @@
 @media (max-width: 1024px) {
   .unified-settings-layout {
     grid-template-columns: 240px 1fr;
-  }
-
-  .unified-settings-header h1 {
-    font-size: 28px;
   }
 }
 
