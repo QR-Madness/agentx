@@ -16,6 +16,7 @@ import { ModalProvider, useModal, useEscapeToClose } from '../../contexts/ModalC
 import { useFocusReturn } from '../../hooks/useFocusReturn';
 import { DropdownPortal } from '../ui/DropdownPortal';
 import { SURFACES } from '../../lib/surfaces';
+import { COMMAND_PALETTE_OVERLAY_CLASS } from '../../lib/paletteLayer';
 import { ModalPortal } from './ModalPortal';
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -35,6 +36,11 @@ vi.mock('./stubs', () => {
     MemoryModalContent: surface('memory'),
     UnifiedSettingsModalContent: surface('settings'),
     LogsDrawerContent: () => <div data-testid="logs" />,
+    PlansModalContent: () => <div data-testid="plans" />,
+    SourcesDrawerContent: () => <div data-testid="sources" />,
+    ConversationsDrawerContent: () => <div data-testid="conversations" />,
+    WorkspacesDrawerContent: () => <div data-testid="workspaces" />,
+    AmbassadorDrawerContent: () => <div data-testid="ambassador" />,
     ToolsModalContent: () => <input data-testid="tools" autoFocus />,
   };
 });
@@ -137,7 +143,7 @@ describe('ModalPortal keyboard focus', () => {
   /** Stands in for the command palette: a field that is gone once a command ran. */
   function Palette() {
     useFocusReturn();
-    return <input data-testid="palette" autoFocus />;
+    return <div className={COMMAND_PALETTE_OVERLAY_CLASS}><input data-testid="palette" autoFocus /></div>;
   }
   let palette: (open: boolean) => void;
   function Page() {
@@ -201,8 +207,49 @@ describe('ModalPortal keyboard focus', () => {
     question.remove();
   });
 
+  it.each([
+    ['plans', () => button('Another').focus(), 'Another'],
+    ['sources', () => button('Memory').blur(), 'Memory'],  // nowhere in particular
+  ] as const)('goes back to where the user was when the page had loaded (%s)', async (name, meanwhile, back) => {
+    // Its first opening in this file, so it is still loading.
+    act(() => { modal.openModal(SURFACES[name]); });
+    expect(screen.queryByTestId(name)).toBeNull();
+    act(meanwhile);
+    await screen.findByTestId(name);
+    focusIsIn(name);
+    escape();
+    expect(button(back)).toHaveFocus();
+  });
+
+  it('is not taken from the palette by a page that has loaded, until the palette closes', async () => {
+    act(() => { modal.openModal(SURFACES.conversations); });
+    act(() => { palette(true); });
+    await screen.findByTestId('conversations');
+    expect(screen.getByTestId('palette')).toHaveFocus();
+    fireEvent.keyDown(screen.getByTestId('palette'), { key: 'a' });
+    act(() => { palette(false); });
+    focusIsIn('conversations');
+    escape();
+    expect(button('Memory')).toHaveFocus();
+  });
+
+  it('goes back one step at a time from two pages that loaded at once', async () => {
+    act(() => { modal.openModal(SURFACES.workspaces); });
+    act(() => { button('Another').focus(); });
+    act(() => { modal.openModal(SURFACES.ambassador); });
+    await screen.findByTestId('workspaces');
+    await screen.findByTestId('ambassador');
+    focusIsIn('ambassador');
+    escape();
+    focusIsIn('workspaces');
+    escape();
+    expect(button('Memory')).toHaveFocus();
+  });
+
   it('is left to a field that takes it', async () => {
     expect(await open(SURFACES.tools, 'tools')).toHaveFocus();
+    act(() => { void modal.closeModal(SURFACES.tools.id!); });
+    expect(button('Memory')).toHaveFocus();
   });
 
   it('goes back one step at a time', async () => {

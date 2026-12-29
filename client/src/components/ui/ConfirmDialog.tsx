@@ -38,6 +38,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [opts, setOpts] = useState<ConfirmOptions | null>(null);
   const resolver = useRef<((v: boolean) => void) | null>(null);
+  const answer = useRef<HTMLButtonElement>(null);
 
   const settle = useCallback((value: boolean) => {
     resolver.current?.(value);
@@ -58,7 +59,12 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     <ConfirmContext.Provider value={confirm}>
       {children}
       <Dialog open={open} onOpenChange={(o) => { if (!o) settle(false); }}>
-        <DialogContent role="alertdialog" showClose={false} className="max-w-md">
+        <DialogContent
+          role="alertdialog" showClose={false} className="max-w-md"
+          // Not `autoFocus`: the dialog holds only a focus that it has seen arrive, and the menu that a
+          // question was asked from gives the focus to its button when it closes.
+          onOpenAutoFocus={(event) => { event.preventDefault(); answer.current?.focus(); }}
+        >
           <FocusReturn />
           <DialogHeader>
             <DialogTitle>{opts?.title}</DialogTitle>
@@ -69,8 +75,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               {opts?.cancelLabel ?? 'Cancel'}
             </Button>
             <Button
+              ref={answer}
               variant={opts?.danger ? 'danger' : 'primary'}
-              autoFocus
               onClick={() => settle(true)}
             >
               {opts?.confirmLabel ?? 'Confirm'}

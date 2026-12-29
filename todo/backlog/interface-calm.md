@@ -139,8 +139,7 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
 - [x] **Keyboard focus and full-page surfaces.** It goes into a page, drawer or dialog when that opens,
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface
-      has a name to read out. Left: type somewhere while a page is still loading, and closing it goes
-      back to the button, not to the field.
+      has a name to read out.
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.
