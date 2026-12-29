@@ -966,23 +966,6 @@
   color: var(--feedback-warning);
 }
 
-.composer-chip:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-/* Locked is not off: the setting still holds, it can only no longer change.
-   Full strength and a small lock, so the chip reads as a fact, not as a
-   control that is switched off. */
-.composer-chip.locked:disabled {
-  opacity: 1;
-  cursor: default;
-}
-
-.composer-chip .composer-chip-lock {
-  opacity: 0.55;
-}
-
 /* Composer controls wrap on small screens so chips don't overflow */
 .input-controls {
   flex-wrap: wrap;

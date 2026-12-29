@@ -44,8 +44,8 @@ tools, and you watch each step as it happens. See [Chat](../features/chat.md).
 
 **The Relay.** What you can do with the conversation in front of you, opened from the button beside
 the message box: attach files, open its project or its goals and decisions, and collect the runs
-that worked in the background. The chips above the message box set its model, memory, team
-delegation and thinking mode; a phone has no room for them, so there these settings are in the Relay.
+that worked in the background. **Options**, above the message box, sets its model, memory, teammates
+and thinking; a phone has no room for that button, so there these settings are in the Relay.
 See [Chat](../features/chat.md#the-relay--the-conversations-command-center).
 
 ## Memory

@@ -27,19 +27,39 @@ export interface ThinkingModeOption {
 
 /** '' = Auto (profile/auto chain). Pattern values mirror the server's chat patterns. */
 export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
-  { value: '', label: 'Auto', hint: 'Pick the best pattern per message' },
-  { value: 'native', label: 'Native', hint: 'The model thinks freely — no scaffold' },
-  { value: 'cot', label: 'Step-by-step', hint: 'Explicit numbered reasoning steps' },
-  { value: 'step_back', label: 'Step-back', hint: 'Distill governing principles first' },
-  { value: 'reflection', label: 'Reflect', hint: 'Draft, self-critique, improve — one pass' },
-  { value: 'deep_reflection', label: 'Reflect deeply', hint: 'Live draft → critique → final (extra calls)' },
-  { value: 'self_consistency', label: 'Consensus', hint: 'Sample several solutions, keep the agreement (extra calls)' },
-  { value: RESEARCH_MODE, label: 'Research', hint: 'Deep, cited research engagement — replaces thinking patterns' },
+  { value: '', label: 'Auto', hint: 'Picked for each message' },
+  { value: 'native', label: 'Native', hint: 'The model thinks in its own way' },
+  { value: 'cot', label: 'Step-by-step', hint: 'Reasons in numbered steps' },
+  { value: 'step_back', label: 'Step-back', hint: 'Works out the principles first' },
+  { value: 'reflection', label: 'Reflect', hint: 'Drafts, reviews itself and improves, in one go' },
+  { value: 'deep_reflection', label: 'Reflect deeply', hint: 'Shows the draft, its critique and the final answer. Makes extra calls' },
+  { value: 'self_consistency', label: 'Consensus', hint: 'Solves it several times and keeps what agrees. Makes extra calls' },
+  { value: RESEARCH_MODE, label: 'Research', hint: 'Searches widely and answers with sources. Takes longer' },
 ];
 
 export const THINKING_MODE_LABELS: Record<string, string> = Object.fromEntries(
   THINKING_MODE_OPTIONS.filter(o => o.value).map(o => [o.value, o.label]),
 );
+
+/** How an agent thinks in a chat that has no choice of its own, and who says so. */
+export interface OwnThinking {
+  label: string;
+  from: string;
+}
+
+/**
+ * The agent's own pattern, else the one from Settings, else null: picked for each message.
+ * The server goes by the same order, and skips a pattern that is switched off.
+ */
+export function ownThinking(
+  agentPattern: string | undefined, settingsPattern: string | undefined, offered: ThinkingModeOption[],
+): OwnThinking | null {
+  for (const [pattern, from] of [[agentPattern, "The agent's own"], [settingsPattern, 'The default from Settings']]) {
+    const option = offered.find(o => o.value && o.value !== RESEARCH_MODE && o.value === pattern);
+    if (option) return { label: option.label, from: from as string };
+  }
+  return null;
+}
 
 /** Per-pattern availability, mirrored from Settings → Intelligence → Thinking
  *  (`reasoning.*`) + Research (`research.enabled`). Everything defaults ON. */

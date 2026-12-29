@@ -64,8 +64,8 @@ This is the headline control — *how the agent reasons before it answers*:
 | **Deep reflection** | Watch the draft + self-critique stream live before the improved answer |
 | **Consensus** | Sample several solutions, keep the agreement (good for math/logic) |
 
-Set it per profile here, or override it for a single conversation with the **Thinking** chip
-<span class="ax-icon ax-icon--brain" aria-hidden="true"></span> above the
+Set it per profile here, or override it for a single conversation with **Thinking**
+<span class="ax-icon ax-icon--brain" aria-hidden="true"></span> under **Options**, above the
 [message box](/docs/features/chat) — see [Thinking Patterns](/docs/features/reasoning) for the full
 behavior.
 
@@ -142,7 +142,7 @@ default from its profile.
 
 ## Day-to-day
 
-- **Switch agents mid-conversation** from the composer's **agent chip** — the active agent's
+- **Switch agents mid-conversation** with the button above the message box — the active agent's
   avatar shows there. Different questions, different agents.
 - **Build a small bench, not one do-everything agent.** A focused planner (step-back thinking,
   no tools), a researcher (web tools, on the roster), a writer (creative temperature) beats a

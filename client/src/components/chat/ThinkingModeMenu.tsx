@@ -34,7 +34,7 @@ export function ThinkingModeMenu({
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="min-w-[15rem]">
+      <DropdownMenuContent align={align} className="max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[15rem] overflow-y-auto">
         <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
           {options.map(opt => (
             <DropdownMenuRadioItem key={opt.value} value={opt.value} title={opt.hint}>

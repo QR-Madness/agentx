@@ -154,7 +154,7 @@ export default function ResearchSection() {
             checked={settings.enabled}
             onChange={enabled => update({ enabled })}
             label="Enable Research Mode"
-            hint="Show the Research chip in the composer and let a conversation run a rigorous, cited research engagement. Turning this off hides the chip everywhere."
+            hint="Offer Research in every chat's thinking menu: a rigorous engagement that ends in a cited report. Off removes it everywhere."
             {...bind('enabled')}
           />
 

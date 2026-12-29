@@ -55,9 +55,9 @@ A few things to notice:
 - **Each step is visible.** Tool calls and memory lookups appear as lines in the conversation,
   and you can open one to see what happened. Here, the agent recorded your goal in the
   conversation's working state.
-- **The chips under the message box** set this conversation's agent, model, memory, team
-  delegation and [thinking pattern](../features/reasoning.md). Choosing a model there changes it
-  for this conversation only.
+- **The row above the message box** has the agent and **Options**: this conversation's model,
+  memory, teammates and [thinking pattern](../features/reasoning.md). Choosing a model there changes
+  it for this conversation only.
 - **Every reply shows what it cost:** the model, the tokens in and out, an estimated price and how
   long it took.
 
@@ -70,7 +70,7 @@ guidance it follows in every conversation. You can also choose its model (or lea
 
 ![Creating a "Reading Coach" agent](/images/first-session/new-profile.webp)
 
-To talk to your new agent, pick it from the agent chip under the message box. Here the coach
+To talk to your new agent, pick it with the button above the message box. Here the coach
 follows its instructions (short and practical, ending with a question), and its badge shows it
 reasoned with the **Step-back** pattern, which works out the governing principles before it
 answers:

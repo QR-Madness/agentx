@@ -1,0 +1,52 @@
+/* The panel behind the composer's Options button (ChatOptionsMenu.tsx). */
+.chat-options {
+  width: min(380px, calc(100vw - 24px));
+  max-height: var(--radix-popover-content-available-height);
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.chat-options__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 10px;
+}
+
+.chat-options__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.chat-options__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-options__name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.chat-options__hint {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.chat-options__value {
+  flex-shrink: 0;
+  max-width: 160px;
+  font-size: 12px;
+}
+
+.chat-options__value > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

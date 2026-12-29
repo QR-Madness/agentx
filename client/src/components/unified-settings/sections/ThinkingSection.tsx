@@ -91,7 +91,7 @@ export default function ThinkingSection() {
       <SectionHeader
         icon={<Brain size={20} />}
         title="Thinking Patterns"
-        description="How agents reason in chat: step-by-step scaffolds, principles-first step-back, self-critiquing reflection, and consensus sampling — compiled into the live streamed turn. Per-agent defaults live on the profile; the composer chip overrides per conversation."
+        description="How agents reason in chat: step-by-step scaffolds, principles-first step-back, self-critiquing reflection, and consensus sampling — compiled into the live streamed turn. Per-agent defaults live on the profile; a chat's options override them for one conversation."
         actions={<SaveStatusChip status={status} />}
       />
 
