@@ -1445,7 +1445,7 @@ Raise the round limit for genuinely broad questions; lower it to stop research b
 
 **How it works.** Off takes Research out of every chat's thinking menu, so no conversation can enter the mode. It does not affect ordinary web search, which keeps its own budget.
 
-**When to change it.** Leave it on — it costs nothing until a conversation actually uses it. Turn it off on a shared or cost-sensitive install where you would rather no one could start a multi-dollar research turn with two clicks.
+**When to change it.** Leave it on — it costs nothing until a conversation actually uses it. Turn it off on a shared or cost-sensitive install where you would rather no one could start a multi-dollar research turn with a few clicks.
 
 **Managing it.** This is a global gate, not a default: turning it on does not put any conversation into research mode. Each conversation opts in.
 
