@@ -43,6 +43,8 @@ export interface ActiveDelegation {
 
 export interface StreamState {
   phase: StreamPhase;
+  /** Who answers in this turn, once the server has said so: an agent called with "@", or the chat's own. */
+  speaker: string | null;
   /** Accumulated supervisor tokens for the in-flight assistant bubble. */
   liveContent: string;
   /** Active tool-call cards keyed by tool_call_id. */
@@ -60,6 +62,7 @@ export interface StreamState {
 
 export const initialStreamState: StreamState = {
   phase: 'idle',
+  speaker: null,
   liveContent: '',
   activeToolCalls: new Map(),
   activePlan: null,
@@ -69,6 +72,7 @@ export const initialStreamState: StreamState = {
 
 export type StreamAction =
   | { type: 'send_started' }
+  | { type: 'turn_started'; speaker: string | null }
   | { type: 'chunk_appended'; content: string }
   | { type: 'live_content_flushed' }
   | { type: 'tool_call_registered'; toolCallId: string; messageId: string; toolName: string }
@@ -91,12 +95,16 @@ export function streamReducer(state: StreamState, action: StreamAction): StreamS
       // should mark them stale before sending a new prompt.
       return {
         phase: 'streaming',
+        speaker: null,
         liveContent: '',
         activeToolCalls: new Map(),
         activePlan: null,
         activeDelegations: new Map(),
         activity: null,
       };
+
+    case 'turn_started':
+      return { ...state, speaker: action.speaker };
 
     case 'chunk_appended':
       // First prose token of a phase clears the activity line — the answer itself

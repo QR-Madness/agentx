@@ -10,7 +10,7 @@ import { ChevronDown, ChevronRight, ListChecks } from 'lucide-react';
 import type { ConversationMessage, PlanStepRef } from '../../lib/messages';
 import { MessageBubble } from './MessageBubble';
 import { ToolRunGroup } from './ToolRunGroup';
-import { foldToolRuns } from './groupMessagesBySteps';
+import { continuedParts, foldToolRuns } from './groupMessagesBySteps';
 import './StepGroup.css';
 
 interface StepGroupProps {
@@ -34,6 +34,8 @@ export function StepGroup({
   busy,
 }: StepGroupProps) {
   const [collapsed, setCollapsed] = useState(!!defaultCollapsed);
+  const items = foldToolRuns(messages);
+  const continued = continuedParts(items, agentName);
 
   return (
     <div
@@ -60,7 +62,7 @@ export function StepGroup({
 
       {!collapsed && (
         <div className="step-group-body">
-          {foldToolRuns(messages).map(item =>
+          {items.map(item =>
             item.kind === 'toolRun' ? (
               <div key={item.key} className="message-bubble tool_call">
                 <ToolRunGroup messages={item.messages} />
@@ -71,6 +73,7 @@ export function StepGroup({
                 message={item.message}
                 agentName={agentName}
                 avatarId={avatarId}
+                continued={continued.ids.has(item.message.id)}
                 onSubmitChoice={onSubmitChoice}
                 busy={busy}
               />

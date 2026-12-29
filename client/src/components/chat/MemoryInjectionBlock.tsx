@@ -1,76 +1,29 @@
 /**
- * MemoryInjectionBlock — Renders memory context injection with facts, entities, and relevant turns
+ * MemoryInjectionBlock — what memory supplied to a turn: messages from past chats, facts, entities.
  */
 
-import { useState } from 'react';
-import { Database, ChevronDown, ChevronRight, Lightbulb, Tag, MessageSquare } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Database, ChevronDown, ChevronRight } from 'lucide-react';
+import { countOf } from '../../lib/format';
 import './MemoryInjectionBlock.css';
 
-interface Fact {
-  claim: string;
-  confidence: number;
-  source?: string;
-}
-
-interface Entity {
-  name: string;
-  type: string;
-}
-
-interface Turn {
-  timestamp: string;
-  role: string;
-  content: string;
-}
-
 export interface MemoryInjectionBlockProps {
-  facts: Fact[];
-  entities: Entity[];
-  relevantTurns: Turn[];
+  facts: Array<{ claim: string }>;
+  entities: Array<{ name: string; type: string }>;
+  relevantTurns: Array<{ timestamp: string; role: string; content: string }>;
   queryUsed: string;
 }
 
-// Entity type colors for badges — theme tokens so they follow the active theme.
-const ENTITY_TYPE_COLORS: Record<string, string> = {
-  person: 'var(--feedback-info)',
-  organization: 'var(--accent-primary)',
-  location: 'var(--feedback-success)',
-  event: 'var(--feedback-warning)',
-  concept: 'var(--accent-tertiary)',
-  default: 'var(--feedback-inactive)',
-};
+const SAID_BY: Record<string, string> = { user: 'You', assistant: 'Agent' };
 
-function ConfidenceBar({ confidence }: { confidence: number }) {
-  const percentage = Math.round(confidence * 100);
-  const getColor = () => {
-    if (percentage >= 80) return 'var(--feedback-success)';
-    if (percentage >= 60) return 'var(--feedback-warning)';
-    return 'var(--feedback-error)';
-  };
-
+/** One kind of what was supplied. It reads as text: how sure memory is and where it learned something is told in Memory. */
+function Supplied({ title, inline, children }: { title: string; inline?: boolean; children: ReactNode }) {
   return (
-    <div className="confidence-bar">
-      <div
-        className="confidence-fill"
-        style={{ width: `${percentage}%`, background: getColor() }}
-      />
-      <span className="confidence-label">{percentage}%</span>
+    <div>
+      <div className="supplied-title" aria-hidden="true">{title}</div>
+      {/* The role is written out: Safari tells of no list where the bullets are off. */}
+      <ul role="list" className={`supplied-list${inline ? ' inline' : ''}`} aria-label={title}>{children}</ul>
     </div>
-  );
-}
-
-function EntityBadge({ entity }: { entity: Entity }) {
-  const color = ENTITY_TYPE_COLORS[entity.type.toLowerCase()] || ENTITY_TYPE_COLORS.default;
-
-  return (
-    <span
-      className="entity-badge"
-      style={{ borderColor: color, color }}
-    >
-      <Tag size={10} />
-      <span className="entity-name">{entity.name}</span>
-      <span className="entity-type">{entity.type}</span>
-    </span>
   );
 }
 
@@ -91,13 +44,11 @@ function formatTimestamp(timestamp: string): string {
 export function MemoryInjectionBlock({ facts, entities, relevantTurns, queryUsed }: MemoryInjectionBlockProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const totalItems = facts.length + entities.length + relevantTurns.length;
-
-  // Build count parts dynamically (·-separated meta, like the tool chips)
-  const countParts: string[] = [];
-  if (relevantTurns.length > 0) countParts.push(`${relevantTurns.length} turn${relevantTurns.length === 1 ? '' : 's'}`);
-  if (facts.length > 0) countParts.push(`${facts.length} fact${facts.length === 1 ? '' : 's'}`);
-  if (entities.length > 0) countParts.push(`${entities.length} entit${entities.length === 1 ? 'y' : 'ies'}`);
+  const countParts = [
+    relevantTurns.length > 0 && countOf(relevantTurns.length, 'turn'),
+    facts.length > 0 && countOf(facts.length, 'fact'),
+    entities.length > 0 && countOf(entities.length, 'entity', 'entities'),
+  ].filter(part => part !== false);
 
   return (
     <div className="memory-injection-block">
@@ -127,76 +78,34 @@ export function MemoryInjectionBlock({ facts, entities, relevantTurns, queryUsed
 
       {expanded && (
         <div className="memory-content">
-          {/* Query Used */}
-          <div className="memory-query">
-            <span className="section-label">Query:</span>
-            <span className="query-text">{queryUsed}</span>
-          </div>
-
-          {/* Relevant Turns */}
+          <p className="supplied-query">Looked for: {queryUsed}</p>
           {relevantTurns.length > 0 && (
-            <div className="memory-turns">
-              <div className="section-header">
-                <MessageSquare size={12} />
-                <span>Past Conversations ({relevantTurns.length})</span>
-              </div>
-              <ul className="turns-list">
-                {relevantTurns.map((turn, idx) => (
-                  <li key={idx} className="turn-item">
-                    <div className="turn-header">
-                      <span className={`turn-role ${turn.role}`}>{turn.role}</span>
-                      <span className="turn-timestamp">{formatTimestamp(turn.timestamp)}</span>
-                    </div>
-                    <div className="turn-content">{turn.content}</div>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <Supplied title="From past chats">
+              {relevantTurns.map((turn, idx) => (
+                <li key={idx}>
+                  <div className="supplied-text">{turn.content}</div>
+                  <div className="supplied-note">{SAID_BY[turn.role] ?? turn.role}, {formatTimestamp(turn.timestamp)}</div>
+                </li>
+              ))}
+            </Supplied>
           )}
-
-          {/* Facts */}
           {facts.length > 0 && (
-            <div className="memory-facts">
-              <div className="section-header">
-                <Lightbulb size={12} />
-                <span>Facts ({facts.length})</span>
-              </div>
-              <ul className="facts-list">
-                {facts.map((fact, idx) => (
-                  <li key={idx} className="fact-item">
-                    <div className="fact-claim">{fact.claim}</div>
-                    <div className="fact-meta">
-                      <ConfidenceBar confidence={fact.confidence} />
-                      {fact.source && (
-                        <span className="fact-source">Source: {fact.source}</span>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <Supplied title="Facts">
+              {facts.map((fact, idx) => <li key={idx}>{fact.claim}</li>)}
+            </Supplied>
           )}
-
-          {/* Entities */}
           {entities.length > 0 && (
-            <div className="memory-entities">
-              <div className="section-header">
-                <Tag size={12} />
-                <span>Entities ({entities.length})</span>
-              </div>
-              <div className="entities-list">
-                {entities.map((entity, idx) => (
-                  <EntityBadge key={idx} entity={entity} />
-                ))}
-              </div>
-            </div>
+            <Supplied title="Entities" inline>
+              {entities.map((entity, idx) => (
+                <li key={idx}>
+                  {entity.name}
+                  {/* "Entity" is what one without a known kind is called. */}
+                  {entity.type.toLowerCase() !== 'entity' && <span className="supplied-note"> {entity.type.toLowerCase()}</span>}
+                </li>
+              ))}
+            </Supplied>
           )}
-
-          {totalItems === 0 && (
-            <div className="memory-empty">
-              No relevant memories found for this query.
-            </div>
-          )}
+          {countParts.length === 0 && <p>Memory holds nothing that fits.</p>}
         </div>
       )}
     </div>

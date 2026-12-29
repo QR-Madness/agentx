@@ -49,7 +49,8 @@ import { ThinkingBubble } from './ThinkingBubble';
 import { MessageBubble } from './MessageBubble';
 import { StepGroup } from './StepGroup';
 import { ToolRunGroup } from './ToolRunGroup';
-import { groupMessagesBySteps } from './groupMessagesBySteps';
+import { continuedParts, groupMessagesBySteps } from './groupMessagesBySteps';
+import { AgentMessage } from './AgentMessage';
 import { AgentSelectorDropdown } from './AgentSelectorDropdown';
 import { CheckpointsBadge } from './CheckpointsBadge';
 import { useConversation } from '../../contexts/ConversationContext';
@@ -244,13 +245,13 @@ export function ChatPanel() {
   // turn carries `agentName` from multi-agent attribution), not the tab's agent — so
   // a 2–3 agent conversation shows each agent's own face instead of one avatar for
   // every bubble. Falls back to the tab agent when a turn has no attribution.
-  const avatarForMessage = useCallback(
-    (m: ConversationMessage): string | undefined => {
-      const name = 'agentName' in m ? (m as { agentName?: string }).agentName : undefined;
-      const byAgent = name ? profiles.find((p) => p.name === name) : undefined;
-      return (byAgent ?? tabProfile)?.avatar;
-    },
+  const avatarOf = useCallback(
+    (name?: string) => ((name ? profiles.find((p) => p.name === name) : undefined) ?? tabProfile)?.avatar,
     [profiles, tabProfile],
+  );
+  const avatarForMessage = useCallback(
+    (m: ConversationMessage) => avatarOf('agentName' in m ? (m as { agentName?: string }).agentName : undefined),
+    [avatarOf],
   );
 
   const [input, setInput] = useState('');
@@ -1188,6 +1189,10 @@ export function ChatPanel() {
     () => groupMessagesBySteps(tabMessages ?? []),
     [tabMessages],
   );
+  // Who writes now, and in which step of a plan: an agent called with "@" answers under its own name.
+  const speaker = stream.state.speaker || agentName;
+  const step = stream.state.activePlan?.subtasks.find((s) => s.status === 'running')?.subtaskId;
+  const continued = useMemo(() => continuedParts(groupedItems, agentName, { speaker, step }), [groupedItems, agentName, speaker, step]);
   // planId → whether the plan is still running (drives default-collapse).
   const planRunningById = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -1481,6 +1486,7 @@ export function ChatPanel() {
               message={message}
               agentName={agentName}
               avatarId={avatarForMessage(message)}
+              continued={continued.ids.has(message.id)}
               onSubmitChoice={submitChoice}
               onAmbassador={handleAmbassador}
               ambassadorStatus={message.type === 'assistant' ? ambassadorStatusFor(message.id) : undefined}
@@ -1496,52 +1502,35 @@ export function ChatPanel() {
             line keeps the pulse instead (fixes the dead zone after delegation
             results / between tool rounds). */}
         {isTyping && streamingContent && (
-          <div className="message-bubble assistant">
-            <div className="message-avatar assistant-avatar">
-              <AgentAvatar avatar={tabProfile?.avatar} size={16} fill />
+          // The same frame that the settled turn has, so nothing moves when it lands.
+          <AgentMessage name={speaker} avatarId={avatarOf(speaker)} continued={continued.next}>
+            <div className="streaming-message">
+              {(() => {
+                // Find all thinking blocks and show the last one (active during streaming)
+                const thinkMatches = [
+                  ...streamingContent.matchAll(/<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi)
+                ];
+                const lastMatch = thinkMatches[thinkMatches.length - 1];
+                if (!lastMatch) return null;
+                // The reasoning is in flight until its block closes. After
+                // that the answer is what streams, and the row folds.
+                const reasoning = !/<\/think(?:ing)?>$/i.test(lastMatch[0]);
+                return <ThinkingBubble thinking={lastMatch[1]} isStreaming={reasoning} />;
+              })()}
+              <MessageContent content={stripThinkingTags(streamingContent, true)} />
             </div>
-            <div className="message-body">
-              {/* The same name row the settled turn carries, so nothing moves
-                  down a line when the turn lands. */}
-              <div className="assistant-header">
-                <span className="assistant-name">{agentName}</span>
-              </div>
-              <div className="streaming-message">
-                {(() => {
-                  // Find all thinking blocks and show the last one (active during streaming)
-                  const thinkMatches = [
-                    ...streamingContent.matchAll(/<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi)
-                  ];
-                  const lastMatch = thinkMatches[thinkMatches.length - 1];
-                  if (!lastMatch) return null;
-                  // The reasoning is in flight until its block closes. After
-                  // that the answer is what streams, and the row folds.
-                  const reasoning = !/<\/think(?:ing)?>$/i.test(lastMatch[0]);
-                  return <ThinkingBubble thinking={lastMatch[1]} isStreaming={reasoning} />;
-                })()}
-                <MessageContent content={stripThinkingTags(streamingContent, true)} />
-              </div>
-            </div>
-          </div>
+          </AgentMessage>
         )}
         {isTyping && !streamingContent && (
           activeDelegationCount === 0 ? (
-            <div className="message-bubble assistant">
-              <div className="message-avatar assistant-avatar">
-                <AgentAvatar avatar={tabProfile?.avatar} size={16} fill />
+            <AgentMessage name={speaker} avatarId={avatarOf(speaker)} continued={continued.next}>
+              <div className="stream-spinner">
+                <div className="stream-spinner-ring" />
+                <span className="stream-spinner-text">
+                  {stream.state.activity?.label || 'Thinking...'}
+                </span>
               </div>
-              <div className="message-body">
-                <div className="assistant-header">
-                  <span className="assistant-name">{agentName}</span>
-                </div>
-                <div className="stream-spinner">
-                  <div className="stream-spinner-ring" />
-                  <span className="stream-spinner-text">
-                    {stream.state.activity?.label || 'Thinking...'}
-                  </span>
-                </div>
-              </div>
-            </div>
+            </AgentMessage>
           ) : (
             <div className="stream-activity-line">
               <div className="stream-spinner-ring" />

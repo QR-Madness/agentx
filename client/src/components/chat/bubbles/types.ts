@@ -12,6 +12,8 @@ export interface BubbleProps<K extends MessageType = MessageType> {
   message: Extract<ConversationMessage, { type: K }>;
   agentName?: string;
   avatarId?: string;
+  /** A later part of an answer: the same agent goes on where it left off. */
+  continued?: boolean;
   onRegenerate?: () => void;
   onEdit?: (content: string) => void;
   /** Submit a choice-element selection (sent as the next user turn). */

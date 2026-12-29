@@ -7,8 +7,8 @@
  * details open below as an indented aside, like the reasoning does.
  *
  * `.memory-header` and `.memory-content` are also named in
- * styles/MemoryPanel.css, and `.section-header` in styles/base.css; the rules
- * here are scoped to the block so those cannot leak in.
+ * styles/MemoryPanel.css; the rules here are scoped to the block so those
+ * cannot leak in.
  */
 
 .memory-injection-block {
@@ -114,184 +114,45 @@
   overflow: visible;
 }
 
-.memory-query {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  font-size: 0.75rem;
+.memory-injection-block .memory-content p {
+  margin: 0;
 }
 
-.section-label {
-  color: var(--text-tertiary);
-  flex-shrink: 0;
-}
-
-.query-text {
+.memory-injection-block .memory-content {
+  font-size: 0.8125rem;
+  line-height: 1.45;
   color: var(--text-secondary);
-  font-style: italic;
 }
 
-.memory-facts,
-.memory-entities,
-.memory-turns {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.memory-injection-block .section-header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 0.375rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+.memory-injection-block .supplied-query,
+.memory-injection-block .supplied-title,
+.memory-injection-block .supplied-note {
+  font-size: 0.75rem;
   color: var(--text-tertiary);
 }
 
-.facts-list {
+.memory-injection-block .supplied-title {
+  margin-bottom: 0.125rem;
+}
+
+.memory-injection-block .supplied-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-}
-
-.fact-item {
-  padding: 0.5rem 0.625rem;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-}
-
-.fact-claim {
-  font-size: 0.8125rem;
-  color: var(--text-primary);
-  margin-bottom: 0.375rem;
-}
-
-.fact-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.confidence-bar {
-  position: relative;
-  width: 80px;
-  height: 5px;
-  background: var(--surface-overlay);
-  border-radius: 3px;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.confidence-fill {
-  height: 100%;
-  border-radius: 3px;
-  transition: width 0.3s;
-}
-
-/* Sits inline after the bar (the old absolute offset hung outside the card). */
-.confidence-label {
-  font-size: 0.625rem;
-  color: var(--text-tertiary);
-}
-
-.fact-source {
-  font-size: 0.6875rem;
-  color: var(--text-tertiary);
-}
-
-.entities-list {
-  display: flex;
-  flex-wrap: wrap;
   gap: 0.375rem;
+  overflow-wrap: anywhere;
 }
 
-.entity-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.2rem 0.55rem;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  font-size: 0.75rem;
+.memory-injection-block .supplied-list.inline {
+  flex-flow: row wrap;
+  gap: 0.125rem 1rem;
 }
 
-.entity-badge .entity-name {
-  font-weight: 500;
-}
-
-.entity-badge .entity-type {
-  font-size: 0.625rem;
-  opacity: 0.7;
-  text-transform: lowercase;
-}
-
-/* Relevant turns styles */
-.turns-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.turn-item {
-  padding: 0.5rem 0.625rem;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-}
-
-.turn-header {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.25rem;
-}
-
-.turn-role {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  padding: 0.125rem 0.375rem;
-  border-radius: 999px;
-}
-
-.turn-role.user {
-  background: var(--feedback-info-tint);
-  color: var(--feedback-info);
-}
-
-.turn-role.assistant {
-  background: var(--feedback-success-tint);
-  color: var(--feedback-success);
-}
-
-.turn-timestamp {
-  font-size: 0.625rem;
-  color: var(--text-tertiary);
-}
-
-.turn-content {
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
-  line-height: 1.4;
+.memory-injection-block .supplied-text {
   overflow: hidden;
-  text-overflow: ellipsis;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
-}
-
-.memory-empty {
-  padding: 1rem;
-  text-align: center;
-  color: var(--text-tertiary);
-  font-size: 0.8125rem;
-  font-style: italic;
 }

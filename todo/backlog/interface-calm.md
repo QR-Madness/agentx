@@ -148,8 +148,10 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
 - [x] **One language for "on" between a chip and its Relay row.** Memory is plain when it is on and
       warns when it is off, in both. A team that is on has the accent in both, and so has a model or
       a thinking mode that was chosen for the chat.
-- [ ] **A pass on the same rule in the transcript:** tool-call cards, step groups and the metadata
-      bar, with real traffic on screen. Not looked at here: the made-up data had no tool calls.
+- [x] **A pass on the same rule in the transcript,** with tool calls on screen. An answer that uses
+      tools has one picture and name instead of one per round, the opened Memory row is a plain
+      list, and a tool's time is on its row from one second on. Left alone: a failed call is still
+      the one loud row, and the footer keeps its chip for the thinking mode.
 - [ ] **Type scale.** Meta text is 11 px in several places. Worth a look on a phone, where it is
       the same 11 px.
 - [ ] **Section names in the phone drawer.** To lose the bar there too, the label has to stop

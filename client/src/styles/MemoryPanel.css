@@ -464,11 +464,6 @@
   grid-template-columns: 4fr 1.3fr 1.3fr 0.8fr 1fr;
 }
 
-/* The chat's memory block has a class of this name, with a margin. */
-.fact-row .fact-claim {
-  margin: 0;
-}
-
 /* A fact in use is the normal case and stays plain; the other two say what became of it. */
 .fact-origin,
 .fact-sureness,
@@ -557,6 +552,7 @@
 
 .confidence-fill {
   height: 100%;
+  border-radius: 3px;
   background: var(--status-online);
   transition: width 0.3s ease;
 }
@@ -691,6 +687,12 @@
 
 .memory-loading svg {
   color: var(--cosmic-violet);
+}
+
+.memory-empty {
+  font-size: 0.8125rem;
+  font-style: italic;
+  text-align: center;
 }
 
 .memory-empty svg {
@@ -1407,6 +1409,9 @@
 }
 
 .connected-fact .fact-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   font-size: 11px;
   color: var(--text-muted);
 }

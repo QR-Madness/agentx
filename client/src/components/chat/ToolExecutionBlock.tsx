@@ -84,8 +84,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Below this nobody waited, and the row does not say how long it took. */
+const A_WAIT_MS = 1000;
+
 function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
@@ -192,8 +195,8 @@ export function ToolExecutionBlock({
           <span className="tool-execution-meta">
             {isActive && <span>{statusInfo.label}</span>}
             {status === 'failed' && <span className="meta-failed">Failed</span>}
-            {results !== null && <span>{results} result{results === 1 ? '' : 's'}</span>}
-            {result?.durationMs !== undefined && <span>{formatDuration(result.durationMs)}</span>}
+            {results !== null && <span>{countOf(results, 'result')}</span>}
+            {result?.durationMs !== undefined && result.durationMs >= A_WAIT_MS && <span>{formatDuration(result.durationMs)}</span>}
           </span>
         </div>
         <button

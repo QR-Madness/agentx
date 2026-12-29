@@ -7,22 +7,35 @@ vi.mock('../../contexts/ModalContext', () => ({
 }));
 
 describe('ToolExecutionBlock', () => {
-  it('rests as one row: the name, what it was asked and how long it took', () => {
+  it('rests as one row: the name and what it was asked', () => {
     const { container } = render(
       <ToolExecutionBlock
         toolName="checkpoint"
         toolCallId="call_0001"
         arguments={{ summary: 'Claim noted.' }}
         status="completed"
-        result={{ content: '{"ok": true}', success: true, durationMs: 12 }}
+        result={{ content: '{"ok": true}', success: true, durationMs: 12.06 }}
       />,
     );
     expect(container.querySelector('.tool-execution-block.status-completed')).not.toBeNull();
     // The display name, with the function name one hover away.
     expect(screen.getByText('Checkpoint')).toHaveAttribute('title', 'checkpoint');
     expect(screen.getByText('summary: "Claim noted."')).toBeInTheDocument();
-    expect(screen.getByText('12ms')).toBeInTheDocument();
     expect(container.querySelector('.tool-execution-details')).toBeNull();
+    // Nobody waited for it, so its time is in the details.
+    expect(container.textContent).not.toContain('ms');
+    fireEvent.click(screen.getByText('Checkpoint'));
+    expect(container.querySelector('.tool-execution-details .result-duration')).toHaveTextContent(/^12ms$/);
+  });
+
+  it('tells how long it took when that was a wait', () => {
+    for (const [durationMs, told] of [[999.9, ''], [1000, '1.0s'], [2412, '2.4s']] as const) {
+      const { container, unmount } = render(
+        <ToolExecutionBlock toolName="checkpoint" toolCallId="call_0006" arguments={{}} status="completed" result={{ content: '{}', success: true, durationMs }} />,
+      );
+      expect(container.querySelector('.tool-execution-meta')?.textContent, String(durationMs)).toBe(told);
+      unmount();
+    }
   });
 
   it('shows a connected server\'s tool under the name its server gave it', () => {

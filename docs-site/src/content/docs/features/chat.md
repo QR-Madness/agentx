@@ -42,12 +42,13 @@ quiet one-line rows, and each row opens when you want the detail:
 - **Thinking** — the agent's reasoning, when the model shares it. It streams in amber while the
   agent is still reasoning, then folds to one line.
 - **Tool calls** — one row per call, under a plain name (**Web search**, **Working note**,
-  **Read document**) with its main argument and how long it took. Two or more calls in a row fold
-  into a single **Ran N tools** row. Open a call for its arguments, the function name the agent
-  called, and a button for its full output. A tool from a connected server keeps the name its
-  server gave it.
+  **Read document**) with its main argument, and how long it took if that was a second or more.
+  Two or more calls in a row fold into a single **Ran N tools** row. Open a call for its arguments,
+  the function name the agent called, and a button for its full output. A tool from a connected
+  server keeps the name its server gave it.
 
-Color marks state only: a call that **failed** is the one row that stands out.
+An answer that uses tools on the way stays one answer, with the agent's picture and name at its
+start. Color marks state only: a call that **failed** is the one row that stands out.
 
 Under the answer, a footer names the model and gives the tokens, the estimated cost and the time
 taken. Copy and the other message actions appear when you point at the answer; on a touch screen

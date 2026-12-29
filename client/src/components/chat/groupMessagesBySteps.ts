@@ -7,12 +7,14 @@
  *    ToolRunItem, so a long tool loop reads as a single collapsible stack
  *    instead of a mile of cards. Applied to the standalone stretch between
  *    step groups here, and inside each step by StepGroup itself.
+ * 3. `continuedParts` finds the later parts of an answer, which need no second
+ *    picture and name.
  *
  * Kept pure + dependency-free so they're unit-testable and cheap to memoize
  * on the message array.
  */
 
-import type { ConversationMessage, PlanStepRef } from '../../lib/messages';
+import type { ConversationMessage, MessageType, PlanStepRef } from '../../lib/messages';
 
 export interface StandaloneItem {
   kind: 'message';
@@ -104,4 +106,36 @@ export function groupMessagesBySteps(messages: ConversationMessage[]): GroupedIt
   }
   flush();
   return out;
+}
+
+/** What an agent does within an answer. Anything else between two parts has an author or a head of its own. */
+const WITHIN_AN_ANSWER: ReadonlySet<MessageType> = new Set(['tool_call', 'tool_result', 'exhibit']);
+
+/**
+ * The messages in which an agent goes on with its answer after the tools it used; `agentName` is the agent
+ * of the chat. `next` says whether what is written `now` would be another such part: by `speaker`, and
+ * within `step` while a step of a plan runs.
+ */
+export function continuedParts(
+  items: GroupedItem[], agentName = '', now: { speaker?: string; step?: number } = {},
+): { ids: Set<string>; next: boolean } {
+  const ids = new Set<string>();
+  let last: string | undefined;
+  for (const item of items) {
+    if (item.kind === 'toolRun') continue;
+    const message = item.kind === 'message' ? item.message : null;
+    if (message?.type === 'assistant') {
+      const name = message.agentName || agentName;
+      if (name === last) ids.add(message.id);
+      // What carries the figures of a turn is its end. A teammate's stored result can follow another.
+      last = message.model || message.tokensInput !== undefined ? undefined : name;
+    } else if (!message || !WITHIN_AN_ANSWER.has(message.type)) {
+      last = undefined;
+    }
+  }
+  const end = items[items.length - 1];
+  if (end?.kind === 'stepGroup' && end.step.subtaskId === now.step) {
+    return { ids, next: continuedParts(foldToolRuns(end.messages), agentName, { speaker: now.speaker }).next };
+  }
+  return { ids, next: last !== undefined && last === (now.speaker || agentName) };
 }
