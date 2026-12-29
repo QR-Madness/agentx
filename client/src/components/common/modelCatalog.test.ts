@@ -37,6 +37,26 @@ describe('modelCatalog', () => {
     expect(listModels).toHaveBeenCalledTimes(2);
   });
 
+  it('does not keep an answer that was asked for before the list was dropped', async () => {
+    let answer!: (list: { models: typeof MODELS }) => void;
+    listModels.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const early = fetchModelsOnce();
+    invalidateModelCache();
+    expect(await fetchModelsOnce()).toEqual(MODELS);
+    answer({ models: [] });
+    expect(await early).toEqual([]);
+    expect(await fetchModelsOnce()).toEqual(MODELS);
+    expect(listModels).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again after an empty answer, once for all who ask at the same time', async () => {
+    listModels.mockResolvedValueOnce({ models: [] });
+    expect(await Promise.all([fetchModelsOnce(), fetchModelsOnce()])).toEqual([[], []]);
+    expect(await fetchModelsOnce()).toEqual(MODELS);
+    expect(await fetchModelsOnce()).toEqual(MODELS);
+    expect(listModels).toHaveBeenCalledTimes(2);
+  });
+
   it('returns an empty list (and clears the promise) on failure', async () => {
     listModels.mockRejectedValueOnce(new Error('boom'));
     const first = await fetchModelsOnce();
