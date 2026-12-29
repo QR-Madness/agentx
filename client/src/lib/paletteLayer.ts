@@ -18,10 +18,14 @@
 /** Class of the palette's full-viewport overlay (`CommandPalette.css`). */
 export const COMMAND_PALETTE_OVERLAY_CLASS = 'cmdk-overlay';
 
+/** True for something that sits inside the open command palette. */
+export function isInCommandPalette(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(`.${COMMAND_PALETTE_OVERLAY_CLASS}`) !== null;
+}
+
 /** True for an event whose target sits inside the open command palette. */
 export function isFromCommandPalette(event: Event): boolean {
-  const target = event.target;
-  return target instanceof Element && target.closest(`.${COMMAND_PALETTE_OVERLAY_CLASS}`) !== null;
+  return isInCommandPalette(event.target);
 }
 
 /**

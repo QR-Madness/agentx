@@ -5,8 +5,9 @@
 import { lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useModal, ModalEntryContext, type ModalInstance } from '../../contexts/ModalContext';
-import { lendFocus, useFocusReturn } from '../../hooks/useFocusReturn';
+import { lendFocus, placeNow, useFocusReturn } from '../../hooks/useFocusReturn';
 import { useAuth } from '../../contexts/AuthContext';
+import { isFromCommandPalette, isInCommandPalette } from '../../lib/paletteLayer';
 import { DrawerPanel } from './DrawerPanel';
 import { ModalDialog } from './ModalDialog';
 
@@ -106,32 +107,42 @@ const FULLSCREEN_SURFACES = new Set<string>([
 function TakeFocus({ layer, place, top }: {
   layer: RefObject<HTMLDivElement | null>; place: RefObject<HTMLElement | null>; top: boolean;
 }) {
+  const loading = useRef(true);
   useEffect(() => {
     const shown = layer.current;
+    const loaded = loading.current;
+    loading.current = false;
     if (!shown || !top) return;
     const take = () => {
       if (shown.contains(document.activeElement)) return;  // a field in it has it
       lendFocus(shown.querySelector<HTMLElement>('[role="dialog"]') ?? shown);
     };
-    take();
+    // Whoever is searching in the command palette by now goes on with that, and `given` comes after it.
+    if (!isInCommandPalette(document.activeElement)) {
+      // Whoever typed somewhere while the page loaded goes back there.
+      const now = loaded ? placeNow() : null;
+      if (now && !shown.contains(now)) place.current = now;
+      take();
+    }
     // The menu that led here gives the focus to its button when it closes, and that can be later. The
     // button is then the place to return to. Once only, and never against a question on top (a confirm
     // dialog holds the focus): two that insist would pass it to and fro without end.
     const given = (event: FocusEvent) => {
       const to = event.target;
-      if (!(to instanceof HTMLElement) || to.closest('.modal-layer, [role="dialog"], [role="alertdialog"]')) return;
+      if (!(to instanceof HTMLElement) || isInCommandPalette(to) || to.closest('.modal-layer, [role="dialog"], [role="alertdialog"]')) return;
       settle();
       place.current = to;
       take();
     };
+    const used = (event: Event) => { if (!isFromCommandPalette(event)) settle(); };
     const settle = () => {
       document.removeEventListener('focusin', given);
-      document.removeEventListener('keydown', settle, true);
-      document.removeEventListener('pointerdown', settle, true);
+      document.removeEventListener('keydown', used, true);
+      document.removeEventListener('pointerdown', used, true);
     };
     document.addEventListener('focusin', given);
-    document.addEventListener('keydown', settle, true);
-    document.addEventListener('pointerdown', settle, true);
+    document.addEventListener('keydown', used, true);
+    document.addEventListener('pointerdown', used, true);
     return settle;
   }, [layer, place, top]);
   return null;

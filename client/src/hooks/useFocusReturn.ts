@@ -17,6 +17,17 @@ function focused(): HTMLElement | null {
   return el.closest('[role="dialog"][data-state="closed"], [role="alertdialog"][data-state="closed"]') ? null : el;
 }
 
+/** What the focus goes back to if something covers the page now. A menu is gone by then: its button. */
+export function placeNow(): HTMLElement | null {
+  let el = focused();
+  for (let menu = el?.closest('[role="menu"]'); menu; menu = el?.closest('[role="menu"]')) {
+    const button = document.getElementById(menu.getAttribute('aria-labelledby') ?? '');
+    if (!button || menu.contains(button)) break;
+    el = button;  // of a submenu: a row of the menu that holds it
+  }
+  return el;
+}
+
 /**
  * Give the focus to a dialog, which can't have it by itself, until somebody clicks in it. If the dialog
  * had it after a click too, the keyboard would scroll the dialog, and not the list that was clicked.
@@ -32,7 +43,7 @@ export function lendFocus(dialog: HTMLElement): void {
 /** Returns the place, which may be changed as long as the thing is open. */
 export function useFocusReturn(): Place {
   // In the first render nothing in the thing can have taken the focus yet.
-  const [before] = useState(focused);
+  const [before] = useState(placeNow);
   const place = useRef<HTMLElement | null>(before);
 
   useLayoutEffect(() => {
