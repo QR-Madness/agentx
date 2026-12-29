@@ -109,6 +109,13 @@ Never describe a hosted backend before one exists.
 
 Each one is a code change, so it belongs outside the docs track:
 
+- **The model chooser stayed empty after the first provider was connected** (found by the second
+  walk). All choosers share one list, loaded when the app starts, and nothing dropped it when a
+  provider was saved, linked or removed. A newcomer who went on to Model Roles saw "No providers
+  configured" until they pressed **Refresh** or started the app again. **Done (v0.21.380);** an
+  empty answer (a provider that is slow or still starting) is not kept either.
+  - Left: a model field that is on screen keeps what it knew about its model until the section is
+    opened again, also after **Refresh** in the chooser.
 - **A fresh install with only a cloud provider fails its first default conversation.** Chat
   resolves the conversation's model, then the profile's, then the Global Default Model, then
   `lmstudio:llama3.2`. A newcomer who connects OpenRouter and starts chatting gets "Provider

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
@@ -194,6 +194,7 @@ import ModelRolesSection from './ModelRolesSection';
 import { SECTION_HIERARCHY, getAllSections, findSectionById } from './index';
 import { SettingsManifestProvider } from '../SettingsManifestContext';
 import { api } from '../../../lib/api';
+import { invalidateModelCache } from '../../common/modelCatalog';
 
 /** Typed handle on a mocked api method, for per-test overrides. */
 const mocked = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -248,6 +249,62 @@ describe('ProvidersSection', () => {
     expect(screen.getByText('test-model')).toBeInTheDocument();
     expect(screen.getByText(/1M context/)).toBeInTheDocument();
     expect(screen.getByText('reachable')).toBeInTheDocument();
+  });
+
+  // The pickers share one list, loaded when the app starts: before the first provider is
+  // connected it is empty, and Model Roles is where one goes next.
+  describe('once a connection has changed', () => {
+    const card = async (name: string) =>
+      userEvent.click(await screen.findByRole('button', { name: `${name} connection settings` }));
+    const press = (name: RegExp) => userEvent.click(screen.getByRole('button', { name }));
+    const saveKey = async () => {
+      await card('Anthropic');
+      await userEvent.type(screen.getByLabelText(/API key/i), 'made-up');
+      await press(/save to server/i);
+    };
+    const ways: [string, () => Promise<void>][] = [
+      ['a key was saved', saveKey],
+      ['an endpoint was added', async () => {
+        await userEvent.click(await screen.findByText('Connect an endpoint'));
+        await userEvent.type(screen.getByLabelText('Name in model references'), 'lab');
+        await userEvent.type(screen.getByLabelText('Base URL'), 'https://x.test/v1');
+        await press(/^connect$/i);
+      }],
+      ['an endpoint was removed', async () => { await card('Groq'); await press(/^remove$/i); }],
+      ['the OpenRouter key was forgotten', async () => { await card('OpenRouter'); await press(/forget key/i); }],
+    ];
+
+    beforeEach(async () => {
+      const { providers } = await api.getProviderCatalog();
+      mocked(api.getProviderCatalog).mockResolvedValueOnce({ count: 6, configured: 2, providers: [...providers,
+        { id: 'groq', kind: 'openai_compatible', label: 'Groq', base_url: 'https://x.test/v1',
+          key_fingerprint: null, header_names: [], enabled: true, builtin: false,
+          credential: 'api_key', configured: true },
+      ] });
+      mocked(invalidateModelCache).mockClear();
+    });
+
+    it.each(ways)('the pickers load the models again, and the page what it shows: %s', async (_, change) => {
+      render(<ProvidersSection />);
+      expect(await screen.findByText('test-model')).toBeInTheDocument();
+      const reads = [api.getProviderCatalog, api.checkProvidersHealth, api.getProviderRoute].map(mocked);
+      const before = reads.map(read => read.mock.calls.length);
+      await change();
+      await waitFor(() => expect(invalidateModelCache).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(reads.map((read, i) => read.mock.calls.length > before[i])).toEqual([true, true, true]));
+    });
+
+    it('waits until the server has the key: before that it has no models to list', async () => {
+      let saved!: () => void;
+      mocked(api.updateConfig).mockReturnValueOnce(new Promise(resolve => { saved = () => resolve({}); }));
+      render(<ProvidersSection />);
+      await saveKey();
+      await waitFor(() =>
+        expect(api.updateConfig).toHaveBeenLastCalledWith({ providers: { anthropic: { api_key: 'made-up' } } }));
+      expect(invalidateModelCache).not.toHaveBeenCalled();
+      await act(async () => saved());
+      await waitFor(() => expect(invalidateModelCache).toHaveBeenCalledTimes(1));
+    });
   });
 
   it('offers the custom-endpoint affordance', async () => {

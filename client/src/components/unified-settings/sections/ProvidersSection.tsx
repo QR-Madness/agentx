@@ -46,6 +46,7 @@ import {
 } from '../../../lib/api';
 import { Badge, Button, Card, SectionHeader } from '../../ui';
 import { useConfirm } from '../../ui/ConfirmDialog';
+import { invalidateModelCache } from '../../common/modelCatalog';
 import { ProviderConnectionCard, type ProviderPresentation } from '../providers/ProviderConnectionCard';
 import { EndpointSheet } from '../providers/EndpointSheet';
 import { OpenRouterLink } from '../providers/OpenRouterLink';
@@ -183,6 +184,18 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
     }
   }, []);
 
+  /**
+   * After a connection was saved, linked or removed: this page reads its state
+   * again, and the model list that every picker shares is dropped. It was loaded
+   * once, on a fresh install before there was a provider, and stayed empty.
+   */
+  const connectionsChanged = useCallback(async () => {
+    invalidateModelCache();
+    refreshHealth();
+    setRouteToken((token) => token + 1);
+    await loadCatalog();
+  }, [loadCatalog, refreshHealth]);
+
   useEffect(() => {
     if (!activeServer) return;
     void loadCatalog();
@@ -237,9 +250,7 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
       }
       await api.updateConfig({ providers });
       setDrafts({});
-      await loadCatalog();
-      refreshHealth();
-      setRouteToken((token) => token + 1);
+      await connectionsChanged();
       notifySuccess('Settings saved and applied to the server', 'Providers');
     } catch (error) {
       notifyError(error, 'Failed to save provider settings');
@@ -317,9 +328,7 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
 
     try {
       const result = await api.deleteCustomProvider(entry.id);
-      await loadCatalog();
-      refreshHealth();
-      setRouteToken((token) => token + 1);
+      await connectionsChanged();
       notifySuccess(
         result.referencing_profiles.length > 0
           ? `${entry.label} removed. ${result.referencing_profiles.join(', ')} will fall back.`
@@ -460,11 +469,7 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
                   <OpenRouterLink
                     link={entry.link}
                     hasKey={!!entry.key_fingerprint}
-                    onChanged={() => {
-                      void loadCatalog();
-                      refreshHealth();
-                      setRouteToken((token) => token + 1);
-                    }}
+                    onChanged={() => void connectionsChanged()}
                   />
                 )}
               </ProviderConnectionCard>
@@ -487,11 +492,7 @@ export default function ProvidersSection({ onFocusSetting }: ProvidersSectionPro
             open={sheetOpen}
             onOpenChange={setSheetOpen}
             takenIds={entries.map((entry) => entry.id)}
-            onSaved={() => {
-              void loadCatalog();
-              refreshHealth();
-              setRouteToken((token) => token + 1);
-            }}
+            onSaved={() => void connectionsChanged()}
           />
 
           {/* On-device engines — read-only, locked models. */}

@@ -10,31 +10,31 @@
 
 import { api, type ModelInfo } from '../../lib/api';
 
-let modelCache: ModelInfo[] | null = null;
-let modelCachePromise: Promise<ModelInfo[]> | null = null;
+let modelList: Promise<ModelInfo[]> | null = null;
 
 export function fetchModelsOnce(): Promise<ModelInfo[]> {
-  if (modelCache) return Promise.resolve(modelCache);
-  if (!modelCachePromise) {
-    modelCachePromise = api
+  if (!modelList) {
+    const request: Promise<ModelInfo[]> = api
       .listModels()
-      .then(({ models }) => {
-        modelCache = models;
-        return models;
-      })
+      .then(({ models }) => models)
       .catch((err) => {
         console.error('Failed to fetch models:', err);
-        modelCachePromise = null;
         return [];
+      })
+      .then((models) => {
+        // Nothing to choose from is not kept: the next call asks again. The provider may
+        // have been starting, or have been connected since, here or on another device.
+        if (!models.length && modelList === request) modelList = null;
+        return models;
       });
+    modelList = request;
   }
-  return modelCachePromise;
+  return modelList;
 }
 
-/** Invalidate the shared cache so the next mount re-fetches */
+/** Drop the shared list: a provider was connected or removed, or the user asks for a new one. */
 export function invalidateModelCache() {
-  modelCache = null;
-  modelCachePromise = null;
+  modelList = null;
 }
 
 /**
