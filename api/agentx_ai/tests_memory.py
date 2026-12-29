@@ -15140,10 +15140,10 @@ class RememberAndForgetTest(LearningPassTestCase):
         for times, facts in ((("current", "future", None, "current"), 1), (("current", "past", "past", "current"), 3)):
             with self.subTest(times):
                 self._wipe(self.user)
-                for n, time in enumerate(times):
+                for n, when in enumerate(times):
                     said = f"Message {n}: Bo and the minutes."
                     self._said(("user", said, {}))
-                    self._learn({said: [{"claim": self.ARCHIVE, "temporal_context": time}]})
+                    self._learn({said: [{"claim": self.ARCHIVE, "temporal_context": when}]})
                 rows, _ = self.memory.semantic.list_facts(self.user, channel=self.channel)
                 self.assertEqual(len(rows), facts)
 
