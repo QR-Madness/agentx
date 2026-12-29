@@ -64,16 +64,17 @@ A few things to notice:
 ## 4 · Make an agent your own
 
 Agents are defined by **profiles**. Open the command palette (`⌘K` / `Ctrl K`), choose
-**Agent profiles**, then **New Profile**. Give it a name, a one-line description and its **instructions**, the standing
-guidance it follows in every conversation. You can also choose its model (or leave
-**System default**) and its thinking pattern. Then choose **Create Profile**.
+**Agent profiles**, then **New Profile**. Give it a name, a one-line description and its
+**instructions**, the standing guidance it follows in every conversation. Further down you can
+choose its model (or leave **System default**) and, under **Generation**, its thinking pattern;
+the coach here has **StepBack**. Then choose **Create Profile**.
 
 ![Creating a "Reading Coach" agent](/images/first-session/new-profile.webp)
 
-To talk to your new agent, pick it with the button above the message box. Here the coach
-follows its instructions (short and practical, ending with a question), and its badge shows it
-reasoned with the **Step-back** pattern, which works out the governing principles before it
-answers:
+To talk to your new agent, start a new conversation and pick the agent with the button above the
+message box. Here the coach follows its instructions (short and practical, ending with a question),
+and its badge shows it reasoned with the **Step-back** pattern, which works out the governing
+principles before it answers:
 
 ![The new agent's first answer](/images/first-session/reading-coach.webp)
 
@@ -84,7 +85,7 @@ mentioned in an earlier one:
 
 ![Recall in a new conversation](/images/first-session/memory-recall.webp)
 
-The **Memory** and **User history recall** lines show the agent looking back before it answers.
+The **Memory** and **Recall history** lines show the agent looking back before it answers.
 In the background, AgentX also turns conversations into lasting **facts**. Open **Memory** in the
 top bar to see them. Consolidation runs every 15 minutes, or you can choose **Consolidate now**
 under **Tools**.

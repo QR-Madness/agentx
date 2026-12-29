@@ -69,7 +69,8 @@ reported this as "Provider 'lmstudio' not configured".
 
 **The model picker is empty.**
 Add a provider key in **Settings → Model Providers**. Models are discovered live from each
-provider, so the list fills in once a key works. See [Providers](../features/providers.md).
+provider, so the list fills in once a key works. If a provider was slow or has just been started,
+**Refresh** in the picker asks again. See [Providers](../features/providers.md).
 
 **LM Studio on the same machine isn't found.**
 Inside the server's container, `localhost` is the container itself. In
