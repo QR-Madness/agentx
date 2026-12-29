@@ -10,4 +10,8 @@ describe('humanizeSettingKey', () => {
     expect(humanizeSettingKey('salient_core_enabled')).toBe('Key facts enabled');
     expect(humanizeSettingKey('reflex_core_limit')).toBe('Key procedures limit');
   });
+
+  it('says "Start task", like the button in the Deck', () => {
+    expect(humanizeSettingKey('ambassador.dispatch.enabled')).toBe('Ambassador · Start task · Enabled');
+  });
 });

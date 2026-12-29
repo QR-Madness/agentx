@@ -86,7 +86,7 @@ export function OrgOverview({ model, showLegend = true, onOpenIssue, onNewTeam }
             </li>
             <li>
               <span className="org-legend-apex" aria-hidden /> The ambassador sits above the chain and
-              outside it: it can dispatch to anyone.
+              outside it: it can propose a task for any agent.
             </li>
             <li>
               <span className="org-legend-lane" aria-hidden /> Independent agents are on no team and keep

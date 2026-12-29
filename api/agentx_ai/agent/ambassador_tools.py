@@ -300,9 +300,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "list_active_runs",
             "description": (
                 "See what the person's agents are doing RIGHT NOW: live streaming runs and "
-                "queued/running background jobs (including dispatched tasks), with status, "
+                "queued/running background jobs (including the tasks given to them), with status, "
                 "the message being worked, and age. Use for 'what are my agents doing?', "
-                "'did my dispatch start / finish?'. Recent finished/failed runs appear too."
+                "'has my task started / finished?'. Recent finished/failed runs appear too."
             ),
             "parameters": {
                 "type": "object",
@@ -1298,7 +1298,7 @@ def execute_tool(
                     if proposal.get("conversation_id")
                     else "in a new conversation"
                 )
-                summary = f"dispatching a task to {proposal['agent_name']} {where}"
+                summary = f"a task for {proposal['agent_name']} {where}"
             elif action == "rename":
                 cid = proposal["conversation_id"]
                 summary = f"renaming conversation {cid} to \"{proposal['title']}\""

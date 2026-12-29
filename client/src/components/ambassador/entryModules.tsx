@@ -91,7 +91,7 @@ function ProposalStrips({ entry, ctx }: { entry: EntrySurface; ctx: EntryModuleC
               <Check size={11} /> {p.action === 'rename' ? `Renamed to "${p.title ?? ''}"` :
                 p.action === 'archive' ? 'Archived' :
                 p.action === 'unarchive' ? 'Restored' :
-                p.action === 'dispatch' ? `Dispatched to ${p.agent_name ?? 'the worker'}` : 'Deleted'}
+                p.action === 'dispatch' ? `Task started with ${p.agent_name ?? 'the agent'}` : 'Deleted'}
             </span>
           );
         }
@@ -121,8 +121,9 @@ function ProposalStrips({ entry, ctx }: { entry: EntrySurface; ctx: EntryModuleC
                 size="sm"
                 variant={danger ? 'danger' : 'primary'}
                 onClick={() => ctx.onConfirmProposal(p)}
+                aria-label={p.action === 'dispatch' ? `Start task with ${p.agent_name}` : undefined}
               >
-                {danger ? 'Delete…' : p.action === 'dispatch' ? 'Dispatch' : 'Confirm'}
+                {danger ? 'Delete…' : p.action === 'dispatch' ? 'Start task' : 'Confirm'}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => ctx.onDismissProposal(p)}>
                 Dismiss

@@ -79,7 +79,7 @@ doing the work itself. You can re-enable any of those tools on the **Tools** tab
 Command palette (`⌘K`) → **Open Organization**, or **Manage Teams…** in the agent picker's
 **Teams** tab. It draws the whole organization as one chart:
 
-- the **ambassador** at the top, above the chain and outside it (it can dispatch to anyone);
+- the **ambassador** at the top, above the chain and outside it (it can propose a task for any agent);
 - a reserved **executive** band, empty for now;
 - each **manager** above the teams it owns, with a line to each team's lead;
 - each **team** as a column, lead first and members below, with a chevron where the line leaves the

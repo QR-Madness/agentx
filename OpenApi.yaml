@@ -2268,7 +2268,7 @@ paths:
         ``conversation_id`` to run the task inside an existing conversation instead
         (unknown id → 404, like relay). Returns the ``conversation_id`` so the client
         can open + watch it. Gated by ``config.ambassador.dispatch.enabled`` (default
-        on). Confirm-first — reached from the composer's dispatch mode or by
+        on). Confirm-first — reached from the Ambassador's **Start task** mode or by
         confirming an ambassador-filed ``dispatch_task`` proposal.
       requestBody:
         required: true
@@ -2309,11 +2309,11 @@ paths:
         '400':
           description: >-
             agent_id and text are required, conversation_id is no UUID (refused before
-            the worker is looked up), or no such worker agent
+            the agent is looked up), or this agent no longer exists
         '404':
           description: conversation_id was passed but no such conversation exists
         '422':
-          description: Dispatch is disabled in settings
+          description: Tasks are turned off in the settings
   /agent/ambassador/threads:
     get:
       tags: [Agent]
