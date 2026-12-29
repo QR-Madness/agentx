@@ -1,13 +1,14 @@
 /**
  * DropdownPortal — anchor-positioned floating panel.
  *
- * Centralizes the four bits every chat dropdown was reimplementing:
+ * Centralizes the five bits every chat dropdown was reimplementing:
  *   1. portal render to body (escapes overflow / z-index traps),
  *   2. anchor-relative positioning with automatic flip when the
  *      preferred side has no room,
  *   3. close on Escape + outside click (ignores clicks on the anchor
  *      itself so the trigger toggles cleanly),
- *   4. reposition on window resize and document scroll.
+ *   4. reposition on window resize and document scroll,
+ *   5. the keyboard focus goes back to the anchor when a panel that had it closes.
  *
  * Consumers pass the anchor element via `anchorRef` and own the dropdown's
  * visual styling. Positioning is applied via inline style on a wrapping
@@ -28,6 +29,7 @@ import {
   type CSSProperties, type ReactNode, type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { FocusReturn } from '../../hooks/useFocusReturn';
 
 export type DropdownSide = 'top' | 'bottom';
 export type DropdownAlign = 'start' | 'end';
@@ -166,6 +168,7 @@ export function DropdownPortal({
       className={className}
       style={style}
     >
+      <FocusReturn />
       {children}
     </div>,
     document.body,

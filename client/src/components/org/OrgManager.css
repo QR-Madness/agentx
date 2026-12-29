@@ -24,11 +24,10 @@
   animation: org-rise 0.2s ease-out;
 }
 
-/* Another surface is open on top. !important because React Flow sets an inline
-   `visibility: visible` on every chart box, which would otherwise show through. */
+/* Another surface is open on top. Not `visibility`: React Flow sets it inline on every chart box, and the
+   buttons' transitions would hide them for a moment longer, when the focus has to return to one. */
 .org-backdrop.is-covered,
-.org-container.is-covered,
-.org-container.is-covered * { visibility: hidden !important; }
+.org-container.is-covered { opacity: 0; }
 
 @keyframes org-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes org-rise {

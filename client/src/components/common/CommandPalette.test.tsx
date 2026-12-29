@@ -66,6 +66,16 @@ describe('CommandPalette', () => {
     expect(screen.getByText('Theme: Light')).toBeInTheDocument();
   });
 
+  it('takes the keyboard focus, and gives it back', () => {
+    const page = (isOpen: boolean) => <><button>Before</button><CommandPalette isOpen={isOpen} onClose={vi.fn()} onNavigate={vi.fn()} /></>;
+    const { rerender } = render(page(false));
+    screen.getByText('Before').focus();
+    rerender(page(true));
+    expect(screen.getByPlaceholderText(/type a command/i)).toHaveFocus();
+    rerender(page(false));
+    expect(screen.getByText('Before')).toHaveFocus();
+  });
+
   it('runs a navigation action and closes on click', async () => {
     const onNavigate = vi.fn();
     const onClose = vi.fn();

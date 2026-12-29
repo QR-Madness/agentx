@@ -51,6 +51,21 @@ describe('RelayMenu', () => {
     expect(screen.queryByText('12% context')).toBeNull();
   });
 
+  it('takes the keyboard focus, and gives it back to its button', async () => {
+    for (const phone of [false, true]) {
+      state.phone = phone;
+      const page = (isOpen: boolean) => <><button>Relay</button><RelayMenu {...props} isOpen={isOpen} /></>;
+      const { rerender, unmount } = render(page(false));
+      screen.getByText('Relay', { selector: 'button' }).focus();
+      await act(async () => { rerender(page(true)); });
+      expect(screen.getByRole('dialog', { name: /^Relay/ })).toHaveFocus();
+      row(/^Rewrite draft/).focus();
+      await act(async () => { rerender(page(false)); });
+      expect(screen.getByText('Relay', { selector: 'button' })).toHaveFocus();
+      unmount();
+    }
+  });
+
   it('has the chat controls on a phone, where the Options panel is not', async () => {
     state.phone = true;
     await show();

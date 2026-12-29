@@ -91,6 +91,9 @@ export function ToolkitPage({ isOpen, onClose }: ToolkitPageProps) {
           />
           <motion.div
             className="toolkit-container"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Connectors & Tools"
             variants={containerVariants}
             initial="initial" animate="animate" exit="exit"
           >

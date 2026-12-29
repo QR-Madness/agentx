@@ -83,6 +83,9 @@ export function UnifiedSettings({
           {/* Main container - spring physics */}
           <motion.div
             className="unified-settings-container"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Settings"
             variants={containerVariants}
             initial="initial"
             animate="animate"

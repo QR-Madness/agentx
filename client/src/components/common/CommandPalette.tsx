@@ -28,6 +28,7 @@ import {
 import { getRecentCommandIds, pushRecentCommand } from '../../lib/recentCommands';
 import { COMMAND_PALETTE_OVERLAY_CLASS } from '../../lib/paletteLayer';
 import { isMac } from '../../lib/platform';
+import { FocusReturn } from '../../hooks/useFocusReturn';
 import type { PageId } from '../../layouts/TopBar';
 import './CommandPalette.css';
 
@@ -118,6 +119,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
           }
         }}
       >
+        <FocusReturn />
         <Command label="Command palette">
           <div className="cmdk-search">
             <Search size={16} className="cmdk-search-icon" />
