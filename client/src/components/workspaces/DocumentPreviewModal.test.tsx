@@ -202,3 +202,22 @@ describe('DocumentPreviewModal unsaved edits', () => {
     expect(drawerOpen()).toBe(false);
   });
 });
+
+describe('DocumentPreviewModal, a PDF', () => {
+  it('is framed as a PDF, whatever type the upload had', async () => {
+    const { DocumentPreviewModal } = await import('./DocumentPreviewModal');
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    api.fetchDocumentBlob.mockResolvedValue(new Blob(['<p>a page</p>'], { type: 'text/html' }));
+    const framed = vi.fn((_: Blob) => 'blob:framed');
+    Object.assign(URL, { createObjectURL: framed, revokeObjectURL: vi.fn() });
+    render(
+      <ModalProvider>
+        <ConfirmProvider>
+          <DocumentPreviewModal workspaceId="w1" document={{ ...notes, filename: 'x.pdf', content_type: 'text/html' }} onClose={vi.fn()} />
+        </ConfirmProvider>
+      </ModalProvider>,
+    );
+    expect(await screen.findByTitle('x.pdf')).toHaveAttribute('src', 'blob:framed');
+    expect(framed.mock.calls[0][0].type).toBe('application/pdf');
+  });
+});

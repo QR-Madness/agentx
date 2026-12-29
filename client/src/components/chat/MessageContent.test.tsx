@@ -1,11 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import { MessageContent, normalizeMathDelimiters } from './MessageContent';
 
 /**
  * Locks the markdown plugin-ordering contract: rehype-raw (raw HTML like
- * `<br/>`), rehype-katex (math), and rehype-highlight (code) must all keep
- * working together. If the plugin order regresses, one of these breaks.
+ * `<br/>`), rehype-sanitize (formatting only), rehype-katex (math), and
+ * rehype-highlight (code) must all keep working together. If the plugin order
+ * regresses, one of these breaks.
  */
 describe('MessageContent', () => {
   it('renders raw <br/> inside a table cell as a line break', () => {
@@ -25,7 +26,7 @@ describe('MessageContent', () => {
     const { container } = render(
       <MessageContent content={'```js\nconst x = 1;\n```'} />
     );
-    expect(container.querySelector('pre code')).toBeTruthy();
+    expect(container.querySelector('pre code .hljs-keyword')?.textContent).toBe('const');
   });
 
   it('renders inline math with \\( \\) delimiters via KaTeX', () => {
@@ -34,8 +35,87 @@ describe('MessageContent', () => {
   });
 
   it('renders display math with \\[ \\] delimiters via KaTeX', () => {
-    const { container } = render(<MessageContent content={'\\[ \\int_0^1 x\\,dx \\]'} />);
+    const { container } = render(<MessageContent content={'\\[ \\int_0^1 x\\,dx \\]\n\n$$\nE = mc^2\n$$'} />);
     expect(container.querySelector('.katex')).toBeTruthy();
+    expect(container.querySelector('.katex-display')).toBeTruthy();
+  });
+});
+
+describe('HTML in a message', () => {
+  const html = (content: string) => render(<MessageContent content={content} />).container;
+
+  it('keeps formatting', () => {
+    const c = html('<details><summary>More</summary>text</details>\n\nH<sub>2</sub>O, x<sup>2</sup>, <kbd>Ctrl</kbd>, <b>bold</b>, <mark>marked</mark>, <u>underlined</u>, <small>small</small>');
+    for (const tag of ['details summary', 'sub', 'sup', 'kbd', 'b', 'mark', 'u', 'small']) expect(c.querySelector(tag), tag).toBeTruthy();
+  });
+
+  it.each([
+    ['a script', '<script>window.x = 1</script>', 'script'],
+    ['a frame', '<iframe srcdoc="<p>x</p>"></iframe>', 'iframe'],
+    ['an embedded object', '<object data="x"></object><embed src="x">', 'object, embed'],
+    ['a form', '<form action="https://example.test"><input name="q"><textarea></textarea><select></select><button>Go</button></form>', 'form, button, textarea, select, input:not([type=checkbox])'],
+    ['a window', '<dialog open>x</dialog>', 'dialog'],
+    ['a player', '<video src="https://example.test/x.mp4"></video><audio src="https://example.test/x.mp3"></audio>', 'video, audio'],
+    ['a style sheet', '<style>.nav-pill { display: none }</style>', 'style'],
+    ['a page setting', '<base href="https://example.test"><meta http-equiv="refresh"><link rel="stylesheet" href="x">', 'base, meta, link'],
+    ['a drawing', '<svg><a href="https://example.test"><text>x</text></a></svg>', 'svg'],
+  ])('drops %s', (_, content, selector) => {
+    const c = html(`before\n\n${content}\n\nafter`);
+    expect(c.querySelector(selector)).toBeNull();
+    expect(c.textContent).toContain('before');
+    expect(c.textContent).toContain('after');
+    expect(c.textContent).not.toMatch(/window\.x|nav-pill/);
+  });
+
+  it('drops what an allowed element could carry: styles, classes, ids, names, keys and addresses that run code', () => {
+    const c = html('<b id="root" class="fixed" style="position:fixed" title="kept" accesskey="s" tabindex="1">x</b> <i id="not-user-content-x">i</i> <a href="javascript:alert(1)">y</a> <img src="data:text/html,x" name="body" alt="z">');
+    const b = c.querySelector('b')!;
+    expect([b.id, b.className, b.getAttribute('style'), b.title]).toEqual(['', '', null, 'kept']);
+    expect(c.querySelector('a')!.getAttribute('href')).toBeFalsy();
+    expect(c.querySelector('img')!.getAttribute('src')).toBeFalsy();
+    expect(c.querySelector('[name], [accesskey], [tabindex], [id]')).toBeNull();
+  });
+
+  it('gives a formula no links, images, ids or styles', () => {
+    const c = html('$\\href{https://example.test}{a}$ $\\includegraphics{https://example.test/x.png}$ $\\htmlId{root}{b}$ $\\htmlStyle{position:fixed}{c}$ $x^2$');
+    expect(c.querySelector('.katex')).toBeTruthy();
+    expect(c.querySelector('a, img, [id], [style*="fixed"]')).toBeNull();
+  });
+
+  it.each([
+    ['https://example.test', '_blank'], ['//example.test/x', '_blank'], ['/settings', '_blank'], ['#user-content-x', null],
+  ])('opens %s without replacing the app', (href, target) => {
+    expect(html(`<a href="${href}">x</a>`).querySelector('a')!.getAttribute('target')).toBe(target);
+  });
+
+  it.each([
+    ['a field in a drawing', '<svg><input>x</input></svg>'],
+    ['a template in a drawing', '<svg><template></template></svg>'],
+    ['thousands of nested quotes', '>'.repeat(4000)],
+  ])('shows %s, which cannot be rendered, as it was written', (_, broken) => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(html(`${broken}\n\nafter`).textContent).toBe(`${broken}\n\nafter`);
+    quiet.mockRestore();
+  });
+
+  it('leaves code that shows HTML as it is', () => {
+    const c = html('`<iframe>` and\n\n```html\n<script>x</script>\n```');
+    expect(c.textContent).toContain('<iframe>');
+    expect(c.querySelector('pre code')!.textContent).toContain('<script>x</script>');
+  });
+
+  it('keeps a footnote and its note linked both ways, and a task list its boxes', () => {
+    const c = html('A claim[^1].\n\n- [x] done\n\n[^1]: The source.');
+    const links = [...c.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute('href')!.slice(1));
+    expect(links.length).toBe(2);
+    for (const id of links) expect(c.querySelector(`[id="${id}"]`), id).toBeTruthy();
+    expect(c.querySelector('input[type=checkbox]')).toBeTruthy();
+  });
+
+  it("leads from a footnote to its own message's note", () => {
+    const { container: c } = render(<><MessageContent content={'One[^1].\n\n[^1]: First.'} /><MessageContent content={'Two[^1].\n\n[^1]: Second.'} /></>);
+    const notes = [...c.querySelectorAll('sup a')].map(a => c.querySelector(`[id="${a.getAttribute('href')!.slice(1)}"]`)?.textContent);
+    expect(notes.map(n => n?.trim().split('.')[0])).toEqual(['First', 'Second']);
   });
 });
 

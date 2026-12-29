@@ -371,6 +371,9 @@ def workspace_document_raw(request, workspace_id: str, document_id: str):
         return json_error("Blob not found", status=404)
     resp = HttpResponse(raw, content_type=doc.get("content_type") or "application/octet-stream")
     resp["Cache-Control"] = "private, max-age=86400"
+    # A browser that opens this address shows an uploaded page or drawing without its
+    # scripts. The client fetches the bytes, which the header does not concern.
+    resp["Content-Security-Policy"] = "sandbox"
     return resp
 
 

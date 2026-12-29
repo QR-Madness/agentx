@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.380 -->
+<!-- release-version: 0.21.381 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -27,7 +27,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **Model Providers, rebuilt** — link OpenRouter in one click or connect any OpenAI-compatible endpoint as `yourid:model`; a supply line shows where turns go.
 - **The whole organization on one chart** — managers, teams and independents; drag to arrange, edit in place.
 - **Extract: move memory out, safely** — a channel goes to the server vault, verified, with a receipt.
-- **Agents read the web more cheaply** — only the passages a query needs; per-turn budgets cap calls and cost.
+- **Agents read the web more cheaply** — only the passages a query needs; per-turn budgets cap the cost.
 - **The server image is CPU-only, ~85% smaller** — GPU hosts use `latest-gpu`; `docker run --gpus` users must switch tags; external Redis needs 6+.
 - **Removed** — Translation (your chat model translates), drafting, offline reasoning, and two API routes: `/api/agent/run` and a plan's `resume`.
 
@@ -39,4 +39,4 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **Settings** — asks for a default model once a provider connects; audio, speech and Web Search lists save.
 - **Memory keeps what you say** — the newest word wins, and an agent can be told to forget.
 - **The release bundle starts again**, and its databases listen locally only: take its files.
-- **Security updates** — DOMPurify, Tauri, torch, Django, PyJWT and PDF reading; some connectors ask for a sign-in.
+- **Security updates** — DOMPurify, Tauri, torch, Django, PyJWT, PDFs, HTML in messages; some connectors ask to sign in.

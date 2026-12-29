@@ -606,6 +606,17 @@ class MCPOAuthTest(TestCase):
         from agentx_ai.auth.middleware import AgentXAuthMiddleware
         self.assertIn("/api/mcp/oauth/callback", AgentXAuthMiddleware.PUBLIC_ROUTES)
 
+    def test_result_page_shows_words_from_outside_as_text(self) -> None:
+        from agentx_ai.views import _oauth_result_page
+
+        resp = self._client().get(
+            "/api/mcp/oauth/callback", {"error": "denied", "error_description": "<b>No</b> & no"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn(b"&lt;b&gt;No&lt;/b&gt; &amp; no", resp.content)
+        named = _oauth_result_page("'<i>docs</i>' authorized", "done").content
+        self.assertIn(b"&lt;i&gt;docs&lt;/i&gt;", named)
+
     def test_connect_returns_auth_required(self) -> None:
         with patch("agentx_ai.views.get_mcp_manager") as gm:
             manager = MagicMock()
@@ -20416,6 +20427,8 @@ class WorkspaceMediaTest(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res["Content-Type"], "image/png")  # pyright: ignore[reportIndexIssue]
         self.assertEqual(res.content, b"PNGDATA")
+        # Whatever was uploaded, a browser that opens the address runs nothing of it.
+        self.assertEqual(res["Content-Security-Policy"], "sandbox")  # pyright: ignore[reportIndexIssue]
 
     def test_raw_endpoint_404_for_unknown_doc(self):
         from agentx_ai import workspace_views as wv

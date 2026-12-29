@@ -1,7 +1,7 @@
 /**
  * TextElement — a markdown passage inside an exhibit, rendered through the SAME
- * pipeline as chat messages (`MessageContent`: react-markdown + GFM + math — never
- * raw HTML), so exhibit prose can't do anything a chat message couldn't.
+ * pipeline as chat messages (`MessageContent`: react-markdown + GFM + math, its HTML
+ * limited to formatting), so exhibit prose can't do anything a chat message couldn't.
  */
 
 import { MessageContent } from '../MessageContent';
