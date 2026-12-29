@@ -67,10 +67,10 @@ Never describe a hosted backend before one exists.
       walkthrough on a scratch instance (OpenRouter, $0.014 in model spend):
   - Connect a provider, then set the Global Default Model.
   - Chat, make an agent of your own, and watch memory recall and consolidation.
-  - Nine screenshots (WebP, 364 KB in total), captured at 2× from a headless Chromium driven
-    over CDP. Three of them (the first conversation, the coach's answer, recall) show the row
-    above the message box as it was before v0.21.369, with five chips. A fourth (what AgentX learned) shows
-    Memory's old header. Retake them with the next walkthrough.
+  - Nine screenshots (WebP), captured from a headless Chromium driven over CDP. Retaken on
+    2026-12-29 (v0.21.380) in one scripted walk through a fresh scratch install. No model was
+    called: a stand-in for OpenRouter lists its public models and gives scripted answers, most of
+    them those of the first walkthrough.
   - The walkthrough corrected the default-model guidance: Quick Start pointed at "Settings";
     Providers, Configuration and `.env.example` said `DEFAULT_MODEL` drives chat (it drives
     only `/api/agent/run`); and `.env.example`'s bare model name would be rejected.
