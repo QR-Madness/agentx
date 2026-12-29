@@ -1,11 +1,11 @@
 // ─── Fact list view ──────────────────────────────────────────────────────
 
-import { FileText, RefreshCw } from 'lucide-react';
+import { FileText, RefreshCw, Star } from 'lucide-react';
 import { Button } from '../ui';
 import type { MemoryFact, ApiError } from '../../lib/api';
 import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
-import { FACT_STATE_LABEL, sourceLabel } from './factWords';
+import { FACT_STATE_LABEL, isKeyFact, sourceLabel } from './factWords';
 
 export function FactListView({
   facts, total, loading, error, selectedFactId, onSelectFact, channelName = name => name, showState = false, nothingYet = false, onShowAll,
@@ -47,7 +47,9 @@ export function FactListView({
           className={`memory-row fact-row${selectedFactId === fact.id ? ' selected' : ''}`}
           onClick={() => onSelectFact(selectedFactId === fact.id ? null : fact)}
         >
-          <span className="fact-claim">{fact.claim}</span>
+          <span className="fact-claim">
+            <span>{isKeyFact(fact) && <Star size={13} className="fact-key" role="img" aria-label="Key fact" />}{fact.claim}</span>
+          </span>
           {showState && (
             <span className={`fact-state fact-state--${fact.state ?? 'in_use'}`}>{FACT_STATE_LABEL[fact.state ?? 'in_use']}</span>
           )}

@@ -435,8 +435,8 @@ describe('MemoryWorkbench — the facts by what became of them', () => {
 
     expect(await screen.findByText('Claim 20, in_use')).toBeInTheDocument();
     expect(screen.queryByText(/^Page/)).toBeNull();  // one page, so there is nothing to turn
-    // The page of the fact stays open, and Remember brings it back.
-    await user.click(screen.getByRole('button', { name: 'Remember' }));
+    // The page of the fact stays open, and brings it back.
+    await user.click(screen.getByRole('button', { name: 'Bring back' }));
     await waitFor(() => expect(counts()).toEqual({ in_use: 21, replaced: 0, forgotten: 0 }));
   });
 

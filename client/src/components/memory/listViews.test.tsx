@@ -66,6 +66,17 @@ describe('EntityListView', () => {
 });
 
 describe('FactListView', () => {
+  it('marks the key facts, among those in use', () => {
+    const facts: MemoryFact[] = [
+      { ...fact, id: 'key', claim: 'Asked to keep', salience: 0.9 }, { ...fact, id: 'bar', claim: 'Just enough', salience: 0.6, state: 'in_use' },
+      { ...fact, id: 'plain', claim: 'Like any other', salience: 0.5 }, { ...fact, id: 'none', claim: 'Of unknown weight' },
+      { ...fact, id: 'gone', claim: 'Kept, then forgotten', salience: 0.9, state: 'forgotten' }, { ...fact, id: 'old', claim: 'Kept, then replaced', salience: 0.9, state: 'replaced' },
+    ];
+    render(<FactListView facts={facts} total={6} loading={false} error={null} selectedFactId={null} onSelectFact={vi.fn()} showState />);
+    const marked = screen.getAllByRole('img', { name: 'Key fact' }).map(star => star.closest('.fact-claim')?.textContent);
+    expect(marked).toEqual(['Asked to keep', 'Just enough']);
+  });
+
   it('renders the claim and footer', () => {
     render(
       <FactListView

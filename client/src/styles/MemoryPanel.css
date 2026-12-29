@@ -595,6 +595,13 @@
   gap: 4px;
 }
 
+.fact-key {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -1px;
+  color: var(--accent-primary);
+}
+
 .fact-confidence {
   display: flex;
   align-items: center;
@@ -826,6 +833,11 @@
   font-size: 13px;
   color: var(--status-error);
   margin-bottom: 12px;
+}
+
+/* The question stands beside its sign, and both answers below it. */
+.delete-confirm > span {
+  flex: 1 1 calc(100% - 2rem);
 }
 
 .delete-confirm .button-secondary.danger,

@@ -2053,7 +2053,7 @@ def _as_the_user_asks() -> dict[str, Any]:
             "error": f"Memory could not be asked what is meant, or could not be changed: {e}",
             **changed,
             "note": "Tell the user that " + ("only this was done, and that they" if changed else "nothing has changed, and that they")
-                    + " can remember or forget it themselves in the Memory drawer.",
+                    + " can make it a key fact or forget it themselves under Memory.",
             "success": False,
         }
     if not (remembered or forgotten or recorded or elsewhere):
