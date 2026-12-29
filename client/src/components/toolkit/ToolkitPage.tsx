@@ -325,7 +325,7 @@ function ServersView({ mcp }: { mcp: McpServersState }) {
           <h2>MCP Servers</h2>
           <p>{servers.length} configured · edits write to mcp_servers.json</p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="toolkit-section-actions">
           <Button variant="secondary" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCw size={14} /> Refresh
           </Button>

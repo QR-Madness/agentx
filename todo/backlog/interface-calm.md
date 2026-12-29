@@ -127,7 +127,9 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       decision it needed: the chip is the control for thinking mode, memory, team and model, so
       the menu has those four only on a phone, where the chips are hidden. An action that isn't
       there yet says why.
-- [ ] **Surface titles in plain text** (item 5).
+- [x] **Page titles in plain text** (item 5). Settings, Connectors & Tools, Agent Profiles and the
+      model picker have the same quiet title at every width. The gradient stays on Start and on
+      the sign-in page, where nothing else competes with it.
 - [x] **Memory's header** (item 6). The picker, one "Tools" menu and the close; on a phone they fit one
       row. The page opens on the facts instead of the numbers, and what memory holds stands before the
       ways to look at memory itself.

@@ -32,13 +32,11 @@
   padding: 0 12px;
 }
 .model-picker-header .header-left h1 {
-  font-size: 28px;
-  font-weight: 700;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-primary);
   margin: 0;
+  white-space: nowrap;
 }
 .model-picker-header .header-left p {
   margin: 4px 0 0;
@@ -362,9 +360,8 @@
     padding-bottom: calc(56px + max(env(safe-area-inset-bottom, 0px), 12px));
   }
 
-  /* Shrink the title and drop the Refresh label so header controls don't collide. */
+  /* Drop the Refresh label so that the header fits. */
   .model-picker-header { padding: 0 4px; gap: 10px; }
-  .model-picker-header .header-left h1 { font-size: 20px; }
   .model-picker-header .header-right .mp-button span { display: none; }
   .model-picker-header .header-right .mp-button { padding: 8px; }
 

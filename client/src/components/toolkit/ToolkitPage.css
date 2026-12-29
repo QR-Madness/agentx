@@ -38,12 +38,9 @@
   min-width: 0;
 }
 .toolkit-header h1 {
-  font-size: 32px;
-  font-weight: 700;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-primary);
   margin: 0;
   white-space: nowrap;
 }
@@ -180,12 +177,23 @@
   position: relative;
 }
 
+/* On a phone the buttons go below the text. */
 .toolkit-section-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin: 0 0 20px;
+}
+.toolkit-section-title > :first-child {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.toolkit-section-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .toolkit-section-title h2 {
   margin: 0;
@@ -818,9 +826,6 @@ button.toolkit-chip.solid:hover {
   margin-top: 12px;
 }
 
-@media (max-width: 1024px) {
-  .toolkit-header h1 { font-size: 26px; }
-}
 @media (max-width: 768px) {
   .toolkit-container { padding: 16px; gap: 16px; }
   .toolkit-content { padding: 20px; }
