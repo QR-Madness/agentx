@@ -1,7 +1,7 @@
 /* ── Memory Workbench — full-screen immersive shell ────────────────────────── */
 /* Detail/list/graph internals live in MemoryPanel.css (reused). This file owns
    the shell (backdrop + fixed surface), the top tab bar, the area grid, the
-   Overview home, and the mobile master→detail swap. Semantic tokens only. */
+   Overview, and the mobile master→detail swap. Semantic tokens only. */
 
 .mem-workbench-backdrop {
   position: fixed;
@@ -117,6 +117,8 @@
   border-color: var(--accent-primary);
 }
 .mem-tab svg { flex-shrink: 0; }
+/* What memory holds, then the ways to look at memory itself. */
+.mem-tab--apart { margin-left: var(--space-md); }
 
 /* ── Transient banners (import / consolidate) ── */
 .mem-banners {
@@ -330,14 +332,11 @@ button.mem-channel-row:hover { background: var(--surface-hover); color: var(--te
 @media (max-width: 600px) {
   .mem-header {
     padding: max(env(safe-area-inset-top), 12px) var(--space-md) var(--space-sm);
-    flex-wrap: wrap;
+    gap: var(--space-sm);
   }
-  .mem-header-actions {
-    width: 100%;
-    justify-content: flex-start;
-  }
-  .mem-channel-select { min-width: 130px; }
-  .mem-action-label { display: none; }
+  .mem-header-actions { flex-wrap: nowrap; min-width: 0; gap: 0; }
+  .mem-channel-select { min-width: 0; flex: 0 1 130px; }
+  .mem-tools-label { display: none; }
   .mem-tabs { padding: var(--space-sm) var(--space-md); }
   .mem-banners { padding: var(--space-sm) var(--space-md) 0; }
   .mem-body {

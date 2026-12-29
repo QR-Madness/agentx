@@ -10,6 +10,7 @@ export function Pagination({
   hasNext: boolean;
   onPageChange: (p: number) => void;
 }) {
+  if (page <= 1 && !hasNext) return null;  // all of it is in sight
   return (
     <div className="pagination">
       <Button variant="ghost" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>

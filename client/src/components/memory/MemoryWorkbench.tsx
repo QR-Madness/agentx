@@ -4,7 +4,7 @@
  * Replaces the old xxl-drawer `MemoryPanel` (200px rail + single canvas) with a
  * bare `inset:0` surface (the UnifiedSettings pattern — registered in
  * FULLSCREEN_SURFACES so it owns its own backdrop + close) laid out as a top tab
- * bar over a list+detail canvas per area. Channel scoping, an Overview home, and
+ * bar over a list+detail canvas per area. Channel scoping, an Overview, and
  * a Procedures area surface data the old panel never showed; the existing
  * editors (EntityDetail / FactDetail) are reused, re-hosted in a roomy detail
  * pane. Mobile collapses the split to one pane at a time.
@@ -12,9 +12,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import {
-  LayoutDashboard, Users, FileText, Zap, ListChecks, GitBranch, History, Clock,
-  Search, RefreshCw, ChevronLeft, X, Download, Upload, AlertTriangle, Check,
-  PackageOpen,
+  LayoutDashboard, Users, FileText, Zap, ListChecks, GitBranch, History, Clock, Search, RefreshCw, ChevronLeft, X, Upload, AlertTriangle, Check,
 } from 'lucide-react';
 import { MemoryIcon } from '../common/MemoryIcon';
 import {
@@ -42,6 +40,7 @@ import { ProcedureDetail } from './ProcedureDetail';
 import { MemoryGraphView } from './MemoryGraphView';
 import { UserHistoryTab } from './UserHistoryTab';
 import { OverviewPanel } from './OverviewPanel';
+import { MemoryTools } from './MemoryTools';
 import { Pagination } from './Pagination';
 import type { MemoryArea } from './types';
 import { FACT_STATE_LABEL, type FactStateFilter } from './factWords';
@@ -52,14 +51,19 @@ import {
 import '../../styles/MemoryPanel.css';
 import '../../styles/MemoryWorkbench.css';
 
-const AREAS: { id: MemoryArea; label: string; icon: React.ReactNode }[] = [
-  { id: 'overview', label: 'Overview', icon: <LayoutDashboard size={16} /> },
-  { id: 'entities', label: 'Entities', icon: <Users size={16} /> },
+type Area = { id: MemoryArea; label: string; icon: React.ReactNode };
+
+// What memory holds comes first, then the ways to look at memory itself.
+const KNOWN: Area[] = [
   { id: 'facts', label: 'Facts', icon: <FileText size={16} /> },
-  { id: 'strategies', label: 'Strategies', icon: <Zap size={16} /> },
+  { id: 'entities', label: 'Entities', icon: <Users size={16} /> },
   { id: 'procedures', label: 'Procedures', icon: <ListChecks size={16} /> },
+  { id: 'strategies', label: 'Strategies', icon: <Zap size={16} /> },
+];
+const AROUND: Area[] = [
   { id: 'explore', label: 'Explore', icon: <GitBranch size={16} /> },
   { id: 'user-history', label: 'History', icon: <History size={16} /> },
+  { id: 'overview', label: 'Overview', icon: <LayoutDashboard size={16} /> },
   { id: 'jobs', label: 'Jobs', icon: <Clock size={16} /> },
 ];
 
@@ -67,7 +71,7 @@ const ALL_CHANNELS = '_all';
 
 export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   const isMobile = useIsMobile();
-  const [activeArea, setActiveArea] = useState<MemoryArea>('overview');
+  const [activeArea, setActiveArea] = useState<MemoryArea>('facts');
   const [channel, setChannel] = useState<string>(ALL_CHANNELS);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
@@ -90,6 +94,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   const { mutate: exportMemory, loading: exporting } = useExportMemory();
   const { mutate: importMemory, loading: importing } = useImportMemory();
   const { mutate: extractMemory, loading: extracting } = useExtractMemory();
+  const [moving, setMoving] = useState(false);  // the extract itself, after the look at what it would take
   const confirm = useConfirm();
   const { notifySuccess, notifyError } = useNotify();
 
@@ -231,7 +236,9 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
       danger: true,
     });
     if (!ok) return;
+    setMoving(true);
     const receipt = await extractMemory({ channels: [channel], confirm: true });
+    setMoving(false);
     if (!receipt) { notifyError('Could not extract the channel', 'Extract failed'); return; }
     if (!receipt.verified || !receipt.wiped) {
       notifyError(receipt.error ?? 'Verify failed — nothing was deleted; the artifact was kept.', 'Extract aborted');
@@ -390,6 +397,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 loading={factsLoading} error={factsError}
                 selectedFactId={selectedFact?.id ?? null} onSelectFact={setSelectedFact}
                 channelName={channelName} showState={factState === 'all'}
+                nothingYet={channel === ALL_CHANNELS && factsInAll === 0 && !searchQuery && !confidenceFilter}
                 onShowAll={otherStates ? () => { setFactState('all'); setCurrentPage(1); } : undefined}
               />
             </div>
@@ -445,6 +453,9 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const running = (consolidating && 'Reading new messages…') || (exporting && 'Writing the file…')
+    || (extracting && (moving ? 'Moving this memory into a file on the server…' : 'Looking at what would be moved…'));
+
   return (
     <>
       <div className="mem-workbench-backdrop" onClick={onClose} />
@@ -469,33 +480,15 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 ))}
               </SelectContent>
             </Select>
-            <Button variant="primary" onClick={handleConsolidate} disabled={consolidating}
-              title="Run consolidation to extract entities and facts">
-              {consolidating
-                ? <><RefreshCw size={16} className="spin" /> Consolidating…</>
-                : <><Zap size={16} /> Consolidate</>}
-            </Button>
-            <Button variant="ghost" onClick={handleExport} disabled={exporting}
-              title="Download a round-trippable JSON snapshot">
-              {exporting ? <RefreshCw size={16} className="spin" /> : <Download size={16} />}
-              <span className="mem-action-label"> Export</span>
-            </Button>
-            <Button variant="ghost" onClick={() => fileInputRef.current?.click()} disabled={importing}
-              title="Import a memory snapshot from JSON">
-              <Upload size={16} /><span className="mem-action-label"> Import</span>
-            </Button>
-            <Button variant="ghost" onClick={handleExtract}
-              disabled={extracting || channel === ALL_CHANNELS}
-              title={channel === ALL_CHANNELS
-                ? 'Select a channel to extract it to the vault'
-                : 'Extract this channel: export to the vault, verify, then remove it from live memory'}>
-              {extracting ? <RefreshCw size={16} className="spin" /> : <PackageOpen size={16} />}
-              <span className="mem-action-label"> Extract</span>
-            </Button>
-            <Button variant="ghost" onClick={reloadAll}
-              disabled={statsLoading} title="Refresh">
-              <RefreshCw size={18} className={statsLoading ? 'spin' : ''} />
-            </Button>
+            <MemoryTools
+              oneChosen={channel !== ALL_CHANNELS}
+              busy={{ consolidate: consolidating, export: exporting, import: importing, extract: extracting, refresh: statsLoading }}
+              onConsolidate={handleConsolidate}
+              onExport={handleExport}
+              onImport={() => fileInputRef.current?.click()}
+              onExtract={handleExtract}
+              onRefresh={reloadAll}
+            />
             <Button variant="ghost" onClick={onClose} title="Close" aria-label="Close Memory">
               <X size={20} />
             </Button>
@@ -507,11 +500,12 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
 
         {/* Tab bar */}
         <nav className="mem-tabs" aria-label="Memory areas">
-          {AREAS.map(area => (
+          {[...KNOWN, ...AROUND].map(area => (
             <button
               key={area.id}
               type="button"
-              className={`mem-tab${activeArea === area.id ? ' active' : ''}`}
+              className={`mem-tab${activeArea === area.id ? ' active' : ''}${area === AROUND[0] ? ' mem-tab--apart' : ''}`}
+              aria-current={activeArea === area.id ? 'page' : undefined}
               onClick={() => handleAreaChange(area.id)}
             >
               {area.icon}
@@ -521,7 +515,7 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
         </nav>
 
         {/* Transient banners */}
-        {(pendingImport || consolidateMessage) && (
+        {(pendingImport || running || consolidateMessage) && (
           <div className="mem-banners">
             {pendingImport && (
               <div className={`import-confirm ${importMode === 'replace' ? 'destructive' : ''}`}>
@@ -553,7 +547,13 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
             )}
-            {consolidateMessage && (
+            {running && (
+              <div className="consolidate-message" role="status">
+                <RefreshCw size={16} className="spin" />
+                <span>{running}</span>
+              </div>
+            )}
+            {consolidateMessage && !consolidating && (
               <div className={`consolidate-message ${consolidateMessage.type}`}>
                 {consolidateMessage.type === 'success' ? <Zap size={16} /> : <X size={16} />}
                 <span>{consolidateMessage.text}</span>

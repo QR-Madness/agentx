@@ -1658,7 +1658,7 @@ Every record goes by its own channel, a turn and its transcript row included, so
 
 **Response:** `{"receipt": {"file", "sha256", "channels", "counts", "wiped_counts", "transcript_rows_left", "verified", "wiped", "dry_run", "error"}}`. The artifact and a `.receipt.json` sidecar stay in the vault (nothing hard-deletes them automatically). `counts` is what the artifact holds and `wiped_counts` what left the channels, a conversation that stays in another channel included. Both include the two edge families, which hold every relationship and mention with an end in the channels, the ones that cross into another channel included. The wipe can count fewer mentions than the artifact: a conversation that stays keeps its mentions of entities that stay. A link that a record of another channel has to a wiped record (a fact elsewhere about an entity here) goes with it and is not in the artifact. `transcript_rows_left` counts the channels' transcript rows, the user's or nobody's, in conversations the user's memory does not hold: they are in no export of the user's, and they stay where they are.
 
-Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (preview with `--dry-run`). Client: Memory Workbench header → **Extract** (enabled when a specific channel is selected; shows the dry-run counts before confirming).
+Scriptable equivalent: `task memory:extract -- --channel _self_myagent --yes` (preview with `--dry-run`). Client: Memory → **Tools** → **Extract** (enabled when a specific channel is selected; shows the dry-run counts before confirming).
 
 ### Detail & Streaming Endpoints
 

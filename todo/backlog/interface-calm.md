@@ -127,7 +127,10 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       decision it needed: the chip is the control for thinking mode, memory, team and model, so
       the menu has those four only on a phone, where the chips are hidden. An action that isn't
       there yet says why.
-- [ ] **Surface titles in plain text** (item 5), and **Memory's header** (item 6).
+- [ ] **Surface titles in plain text** (item 5).
+- [x] **Memory's header** (item 6). The picker, one "Tools" menu and the close; on a phone they fit one
+      row. The page opens on the facts instead of the numbers, and what memory holds stands before the
+      ways to look at memory itself.
 - [x] **One search field in Settings** (item 7): on a wide screen only the navigation's. A phone,
       where the navigation is a page of its own, keeps the Overview's.
 - [ ] **One name for the chat page** (item 8).

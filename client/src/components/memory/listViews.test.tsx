@@ -134,8 +134,8 @@ describe('StrategyListView', () => {
         selectedStrategyId={null} onSelectStrategy={vi.fn()}
       />
     );
-    expect(screen.getByText('No strategies found')).toBeInTheDocument();
-    expect(screen.getByText(/learned from successful tool usage/)).toBeInTheDocument();
+    expect(screen.getByText('No strategies yet')).toBeInTheDocument();
+    expect(screen.getByText(/learns which tools work for which task/)).toBeInTheDocument();
   });
 });
 

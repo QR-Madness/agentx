@@ -22,8 +22,8 @@ export function ProcedureListView({
   if (error) return <div className="memory-error"><p>Failed to load procedures: {error.message}</p></div>;
   if (procedures.length === 0) return (
     <div className="memory-empty">
-      <ListChecks size={32} /><p>No procedures found</p>
-      <p className="hint">Procedures are distilled from repeated corrections and rules</p>
+      <ListChecks size={32} /><p>No procedures yet</p>
+      <p className="hint">An agent learns how to work from a rule you give it, or from what you correct again and again.</p>
     </div>
   );
 

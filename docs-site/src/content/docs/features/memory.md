@@ -135,11 +135,15 @@ conversations.
 
 ## Browsing & moving your memory
 
-The **Memory drawer** is the window into everything the agent has stored — browse entities and
-their subgraphs, facts filtered by confidence, learned strategies, and per-channel counts. The list of
-facts shows those in use. Its filter leads to the ones that were replaced or forgotten: a replaced fact
-says what took its place, and **Remember** brings a forgotten one back. Forgetting covers what you have
+**Memory** in the top bar shows everything your agents have learned. It opens on the facts in use. Their
+filter leads to the ones that were replaced or forgotten: a replaced fact says what took its place, and
+**Remember** brings a forgotten one back. Forgetting covers what you have
 said so far: a forgotten fact isn't learned again from older messages. If you mention it later, it can be.
+
+Beside the facts are the people and things they are about, the procedures and the strategies. **Explore**
+draws how they relate, **History** has what was said, **Overview** counts, and **Jobs** shows the work in the
+background. The picker at the top narrows all of it to one memory. **Tools** holds what is needed rarely:
+consolidate now, export, import and extract.
 
 Memory is also **portable.** Export all of it to a single JSON envelope and re-import it
 elsewhere — for backups, moving between instances, or hand-editing and pushing changes back:

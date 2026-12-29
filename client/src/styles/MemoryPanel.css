@@ -87,6 +87,11 @@
   animation: memory-drop-in 0.2s ease;
 }
 
+.consolidate-message[role='status'] {
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
 .consolidate-message.success {
   background: var(--feedback-success-tint);
   border: 1px solid var(--feedback-success-border);
