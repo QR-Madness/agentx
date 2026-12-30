@@ -701,6 +701,7 @@ MEMORY_KEY_SPECS: dict[str, KeySpec] = {
     "recall_enable_query_expansion": KeySpec(tier="essential"),
     "recall_enable_hyde": KeySpec(tier="essential"),
     "recall_enable_self_query": KeySpec(tier="essential"),
+    "recall_formulate_enabled": KeySpec(tier="essential"),
 
     # -- Two-stage rerank ----------------------------------------------------
     "cross_encoder_enabled": KeySpec(tier="essential"),
@@ -729,6 +730,12 @@ MEMORY_KEY_SPECS: dict[str, KeySpec] = {
     "recall_hyde_temperature": KeySpec(min=0, max=1, step=0.1, tier="advanced"),
     "recall_hyde_max_tokens": KeySpec(min=50, max=2000, step=10, unit="tokens",
                                       tier="advanced"),
+
+    # -- Asking again for a follow-up ------------------------------------------
+    "recall_formulate_model": KeySpec(empty_means="follow_role", tier="advanced"),
+    "recall_formulate_below": KeySpec(min=-10, max=10, step=0.5, tier="advanced"),
+    "recall_formulate_timeout": KeySpec(min=0.5, max=10, step=0.5, unit="seconds",
+                                        tier="advanced"),
 
     # -- Self-query ----------------------------------------------------------
     "recall_self_query_model": KeySpec(empty_means="follow_role", tier="advanced"),

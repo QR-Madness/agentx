@@ -68,6 +68,7 @@ export function RecallSettingsPanel() {
           {toggle('cross_encoder_enabled', 'Rank the results again', 'A slower, more exact look at the best matches')}
           {toggle('recall_enable_hyde', 'Imagine the answer first', 'HyDE. One model call for each question')}
           {toggle('recall_enable_self_query', 'Take dates and names from the question', 'Self-query. One model call for each question')}
+          {toggle('recall_formulate_enabled', 'Ask again for a follow-up', '“And where does she teach?” is restated with whom it means. One model call when the message finds nothing by itself')}
         </div>
       </SettingsSection>
 
@@ -105,6 +106,13 @@ export function RecallSettingsPanel() {
             {model('recall_hyde_model', 'Model')}
             {temperature('recall_hyde_temperature', 'recall_hyde_model')}
             {number('recall_hyde_max_tokens', 'Max tokens', 150)}
+          </SettingsPart>
+        )}
+        {on('recall_formulate_enabled') && (
+          <SettingsPart title="Ask again for a follow-up">
+            {model('recall_formulate_model', 'Model')}
+            {number('recall_formulate_below', 'Ask again when the best match scores below', 0)}
+            {number('recall_formulate_timeout', 'Wait for the model, in seconds', 2)}
           </SettingsPart>
         )}
         {on('recall_enable_self_query') && (

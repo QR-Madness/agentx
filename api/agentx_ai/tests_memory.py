@@ -28,6 +28,7 @@ import time
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from collections.abc import Callable, Sequence
+from types import SimpleNamespace
 from typing import Any
 from unittest import skipUnless
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -4216,6 +4217,360 @@ class CrossEncoderStageTest(TestCase):
         loader.assert_called_once()
 
 
+class RecallAsksAgainTest(TestCase):
+    """A follow-up that finds nothing by itself is restated by a fast model and searched again
+    (``formulate.py``, ``RecallLayer._ask_again``)."""
+
+    MESSAGE = "And where does she teach?"
+    SAID = (("user", "My sister is visiting next week."), ("assistant", "That sounds nice."))
+
+    def test_of_a_long_message_its_beginning_and_its_end_are_searched(self) -> None:
+        from agentx_ai.kit.agent_memory.memory import formulate as f
+
+        self.assertIs(f.searched_as(self.MESSAGE), self.MESSAGE)
+        self.assertEqual(f.searched_as("y" * f.QUERY_CHARS), "y" * f.QUERY_CHARS)
+        long = "Summarize this for Amara. " + "x" * 30_000 + " " + self.MESSAGE
+        kept = f.searched_as(long)
+        self.assertTrue(kept.startswith("Summarize this for Amara. x") and kept.endswith("x " + self.MESSAGE))
+        self.assertEqual(len(kept), f.QUERY_CHARS + len("\n[...]\n"))
+        self.assertEqual(f.searched_as("ab" * 10, limit=6), "aba\n[...]\nbab")
+        # The model that restates it reads both ends as well: the question may stand at either.
+        request = f.formulation_request(long, f.RecallContext(turns=self.SAID))
+        self.assertIn("Summarize this for Amara.", request)
+        self.assertIn(self.MESSAGE, request)
+        self.assertLess(len(request), 1_200)
+
+    def _layer(self, questions, *, scores, model="fast:model", **settings):
+        """A layer whose searches return one fact per query text, rated by ``scores[query][id]``."""
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        searched: list[str] = []
+
+        def retrieve(query, **_):
+            searched.append(query)
+            return MemoryBundle(
+                facts=[{"id": fid, "claim": fid} for fid in scores.get(query, {})],
+                entities=[{"id": "e1", "name": "Amara", "description": "the user's sister"}],
+            )
+
+        def predict(pairs):
+            return [scores.get(question, {}).get(claim, -9.0) for question, claim in pairs]
+
+        retriever = MagicMock()
+        retriever.retrieve.side_effect = retrieve
+        retriever._get_cross_encoder.return_value = SimpleNamespace(predict=predict)
+        memory = MagicMock()
+        memory.channel = "_global"
+        layer = RecallLayer(memory, retriever)
+        layer._settings = get_settings().model_copy(update={
+            "recall_enable_hybrid": False, "recall_enable_entity_centric": False,
+            "recall_enable_query_expansion": False, "recall_enable_hyde": False,
+            "recall_enable_self_query": False, "cross_encoder_enabled": True,
+            "recall_first_person_guard": False, "recall_formulate_model": model, **settings,
+        })
+        asked = MagicMock(return_value=questions)
+        layer._formulate = asked  # type: ignore[method-assign]
+        return layer, RecallContext(turns=self.SAID), searched, asked
+
+    ALONE = {MESSAGE: {"noise": -8.0}}
+    RESTATED = "Where does Amara, the user's sister, teach?"
+
+    def setUp(self) -> None:
+        from agentx_ai.kit.agent_memory.memory import recall
+
+        recall._formulate_failures.clear()  # no test inherits another's failures
+        recall._formulate_paused_until.clear()
+
+    def test_an_earlier_turn_in_the_same_words_is_nothing_found(self) -> None:
+        """The chat shows a search's facts and not its turns, so a turn must neither stop the
+        second search nor count as its success."""
+        said_before = {"id": "t1", "content": "And where does she teach, again?"}
+        for convincing_fact, kept in ((False, False), (True, True)):
+            scores = {**self.ALONE, self.RESTATED: {"amara_job": 6.0 if convincing_fact else -7.0}}
+            layer, context, _, asked = self._layer([self.RESTATED], scores=scores)
+            retriever = layer.base_retriever
+            plain, rate = retriever.retrieve.side_effect, retriever._get_cross_encoder.return_value.predict
+
+            def with_the_turn(query, plain=plain, **options):
+                bundle = plain(query, **options)
+                bundle.relevant_turns = [dict(said_before)]
+                return bundle
+
+            def rated(pairs, rate=rate):  # the turn is the best match of every search
+                return [8.0 if text == said_before["content"] else score for (_, text), score in zip(pairs, rate(pairs), strict=True)]
+
+            retriever.retrieve.side_effect = with_the_turn
+            retriever._get_cross_encoder.return_value = SimpleNamespace(predict=rated)
+            with self.subTest(convincing_fact=convincing_fact):
+                found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+                metrics = layer.last_metrics
+                assert metrics is not None
+                self.assertEqual([turn["cross_encoder_score"] for turn in found.relevant_turns], [8.0])
+                self.assertEqual((asked.called, metrics.formulate_kept), (True, kept))
+                self.assertEqual(metrics.formulate_best_before, -8.0)
+                self.assertEqual(found.facts[0]["id"], "amara_job" if kept else "noise")
+
+    def test_a_model_that_keeps_failing_is_left_alone_for_a_while(self) -> None:
+        """Each failed call held a turn up for nothing: after three in a row nothing is asked, and
+        nothing is searched for it, until the pause is over. One success starts the count again."""
+        from agentx_ai.kit.agent_memory.memory import recall
+
+        scores = {**self.ALONE, self.RESTATED: {"amara_job": 6.0}}
+
+        def turn(answer):
+            layer, context, searched, asked = self._layer(answer, scores=scores)
+            layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+            metrics = layer.last_metrics
+            assert metrics is not None
+            return asked.called, metrics.formulate_mode, searched
+
+        self.assertEqual([turn(None)[:2] for _ in range(2)], [(True, "failed")] * 2)
+        self.assertEqual(turn([self.RESTATED])[:2], (True, "model"))  # a success: the count starts again
+        self.assertEqual([turn(None)[:2] for _ in range(3)], [(True, "failed")] * 3)
+        called, mode, searched = turn([self.RESTATED])
+        self.assertEqual((called, mode, searched), (False, "paused", [self.MESSAGE]))  # not even the names are searched
+        other, context, _, asked = self._layer([self.RESTATED], scores=scores, model="another:model")
+        other.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+        asked.assert_called_once()  # the pause is the one model's
+        with patch.object(recall.time, "monotonic", return_value=recall.time.monotonic() + recall.FORMULATE_PAUSE_SECONDS + 1):
+            self.assertEqual(turn([self.RESTATED])[:2], (True, "model"))
+
+    def test_a_follow_up_that_finds_nothing_is_asked_again(self) -> None:
+        layer, context, searched, asked = self._layer(
+            [self.RESTATED], scores={**self.ALONE, self.RESTATED: {"amara_job": 6.0}})
+        found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+        self.assertEqual([f["id"] for f in found.facts], ["amara_job", "noise"])
+        self.assertIn(self.RESTATED, searched)
+        # The model was shown the names that memory uses for who is meant.
+        model, message, said, held = asked.call_args.args
+        self.assertEqual((model, message, said), ("fast:model", self.MESSAGE, context))
+        self.assertIn("Amara: the user's sister", held)
+        metrics = layer.last_metrics
+        assert metrics is not None
+        self.assertEqual((metrics.formulate_mode, metrics.formulate_kept, metrics.formulated),
+                         ("model", True, [self.RESTATED]))
+
+    def test_a_message_that_finds_what_it_asks_for_is_searched_once(self) -> None:
+        layer, context, searched, asked = self._layer([self.RESTATED], scores={self.MESSAGE: {"hit": 3.0}})
+        found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+        self.assertEqual([f["id"] for f in found.facts], ["hit"])
+        self.assertEqual(searched, [self.MESSAGE])
+        asked.assert_not_called()
+
+    def test_nothing_is_asked_again_without_a_conversation_a_model_or_the_setting(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        scores = {**self.ALONE, self.RESTATED: {"amara_job": 6.0}}
+        for why, kwargs, context in (
+            ("no turns before", {}, None),
+            ("turns without words", {}, RecallContext(turns=(("user", "  "),))),
+            ("no model chosen", {"model": "inherit"}, RecallContext(turns=self.SAID)),
+            ("switched off", {"recall_formulate_enabled": False}, RecallContext(turns=self.SAID)),
+            ("no cross-encoder stage", {"cross_encoder_enabled": False}, RecallContext(turns=self.SAID)),
+        ):
+            with self.subTest(why), patch("agentx_ai.model_roles.role_model_for", return_value=None):
+                layer, _, searched, asked = self._layer([self.RESTATED], scores=scores, **kwargs)
+                layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+                self.assertEqual(searched, [self.MESSAGE])
+                asked.assert_not_called()
+
+    def test_a_second_search_that_finds_nothing_either_changes_nothing(self) -> None:
+        layer, context, _, _ = self._layer([self.RESTATED], scores={**self.ALONE, self.RESTATED: {"other": -3.0}})
+        found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+        self.assertEqual([f["id"] for f in found.facts], ["noise"])
+        metrics = layer.last_metrics
+        assert metrics is not None
+        self.assertFalse(metrics.formulate_kept)
+
+    def test_the_model_may_say_that_nothing_is_needed_and_may_fail(self) -> None:
+        for answer, mode in (([], "nothing"), (None, "failed")):
+            with self.subTest(mode):
+                layer, context, searched, _ = self._layer(answer, scores=self.ALONE)
+                found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+                self.assertEqual([f["id"] for f in found.facts], ["noise"])
+                self.assertEqual(len(searched), 2)  # the message, and the search for names
+                metrics = layer.last_metrics
+                assert metrics is not None
+                self.assertEqual(metrics.formulate_mode, mode)
+
+    def test_a_question_that_repeats_the_message_is_not_searched_twice(self) -> None:
+        layer, context, searched, _ = self._layer([self.MESSAGE.upper()], scores=self.ALONE)
+        layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+        self.assertNotIn(self.MESSAGE.upper(), searched)
+
+    def test_every_question_is_ranked_for_itself_and_the_best_of_all_come_first(self) -> None:
+        second = "What does the user plan for the same week?"
+        layer, context, _, _ = self._layer([self.RESTATED, second], scores={
+            **self.ALONE, self.RESTATED: {"amara_job": 2.0, "amara_city": 1.0}, second: {"trip": 5.0}})
+        found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+        # "trip" says nothing about the first question and is first all the same.
+        self.assertEqual([f["id"] for f in found.facts], ["trip", "amara_job", "amara_city"])
+
+    def test_the_best_of_several_lists_keeps_each_lists_own_order(self) -> None:
+        def ranked(*facts):
+            return MemoryBundle(facts=[{"id": i, "claim": i, "cross_encoder_score": s} for i, s in facts],
+                                relevant_turns=[{"id": "pinned", "content": "now", "always_include": True}])
+        one = RecallLayer._best_first(
+            [ranked(("a", 1.0), ("b", 9.0)), ranked(("c", 5.0), ("a", 7.0)), ranked(("d", -2.0))], top_k=10)
+        # "b" stays behind "a": its list put it there (the cross-encoder's bounded demotion).
+        self.assertEqual([f["id"] for f in one.facts], ["c", "a", "b", "d"])
+        self.assertEqual([t["id"] for t in one.relevant_turns], ["pinned"])
+        self.assertEqual(len(RecallLayer._best_first([ranked(("a", 1.0), ("b", 0.5), ("c", 0.1))], top_k=2).facts), 2)
+
+    def test_what_the_model_is_asked_and_how_its_answer_is_read(self) -> None:
+        from agentx_ai.kit.agent_memory.memory import formulate as f
+
+        context = f.RecallContext.from_messages([
+            SimpleNamespace(role=SimpleNamespace(value="system"), content="You are an agent."),
+            SimpleNamespace(role=SimpleNamespace(value="user"), content="My sister is visiting."),
+            SimpleNamespace(role=SimpleNamespace(value="assistant"), content=[{"type": "image"}]),
+            SimpleNamespace(role=SimpleNamespace(value="tool"), content="{}"),
+            SimpleNamespace(role="assistant", content="  That sounds nice.  "),
+        ], last=4)
+        self.assertEqual(context.turns, (("user", "My sister is visiting."), ("assistant", "That sounds nice.")))
+        self.assertFalse(f.RecallContext())
+        request = f.formulation_request("And  where does she teach?", context, ["Amara: the user's sister", " "])
+        self.assertIn("user: My sister is visiting.\nassistant: That sounds nice.", request)
+        self.assertIn("Newest message: And where does she teach?", request)
+        self.assertIn("- Amara: the user's sister", request)
+        self.assertNotIn("The memory holds", f.formulation_request("x", context))
+        self.assertLess(len(f.formulation_request("x" * 5_000, context)), 1_200)  # both ends of the message
+        self.assertEqual(
+            f.parse_questions('1. "Where does Amara teach?"\n- where does amara teach?\n\n* What is planned?\nx\nfour\nfive'),
+            ["Where does Amara teach?", "What is planned?", "four"])
+        self.assertEqual(f.parse_questions(""), [])
+        # A line that the model was shown is no search, however it comes back.
+        held = ["User climbs at a bouldering gym on Tuesdays.", "Amara: the user's sister"]
+        self.assertEqual(f.parse_questions("Where does Amara teach?\n- user climbs at a bouldering gym on tuesdays\n"
+                                           "Amara: the user's sister.", held=held), ["Where does Amara teach?"])
+        self.assertIn("none of them is a search", f.formulation_request("x", context, held))
+        for answer, nothing in (("NONE", True), (" none.\n", True), ("**NONE**", True), ("None of it?", False),
+                                ("Where does Amara teach?\nNONE", False), ("", False)):
+            with self.subTest(answer):
+                self.assertEqual(f.says_nothing(answer), nothing)
+        self.assertIn(f.NOTHING, f.SYSTEM_PROMPT)
+
+    def test_a_model_that_is_slow_or_absent_holds_no_turn_up(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        layer = RecallLayer(MagicMock(), MagicMock())
+        layer._settings = get_settings().model_copy(update={"recall_formulate_timeout": 0.05})
+        context = RecallContext(turns=self.SAID)
+
+        async def slow(*_, **__):
+            await asyncio.sleep(5)
+
+        provider = SimpleNamespace(complete=slow)
+        registry = SimpleNamespace(resolve_with_fallback=lambda model: (provider, "m", None))
+        with patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+            started = time.perf_counter()
+            self.assertIsNone(layer._formulate("fast:model", self.MESSAGE, context, []))
+            self.assertLess(time.perf_counter() - started, 2)
+
+        async def answers(messages, model_id, **kwargs):
+            self.assertEqual(kwargs["extra_body"], {"reasoning": {"enabled": False}})
+            self.assertIn(self.MESSAGE, messages[1].content)
+            return SimpleNamespace(content="Where does Amara teach?\nWhat is planned next week?")
+
+        provider.complete = answers
+        with patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+            self.assertEqual(layer._formulate("fast:model", self.MESSAGE, context, []),
+                             ["Where does Amara teach?", "What is planned next week?"])
+        with patch("agentx_ai.providers.registry.get_registry", side_effect=RuntimeError("no provider")):
+            self.assertIsNone(layer._formulate("fast:model", self.MESSAGE, context, []))
+
+    # ---- found by the independent reader of pull request 307
+    def test_a_second_search_that_raises_keeps_what_the_first_found(self) -> None:
+        for fails_at in (2, 3):  # the search for names, and the search for the restated question
+            with self.subTest(fails_at=fails_at):
+                layer, context, searched, _ = self._layer(
+                    [self.RESTATED], scores={**self.ALONE, self.RESTATED: {"amara_job": 6.0}})
+                retrieve = layer.base_retriever.retrieve.side_effect
+
+                def broken(query, _at=fails_at, _retrieve=retrieve, _searched=searched, **kwargs):
+                    if len(_searched) + 1 == _at:
+                        raise TimeoutError("the embedder is busy")
+                    return _retrieve(query, **kwargs)
+
+                layer.base_retriever.retrieve.side_effect = broken
+                found = layer.recall(self.MESSAGE, user_id="u", top_k=3, context=context)
+                self.assertEqual([f["id"] for f in found.facts], ["noise"])
+
+    def test_a_fast_model_that_is_unavailable_is_not_replaced_by_the_chats_model(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        layer = RecallLayer(MagicMock(), MagicMock())
+        layer._settings = get_settings()
+        asked: list[str] = []
+
+        async def complete(messages, model_id, **_):
+            asked.append(model_id)
+            return SimpleNamespace(content="Where does Amara teach?")
+
+        registry = SimpleNamespace(resolve_with_fallback=lambda model: (
+            SimpleNamespace(complete=complete), "big-chat-model", "requested 'fast:model' unavailable"))
+        with patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+            answer = layer._formulate("fast:model", self.MESSAGE, RecallContext(turns=self.SAID), [])
+        self.assertEqual((answer, asked), (None, []))
+
+    def test_the_second_searches_keep_the_scope_and_the_rest_of_the_first(self) -> None:
+        layer, context, _, _ = self._layer(
+            [self.RESTATED], scores={**self.ALONE, self.RESTATED: {"amara_job": 6.0}})
+        inner = layer.base_retriever.retrieve.side_effect
+
+        def retrieve(query, **kwargs):
+            bundle = inner(query, **kwargs)
+            bundle.relevant_turns = [{"id": "said", "content": "said before"},
+                                     {"id": "pinned", "content": "just now", "always_include": True}]
+            if query == self.MESSAGE:
+                bundle.active_goals = [{"id": "g1"}]
+                bundle.strategies = [{"description": "s1"}]
+            return bundle
+
+        layer.base_retriever.retrieve.side_effect = retrieve
+        found = layer.recall(self.MESSAGE, user_id="u", top_k=3, channels=["work", "_global"],
+                             time_window_hours=48, conversation_id="c1", context=context)
+        calls = layer.base_retriever.retrieve.call_args_list
+        self.assertEqual(len(calls), 3)  # the message, the search for names, the restated question
+        for call in calls:
+            self.assertEqual((call.kwargs["user_id"], call.kwargs["channels"], call.kwargs["time_window_hours"],
+                              call.kwargs["conversation_id"]), ("u", ["work", "_global"], 48, "c1"))
+        self.assertEqual([t["id"] for t in found.relevant_turns], ["pinned", "said"])
+        self.assertEqual((found.active_goals, found.strategies), ([{"id": "g1"}], [{"description": "s1"}]))
+
+    def test_the_answer_none_is_not_a_failure_and_a_copied_line_is_no_search(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        layer = RecallLayer(MagicMock(), MagicMock())
+        layer._settings = get_settings()
+        held = ["Amara: the user's sister"]
+        for content, expected in (("NONE", []), ("Amara: the user's sister\nWhere does Amara teach?", ["Where does Amara teach?"])):
+            provider = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=content)))
+            registry = SimpleNamespace(resolve_with_fallback=lambda model, _p=provider: (_p, "m", None))
+            with self.subTest(content), patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+                self.assertEqual(
+                    layer._formulate("fast:model", self.MESSAGE, RecallContext(turns=self.SAID), held), expected)
+
+    def test_an_answer_without_a_search_is_no_failure(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        layer = RecallLayer(MagicMock(), MagicMock())
+        layer._settings = get_settings()
+        for content, expected in (("1. NONE", []), ("Line 1: NONE", []), ("Amara: the user's sister", []), (" ", None)):
+            provider = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=content)))
+            registry = SimpleNamespace(resolve_with_fallback=lambda model, _p=provider: (_p, "m", None))
+            with self.subTest(content), patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+                self.assertEqual(layer._formulate("fast:model", self.MESSAGE, RecallContext(turns=self.SAID),
+                                                  ["Amara: the user's sister"]), expected)
+
+    def test_a_numbered_none_is_no_search(self) -> None:
+        from agentx_ai.kit.agent_memory.memory import formulate as f
+
+        for answer in ("1. NONE", "Line 1: NONE", "Search: none."):
+            with self.subTest(answer):
+                self.assertEqual(f.parse_questions(answer), [])
+
+
 class FirstPersonGuardTest(TestCase):
     """§2.11 stage 3: read-side first-person attribution guard."""
 
@@ -4340,6 +4695,51 @@ class RecallLayerInterfaceIntegrationTest(TestCase):
             search = memory.recall_layer.recall if use_recall_layer else memory.retriever.retrieve
             self.assertEqual(search.call_args.kwargs["query"], "firstsecond")
             self.assertEqual(memory._audit_logger.log_read.call_args.kwargs["query_text"], "firstsecond")
+
+    def test_recall_searches_a_long_message_by_its_beginning_and_its_end(self) -> None:
+        # The local embedder needs longer for 30,000 characters than its time limit allows, and
+        # the question of a pasted document stands at one of its ends.
+        from agentx_ai.kit.agent_memory.memory.formulate import QUERY_CHARS
+
+        for use_recall_layer in (True, False):
+            memory = MagicMock()
+            memory.user_id, memory.channel, memory.conversation_id, memory.session_id = "u", "_global", None, None
+            memory.recall_layer.recall.return_value = MemoryBundle()
+            memory.retriever.retrieve.return_value = MemoryBundle()
+
+            AgentMemory.recall(memory, "Read this. " + "x" * 40_000 + " Who chairs?", top_k=3, use_recall_layer=use_recall_layer)
+
+            search = memory.recall_layer.recall if use_recall_layer else memory.retriever.retrieve
+            asked = search.call_args.kwargs["query"]
+            self.assertTrue(asked.startswith("Read this. x") and asked.endswith("x Who chairs?"), asked[:40])
+            self.assertLess(len(asked), QUERY_CHARS + 10)
+
+    def test_the_turns_before_a_message_reach_the_search(self) -> None:
+        # Without them nothing is ever asked again, and nothing else would tell.
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+        from agentx_ai.views import _search_memory
+
+        memory = MagicMock()
+        memory.user_id, memory.channel, memory.conversation_id, memory.session_id = "u", "_global", None, None
+        memory.recall_layer.recall.return_value = MemoryBundle()
+        context = RecallContext(turns=(("user", "My sister is visiting."),))
+        AgentMemory.recall(memory, "What does she do?", context=context)
+        self.assertEqual(memory.recall_layer.recall.call_args.kwargs["context"], context)
+
+        agent = MagicMock()
+        _search_memory(agent, "What does she do?", [SimpleNamespace(role="user", content="My sister is visiting.")])
+        self.assertEqual(agent.memory.recall.call_args.kwargs["context"], context)
+
+    def test_the_key_procedures_can_be_read_without_a_search(self) -> None:
+        # For a turn whose search failed: they are maintained, not searched.
+        memory = MagicMock()
+        memory._default_recall_channels.return_value = ["_global"]
+        memory._attach_reflex_procedures.side_effect = lambda bundle, channels: setattr(bundle, "procedures", [{"id": "p1"}])
+        self.assertEqual(AgentMemory.key_procedures(memory), [{"id": "p1"}])
+        memory._attach_reflex_procedures.assert_called_once()
+        self.assertEqual(memory._attach_reflex_procedures.call_args.args[1], ["_global"])
+        memory._attach_reflex_procedures.side_effect = RuntimeError("the store is down")
+        self.assertEqual(AgentMemory.key_procedures(memory), [])
 
 
 class RecallNamingTest(TestCase):
@@ -6701,7 +7101,8 @@ class RecallCompareTest(SimpleTestCase):
         self.assertIsNone(self._compare(apart, [self._timed("c1", 20.0), self._timed("c2", 20.0)])["latency_limit"])
 
     def test_an_arm_that_waits_for_a_language_model_says_nothing_about_the_machine(self) -> None:
-        for technique, asking in (("recall_enable_hyde", "bc"), ("recall_enable_self_query", "bc"), ("recall_enable_hyde", "c")):
+        for technique, asking in (("recall_enable_hyde", "bc"), ("recall_enable_self_query", "bc"),
+                                  ("recall_formulate_enabled", "bc"), ("recall_enable_hyde", "c")):
             sides = {side: [self._timed(f"{side}{i}", 20.0, arms=self.BOTH) for i in (1, 2)] for side in "bc"}
             for side, runs in sides.items():
                 for run, waited in zip(runs, (800.0, 2400.0), strict=True):
