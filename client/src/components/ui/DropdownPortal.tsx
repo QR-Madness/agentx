@@ -165,6 +165,7 @@ export function DropdownPortal({
   return createPortal(
     <div
       ref={wrapperRef}
+      data-page-menu
       className={className}
       style={style}
     >

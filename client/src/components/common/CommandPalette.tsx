@@ -24,6 +24,7 @@ import { getRecentCommandIds, pushRecentCommand } from '../../lib/recentCommands
 import { COMMAND_PALETTE_OVERLAY_CLASS } from '../../lib/paletteLayer';
 import { isMac } from '../../lib/platform';
 import { FocusReturn } from '../../hooks/useFocusReturn';
+import { thePage, useCovering } from '../../hooks/useCovering';
 import type { PageId } from '../../layouts/TopBar';
 import './CommandPalette.css';
 
@@ -49,6 +50,13 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
   const commands = useCommands({ onNavigate, onClose });
 
   const listRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+
+  // It is above all but the toasts and the gates, so the Tab key stays in it, whatever is open beneath.
+  useCovering(isOpen, () => [
+    ...thePage(),
+    ...[...document.body.children].filter(el => el !== overlayRef.current && !el.matches('#root, #toast-root')),
+  ]);
 
   useEffect(() => {
     if (isOpen) setSearch('');
@@ -85,7 +93,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
   };
 
   return createPortal(
-    <div className={COMMAND_PALETTE_OVERLAY_CLASS} onClick={onClose} role="presentation">
+    <div ref={overlayRef} className={COMMAND_PALETTE_OVERLAY_CLASS} onClick={onClose} role="presentation">
       <div
         className="cmdk-panel"
         onClick={e => e.stopPropagation()}

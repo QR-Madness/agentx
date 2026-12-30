@@ -163,8 +163,14 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       ring now, at least 3.8 to 1 against its background in all six themes.
 - [x] **Every row opens by keyboard.** Conversations, facts, entities, procedures, strategies, jobs
       and plan steps took a click only.
-- [ ] **The jobs table on a phone.** Its columns are wider than the screen, so "Run now" and "Disable"
-      lie outside.
+- [x] **The jobs table on a phone.** Its columns were wider than the screen, so "Run now" and "Disable"
+      lay outside. Below 640 px the figures take lines of their own (v0.21.390).
+- [x] **The Tab key stays in what is open.** It walked out of every page, drawer and dialog, and out of the
+      palette, into the page behind. What lies behind is `inert` now, for a screen reader as well.
+      The top bar above Memory and the Deck is not covered, so Tab goes there too.
+- [ ] **The same for what is not in the modal stack:** the model picker, the image lightbox and the forms of
+      Connectors & Tools. Tab goes on into the surface beneath, and those forms don't take the focus when they
+      open. `useCovering` has the means.
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.
