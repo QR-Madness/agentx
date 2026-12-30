@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/react';
+import katex from 'katex';
 import { MessageContent, normalizeMathDelimiters } from './MessageContent';
 
 /**
@@ -38,6 +39,19 @@ describe('MessageContent', () => {
     const { container } = render(<MessageContent content={'\\[ \\int_0^1 x\\,dx \\]\n\n$$\nE = mc^2\n$$'} />);
     expect(container.querySelector('.katex')).toBeTruthy();
     expect(container.querySelector('.katex-display')).toBeTruthy();
+  });
+});
+
+describe('formulas', () => {
+  // Our `katex` is there for its stylesheet alone; rehype-katex draws with its own. 0.18 renamed
+  // the classes, and with the newer stylesheet a box was a stroke through the number.
+  it('are drawn with the classes that the stylesheet knows', () => {
+    const formula = '\\boxed{x^2} + \\sqrt{y} + \\overline{ab}';
+    const classes = (root: Element) => [...new Set([...root.querySelectorAll('.katex-html *')].flatMap(e => [...e.classList]))].sort();
+    const own = document.createElement('div');
+    own.innerHTML = katex.renderToString(formula);
+    expect(classes(own).length).toBeGreaterThan(10);
+    expect(classes(render(<MessageContent content={`$${formula}$`} />).container)).toEqual(classes(own));
   });
 });
 
