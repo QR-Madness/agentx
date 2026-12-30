@@ -177,7 +177,7 @@ export function ToolOutputsPanel() {
               {outputs.map((o) => (
                 <li key={o.key}>
                   <button
-                    className={`group flex w-full items-start gap-2 px-3 py-2.5 text-left hover:bg-surface-hover ${
+                    className={`group flex w-full items-start gap-2 px-3 py-2.5 text-left -outline-offset-2 hover:bg-surface-hover ${
                       selectedKey === o.key ? 'bg-surface-raised' : ''
                     }`}
                     onClick={() => setSelectedKey(o.key)}

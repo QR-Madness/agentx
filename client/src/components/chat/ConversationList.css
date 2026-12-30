@@ -166,6 +166,9 @@
   text-overflow: ellipsis;
 }
 
+/* Going back with Shift+Tab, the row stops below the section label that is stuck over the list. */
+.history-item :is(.row-open, .history-item-action) { scroll-margin-top: 3rem; }
+
 /* Inline rename input (tabs + server conversations) */
 .history-item-rename {
   width: 100%;

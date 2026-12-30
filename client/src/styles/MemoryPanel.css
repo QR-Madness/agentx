@@ -436,6 +436,7 @@
 
 /* Memory Row */
 .memory-row {
+  position: relative;
   display: grid;
   grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
   gap: 12px;
@@ -1647,6 +1648,7 @@
 }
 
 .job-summary {
+  position: relative;
   display: grid;
   grid-template-columns: 24px 2fr 100px 100px 80px 80px;
   gap: 12px;
@@ -1721,6 +1723,29 @@
 .job-action-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* On a phone: the name with its actions, and the figures under it. */
+@media (max-width: 640px) {
+  .jobs-list-header { display: none; }
+  .job-summary {
+    grid-template: 'open name name name actions' 'open state last rate actions' / 24px auto auto 1fr auto;
+    gap: 0 12px;
+  }
+  .job-expand-icon { grid-area: open; }
+  .job-name { grid-area: name; }
+  .job-status-badge { grid-area: state; }
+  .job-last-run { grid-area: last; }
+  .job-success-rate { grid-area: rate; }
+  .job-actions { grid-area: actions; }
+}
+/* On the narrowest, the figures take the whole width: a job that runs or is disabled has longer ones. */
+@media (max-width: 374px) {
+  .job-summary { display: flex; flex-wrap: wrap; }
+  .job-expand-icon { width: 24px; }
+  .job-name { flex: 1 1 calc(100% - 140px); min-width: 0; overflow-wrap: anywhere; }
+  .job-status-badge, .job-last-run, .job-success-rate { order: 1; }
+  .job-status-badge { margin-left: 36px; }
 }
 
 /* Job Details */
