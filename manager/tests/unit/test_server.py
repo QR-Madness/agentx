@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from agentx_manager import server
 from agentx_manager.server import TOKEN_FILE, create_app
 
 
@@ -253,3 +254,42 @@ def test_clusters_api_version_skipped_when_down(bundle: Path, monkeypatch):
     # No docker in unit tests → status fails soft → phase "down".
     body = http.get("/api/clusters", headers={"Authorization": f"Bearer {token}"}).json()
     assert body[0]["api_version"] == ""
+
+
+def test_the_page_holds_only_the_files_of_the_build(bundle: Path, tmp_path: Path, monkeypatch):
+    """The page asks for no token, so whatever lies beside the build stays there."""
+    built = tmp_path / "ui" / "dist"
+    (built / "assets").mkdir(parents=True)
+    (built / "index.html").write_text("the page")
+    (built / "logo.svg").write_text("the logo")
+    beside = tmp_path / "ui" / "beside.txt"
+    beside.write_text("not for the page")
+    (tmp_path / "ui" / "dist-old").mkdir()
+    (tmp_path / "ui" / "dist-old" / "old.txt").write_text("not for the page")
+    (built / "link.txt").symlink_to(beside)
+    monkeypatch.setattr(server, "UI_DIST", built)
+    http = TestClient(create_app(bundle))
+
+    assert http.get("/logo.svg").text == "the logo"
+    absolute = str(beside).replace("/", "%2f")
+    outside = ("/..%2fbeside.txt", "/%2e%2e%2fbeside.txt", f"/{absolute}", "/..%2fdist-old%2fold.txt", "/link.txt")
+    no_file = ("/clusters/demo", "/logo.svg%00", "/" + "a" * 300, "/docs", "/openapi.json")
+    for path in outside + no_file:
+        assert http.get(path).text == "the page", path
+    assert http.get("/assets/..%2f..%2fbeside.txt").status_code == 404
+
+
+@pytest.mark.parametrize("blank", ["", " \n"])
+def test_a_blank_token_file_gets_a_token(bundle: Path, monkeypatch, blank: str):
+    monkeypatch.delenv("AGENTX_MANAGER_TOKEN", raising=False)
+    file = bundle / TOKEN_FILE
+    file.write_text(blank)
+    http = TestClient(create_app(bundle))
+    assert http.get("/api/meta").status_code == 401
+    assert file.stat().st_mode & 0o777 == 0o600
+    assert http.get("/api/meta", headers={"X-Manager-Token": file.read_text().strip()}).status_code == 200
+
+
+def test_a_token_with_other_letters_is_refused(client):
+    http, _ = client
+    assert http.get("/api/meta", headers={"X-Manager-Token": b"\xe9"}).status_code == 401
