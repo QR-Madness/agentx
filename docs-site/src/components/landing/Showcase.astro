@@ -1,5 +1,5 @@
 ---
-// "See it in action" — real product screenshots in a browser-frame mockup.
+// "See it in action" — the real app with sample data, in a browser-frame mockup.
 // Concrete proof that pairs with the Why-AgentX pillars (team + transparency).
 import MonoTag from '../ui/MonoTag.astro';
 
@@ -7,18 +7,18 @@ const SHOTS = [
   {
     eyebrow: 'multi-agent, on screen',
     title: 'Watch your agents delegate',
-    desc: 'A lead hands research to a specialist teammate and synthesizes the result — the delegation, its completed status, and the full trace all render inline. Nothing happens off-screen.',
+    desc: 'A lead hands research to a specialist teammate and builds the answer on what comes back. The work order opens right in the chat: its task, its searches, its findings, and what it cost. Nothing happens off-screen.',
     img: '/shot-delegation.png',
-    alt: 'An AgentX conversation showing a task delegated to a specialist agent, marked completed, with the synthesized research summary inline.',
-    url: 'agentx · agents',
+    alt: 'An AgentX chat: the lead has handed a question to the Researcher. The work order is done and open, with its task, two web searches and three findings; the lead’s answer follows.',
+    url: 'agentx · chat',
     color: 'var(--c-agent)',
   },
   {
     eyebrow: 'every token, every dollar',
     title: 'Cost & usage, fully in view',
-    desc: 'A live dashboard on your own server: spend by model and by agent, token counts, month projections, and latency — so you always know exactly what your agents cost.',
+    desc: 'A live dashboard on your own server: spend by model and by agent, token counts, month projections, and latency — so you always know what your agents cost.',
     img: '/shot-dashboard.png',
-    alt: 'The AgentX dashboard showing usage and cost — turns, tokens, estimated cost, cost by model, and a per-agent breakdown.',
+    alt: 'The AgentX dashboard for fourteen days of use: turns, tokens, estimated cost, the projected month and latency; charts of cost by model and of tokens and cost per day; tables by model and by agent.',
     url: 'agentx · dashboard',
     color: 'var(--c-memory)',
   },
@@ -29,7 +29,7 @@ const SHOTS = [
   <div class="inner">
     <div class="head">
       <h2 class="ax-wordmark title">See it in action</h2>
-      <MonoTag>§ the real thing</MonoTag>
+      <MonoTag>§ sample data</MonoTag>
     </div>
 
     <div class="rows">
