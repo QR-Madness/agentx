@@ -166,6 +166,13 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       tools has one picture and name instead of one per round, the opened Memory row is a plain
       list, and a tool's time is on its row from one second on. Left alone: a failed call is still
       the one loud row, and the footer keeps its chip for the thinking mode.
+- [ ] **The other formulas.** A formula of several lines that a model writes right beside its own `$$` still
+      takes the rest of the answer with it, and so does a line that begins with a price level (`$$ casual`).
+      A `\[ \]` formula on one line is drawn inside the text, with a `\tag` in it as an error. For the
+      last one, `displayFormulas` (`MessageContent.tsx`) has the means. The first two belong in the parser (an
+      extension for micromark, which knows lists, quotes and code): two versions that rewrote every `$$` in
+      the text were refused in review on 2026-12-29, because prices, shell and SQL use it too. Compare old
+      and new on many messages, and on every prefix of an arriving one.
 - [ ] **Type scale.** Meta text is 11 px in several places. Worth a look on a phone, where it is
       the same 11 px.
 - [ ] **Section names in the phone drawer.** To lose the bar there too, the label has to stop

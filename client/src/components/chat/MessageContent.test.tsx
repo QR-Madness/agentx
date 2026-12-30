@@ -55,6 +55,26 @@ describe('formulas', () => {
   });
 });
 
+describe('a formula of several lines', () => {
+  it.each([
+    ['by itself', '\\[\n\\begin{align*}\na &= b \\\\\nc &= d\n\\end{align*}\n\\]'],
+    ['with a number', '\\[\na = b\n+ c \\tag{1}\n\\],'],
+    ['in a list', '1. First\n   \\[\na = b\n- c\n\\]\n2. Second'],
+    ['behind a number that begins no list', 'Exercise\n2. \\[\na\n= b\n\\]'],
+    ['in a quote', '> \\[\n> a\n> > b\n> \\]\n> so'],
+    ['with words around it', 'So: \\[\na\n= b\n\\] where'],
+  ])('is a display formula, and the text behind it stays: %s', (_, text) => {
+    const { container: c } = render(<MessageContent content={`Before\n\n${text}\n\nAfter **bold**.`} />);
+    expect([c.querySelectorAll('.katex-display').length, c.querySelectorAll('.katex-error').length]).toEqual([1, 0]);
+    expect(c.querySelector('strong')?.textContent).toBe('bold');
+  });
+
+  it('leaves the other formulas inside the text', () => {
+    const { container: c } = render(<MessageContent content={'So $a$, \\(b\\), $$c$$, \\[ d \\] and $$$$$ e $$$$$ hold, and $$$ is dear.'} />);
+    expect([c.querySelectorAll('.katex').length, c.querySelectorAll('.katex-display').length]).toEqual([5, 0]);
+  });
+});
+
 describe('HTML in a message', () => {
   const html = (content: string) => render(<MessageContent content={content} />).container;
 
@@ -149,6 +169,41 @@ describe('normalizeMathDelimiters', () => {
   it('converts \\( \\) to $ and \\[ \\] to $$', () => {
     expect(normalizeMathDelimiters('a \\(x^2\\) b')).toBe('a $x^2$ b');
     expect(normalizeMathDelimiters('\\[ y \\]')).toBe('$$y$$');
+  });
+
+  it.each<[string, string, string]>([
+    ['by itself', 'So\n\n\\[\na &= b \\\\[4pt]\nc\n\\]\n\nthen', 'So\n\n$$$$$$$a &= b \\\\[4pt] c$$$$$$$\n\nthen'],
+    ['with empty lines', '\\[\n\na\n\nb\n\n\\]', '$$$$$$$a b$$$$$$$'],
+    ['with a full stop', '\\[\na\nb\n\\].', '$$$$$$$a b.$$$$$$$'],
+    ['with words behind it', '\\[ a\nb \\] where', '$$$$$$$a b$$$$$$$ where'],
+    ['with words in front of it', 'So: \\[\na\n- b\n\\]\nholds', 'So: $$$$$$$a - b$$$$$$$\nholds'],
+    ['with comments', '\\[\na % first\n= 5\\% \\\\% second\n% third\nb\n\\]', '$$$$$$$a = 5\\% \\\\ b$$$$$$$'],
+    ['in a list', '1. First\n   \\[\na\n- b\n\\]\n2. Next', '1. First\n   $$$$$$$a - b$$$$$$$\n2. Next'],
+    ['that begins a list item', 'So\n- 2. \\[ a\nb \\]\n- c', 'So\n- 2. $$$$$$$a b$$$$$$$\n- c'],
+    ['behind a number that begins no list', 'Exercise\n2. \\[\na\nb\n\\]', 'Exercise\n2. $$$$$$$a b$$$$$$$'],
+    ['in a quote, with a line that begins with the sign >', '> \\[\n> a\n> > b\n> \\]', '> $$$$$$$a > b$$$$$$$'],
+    ['in a quote in a list', '- > \\[ a\n  > b \\]', '- > $$$$$$$a b$$$$$$$'],
+    ['with the line ends of Windows', 'So: \\[\r\na\r\nb\r\n\\]\r\n\r\nthen', 'So: $$$$$$$a b$$$$$$$\r\n\r\nthen'],
+    ['behind code', 'Run `x` or\n```\ny\n```\n\\[\na\nb\n\\]', 'Run `x` or\n```\ny\n```\n$$$$$$$a b$$$$$$$'],
+    ['behind a fence of four backticks, which keeps its lines', '````md\n```tex\n\\[\na\nb\n\\]\n```\n````\n\\[\na\nb\n\\]', '````md\n```tex\n\\[\na\nb\n\\]\n```\n````\n$$$$$$$a b$$$$$$$'],
+    ['in front of a fence of tildes', '\\[\na\nb\n\\]\n~~~\nx\n~~~', '$$$$$$$a b$$$$$$$\n~~~\nx\n~~~'],
+    ['in front of a fence that is still open', '\\[\na\nb\n\\]\n```tex\nx', '$$$$$$$a b$$$$$$$\n```tex\nx'],
+  ])('puts a display formula of several lines on one line %s', (_, text, expected) => {
+    expect(normalizeMathDelimiters(text)).toBe(expected);
+  });
+
+  it.each<[string, string, string]>([
+    ['one line', '\\[\nx\n\\].', '$$x$$.'],
+    ['a sentence', 'so \\[ a\nb \\], and', 'so $$a\nb$$, and'],
+    ['a table', '| \\[ a\nb \\] |', '| $$a\nb$$ |'],
+    ['the line of code', '`x` \\[\na\nb\n\\]', '`x` $$a\nb$$'],
+    ['brackets in words', '- Type \\[\n- Then x\n- Type \\]', '- Type $$- Then x\n- Type$$'],
+    ['brackets that were only escaped', '- \\[ ] open\n\nSo \\[ x \\]', '- $$] open\n\nSo \\[ x$$'],
+    ['nothing but comments', '\\[\n% a\n% b\n\\]', '$$% a\n% b$$'],
+    ['a fence that is still open', '- ```tex\n  \\[\n  a\n  b\n  \\]', '- ```tex\n  $$a\n  b$$'],
+    ['a fence of tildes', '- > ~~~\n  > x `y`\n  > \\[ a\n  > b \\]', '- > ~~~\n  > x `y`\n  > $$a\n  > b$$'],
+  ])('leaves the lines alone in %s', (_, text, expected) => {
+    expect(normalizeMathDelimiters(text)).toBe(expected);
   });
 
   it('leaves backslash-bracket sequences inside code untouched', () => {

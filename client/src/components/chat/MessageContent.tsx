@@ -29,10 +29,67 @@ const anyElement = (defaultSchema.attributes?.['*'] ?? []).filter(name => !withh
 const MESSAGE_HTML: SanitizeSchema = {
   ...defaultSchema,
   tagNames: [...(defaultSchema.tagNames ?? []), 'abbr', 'caption', 'cite', 'figcaption', 'figure', 'mark', 'small', 'u', 'wbr'],
-  attributes: { ...defaultSchema.attributes, '*': [...anyElement, ['id', /^user-content-/, 'footnote-label']] },
+  attributes: {
+    ...defaultSchema.attributes,
+    '*': [...anyElement, ['id', /^user-content-/, 'footnote-label']],
+    code: [['className', /^language-./, 'math-display']],
+  },
   clobber: [],
   strip: ['script', 'style'],
 };
+
+/** What stands around a display formula for `displayFormulas`: more dollars than a price level has. */
+const DISPLAY = '$$$$$$$';
+/** The blanks and the marks of quotes and lists that a line begins with. */
+const MARKS = String.raw`^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*`;
+const LINE_START = new RegExp(MARKS);
+/**
+ * Where code may begin that `normalizeMathDelimiters` does not cut out: a fence of tildes, or one of
+ * three backticks that is still open, of which the cutting leaves the last.
+ */
+const PERHAPS_CODE = new RegExp(`${MARKS}~~~|^\``, 'm');
+
+/**
+ * A `\[ \]` formula of several lines, on one. With `$$` right beside it, its first line would be a
+ * fence for remark-math, which takes the rest of the message for the formula, and a line that
+ * begins with a minus would be a list. On one line it is neither, and nothing around it moves.
+ *
+ * '' if it should stay as it is: when `\[` neither opens its line nor ends it with `\]` at the start
+ * of another, for it may stand in a sentence, where remark-math reads it right; and when there is a
+ * second `\[` inside, for then the first was only an escaped bracket.
+ */
+function onOneLine(body: string, before: string): string {
+  const marks = LINE_START.exec(before)![0];
+  const signsAlone = /^[ \t\r]*\n[^]*\n[ \t>]*$/.test(body);
+  if ((marks !== before && !signsAlone) || /(?<!\\)\\\[/.test(body)) return '';
+  const quote = new RegExp(`^(?:[ \\t]*>){0,${marks.split('>').length - 1}}`);
+  return body.split('\n')
+    .map((line, i) => (i ? line.replace(quote, '') : line))
+    .map(line => line.replace(/((?:^|[^\\])(?:\\\\)*)%.*/, '$1').trim()) // a comment would take the rest
+    .filter(Boolean)
+    .join(' ');
+}
+
+type MarkdownNode = {
+  type: string;
+  children?: MarkdownNode[];
+  position?: { start: { offset?: number } };
+  data?: { hProperties?: { className?: string[] } };
+};
+
+/** Gives the formulas between `DISPLAY` lines of their own; remark-math shows them inside the text. */
+function displayFormulas() {
+  return (tree: MarkdownNode, file: { value: unknown }) => {
+    const text = String(file.value);
+    const look = (node: MarkdownNode) => {
+      if (node.type === 'inlineMath' && text.startsWith(DISPLAY, node.position?.start.offset)) {
+        node.data = { ...node.data, hProperties: { className: ['math-display'] } };
+      }
+      node.children?.forEach(look);
+    };
+    look(tree);
+  };
+}
 
 /**
  * Convert LaTeX bracket delimiters to the dollar form `remark-math` understands.
@@ -50,12 +107,22 @@ const MESSAGE_HTML: SanitizeSchema = {
 export function normalizeMathDelimiters(src: string): string {
   // Split on (and keep) fenced code blocks and inline code; odd-indexed
   // segments are the captured code spans and are left untouched.
-  const segments = src.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
+  const segments = src.split(/(````[\s\S]*?````|```[\s\S]*?```|`[^`\n]*`)/g);
+  let perhapsCode = false;
   return segments
     .map((seg, i) => {
       if (i % 2 === 1) return seg;
+      const from = perhapsCode ? 0 : seg.search(PERHAPS_CODE);
+      perhapsCode = from >= 0;
       return seg
-        .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body) => `$$${body.trim()}$$`)
+        .replace(/\\\[([\s\S]+?)\\\]([.,;:]?)/g, (_m, body, mark, at) => {
+          const formula = body.trim();
+          const beside = `$$${formula}$$${mark}`;
+          if (!formula.includes('\n') || (perhapsCode && from <= at)) return beside;
+          const start = seg.lastIndexOf('\n', at) + 1;
+          const line = start || !i ? onOneLine(body, seg.slice(start, at)) : ''; // else its line begins before the code
+          return line ? `${DISPLAY}${line}${mark}${DISPLAY}` : beside;
+        })
         .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body) => `$${body.trim()}$`)
         // Escape currency $ (not already escaped, not part of $$).
         .replace(/(?<![\\$])\$(?=\d)/g, '\\$');
@@ -85,7 +152,7 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
   return (
     <div className={`message-content-markdown ${className}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={[remarkGfm, remarkMath, displayFormulas]}
         remarkRehypeOptions={{ clobberPrefix: footnotes }}
         // rehype-raw must run first so raw HTML (e.g. `<br/>` inside table
         // cells — the only way GFM tables express line breaks) is parsed into
