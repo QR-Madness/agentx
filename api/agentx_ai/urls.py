@@ -31,6 +31,8 @@ urlpatterns = [
     path("mcp/disconnect", views.mcp_disconnect, name="mcp-disconnect"),
     # OAuth redirect for remote MCP servers — PUBLIC (state-validated; see middleware)
     path("mcp/oauth/callback", views.mcp_oauth_callback, name="mcp-oauth-callback"),
+    # A picture from another site, for a message
+    path("outside-picture", views.outside_picture, name="outside-picture"),
     # Provider endpoints
     path("providers", views.providers_list, name="providers-list"),
     path("providers/models", views.providers_models, name="providers-models"),

@@ -1,8 +1,26 @@
 /* MessageContent.css - Markdown rendering styles */
 
+/* A message draws between its own top and bottom only: a formula can raise its parts, and stacked
+   accents grow, over the rows around it. The .8em are for focus rings, and for scripts whose marks
+   stand high over the line. Sideways it stays open, for a wide formula or the numbers of a long list. */
 .message-content-markdown {
   line-height: 1.6;
   color: var(--text-primary);
+  clip-path: inset(-.8em -100vw);
+}
+
+/* A picture that floats beside a short text belongs to the message: it ends below the picture. */
+.message-content-markdown::after {
+  content: '';
+  display: block;
+  clear: both;
+}
+
+/* Firefox prints empty pages where a cut box goes over several. */
+@media print {
+  .message-content-markdown {
+    clip-path: none;
+  }
 }
 
 /* Headings */

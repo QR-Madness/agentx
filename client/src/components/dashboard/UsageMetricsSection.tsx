@@ -227,7 +227,8 @@ export function UsageMetricsSection() {
                     cursor={{ fill: 'var(--surface-hover)' }}
                     formatter={(v) => {
                       const n = Number(v);
-                      return costMode ? formatCost(n, currency) : `${n.toLocaleString()} tokens`;
+                      if (!costMode) return `${n.toLocaleString()} tokens`;
+                      return n > 0 ? formatCost(n, currency) : '—'; // no price known, which is not free
                     }}
                   />
                   <Bar dataKey={costMode ? 'cost' : 'tokens'} fill={COLOR_ACCENT} radius={[4, 4, 0, 0]} />
@@ -279,7 +280,7 @@ export function UsageMetricsSection() {
                 m.name,
                 m.turns.toLocaleString(),
                 formatCompact(m.tokens),
-                costMode ? formatCost(m.cost, currency) : '—',
+                m.cost > 0 ? formatCost(m.cost, currency) : '—',
                 `${m.share.toFixed(1)}%`,
               ])}
               emptyText="No models yet"

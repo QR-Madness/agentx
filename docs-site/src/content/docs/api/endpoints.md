@@ -705,6 +705,7 @@ POST /api/agent/names/preferred                  # {add?, remove?} — star/unst
 POST /api/agent/avatar/generate                  # generate an agent avatar (OpenRouter) → Home workspace; subject optional (empty → synthetic face), uses images.avatar_model
 POST /api/agent/chat/images                       # upload chat media (multipart `file`: image for vision, audio for audio input, video render-only) → Home workspace; returns a media ref
 POST /api/agent/chat/media                        # alias of /agent/chat/images (the historical path predates audio/video)
+POST /api/outside-picture                         # {url}: a picture from another site, once the reader has asked for it → {picture} (data URL, ≤ 10 MB) or {leads_to} (another site has it); public addresses only; 404 {error} when there is none
 POST /api/agent/ambassador/relay
 POST /api/agent/ambassador/dispatch
 GET  /api/agent/ambassador/threads
