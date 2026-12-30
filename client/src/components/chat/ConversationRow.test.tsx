@@ -42,6 +42,14 @@ describe('ConversationRow', () => {
     expect(screen.getByRole('textbox', { name: 'Rename conversation' })).toHaveFocus();
   });
 
+  it('saves the name being edited when another row is pressed', () => {
+    render(<><Row /><Row /></>);
+    fireEvent.doubleClick(screen.getAllByText('Moral luck')[0]);
+    commitRename.mockClear();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Moral luck' }));
+    expect(commitRename).toHaveBeenCalledTimes(1);
+  });
+
   // The buttons lie over the end of the title: a click there would close the conversation.
   it('has no buttons over the title while it is edited, and the box keeps the focus', async () => {
     render(<Row />);

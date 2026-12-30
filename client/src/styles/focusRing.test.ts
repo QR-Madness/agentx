@@ -48,6 +48,26 @@ describe('the focus ring', () => {
     expect(rule?.selectors.join(', ')).toBe(":where(a, button, [role='button']):focus-visible");
   });
 
+  // A row that opens by a click has its name as a button (components/ui/RowOpen.tsx). The button draws
+  // the ring around the row, so the row has to hold it.
+  it('goes around the whole row where the row is what opens', () => {
+    const ring = rules.find((r) => r.file.endsWith('/base.css') && r.selectors.includes('.row-open:focus-visible::after'));
+    expect(ring?.body).toMatch(/position: absolute/);
+    expect(ring?.body).toMatch(/inset: 0/);
+    expect(ring?.body).toMatch(/outline: 2px solid var\(--focus-ring\)/);
+    for (const row of ['.history-item', '.memory-row', '.job-summary']) {
+      const held = rules.some((r) => r.selectors.includes(row) && /position: relative/.test(r.body));
+      expect(held, `${row} holds the ring of its button`).toBe(true);
+    }
+  });
+
+  it('is reachable on every row that opens by a click', () => {
+    const sources = import.meta.glob('/src/components/**/*.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+    const rows = ['chat/ConversationRow', 'chat/ConversationList', 'JobsPanel', 'memory/FactListView', 'memory/EntityListView',
+      'memory/ProcedureListView', 'memory/StrategyListView'];
+    for (const row of rows) expect(sources[`/src/components/${row}.tsx`], row).toContain('<RowOpen');
+  });
+
   it('is taken only from what shows the focus in another way', () => {
     const without = rules.filter((r) => /outline:\s*(none|0)\b/.test(r.body)).flatMap((r) => r.selectors.map((s) => `${r.file}: ${s}`));
     expect(without.length).toBeGreaterThan(20);
