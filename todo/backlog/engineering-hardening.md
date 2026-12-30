@@ -242,8 +242,9 @@
       goldens. Extract a tiny shared message-store module (one implementation, used by
       `useTabMessages` and the tests) before the next handler lands.
 - [ ] **Small duplications**: `_sse()` exists in both `alloy/executor.py` and
-      `streaming/tool_loop.py`; `formatCost`/`formatDuration` are modal-local in
-      `AlloyRunTraceModal` + `WorkOrderCard` vs the shared `lib/format.ts` (unify on lib/format);
+      `streaming/tool_loop.py`; `formatDuration` is modal-local in
+      `AlloyRunTraceModal` + `WorkOrderCard` vs the shared `lib/format.ts` (unify on lib/format;
+      `formatCost` is shared since v0.21.386);
       the second SSE endpoint's own `close` (views.py ~4400) is driver-deduped like the chat one
       but the pattern deserves one shared terminator.
 
