@@ -3,10 +3,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
+import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from 'rehype-sanitize';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
 import { Copy, Check } from 'lucide-react';
 import { stripThinkingTags } from '../../lib/messages';
+import { ErrorBoundary } from '../ErrorBoundary';
 import 'katex/dist/katex.min.css';
 import './MessageContent.css';
 
@@ -14,6 +16,23 @@ interface MessageContentProps {
   content: string;
   className?: string;
 }
+
+/**
+ * The HTML that a message may hold: formatting, by the library's list (it follows GitHub's)
+ * and a few plain elements more. A message can repeat text from anywhere (a web page, a
+ * document, a tool's answer), so nothing in it may act on the app. An id or a name could
+ * stand in for one of the page's own objects, and `accesskey` and `tabindex` take a key or a
+ * place from them: only the ids of footnotes stay, which are made below.
+ */
+const withheld = new Set<unknown>(['id', 'name', 'accessKey', 'tabIndex']);
+const anyElement = (defaultSchema.attributes?.['*'] ?? []).filter(name => !withheld.has(name));
+const MESSAGE_HTML: SanitizeSchema = {
+  ...defaultSchema,
+  tagNames: [...(defaultSchema.tagNames ?? []), 'abbr', 'caption', 'cite', 'figcaption', 'figure', 'mark', 'small', 'u', 'wbr'],
+  attributes: { ...defaultSchema.attributes, '*': [...anyElement, ['id', /^user-content-/, 'footnote-label']] },
+  clobber: [],
+  strip: ['script', 'style'],
+};
 
 /**
  * Convert LaTeX bracket delimiters to the dollar form `remark-math` understands.
@@ -54,6 +73,8 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
     () => normalizeMathDelimiters(stripThinkingTags(content, true)),
     [content],
   );
+  // Every message numbers its footnotes from 1: with ids of its own, a link finds its own note.
+  const footnotes = `user-content-${React.useId()}-`;
 
   const handleCopyCode = async (code: string) => {
     await navigator.clipboard.writeText(code);
@@ -65,17 +86,23 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
     <div className={`message-content-markdown ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
+        remarkRehypeOptions={{ clobberPrefix: footnotes }}
         // rehype-raw must run first so raw HTML (e.g. `<br/>` inside table
         // cells — the only way GFM tables express line breaks) is parsed into
-        // the tree while the math-* element nodes from remark-math survive;
-        // rehype-katex then renders those, highlight runs last on code.
+        // the tree while the math-* element nodes from remark-math survive.
+        // rehype-sanitize comes right after it, before the plugins whose own
+        // markup is trusted: rehype-katex renders the math nodes, highlight
+        // runs last on code.
         //
         // KaTeX runs non-strict and never throws: a malformed expression (or a
         // stray `$` from currency colliding with delimiters) renders its source
         // in a muted error colour instead of blanking the whole message red.
+        // `trust` stays off: its commands would add links, images, ids and styles
+        // after the cleaning.
         rehypePlugins={[
           rehypeRaw,
-          [rehypeKatex, { throwOnError: false, strict: false, errorColor: 'var(--text-error, #f87171)' }],
+          [rehypeSanitize, MESSAGE_HTML],
+          [rehypeKatex, { throwOnError: false, strict: false, trust: false, errorColor: 'var(--text-error, #f87171)' }],
           rehypeHighlight,
         ]}
         components={{
@@ -118,14 +145,15 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
               </code>
             );
           },
-          // External links open in new tab
+          // A link opens in a new tab, whatever its form, or it would replace the app. Only
+          // one into the page itself stays here (a footnote's); an empty one leads nowhere.
           a({ href, children, ...props }) {
-            const isExternal = href?.startsWith('http');
+            const leaves = !!href && !href.startsWith('#');
             return (
               <a 
-                href={href} 
-                target={isExternal ? '_blank' : undefined}
-                rel={isExternal ? 'noopener noreferrer' : undefined}
+                href={href || undefined} 
+                target={leaves ? '_blank' : undefined}
+                rel={leaves ? 'noopener noreferrer' : undefined}
                 {...props}
               >
                 {children}
@@ -148,10 +176,27 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
   );
 };
 
+/**
+ * What can't be shown as Markdown is shown as it was written. Without this, one broken piece
+ * of HTML in an answer took the whole page down, and again after every reload.
+ */
+const MessageContentOrText: React.FC<MessageContentProps> = (props) => (
+  <ErrorBoundary
+    resetKey={props.content}
+    fallback={() => (
+      <div className={`message-content-markdown whitespace-pre-wrap ${props.className ?? ''}`}>
+        {stripThinkingTags(props.content, true)}
+      </div>
+    )}
+  >
+    <MessageContentImpl {...props} />
+  </ErrorBoundary>
+);
+
 // Memoized: ReactMarkdown re-parses the AST on every render, which is
 // expensive for any non-trivial message. The component only depends on
 // `content` + `className` props (internal copy state is local), so shallow
 // equality is exactly what we want.
-export const MessageContent = React.memo(MessageContentImpl);
+export const MessageContent = React.memo(MessageContentOrText);
 
 export default MessageContent;

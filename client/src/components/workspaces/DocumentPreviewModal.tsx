@@ -122,7 +122,8 @@ export function DocumentPreviewModal({
     } else {
       api.fetchDocumentBlob(workspaceId, doc.id, doc.sha256)
         .then(blob => {
-          url = URL.createObjectURL(blob);
+          // The frame below runs a page: a PDF gets its type from here, not from the upload.
+          url = URL.createObjectURL(kind === 'pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob);
           if (cancelled) URL.revokeObjectURL(url);
           else setObjectUrl(url);
         })

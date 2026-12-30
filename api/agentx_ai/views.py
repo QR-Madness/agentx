@@ -1658,9 +1658,13 @@ h1{{font-size:1.1rem}}p{{color:#9a9aa4;font-size:.9rem}}</style></head>
 
 
 def _oauth_result_page(title: str, detail: str, status: int = 200):
+    """The page a browser lands on after a sign-in. Its words are shown as text: some of
+    them come from outside (the provider's message, a server's name)."""
+    from html import escape
+
     from django.http import HttpResponse
 
-    page = _OAUTH_RESULT_PAGE.format(title=title, detail=detail)
+    page = _OAUTH_RESULT_PAGE.format(title=escape(title), detail=escape(detail))
     return HttpResponse(page.encode("utf-8"), status=status, content_type="text/html")
 
 
