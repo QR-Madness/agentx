@@ -2198,7 +2198,7 @@ paths:
       description: >-
         The client's pages load nothing from other sites, for showing a message contacts nobody
         but the reader's own server. Once the reader has asked for a picture, the client gets it
-        here. The server asks public addresses only and sends nothing of the reader along. It
+        here. The server asks public addresses only and sends no cookies, sign-in or referrer along. It
         follows a redirect within the site; one to another site is answered with `leads_to`,
         because the reader agreed to the first one.
       requestBody:

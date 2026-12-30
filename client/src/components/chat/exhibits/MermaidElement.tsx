@@ -6,8 +6,7 @@
  * HTML/links — the trusted, sanitized SVG is what we inject). A failed render
  * never throws: it falls back to the raw source as plain text + an error chip.
  *
- * What a source would load from another site (a label's picture, a style's background, an
- * actor's icon) is held back by the page's policy in index.html, also while mermaid measures.
+ * What a source would load from another site is held back by the page's policy in index.html.
  * A node that is such a picture (`@{ img: … }`) stops the drawing: mermaid waits for its size.
  */
 

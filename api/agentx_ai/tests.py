@@ -26322,6 +26322,8 @@ class OutsidePictureTest(TestCase):
         with patch.object(outside_picture, "_resolve", resolve), patch.object(outside_picture.httpx, "AsyncClient", make):
             response = self.client.post("/api/outside-picture", {"url": url}, content_type="application/json")
             body = asyncio.run(whole(response)) if response.streaming else response.content
+        # Whole, a picture would stay in memory until Python collects Django's finished request.
+        self.assertEqual(response.streaming, b'"picture"' in body)
         for options in made_with:
             self.assertEqual(options, {"timeout": outside_picture.MAX_SECONDS, "trust_env": False})
         return response.status_code, json.loads(body), sent
@@ -26455,7 +26457,7 @@ class OutsidePictureTest(TestCase):
             nonlocal now, most
             now += 1
             most = max(most, now)
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
             now -= 1
             raise outside_picture.NoPicture("enough")
 
@@ -26465,9 +26467,10 @@ class OutsidePictureTest(TestCase):
 
         with patch.object(outside_picture, "_public_address", public_address), patch.object(
             outside_picture, "_AT_ONCE", asyncio.Semaphore(outside_picture._AT_ONCE._value),
-        ):
+        ), patch.object(outside_picture, "MAX_SECONDS", 0.15):  # each has its own, without the wait for its turn
             answers = asyncio.run(all_of_them())
         self.assertEqual((most, {str(a) for a in answers}), (6, {"enough"}))
+        self.assertEqual(outside_picture._LOOKUPS._max_workers, 6)  # so that a slow name holds up no other
 
     @override_settings(AGENTX_AUTH_ENABLED=True, AGENTX_AUTH_BYPASS_LOCALHOST=False)
     def test_it_asks_for_the_sign_in(self):
@@ -26477,3 +26480,10 @@ class OutsidePictureTest(TestCase):
     def test_an_element_in_a_message_cannot_ask(self):
         # <img src="/api/outside-picture?url=…"> asks with a GET, without a click.
         self.assertEqual(self.client.get("/api/outside-picture", {"url": self.URL}).status_code, 405)
+
+    def test_another_website_cannot_ask(self):
+        # It can send these types without being let in first, and every other one not.
+        for kind in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"):
+            with self.subTest(kind):
+                answer = self.client.post("/api/outside-picture", json.dumps({"url": self.URL}), content_type=kind)
+                self.assertEqual(answer.status_code, 400)

@@ -1549,7 +1549,7 @@ async def outside_picture(request):
     """POST /api/outside-picture {url}: a picture from another site, once a reader has asked for it.
 
     Answers ``{picture}``, a data URL, or ``{leads_to}``, the address of the other site that has it.
-    A POST, because a message can put any address into an ``<img>``, and that asks with a GET.
+    A POST, which nothing in a message can send.
     """
     from base64 import b64encode
 
@@ -1557,6 +1557,8 @@ async def outside_picture(request):
 
     if request.method != "POST":
         return json_error("Method not allowed", status=405)
+    if request.content_type != "application/json":  # what another website can send without being let in
+        return json_error("The body must be JSON", status=400)
     data, error = parse_json_body(request)
     if error:
         return error

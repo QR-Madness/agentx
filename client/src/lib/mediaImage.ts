@@ -52,11 +52,28 @@ export function resolveMediaBlob(rawPath: string): Promise<string> {
   return _cached(rawPath, async () => URL.createObjectURL(await ambassadorApi.fetchMediaBlob(rawPath)));
 }
 
+// A browser keeps six connections to one server, and a picture of a slow site holds one for up to
+// 20 seconds. Three stay free, or one click could keep the reader's next message waiting.
+const AT_ONCE = 3;
+let _asking = 0;
+const _waiting: (() => void)[] = [];
+async function _inTurn<T>(ask: () => Promise<T>): Promise<T> {
+  if (_asking >= AT_ONCE) await new Promise<void>((go) => _waiting.push(go));
+  else _asking += 1;
+  try {
+    return await ask();
+  } finally {
+    const next = _waiting.shift(); // the place goes on to the next one
+    if (next) next();
+    else _asking -= 1;
+  }
+}
+
 /** A picture from another site, fetched by the API, for the page itself loads none: a data URL,
  *  or the address of yet another site where the first one sends the request. */
 export function resolveOutsidePicture(url: string): Promise<string> {
   return _cached(url, async () => {
-    const { picture, leads_to } = await agentApi.outsidePicture(url);
+    const { picture, leads_to } = await _inTurn(() => agentApi.outsidePicture(url));
     return picture ?? leads_to ?? '';
   });
 }

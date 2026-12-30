@@ -1,7 +1,7 @@
 /**
  * The page's policy: pictures, media, fonts and styles come from the app alone. A message or a
- * diagram can repeat what any page says, so showing one contacts no other site. Searching their
- * text for addresses can't promise that (escapes, styles, a dozen elements); the policy does.
+ * diagram can repeat what any page says, so showing one contacts no other site. No text is
+ * searched for addresses: the policy holds whatever a text looks like.
  *
  * If this fails: don't open the policy. Something new from another site goes through the API
  * after a click, as `components/chat/MessagePicture.tsx` does.
@@ -28,6 +28,10 @@ describe.each(Object.keys(shells))('the policy of the %s page', (shell) => {
     expect(sources[0]).toMatch(/^'(self|none)'$/);
     expect(sources.filter((s) => !OWN.test(s))).toEqual([]);
   });
+});
+
+it.each(['default-src', 'script-src'])('the desktop takes no other site for %s either', (name) => {
+  expect(shells.desktop[name]).toMatch(/^'self'( '[a-z-]+')*$/);
 });
 
 it('says everything once, for a browser takes the first of two', () => {

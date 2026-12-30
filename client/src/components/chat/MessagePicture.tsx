@@ -119,6 +119,7 @@ function OutsidePicture({ address, img }: { address: URL; img: Attributes }) {
         title={at.href}
         onClick={(e) => {
           e.preventDefault(); // it may stand in a link
+          if (e.detail > 1) return; // the other half of a double click: what it meets appeared meanwhile, unread
           letIn(at.host);
           place.current?.focus({ preventScroll: true }); // the button goes, the reader's place stays
         }}
@@ -132,5 +133,18 @@ function OutsidePicture({ address, img }: { address: URL; img: Attributes }) {
       </button>
     );
   }
-  return <span ref={place} role="status" tabIndex={-1} className="outline-none">{shown}</span>;
+  const speaks = agreed && !found.src;
+  return (
+    <span
+      ref={place}
+      tabIndex={-1}
+      className="outline-none"
+      // The focus may stand in a link now, and Firefox would open that by the next Enter.
+      onKeyDown={(e) => e.key === 'Enter' && e.target === place.current && !found.src && e.preventDefault()}
+    >
+      {!speaks && shown}
+      {/* Beside the picture, not around it: a link or a heading takes no name from a status. */}
+      <span role="status">{speaks && shown}</span>
+    </span>
+  );
 }

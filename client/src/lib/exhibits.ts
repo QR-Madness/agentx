@@ -154,8 +154,7 @@ export function isKnownElementType(type: string): type is ExhibitElement['type']
 }
 
 /**
- * A stored file's path, by the server's own rule (`streaming/exhibits.py`), else ''. A restored
- * exhibit is made from the agent's call as it was written, also when the server refused it.
+ * A stored file's path, by the server's own rule (`streaming/exhibits.py`), else ''.
  */
 function storedFile(url: string | undefined): string {
   return url && /^\/api\/workspaces\/[\w-]+\/documents\/[\w-]+\/raw$/.test(url) ? url : '';

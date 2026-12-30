@@ -15,7 +15,7 @@ const show = (site: string) => screen.getByRole('button', { name: new RegExp(`Sh
 
 let n = 0;
 /** An address no test has used: what was shown once is known from then on. */
-const address = (host: string) => `https://${host}/${(n += 1)}.png?q=text`;
+const address = (host: string) => `https://${host}/${(n += 1)}.png?size=2`;
 
 beforeEach(() => {
   asked.mockReset();
@@ -116,15 +116,63 @@ describe('a picture from another site', () => {
     expect(asked).toHaveBeenCalledTimes(1);
   });
 
+  it('is another picture with another address: a reference arrives letter by letter', async () => {
+    asked.mockImplementation(async (url) => ({ picture: `data:image/png;base64,${btoa(url)}` }));
+    const whole = address('grows.example');
+    const { rerender } = render(<MessageContent content={`![a][r]\n\n[r]: ${whole.slice(0, -2)}`} />);
+    fireEvent.click(show('grows.example'));
+    await screen.findByRole('img');
+    rerender(<MessageContent content={`![a][r]\n\n[r]: ${whole}`} />);
+    await waitFor(() => expect(screen.getByRole('img').getAttribute('src')).toBe(`data:image/png;base64,${btoa(whole)}`));
+  });
+
   it('keeps the place of the keyboard, and says what happens there', async () => {
     render(<MessageContent content={`![a](${address('place.example')})`} />);
-    const place = screen.getByRole('status');
+    const place = screen.getByRole('status').parentElement!;
     show('place.example').focus();
     fireEvent.click(show('place.example'));
     expect(place).toHaveFocus();
     expect(place).toHaveTextContent('Loading from place.example…');
     await screen.findByRole('img');
     expect(place).toHaveFocus();
+  });
+
+  it.each([
+    ['a table', (picture: string) => `| ${picture} |\n|---|\n| x |\n\n`],
+    ['a link', (picture: string) => `[${picture}](https://elsewhere.example/)\n\n`],
+  ])('is the same button in %s while the rest arrives: a click needs both its halves', (_, holds) => {
+    const text = holds(`![a](${address('six.example')})`);
+    const { rerender } = render(<MessageContent content={text} />);
+    const button = show('six.example');
+    rerender(<MessageContent content={`${text}more`} />);
+    expect(show('six.example')).toBe(button);
+  });
+
+  it('takes a double click for one answer, not for two', async () => {
+    const [first, second] = [address('seven.example'), address('eight.example')];
+    asked.mockResolvedValueOnce({ leads_to: second });
+    render(<MessageContent content={`![a](${first})`} />);
+    fireEvent.click(show('seven.example'), { detail: 1 });
+    fireEvent.click(await screen.findByRole('button', { name: /from eight\.example$/ }), { detail: 2 });
+    await act(async () => {});
+    expect(asked.mock.calls).toEqual([[first]]);
+    expect(show('eight.example')).toBeTruthy();
+  });
+
+  it('gives its name to the link it stands in: a status around it would take it away', async () => {
+    render(<MessageContent content={`[![a logo](${address('nine.example')})](https://elsewhere.example/)`} />);
+    fireEvent.click(show('nine.example'));
+    const shown = await screen.findByRole('img', { name: 'a logo' });
+    expect(shown.closest('[role]')).toBeNull();
+  });
+
+  it('does not open the link by a second Enter while the picture is not there yet', async () => {
+    asked.mockResolvedValueOnce({ leads_to: address('twelve.example') });
+    render(<MessageContent content={`[![a](${address('eleven.example')})](https://elsewhere.example/)`} />);
+    fireEvent.click(show('eleven.example'));
+    await screen.findByRole('button', { name: /from twelve\.example$/ });
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Tab' })).toBe(true);
   });
 
   it('says why there is none, and leaves the way to the browser', async () => {
@@ -134,7 +182,8 @@ describe('a picture from another site', () => {
     fireEvent.click(show('192\\.168\\.1\\.20'));
 
     expect(await screen.findByText('The picture from 192.168.1.20 could not be loaded. 192.168.1.20 is not a public address.')).toBeTruthy();
-    expect(screen.getByRole('link').getAttribute('href')).toBe(url);
+    const link = screen.getByRole('link');
+    expect(['href', 'target', 'rel'].map((name) => link.getAttribute(name))).toEqual([url, '_blank', 'noopener noreferrer']);
   });
 
   it('says so when what came is no picture after all', async () => {
@@ -153,7 +202,7 @@ describe('a picture from another site', () => {
   });
 
   it('names a long site by its end, which says whose it is', () => {
-    render(<MessageContent content={`![a](https://${'secret.'.repeat(12)}owner.example/x.png)`} />);
+    render(<MessageContent content={`![a](https://${'long.'.repeat(12)}owner.example/x.png)`} />);
     expect(show('…\\S*owner\\.example').textContent!.length).toBeLessThan(80);
   });
 

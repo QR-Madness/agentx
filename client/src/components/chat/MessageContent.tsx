@@ -1,5 +1,5 @@
 import React from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
@@ -135,6 +135,49 @@ export function normalizeMathDelimiters(src: string): string {
     .join('');
 }
 
+/**
+ * Outside of the component on purpose. Made in there, they would be other elements on every render,
+ * and while an answer arrives, a picture in a table or a link would lose its state and the click.
+ */
+const PARTS: Components = {
+  img: MessagePicture,
+  // Style inline code
+  code({ className, children, ...props }) {
+    const isInline = !className;
+    return (
+      <code 
+        className={`${className || ''} ${isInline ? 'inline-code' : ''}`} 
+        {...props}
+      >
+        {children}
+      </code>
+    );
+  },
+  // A link opens in a new tab, whatever its form, or it would replace the app. Only
+  // one into the page itself stays here (a footnote's); an empty one leads nowhere.
+  a({ href, children, ...props }) {
+    const leaves = !!href && !href.startsWith('#');
+    return (
+      <a 
+        href={href || undefined} 
+        target={leaves ? '_blank' : undefined}
+        rel={leaves ? 'noopener noreferrer' : undefined}
+        {...props}
+      >
+        <InLink.Provider value={true}>{children}</InLink.Provider>
+      </a>
+    );
+  },
+  // Style tables
+  table({ children, ...props }) {
+    return (
+      <div className="table-wrapper">
+        <table {...props}>{children}</table>
+      </div>
+    );
+  },
+};
+
 const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className = '' }) => {
   const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
   // Think-tag strip is the render-level BACKSTOP: persistence, restore
@@ -178,7 +221,7 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
           rehypeHighlight,
         ]}
         components={{
-          img: MessagePicture,
+          ...PARTS,
           // Custom code block rendering with copy button
           pre({ children, ...props }) {
             const codeElement = React.Children.toArray(children).find(
@@ -203,41 +246,6 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
                   )}
                 </button>
                 <pre {...props}>{children}</pre>
-              </div>
-            );
-          },
-          // Style inline code
-          code({ className, children, ...props }) {
-            const isInline = !className;
-            return (
-              <code 
-                className={`${className || ''} ${isInline ? 'inline-code' : ''}`} 
-                {...props}
-              >
-                {children}
-              </code>
-            );
-          },
-          // A link opens in a new tab, whatever its form, or it would replace the app. Only
-          // one into the page itself stays here (a footnote's); an empty one leads nowhere.
-          a({ href, children, ...props }) {
-            const leaves = !!href && !href.startsWith('#');
-            return (
-              <a 
-                href={href || undefined} 
-                target={leaves ? '_blank' : undefined}
-                rel={leaves ? 'noopener noreferrer' : undefined}
-                {...props}
-              >
-                <InLink.Provider value={true}>{children}</InLink.Provider>
-              </a>
-            );
-          },
-          // Style tables
-          table({ children, ...props }) {
-            return (
-              <div className="table-wrapper">
-                <table {...props}>{children}</table>
               </div>
             );
           },
