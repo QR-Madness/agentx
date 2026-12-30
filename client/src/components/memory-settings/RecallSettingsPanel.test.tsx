@@ -33,6 +33,10 @@ const SHIPPED = {
   recall_enable_query_expansion: true,
   recall_enable_hyde: true,
   recall_enable_self_query: true,
+  recall_formulate_enabled: true,
+  recall_formulate_model: '',
+  recall_formulate_below: 0,
+  recall_formulate_timeout: 2,
   cross_encoder_enabled: true,
   cross_encoder_model: 'cross-encoder/ms-marco-MiniLM-L-6-v2',
   recall_candidate_pool: 50,
@@ -113,7 +117,7 @@ describe('RecallSettingsPanel', () => {
     renderPanel();
     const advanced = await screen.findByRole('button', { name: /^Advanced/ });
     expect(advanced).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getAllByRole('checkbox')).toHaveLength(6);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(7);
     expect(screen.queryByRole('spinbutton')).toBeNull();
     await userEvent.click(advanced);
     expect(screen.getByRole('spinbutton', { name: 'Rank fusion k' })).toBeInTheDocument();
@@ -129,6 +133,10 @@ describe('RecallSettingsPanel', () => {
     expect(answer.getByTestId('model-Model')).toBeInTheDocument();
     expect(answer.getByRole('slider', { name: 'Temperature', hidden: true })).toBeInTheDocument();
     expect(answer.getByRole('spinbutton', { name: 'Max tokens', hidden: true })).toBeInTheDocument();
+    const again = within(part('Ask again for a follow-up') as HTMLElement);
+    expect(again.getByTestId('model-Model')).toBeInTheDocument();
+    expect(again.getByRole('spinbutton', { name: 'Ask again when the best match scores below', hidden: true })).toBeInTheDocument();
+    expect(again.getByRole('spinbutton', { name: 'Wait for the model, in seconds', hidden: true })).toBeInTheDocument();
   });
 
   it('counts the changed settings that Advanced shows, and no others', async () => {

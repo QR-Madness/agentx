@@ -139,12 +139,31 @@ regression is not a win.
       and today only a unit test and a hand probe cover it; (4) **show the restated question** in
       the chat's memory row; (5) a restated question still ranks by its words, so it finds
       "Amara teaches…" only because the model was given the name: ranking by an entity's
-      description would lift `multi_hop` as well (right fact first for half of them today).
+      description would lift `multi_hop` as well (right fact first for half of them today);
+      (6) **how often it asks**: the first search of most follow-ups is unconvincing, so a chosen
+      fast model is called on most follow-up turns (0.5 to 1 s before the answer starts). Worth
+      measuring on real chats whether a cheaper sign than the cross-encoder's score (a pronoun, a
+      message of a few words) could decide; (7) **weaker models**: Nemotron Lightning passed the
+      2 s limit on a third of its calls and wrote statements where questions were asked for, and
+      a model that cannot switch its reasoning off (`gpt-5-nano`) refuses the call, so nothing
+      changes with it: a firmer prompt, and a retry without the no-reasoning flag; (8) the 16
+      cases vary by about 0.05 MRR between runs: more cases before any tuning of the threshold.
       *Research levers to fold into the rewrite step* ([recall survey](../research/2026-07-memory-recall-research.md)):
       **time-aware query expansion** for temporal asks (parse a time range, restrict scope — +7–11%
       on temporal reasoning in LongMemEval), **session/round-level decomposition** granularity for
       episodic indexing, and **chain-of-note reading** (extract per-retrieved-memory supporting
       evidence before answering).
+- [ ] **From the stress probe of 2026-12-30** (a throwaway store; what it repaired is in
+      Development-Notes, "A long message, and a search that fails") — still open: (1) the
+      consolidation skips a claim that is empty, and stores one that is only spaces
+      (`jobs.py`, "Validate required fields": strip before the check); `learn_fact` itself
+      checks nothing and is reached only through the consolidation; (2) a claim of 60,000
+      characters passes the embedder's time limit: cap what extraction may store as one claim;
+      (3) 800 facts took 173 s to store one at a time (4.6 a second): an import embeds in
+      batches, `learn_fact` does not; (4) with 16 callers at once the slowest recalls took
+      about 6 s on a 16-core machine: one embedder queue serves them all; (5) the probe is a
+      script outside the repository: worth a `manage.py` command beside `eval_recall` if it is
+      to run again.
 - [x] **Fast recall model knob** — shipped as `recall_formulate_model`, which follows the Fast
       Utility role (nothing is asked again when no model is chosen). The original note:
       add `recall.expansion_model` (rewrite/step-back/expansion) defaulting

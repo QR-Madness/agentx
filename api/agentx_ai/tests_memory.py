@@ -4224,6 +4224,22 @@ class RecallAsksAgainTest(TestCase):
     MESSAGE = "And where does she teach?"
     SAID = (("user", "My sister is visiting next week."), ("assistant", "That sounds nice."))
 
+    def test_of_a_long_message_its_beginning_and_its_end_are_searched(self) -> None:
+        from agentx_ai.kit.agent_memory.memory import formulate as f
+
+        self.assertIs(f.searched_as(self.MESSAGE), self.MESSAGE)
+        self.assertEqual(f.searched_as("y" * f.QUERY_CHARS), "y" * f.QUERY_CHARS)
+        long = "Summarize this for Amara. " + "x" * 30_000 + " " + self.MESSAGE
+        kept = f.searched_as(long)
+        self.assertTrue(kept.startswith("Summarize this for Amara. x") and kept.endswith("x " + self.MESSAGE))
+        self.assertEqual(len(kept), f.QUERY_CHARS + len("\n[...]\n"))
+        self.assertEqual(f.searched_as("ab" * 10, limit=6), "aba\n[...]\nbab")
+        # The model that restates it reads both ends as well: the question may stand at either.
+        request = f.formulation_request(long, f.RecallContext(turns=self.SAID))
+        self.assertIn("Summarize this for Amara.", request)
+        self.assertIn(self.MESSAGE, request)
+        self.assertLess(len(request), 1_200)
+
     def _layer(self, questions, *, scores, model="fast:model", **settings):
         """A layer whose searches return one fact per query text, rated by ``scores[query][id]``."""
         from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
@@ -4358,7 +4374,7 @@ class RecallAsksAgainTest(TestCase):
         self.assertIn("Newest message: And where does she teach?", request)
         self.assertIn("- Amara: the user's sister", request)
         self.assertNotIn("The memory holds", f.formulation_request("x", context))
-        self.assertLess(len(f.formulation_request("x" * 5_000, context)), 800)
+        self.assertLess(len(f.formulation_request("x" * 5_000, context)), 1_200)  # both ends of the message
         self.assertEqual(
             f.parse_questions('1. "Where does Amara teach?"\n- where does amara teach?\n\n* What is planned?\nx\nfour\nfive'),
             ["Where does Amara teach?", "What is planned?", "four"])
@@ -4528,6 +4544,35 @@ class RecallLayerInterfaceIntegrationTest(TestCase):
             search = memory.recall_layer.recall if use_recall_layer else memory.retriever.retrieve
             self.assertEqual(search.call_args.kwargs["query"], "firstsecond")
             self.assertEqual(memory._audit_logger.log_read.call_args.kwargs["query_text"], "firstsecond")
+
+    def test_recall_searches_a_long_message_by_its_beginning_and_its_end(self) -> None:
+        # The local embedder needs longer for 30,000 characters than its time limit allows, and
+        # the question of a pasted document stands at one of its ends.
+        from agentx_ai.kit.agent_memory.memory.formulate import QUERY_CHARS
+
+        for use_recall_layer in (True, False):
+            memory = MagicMock()
+            memory.user_id, memory.channel, memory.conversation_id, memory.session_id = "u", "_global", None, None
+            memory.recall_layer.recall.return_value = MemoryBundle()
+            memory.retriever.retrieve.return_value = MemoryBundle()
+
+            AgentMemory.recall(memory, "Read this. " + "x" * 40_000 + " Who chairs?", top_k=3, use_recall_layer=use_recall_layer)
+
+            search = memory.recall_layer.recall if use_recall_layer else memory.retriever.retrieve
+            asked = search.call_args.kwargs["query"]
+            self.assertTrue(asked.startswith("Read this. x") and asked.endswith("x Who chairs?"), asked[:40])
+            self.assertLess(len(asked), QUERY_CHARS + 10)
+
+    def test_the_key_procedures_can_be_read_without_a_search(self) -> None:
+        # For a turn whose search failed: they are maintained, not searched.
+        memory = MagicMock()
+        memory._default_recall_channels.return_value = ["_global"]
+        memory._attach_reflex_procedures.side_effect = lambda bundle, channels: setattr(bundle, "procedures", [{"id": "p1"}])
+        self.assertEqual(AgentMemory.key_procedures(memory), [{"id": "p1"}])
+        memory._attach_reflex_procedures.assert_called_once()
+        self.assertEqual(memory._attach_reflex_procedures.call_args.args[1], ["_global"])
+        memory._attach_reflex_procedures.side_effect = RuntimeError("the store is down")
+        self.assertEqual(AgentMemory.key_procedures(memory), [])
 
 
 class RecallNamingTest(TestCase):

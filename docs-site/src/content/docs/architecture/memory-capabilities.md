@@ -275,9 +275,19 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   for who is meant, and each restated question is searched and ranked for itself
   (`memory/formulate.py`, `RecallLayer._ask_again`). A message that stands alone is searched
   once, as before, and without a model nothing changes. Eval (`eval_recall --arms formulate`,
-  16 made-up follow-ups): the right fact came first for 8% of them without it and for about
-  55% with it, and was among the first five for 23% and for 94 to 100%; the other categories
-  are unchanged. The price is one small model call for such a message, before the answer starts.
+  16 made-up follow-ups, three runs with Gemini 3.1 Flash Lite): the right fact came first for
+  8% of them without it and for 55 to 58% with it, and was among the first five for 23% and
+  for 94 to 100%; the other categories are unchanged. In one run, two of the sixteen moved
+  down a little (from first to second or third place). The price is one small model call for
+  such a message before the answer starts, 0.5 to 1 second with that model. A slower or weaker
+  model gains less (two other small models: 59% and 81 to 91% among the first five), because
+  a call that passes the time limit changes nothing and an answer that states instead of asks
+  finds less.
+- **A long message is searched by its ends, and a failed search costs no key fact.** Of a
+  message over 2,000 characters, memory is searched with the beginning and the end
+  (`formulate.searched_as`); the local embedder needs longer for a pasted document than its
+  time limit allows. Should a search fail all the same, the turn keeps its key facts and key
+  procedures, which are read apart from it (`views._search_memory`).
 - **Key facts** (`get_salient_core`) are a high-priority, *maintained-not-searched*
   block of the top-salience facts/entities (cheap non-vector `ORDER BY salience`, above a floor and
   up to a limit; superseded, forgotten and past facts are left out) in every chat turn, so durable

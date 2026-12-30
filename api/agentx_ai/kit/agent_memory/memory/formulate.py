@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+QUERY_CHARS = 2000  # of a long message, what memory is searched with
 MAX_QUESTIONS = 3
 NOTHING = "NONE"  # the model's word for a message that needs nothing from memory
 _TURN_CHARS = 400  # of each turn that the model reads
@@ -64,6 +65,20 @@ class RecallContext:
         return cls(turns=tuple(said[-last:]))
 
 
+def searched_as(message: str, limit: int = QUERY_CHARS) -> str:
+    """What of a message memory is searched with: all of it, or its beginning and its end.
+
+    A document pasted with a question is many thousand characters, and the question stands at one of
+    its ends. Nothing reads the whole of it anyway: the cross-encoder reads its first 512 tokens, and
+    a keyword search for all of its words finds nothing. The embedder on a processor, though, needs
+    longer for it than its time limit allows, and then the turn has waited half a minute for no
+    memory at all."""
+    if len(message) <= limit:
+        return message
+    half = limit // 2
+    return f"{message[:half]}\n[...]\n{message[-half:]}"
+
+
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -85,7 +100,8 @@ def formulation_request(message: str, context: RecallContext, held: Iterable[str
         "\n\nThe memory holds, among other things. These lines may be unrelated; they tell you names, "
         f"and none of them is a search:\n{lines}" if lines else ""
     )
-    return f"Conversation:\n{turns}\n\nNewest message: {_clip(message, _TURN_CHARS)}{memory}\n\nSearches:"
+    newest = searched_as(" ".join(message.split()), 2 * _TURN_CHARS)  # the question may stand at either end
+    return f"Conversation:\n{turns}\n\nNewest message: {newest}{memory}\n\nSearches:"
 
 
 def says_nothing(answer: str) -> bool:
