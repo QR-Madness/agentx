@@ -197,7 +197,7 @@ class Settings(BaseSettings):
 
     # --- Asking again with what a message stands for (Tier 2; needs the cross-encoder stage) ---
     recall_formulate_enabled: bool = True
-    recall_formulate_model: str = "inherit"  # → fast_utility role; none chosen = the last turns are searched
+    recall_formulate_model: str = "inherit"  # → fast_utility role; none chosen = nothing is asked again
     recall_formulate_below: float = 0.0  # cross-encoder score under which the first search found "nothing"
     recall_formulate_timeout: float = 2.0  # seconds for the model
 

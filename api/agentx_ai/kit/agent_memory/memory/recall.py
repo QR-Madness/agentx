@@ -20,7 +20,14 @@ from typing import TYPE_CHECKING, Any
 
 from ..config import get_settings
 from ..models import MemoryBundle
-from .formulate import SYSTEM_PROMPT, RecallContext, anchored_query, formulation_request, parse_questions
+from .formulate import (
+    SYSTEM_PROMPT,
+    RecallContext,
+    anchored_query,
+    formulation_request,
+    parse_questions,
+    says_nothing,
+)
 from ....utils.async_bridge import run_coro_sync as _run_coro_sync
 
 if TYPE_CHECKING:
@@ -85,8 +92,9 @@ class RecallMetrics:
     first_person_guard_applied: bool = False
     first_person_penalized: int = 0
 
-    # Asked again with what the message stands for (Tier 2): "model", "anchor", or "" when the
-    # message alone was enough. ``formulate_kept`` says whether the second search was the better one.
+    # Asked again with what the message stands for (Tier 2). Mode: "model" (it wrote questions),
+    # "nothing" (it found that the message needs no memory), "failed", or "" when the message
+    # alone was enough. ``formulate_kept`` says whether the second search was the better one.
     formulate_mode: str = ""
     formulated: list[str] = field(default_factory=list)
     formulate_kept: bool = False
@@ -1075,37 +1083,45 @@ class RecallLayer:
         """
         A second search for a message that is understood only with the turns before it.
 
-        Made only when the cross-encoder rated nothing of the first search as relevant
-        (below ``recall_formulate_below``), so a message that stands alone costs nothing more.
-        The second search is kept only if it found something the cross-encoder does rate as
-        relevant: with nothing to find, the answer is the one of today.
+        Made only when the cross-encoder rated nothing of the first search as relevant (below
+        ``recall_formulate_below``) and a fast model is chosen for it: a message that stands
+        alone costs nothing more, and without a model nothing changes. The model restates the
+        message as questions that stand alone; each is searched and ranked for itself. The
+        result is kept only if something in it is rated as relevant: with nothing to find, the
+        answer is the one of the first search.
         """
         settings = self.settings
         best = metrics.formulate_best_before = self._best_score(found)
         if best is None or best >= settings.recall_formulate_below:
             return found  # convincing already, or no cross-encoder to say what is
 
+        from ....model_roles import resolve_member_model
+
+        # The fast model of the ``fast_utility`` role, or the one named for this. Never the
+        # chat's own model, which nobody chose for a call before an answer.
+        model = resolve_member_model("recall_formulate", settings.recall_formulate_model)
+        if not model:
+            return found
+
         start = time.perf_counter()
-        search = {"user_id": user_id, "channels": channels, "channel": channel, "top_k": top_k,
+        search = {"user_id": user_id, "channels": channels, "top_k": top_k,
                   "time_window_hours": time_window_hours, **kwargs}
-        anchor = anchored_query(query, context)
-        # What the last turns were about, searched first: it tells the model the names that memory
-        # uses, and without a model it is the second search.
-        near, _ = self._merge_bundles(*self._search_for(anchor, **search))
+        # What the last turns were about: it tells the model the names that memory uses.
+        near = self.base_retriever.retrieve(
+            query=anchored_query(query, context), defer_cross_encoder=True, **search)
 
         asked = time.perf_counter()
-        questions = self._formulate(query, context, self._held(near))
+        questions = self._formulate(model, query, context, self._held(near))
         metrics.formulate_model_ms = int((time.perf_counter() - asked) * 1000)
-        metrics.formulate_mode = "model" if questions else "anchor"
-        metrics.formulated = questions or [anchor]
+        metrics.formulate_mode = "failed" if questions is None else "model" if questions else "nothing"
+        metrics.formulated = questions or []
 
         ranked: list[MemoryBundle] = []
-        if not questions:
-            ranked.append(self._cross_encoder_stage(anchor, near, top_k)[0])
-        for n, question in enumerate(questions):
+        for n, question in enumerate(questions or []):
             if question.strip().lower() == query.strip().lower():
                 continue  # the first search was this one
-            pool, _ = self._merge_bundles(*self._search_for(question, **search), *([near] if n == 0 else []))
+            pool, _ = self._merge_bundles(
+                *self._search_for(question, channel=channel, **search), *([near] if n == 0 else []))
             ranked.append(self._cross_encoder_stage(question, pool, top_k)[0])
         if not ranked:
             metrics.formulate_latency_ms = int((time.perf_counter() - start) * 1000)
@@ -1116,7 +1132,7 @@ class RecallLayer:
         metrics.formulate_kept = best_again is not None and best_again >= settings.recall_formulate_below
         metrics.formulate_latency_ms = int((time.perf_counter() - start) * 1000)
         logger.debug(
-            f"[RecallLayer:Formulate] {metrics.formulate_mode}: {metrics.formulated!r} "
+            f"[RecallLayer:Formulate] {metrics.formulated!r} "
             f"best {best:.2f} → {best_again if best_again is None else round(best_again, 2)} "
             f"kept={metrics.formulate_kept} in {metrics.formulate_latency_ms}ms"
         )
@@ -1201,38 +1217,35 @@ class RecallLayer:
                     query=question, embedding=embedding, user_id=user_id, channels=where, top_k=top_k)[0])
         return bundles
 
-    def _formulate(self, query: str, context: RecallContext, held: list[str]) -> list[str]:
+    def _formulate(self, model: str, query: str, context: RecallContext, held: list[str]) -> list[str] | None:
         """
-        The message as questions that stand alone, by the fast model of the ``fast_utility`` role.
+        The message as questions that stand alone, written by ``model``.
 
-        Empty when no such model is chosen, when it fails, or when it takes longer than
-        ``recall_formulate_timeout``: the caller then searches with the last turns instead.
-        Never the chat's own model, which nobody chose for a call before every answer.
+        An empty list when the model finds that the message needs nothing from memory. None
+        when it fails or takes longer than ``recall_formulate_timeout``: the turn does not wait.
         """
-        settings = self.settings
         try:
             import asyncio
 
-            from ....model_roles import resolve_member_model
             from ....providers.base import NO_REASONING, Message, MessageRole
             from ....providers.registry import get_registry
 
-            model_pref = resolve_member_model("recall_formulate", settings.recall_formulate_model)
-            if not model_pref:
-                return []
-            provider, model_id, _ = get_registry().resolve_with_fallback(model_pref)
+            provider, model_id, _ = get_registry().resolve_with_fallback(model)
             messages = [
                 Message(role=MessageRole.SYSTEM, content=SYSTEM_PROMPT),
                 Message(role=MessageRole.USER, content=formulation_request(query, context, held)),
             ]
             result = _run_coro_sync(asyncio.wait_for(
                 provider.complete(messages, model_id, temperature=0.0, max_tokens=160, extra_body=NO_REASONING),
-                timeout=settings.recall_formulate_timeout,
+                timeout=self.settings.recall_formulate_timeout,
             ))
-            return parse_questions(result.content or "")
         except Exception as e:
             logger.warning(f"[RecallLayer:Formulate] no restated question: {type(e).__name__}: {e}")
+            return None
+        answer = result.content or ""
+        if says_nothing(answer):
             return []
+        return parse_questions(answer, held=held) or None
 
     def _pool_output_width(self, top_k: int) -> int:
         """Technique output width: the full candidate pool when the post-fusion

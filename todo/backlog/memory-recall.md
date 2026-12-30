@@ -126,18 +126,28 @@ regression is not a win.
 > needs memory in-context *before* it generates, so this can't be streamed in after the fact. Ties
 > foundation #3 (stable memory core) + the Retrieval Quality items below.
 
-- [ ] **Tier 2 — smart pre-turn recall (start here; the 80/20)** — replace `recall(query=message)`
-      with: (1) a **conversational query rewrite / step-back** (one fast-model call: "should we go
-      after this?" → "active goals; current project scope; prior strategic decisions; known
-      constraints/risks"); (2) **anchor retrieval on `get_active_goals()` + `session.summary`**, not
-      the raw message (both already exist, recall ignores them); (3) fan the sub-queries out
-      concurrently. Synchronous but cheap; fixes the completion gap on every turn.
+- [x] **Tier 2, first part: a follow-up is restated** — when the message alone finds nothing
+      convincing, one fast-model call restates it with the last turns and memory's own names, and
+      each question is searched and ranked for itself (`memory/formulate.py`,
+      `RecallLayer._ask_again`, settings `recall_formulate_*`, arm `formulate` of `eval_recall`
+      with the corpus's `conversational` and `context_switch` cases).
+- [ ] **Tier 2, what is left** — (1) **anchor on `get_active_goals()` and the conversation
+      state's digest**: the restating model reads the last four turns and nothing else; (2) search
+      the questions **at the same time**: they run one after the other, which on a loaded machine
+      took about a second beside the model's own; (3) an **evaluation category for small talk**
+      that checks the model stays quiet (`NONE`): a call for every "thanks" costs waiting time,
+      and today only a unit test and a hand probe cover it; (4) **show the restated question** in
+      the chat's memory row; (5) a restated question still ranks by its words, so it finds
+      "Amara teaches…" only because the model was given the name: ranking by an entity's
+      description would lift `multi_hop` as well (right fact first for half of them today).
       *Research levers to fold into the rewrite step* ([recall survey](../research/2026-07-memory-recall-research.md)):
       **time-aware query expansion** for temporal asks (parse a time range, restrict scope — +7–11%
       on temporal reasoning in LongMemEval), **session/round-level decomposition** granularity for
       episodic indexing, and **chain-of-note reading** (extract per-retrieved-memory supporting
       evidence before answering).
-- [ ] **Fast recall model knob** — add `recall.expansion_model` (rewrite/step-back/expansion) defaulting
+- [x] **Fast recall model knob** — shipped as `recall_formulate_model`, which follows the Fast
+      Utility role (nothing is asked again when no model is chosen). The original note:
+      add `recall.expansion_model` (rewrite/step-back/expansion) defaulting
       to a fast tier (local `nemotron-nano` like `combined_extraction_model`, or a Haiku/Flash-class
       cloud model). The expensive chat model never touches recall; sub-queries parallelize.
 - [ ] **Tier 1 — passive working-set watchdog (always-on, state-driven)** — a debounced background

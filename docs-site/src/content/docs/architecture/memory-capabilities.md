@@ -30,6 +30,7 @@ each one and how it feeds the others.
 | Corrections / supersession | jobs | shipped | `check_correction`, `_handle_user_correction` | per channel |
 | Recall (5 techniques) | recall | shipped | `RecallLayer.recall` (hybrid, entity-centric, query-expansion, HyDE, self-query) | `[active, _self_, _global]` |
 | Two-stage rerank | recall | shipped | `RecallLayer._cross_encoder_stage` — 50-candidate pool → post-fusion cross-encoder, bounded demotion (cap 2); default-ON | `[active, _self_, _global]` |
+| A follow-up asked again | recall | shipped | `RecallLayer._ask_again` + `memory/formulate.py`: a message that finds nothing by itself is restated by a fast model with the last turns and memory's own names; each question is ranked for itself; default-ON, needs a model for the Fast Utility role | `[active, _self_, _global]` |
 | Key facts | recall | shipped | `AgentMemory.get_salient_core` → `get_salient_facts`/`get_salient_entities` (`memory/semantic.py`); injected as the prio-70 ledger block (`agent/context_ledger.py`) | `[active, _self_, _global]` |
 | Past-conversation leads | recall | shipped | `AgentMemory.derive_conversation_leads` (fact `source_turn_id` → origin turn) → prio-28 pointer block; `read_conversation` pull tool (also `conversation_id="current"` — the digest-expandability path, served from the durable transcript so it works even with memory off) | leads: past conversations; pulls: any incl. current |
 | Context gating | context | shipped | `ToolOutputCompressor`, `tool_output_chunker`, trajectory compression | active |
@@ -71,6 +72,7 @@ graph TD
     SEM --> RECALL[RecallLayer<br/>5 techniques]
     GLOB --> RECALL
     RECALL -->|"[active, _self_, _global]"| AGENT[Agent prompt]
+    T -->|"a follow-up: restated with the last turns"| RECALL
     T -->|steer / explicit rule| PC[(procedure_candidates<br/>encode)]
     PC -->|distill_procedures| PROC[(Procedures<br/>trigger + body)]
     PROC -->|key procedures: top-strength| AGENT
@@ -266,6 +268,16 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   (2) positions — a hedge against encoder blind spots. Eval: +20pp MRR on the `eval_recall`
   golden set. A first-person attribution guard exists behind `recall_first_person_guard`
   (default-OFF — failed its abstention gate; see Memory-Roadmap §2.11).
+- **A follow-up is asked again** (default-ON; needs a fast model). "And where does she teach?"
+  is understood only with the turns before it, and searched as it stands it finds little. When
+  the first search finds nothing that the cross-encoder rates as relevant, a fast model (the
+  Fast Utility role) restates the message with the last turns and with the names memory uses
+  for who is meant, and each restated question is searched and ranked for itself
+  (`memory/formulate.py`, `RecallLayer._ask_again`). A message that stands alone is searched
+  once, as before, and without a model nothing changes. Eval (`eval_recall --arms formulate`,
+  16 made-up follow-ups): the right fact came first for 8% of them without it and for about
+  55% with it, and was among the first five for 23% and for 94 to 100%; the other categories
+  are unchanged. The price is one small model call for such a message, before the answer starts.
 - **Key facts** (`get_salient_core`) are a high-priority, *maintained-not-searched*
   block of the top-salience facts/entities (cheap non-vector `ORDER BY salience`, above a floor and
   up to a limit; superseded, forgotten and past facts are left out) in every chat turn, so durable

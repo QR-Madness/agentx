@@ -3038,10 +3038,15 @@ def chat_turn(
                 try:
                     emit_status("recalling")
                     core_bundle = agent.memory.get_salient_core()
+                    from .kit.agent_memory.memory.formulate import RecallContext
+
                     memory_bundle = agent.memory.recall(
                         query=message,  # Use full message for the recall supplement
                         top_k=agent.config.memory_top_k,
                         time_window_hours=agent.config.memory_time_window_hours,
+                        # A follow-up ("And where does she teach?") is understood with the
+                        # turns before it: recall may ask again with what it stands for.
+                        context=RecallContext.from_messages(context),
                     )
                     if memory_bundle is not None:
                         # The key procedures ("how we work here") are

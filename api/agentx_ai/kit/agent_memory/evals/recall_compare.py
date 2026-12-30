@@ -187,9 +187,10 @@ def _ways(runs: list[dict], name: str) -> list[dict[str, Any]]:
 
 
 def _asks_a_model(arm: dict) -> bool:
-    """Whether the arm asks a language model for each query (HyDE, self-query)."""
+    """Whether the arm asks a language model (HyDE, self-query, a restated follow-up)."""
     set_by_arm = arm.get("overrides") or {}
-    return bool(set_by_arm.get("recall_enable_hyde") or set_by_arm.get("recall_enable_self_query"))
+    return bool(set_by_arm.get("recall_enable_hyde") or set_by_arm.get("recall_enable_self_query")
+                or set_by_arm.get("recall_formulate_enabled"))
 
 
 def _took(arm: dict, name: str) -> bool:
