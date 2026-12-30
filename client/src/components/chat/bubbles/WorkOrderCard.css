@@ -187,6 +187,20 @@
 }
 .work-order-toggle:hover { color: var(--text-primary); background: var(--bg-hover); }
 
+/* In a narrow card (on a phone, or beside an open side panel) the figures go under the name. */
+.work-order-card { container-type: inline-size; }
+@container (max-width: 600px) {
+  .work-order-row { flex-wrap: wrap; row-gap: 0; }
+  .work-order-target { flex: 1; }
+  .work-order-meta { order: 1; flex: 1 1 100%; flex-wrap: wrap; row-gap: 0; padding-bottom: 0.25rem; }
+  .work-order-metric { white-space: nowrap; }
+  .work-order-status { margin-left: auto; }
+}
+@container (max-width: 400px) {
+  .work-order-ticket { display: none; } /* the agent's name needs the room; the trace has the number */
+  .work-order-row:has(.work-order-mode-tag, .work-order-depth) .work-order-label { display: none; }
+}
+
 /* Expanded preview */
 .work-order-details {
   padding: 0.5rem 0.75rem 0.75rem;
