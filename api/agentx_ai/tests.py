@@ -916,6 +916,11 @@ class WriteOriginTest(TestCase):
         forwarded = {"Origin": "http://other.example", "X-Forwarded-Host": "other.example"}
         self.assertEqual(self.client.post(self.WRITE, headers=forwarded).status_code, 403)
 
+    def test_the_api_is_guarded_under_a_prefix_too(self):
+        answer = self.client.post(self.WRITE, "x", content_type="text/plain", SCRIPT_NAME="/agx",
+                                  headers={"Origin": "https://other.example"})
+        self.assertEqual(answer.status_code, 403)
+
     def test_only_the_api_is_guarded(self):
         for path in ("/admin/login/", "/apix", "/api"):
             with self.subTest(path):
@@ -929,7 +934,7 @@ class WriteOriginTest(TestCase):
 
         def request(origin: str) -> HttpRequest:
             made = HttpRequest()
-            made.method, made.path, made.META = "POST", self.WRITE, {"HTTP_ORIGIN": origin, "SERVER_NAME": "testserver", "SERVER_PORT": "80"}
+            made.method, made.path, made.path_info, made.META = "POST", self.WRITE, self.WRITE, {"HTTP_ORIGIN": origin, "SERVER_NAME": "testserver", "SERVER_PORT": "80"}
             return made
 
         async def view(_):
@@ -949,6 +954,25 @@ class WriteOriginTest(TestCase):
         self.assertEqual(origin_lists("", True)[1], [TAURI_ORIGIN, LOOPBACK_ORIGIN])
         named = origin_lists(" https://app.example ,https://b.example,, ", True, "agx.example")
         self.assertEqual(named, (["https://app.example", "https://b.example", "https://agx.example", *self.TAURI], [TAURI_ORIGIN]))
+
+    def test_the_settings_hand_the_environment_to_the_list(self):
+        """The other tests set the lists themselves; this one asks ``settings.py`` in a fresh process."""
+        import subprocess
+        import sys
+
+        from django.conf import settings
+
+        from agentx_api.allowed_origins import origin_lists
+
+        ask = ("import json, dotenv; dotenv.load_dotenv = lambda *a, **k: False; from agentx_api import settings as s; "
+               "print(json.dumps([s.CORS_ALLOWED_ORIGINS, s.CORS_ALLOWED_ORIGIN_REGEXES]))")
+        for named, debug, host in (("", False, ""), ("", True, ""), ("https://app.example", True, "agx.example")):
+            with self.subTest(named=named, debug=debug, host=host):
+                env = {**os.environ, "CORS_ALLOWED_ORIGINS": named, "DJANGO_DEBUG": str(debug).lower(),
+                       "AGENTX_PUBLIC_HOST": host, "AGENTX_LOG_ARCHIVE_ENABLED": "false"}
+                run = subprocess.run([sys.executable, "-c", ask], cwd=settings.BASE_DIR, env=env,  # noqa: S603 - this interpreter, a fixed script
+                                     capture_output=True, text=True, check=True, timeout=60)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), list(origin_lists(named, debug, host)))
 
     def test_it_stands_before_the_sign_in_and_no_setting_allows_everyone(self):
         from django.conf import settings

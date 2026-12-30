@@ -66,7 +66,7 @@ def may_use(request: HttpRequest) -> bool:
 
 
 def _refusal(request: HttpRequest) -> JsonResponse | None:
-    if request.method in _READS or "HTTP_ORIGIN" not in request.META or not request.path.startswith("/api/"):
+    if request.method in _READS or "HTTP_ORIGIN" not in request.META or not request.path_info.startswith("/api/"):
         return None
     if may_use(request):
         return None
