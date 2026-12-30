@@ -145,13 +145,13 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
               </code>
             );
           },
-          // A link opens in a new tab, whatever its form, or it would replace the app.
-          // Only a footnote's stays in the page.
+          // A link opens in a new tab, whatever its form, or it would replace the app. Only
+          // one into the page itself stays here (a footnote's); an empty one leads nowhere.
           a({ href, children, ...props }) {
             const leaves = !!href && !href.startsWith('#');
             return (
               <a 
-                href={href} 
+                href={href || undefined} 
                 target={leaves ? '_blank' : undefined}
                 rel={leaves ? 'noopener noreferrer' : undefined}
                 {...props}
@@ -182,6 +182,7 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
  */
 const MessageContentOrText: React.FC<MessageContentProps> = (props) => (
   <ErrorBoundary
+    resetKey={props.content}
     fallback={() => (
       <div className={`message-content-markdown whitespace-pre-wrap ${props.className ?? ''}`}>
         {stripThinkingTags(props.content, true)}

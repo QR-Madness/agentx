@@ -88,6 +88,10 @@ describe('HTML in a message', () => {
     expect(html(`<a href="${href}">x</a>`).querySelector('a')!.getAttribute('target')).toBe(target);
   });
 
+  it('gives an empty link no address, which would load the app again', () => {
+    expect(html('[x]()').querySelector('a')!.hasAttribute('href')).toBe(false);
+  });
+
   it.each([
     ['a field in a drawing', '<svg><input>x</input></svg>'],
     ['a template in a drawing', '<svg><template></template></svg>'],
@@ -95,6 +99,14 @@ describe('HTML in a message', () => {
   ])('shows %s, which cannot be rendered, as it was written', (_, broken) => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(html(`${broken}\n\nafter`).textContent).toBe(`${broken}\n\nafter`);
+    quiet.mockRestore();
+  });
+
+  it('tries again once the text has changed, as it does while an answer arrives', () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container, rerender } = render(<MessageContent content={'Never write `<svg><template>'} />);
+    rerender(<MessageContent content={'Never write `<svg><template>`, **ever**'} />);
+    expect(container.querySelector('strong')?.textContent).toBe('ever');
     quiet.mockRestore();
   });
 

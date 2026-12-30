@@ -13,6 +13,8 @@ interface ErrorBoundaryProps {
   children: ReactNode;
   /** Optional custom fallback; receives the error and a reset callback. */
   fallback?: (error: Error, reset: () => void) => ReactNode;
+  /** What the children show: once it changes, they are tried again. */
+  resetKey?: unknown;
 }
 
 interface ErrorBoundaryState {
@@ -29,6 +31,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   componentDidCatch(error: Error, info: ErrorInfo) {
     // Surface to the console for diagnosis; a telemetry sink can hook in here.
     console.error('[ErrorBoundary] render crash:', error, info.componentStack);
+  }
+
+  componentDidUpdate(before: ErrorBoundaryProps) {
+    if (this.state.error && before.resetKey !== this.props.resetKey) this.reset();
   }
 
   reset = () => this.setState({ error: null });
