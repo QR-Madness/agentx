@@ -734,7 +734,9 @@ Security alerts and security-update PRs are a repository setting. **Holds** are 
 `update-types`, which stop version updates only — security updates for a held package still open PRs.
 Held: Django majors (5.2 LTS, move LTS to LTS), transformers / sentence-transformers majors (one
 migration; the torch-free track may remove both), and the images' Python minor (a coordinated change:
-`requires-python`, CI, the pyright baseline, wheels for every pin).
+`requires-python`, CI, the pyright baseline, wheels for every pin). The holds of the client and the
+docs site (KaTeX, Mermaid, TypeScript) have their reasons beside them in `.github/dependabot.yml`;
+Dependabot has no security updates for bun, so for these the advisories come from `security-audit.yml`.
 **Why:** the old `task audit` checked the dev venv, so it never saw the GPU image's packages and
 skipped torch outright (`+cpu` isn't a PyPI version), and the client audit counted dev tooling. That
 noise hid a critical DOMPurify bypass that ships in the client. Requiring every exception to be

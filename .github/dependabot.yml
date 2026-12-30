@@ -78,6 +78,11 @@ updates:
       # rehype-katex's, ^0.16. Lift this once rehype-katex accepts a newer one.
       - dependency-name: katex
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # 13 measures and draws in its own way: with our settings labels leave their boxes, and
+      # HTML in labels and math need packages of their own. What it takes is in
+      # todo/backlog/engineering-hardening.md ("Mermaid 13"). The docs site waits with it.
+      - dependency-name: mermaid
+        update-types: ["version-update:semver-major"]
 
   # The desktop shell's Rust crates (direct dependencies; Cargo.lock follows).
   - package-ecosystem: cargo
@@ -125,6 +130,9 @@ updates:
       # The site's only TypeScript consumer is `astro check`, and @astrojs/check
       # supports TypeScript 5 and 6 only. Lift this once it accepts 7.
       - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      # Moves with the client's (see there), once astro-mermaid accepts 13.
+      - dependency-name: mermaid
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions

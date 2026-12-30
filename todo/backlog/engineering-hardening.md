@@ -102,6 +102,18 @@
       feed missed a Mako advisory that OSV had; and a red weekly run on master had already sat nine
       days unnoticed. `audit_deps.py` now checks the Rust lock and the Python pins against OSV, and
       `security-audit.yml` opens an issue when master fails and closes it on the next pass (ADR-20).
+- [ ] **Mermaid 13** — held for the client and the docs site (`.github/dependabot.yml`), tried in both on
+      2026-12-30. Worth it: all the client's scripts together shrink from 8.2 to 5.7 MB. Wait until
+      `astro-mermaid` accepts it (2.2 takes 10 to 12), then:
+      - *Client* (`exhibits/MermaidElement.tsx`): text is measured on a canvas, which ignores
+        `fontFamily: 'inherit'`, so labels leave their boxes (7 of 38 test diagrams): name the family.
+        `dark` is a new theme, ours is `classic-dark` now; `look` is ignored; `flowchart.curve: 'basis'`
+        keeps the curved lines. The precache exception for `elk-*.js` (`vite.config.ts`) has no file left.
+      - *To decide:* in a label only plain formatting (`b`, `strong`, `i`, `em`, `u`, `ins`, `s`, `strike`,
+        `del`, `sub`, `sup`, `br`) and links are still drawn; `code`, `span`, `small`, `p` and `div` show as text. `@mermaid-js/plugin-html-labels` brings it back if the component also calls
+        `bindFunctions`. Math, icons, the hand-drawn look and ELK are packages of their own.
+      - *Docs site:* group titles take the page's own background as their color (set `titleColor`), and
+        `.mermaid` matches the drawing itself too, which gives it a second frame (`pre.mermaid`).
 - [×] **(WS-5) TODO-comment pointer-or-perish** — **won't build (doesn't earn its keep).** The whole
       codebase has **2** inline `TODO`s (`mcp/client.py` config-search, `views.py:4095` auth placeholder);
       a gate + ratchet for 2 markers is over-tooling. Revisit only if `grep -rE "TODO|FIXME"` climbs into
