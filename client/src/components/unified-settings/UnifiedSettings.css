@@ -1159,6 +1159,8 @@
 }
 
 .connection-summary {
+  outline-offset: -2px;
+  border-radius: inherit;
   display: flex;
   align-items: center;
   gap: var(--space-md);

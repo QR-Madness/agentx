@@ -139,7 +139,6 @@ button {
   font-family: inherit;
   cursor: pointer;
   border: none;
-  outline: none;
   /* Preflight is off, so kill the UA button chrome here: without these, any
      button lacking a bg-* utility / styled class renders the UA gray blob. */
   background: none;
@@ -150,6 +149,51 @@ button {
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+
+/* Shows where the keyboard is. A component may show it in its own way, but `outline: none` alone
+   leaves whoever uses the keyboard without a place. In a box that cuts what sticks out, the ring
+   goes inside: `outline-offset: -2px`. */
+:where(a, button, summary, [role='button'], [tabindex='0']):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* A button that waits for the pointer is there for the keyboard, too. */
+:where(a, button, [role='button']):focus-visible {
+  opacity: 1 !important;
+}
+
+/* See components/ui/RowOpen.tsx */
+.row-open {
+  display: block;
+  width: 100%;
+  min-width: 0; /* on a phone the row is what one taps */
+  min-height: 0;
+  overflow: inherit;
+  text-overflow: inherit;
+  white-space: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+
+.row-open:focus-visible {
+  outline: none;
+}
+
+.row-open:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  pointer-events: none;
+}
+
+/* What Tab scrolls into view stops short of the edge, so that the ring is in view too. */
+:where(a, button, summary, [role='button'], [tabindex='0']) {
+  scroll-margin: 8px;
 }
 
 /* Minimal element resets for the rest of the UA chrome (Preflight is off). */

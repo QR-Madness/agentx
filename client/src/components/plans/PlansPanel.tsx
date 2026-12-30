@@ -124,7 +124,9 @@ function PlanBlock({
                   title="Jump to this step in the conversation"
                 >
                   <SubtaskItem subtask={s} emphasized={s.status === 'running'} as="div" />
-                  <CornerDownRight className="plan-step-jump-icon" size={12} />
+                  <button type="button" className="plan-step-jump-icon" aria-label={`Show “${s.description}” in the conversation`}>
+                    <CornerDownRight size={12} aria-hidden="true" />
+                  </button>
                 </li>
               ))}
             </ul>
