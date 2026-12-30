@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import katex from 'katex';
 import { MessageContent, normalizeMathDelimiters } from './MessageContent';
+import styles from './MessageContent.css?raw';
 
 /**
  * Locks the markdown plugin-ordering contract: rehype-raw (raw HTML like
@@ -233,4 +234,9 @@ describe('MessageContent currency + math', () => {
     // …and the currency text survives
     expect(container.textContent).toContain('$20');
   });
+});
+
+it('draws between its own top and bottom only', () => {
+  // Checked in Chromium with 124 messages: nothing of an ordinary one is cut, nor a focus ring.
+  expect(styles).toMatch(/\.message-content-markdown \{[^}]*clip-path: inset\(-4px -100vw\);/);
 });

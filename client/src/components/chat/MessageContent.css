@@ -1,8 +1,12 @@
 /* MessageContent.css - Markdown rendering styles */
 
+/* A message draws between its own top and bottom only: a formula can raise its parts, and stacked
+   accents grow, over the rows around it. The 4px are for focus rings. Sideways it stays open, for
+   a wide formula or the numbers of a long list. */
 .message-content-markdown {
   line-height: 1.6;
   color: var(--text-primary);
+  clip-path: inset(-4px -100vw);
 }
 
 /* Headings */
