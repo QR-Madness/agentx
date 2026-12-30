@@ -149,6 +149,11 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       is not what we want to maintain.
 - [ ] **The palette tells a screen reader the old choice.** After typing, `aria-activedescendant` names
       the entry that was chosen for the text before, until an arrow key is pressed (cmdk 1.1.1).
+- [ ] **Where the focus goes after something was opened by the keyboard.** After Enter opens a stored
+      conversation, after a settings entry is chosen with Enter, and after the settings menu is closed
+      with its button, the focus falls back to the page, and the next Tab starts at the top bar. It
+      belongs in what opened: the conversation's message box, the settings page, the button that had
+      opened the menu. Found by the reading of the focus ring change (2026-12-30).
 - [x] **Keyboard focus and full-page surfaces.** It goes into a page, drawer or dialog when that opens,
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface
