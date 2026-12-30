@@ -74,6 +74,10 @@ updates:
       # Follows the Rust crates (see the note at the top). Patches still flow.
       - dependency-name: "@tauri-apps/*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Used for its stylesheet, which must be of the version that draws the formulas:
+      # rehype-katex's, ^0.16. Lift this once rehype-katex accepts a newer one.
+      - dependency-name: katex
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # The desktop shell's Rust crates (direct dependencies; Cargo.lock follows).
   - package-ecosystem: cargo
