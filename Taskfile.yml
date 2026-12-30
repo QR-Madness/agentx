@@ -586,8 +586,7 @@ tasks:
       - mkdir -p backups
       - |
         out="backups/postgres_$(date +%Y%m%d_%H%M%S).sql"
-        docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$out"
-        test -s "$out" || { echo "❌ The backup is empty: is the database up (task db:up)?"; rm -f "$out"; exit 1; }
+        docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$out" && test -s "$out" || { echo "❌ The backup failed and its file is removed: is the database up (task db:up)?"; rm -f "$out"; exit 1; }
         echo "✅ Backup saved to $out"
 
   db:restore:

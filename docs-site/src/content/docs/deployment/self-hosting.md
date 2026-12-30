@@ -176,14 +176,15 @@ task dev                           # only now: first the import, then the app an
 
 The import embeds everything again, so a large memory takes a while, and on a processor long
 replies take the longest: run it while the machine is idle. Its totals should match the
-export's. An import that stops has written nothing and leaves the file as it is, so it can be
-run again. If Memory is empty after the update although the import ran, `task db:migrate` did
-not: the API reports itself healthy on a database that was not migrated.
+export's. An import that stops leaves the file as it is and can be run again: a second run makes
+no doubles. If it stops with a database error, or Memory is empty after the update, check that
+`task db:migrate` ran: the API reports itself healthy on a database that was not migrated.
 
-Settings of the old store have no effect any more, and nothing says so: the extraction model,
-prompt and limits (`extraction_*`), the relevance filter (`relevance_filter_*`), the entity
-linking thresholds and model (`entity_linking_*`), `fact_confidence_threshold` and
-`recall_entity_graph_depth`. Their values stay in `memory_settings.json`. If you had changed
+Settings of the old store have no effect any more, and nothing says so: `extraction_model`,
+`extraction_system_prompt`, `extraction_temperature`, `extraction_max_tokens`,
+`extraction_condense_facts`, the relevance filter (`relevance_filter_*`),
+`entity_linking_similarity_threshold`, `entity_linking_use_llm_disambiguation`,
+`entity_linking_model`, `fact_confidence_threshold` and `recall_entity_graph_depth`. Their values stay in `memory_settings.json`. If you had changed
 them, look at Settings → Memory and at the model roles again.
 
 If the old stack was not stopped before the update, its Neo4j container is still there. Remove
@@ -205,7 +206,8 @@ and its export fails. Take the tables back first, with the new version:
 uv run alembic downgrade 0014_pgvector_extension_update   # coming from v0.21.250: 0008_conversation_search_index
 ```
 
-(in the bundle, the same `alembic downgrade …` inside the `api` container). Then run the previous
+In the bundle the same command runs inside the `api` container, which holds Alembic for its own
+start; this way back was rehearsed in a source checkout only. Then run the previous
 version, with its own `docker-compose.yml`, on this folder, export, update again and import. Two
 things are lost on this way: the inputs and outputs of earlier tool calls, and whatever the new
 version had learned in the meantime.

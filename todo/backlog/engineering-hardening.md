@@ -315,3 +315,13 @@
       `useEffect` on the id) without asking. The detail pane's own X and every dismissal of
       Memory now ask. Fix: let the workbench ask its entry's guards before it changes the
       selection (a `mayLeave()` over the entry's registered guards, beside `closeModal`).
+
+- [ ] **Found by the update rehearsal of 2026-12-30, not built.** (1) `task db:restore` over a
+      database that holds data reports "Restore complete!" after hundreds of errors, and doubles
+      the rows of tables without a key: stop at the first error (`ON_ERROR_STOP`), refuse a
+      database that is not empty or recreate it first, and say what was done. (2) The API reports
+      itself healthy on a database that was not migrated, and Memory then shows zeros: compare
+      the schema's revision in `/api/health`. (3) Memory settings that no longer have an effect
+      stay in `memory_settings.json` without a message. (4) An import writes memory before the
+      transcript, so one that fails at the transcript leaves memory written; a second run makes
+      no doubles.

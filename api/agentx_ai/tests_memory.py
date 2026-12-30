@@ -5513,6 +5513,8 @@ class ImporterBatchEmbeddingTest(TestCase):
         long = ["a" * 30, "b" * 30, "c" * 30, "d" * 90, "e" * 5, "f" * 5]
         with patch.object(importer_module, "_IMPORT_EMBED_CHARS", 64):
             self.assertEqual(list(importer_module._blocks(long)), [long[:2], long[2:3], long[3:4], long[4:]])
+            self.assertEqual(list(importer_module._blocks(["a" * 32, "b" * 32, "c"])), [["a" * 32, "b" * 32], ["c"]])
+            self.assertEqual(list(importer_module._blocks(["a" * 65, "b"])), [["a" * 65], ["b"]])
             self.assertEqual(list(importer_module._blocks([])), [])
             self.assertEqual(list(importer_module._blocks(["", "", ""])), [["", "", ""]])
         with patch.object(importer_module, "_IMPORT_EMBED_CHUNK", 2), patch.object(importer_module, "_IMPORT_EMBED_CHARS", 64):
