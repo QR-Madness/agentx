@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -40,9 +40,27 @@ logger = logging.getLogger(__name__)
 ImportMode = Literal["merge", "replace"]
 
 # Import re-embeds every node; batch in bounded chunks (queue interleaving +
-# remote input caps) with a generous background wait (ingestion precedent).
+# remote input caps) with a generous background wait (ingestion precedent). A block is
+# bounded by its characters as well: a processor needed longer than the wait for 128 long
+# replies, and the import stopped with nothing written.
 _IMPORT_EMBED_CHUNK = 128
+_IMPORT_EMBED_CHARS = 48_000
 _IMPORT_EMBED_TIMEOUT_S = 600.0
+
+
+def _blocks(texts: list[str]) -> Iterator[list[str]]:
+    """`texts` in their order, in blocks of at most `_IMPORT_EMBED_CHUNK` texts and at most
+    `_IMPORT_EMBED_CHARS` characters. A text that is longer than that is a block of its own."""
+    block: list[str] = []
+    size = 0
+    for one in texts:
+        if block and (len(block) >= _IMPORT_EMBED_CHUNK or size + len(one) > _IMPORT_EMBED_CHARS):
+            yield block
+            block, size = [], 0
+        block.append(one)
+        size += len(one)
+    if block:
+        yield block
 
 
 # -- The transcript's rows and their turns ---------------------------------
@@ -223,11 +241,15 @@ class MemoryImporter:
         if self._embedder is None:
             self._embedder = get_embedder()
         out: list[list[float]] = []
-        for start in range(0, len(texts), _IMPORT_EMBED_CHUNK):
-            out.extend(self._embedder.embed(
-                texts[start:start + _IMPORT_EMBED_CHUNK],
-                timeout=_IMPORT_EMBED_TIMEOUT_S,
-            ))
+        for block in _blocks(texts):
+            try:
+                out.extend(self._embedder.embed(block, timeout=_IMPORT_EMBED_TIMEOUT_S))
+            except TimeoutError as e:  # its own message is empty
+                raise TimeoutError(
+                    f"the embedder did not finish {len(block)} texts ({sum(map(len, block)):,} characters) "
+                    f"within {int(_IMPORT_EMBED_TIMEOUT_S)} seconds. Nothing was imported and the file is "
+                    "unchanged: run the import again while the machine is idle"
+                ) from e
         self._recomputed += len(texts)
         return out
 

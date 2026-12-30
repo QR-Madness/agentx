@@ -22,7 +22,7 @@ export const MARKDOWN_TOKENS: Record<string, number> = {
   '/docs/deployment/manager.md': 2805,
   '/docs/deployment/migration.md': 237,
   '/docs/deployment/production.md': 1685,
-  '/docs/deployment/self-hosting.md': 4779,
+  '/docs/deployment/self-hosting.md': 5296,
   '/docs/development/contributing.md': 1019,
   '/docs/development/gpu.md': 987,
   '/docs/development/memory-setup.md': 2010,

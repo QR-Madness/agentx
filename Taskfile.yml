@@ -570,20 +570,24 @@ tasks:
   db:shell:postgres:
     desc: "Open PostgreSQL shell (psql)"
     cmds:
-      - docker exec -it agent-postgres psql -U agent -d agent_memory
+      # By its service, with the names the container itself has: the container is called after
+      # AGENTX_CLUSTER_NAME, and the user and database after POSTGRES_USER and POSTGRES_DB.
+      - docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"'
 
   db:shell:redis:
     desc: "Open Redis CLI"
     cmds:
-      - docker exec -it agent-redis redis-cli
+      - docker compose exec redis redis-cli
 
   db:backup:
     desc: "Backup PostgreSQL database"
     cmds:
       - echo "💾 Creating backup..."
       - mkdir -p backups
-      - docker exec agent-postgres pg_dump -U agent agent_memory > "backups/postgres_$(date +%Y%m%d_%H%M%S).sql"
-      - echo "✅ Backup saved to ./backups/"
+      - |
+        out="backups/postgres_$(date +%Y%m%d_%H%M%S).sql"
+        docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$out" && test -s "$out" || { echo "❌ The backup failed and its file is removed: is the database up (task db:up)?"; rm -f "$out"; exit 1; }
+        echo "✅ Backup saved to $out"
 
   db:restore:
     desc: "Restore PostgreSQL from backup (BACKUP_FILE=path/to/file.sql)"
@@ -591,7 +595,7 @@ tasks:
       vars: [BACKUP_FILE]
     cmds:
       - echo "📥 Restoring from {{.BACKUP_FILE}}..."
-      - docker exec -i agent-postgres psql -U agent -d agent_memory < "{{.BACKUP_FILE}}"
+      - docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < "{{.BACKUP_FILE}}"
       - echo "✅ Restore complete!"
 
 # ============================================================================
