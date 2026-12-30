@@ -15,6 +15,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 export function formatCost(amount: number, currency = 'USD'): string {
   const symbol = CURRENCY_SYMBOLS[currency] ?? '';
   const suffix = symbol ? '' : ` ${currency}`;
+  if (amount === 0) return `${symbol}0${suffix}`;
   if (amount < 0.0001) return `<${symbol}0.0001${suffix}`;
   if (amount < 0.01) return `${symbol}${amount.toFixed(4)}${suffix}`;
   if (amount < 1) return `${symbol}${amount.toFixed(3)}${suffix}`;

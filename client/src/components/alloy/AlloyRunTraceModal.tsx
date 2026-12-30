@@ -44,6 +44,7 @@ import {
 } from '../../lib/alloyTrace';
 import type { AgentProfile } from '../../lib/api';
 import type { DelegationMessage, DelegationToolEvent } from '../../lib/messages';
+import { formatCost } from '../../lib/format';
 import './AlloyRunTraceModal.css';
 
 interface AlloyRunTraceModalProps {
@@ -59,12 +60,8 @@ function formatDuration(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function formatCost(cost: number | null | undefined, currency?: string | null): string | null {
-  if (typeof cost !== 'number') return null;
-  const sym = currency && currency !== 'USD' ? `${currency} ` : '$';
-  // Small costs need more precision than two decimals.
-  const digits = cost > 0 && cost < 0.01 ? 4 : cost < 1 ? 3 : 2;
-  return `${sym}${cost.toFixed(digits)}`;
+function costOf(cost: number | null | undefined, currency?: string | null): string | null {
+  return typeof cost === 'number' ? formatCost(cost, currency ?? undefined) : null;
 }
 
 function formatTokens(n: number | undefined): string {
@@ -197,7 +194,7 @@ function RunDetail({
   supervisorName?: string;
 }) {
   const t = run.totals;
-  const totalCost = formatCost(t.costEstimate, t.costCurrency);
+  const totalCost = costOf(t.costEstimate, t.costCurrency);
   const tree = useMemo(() => buildDelegationTree(run.delegations), [run.delegations]);
 
   return (
@@ -300,7 +297,7 @@ function RailNode({
   const d = node.delegation;
   const profile = profilesByAgentId.get(d.targetAgentId);
   const name = profile?.name ?? d.targetAgentName ?? d.targetAgentId;
-  const cost = formatCost(d.costEstimate, d.costCurrency);
+  const cost = costOf(d.costEstimate, d.costCurrency);
   return (
     <>
       <button
@@ -353,7 +350,7 @@ function DelegationTraceCard({
   const [showTools, setShowTools] = useState(true);
 
   const name = profile?.name ?? d.targetAgentName ?? d.targetAgentId;
-  const cost = formatCost(d.costEstimate, d.costCurrency);
+  const cost = costOf(d.costEstimate, d.costCurrency);
   const hasTokens = (d.tokensInput ?? 0) > 0 || (d.tokensOutput ?? 0) > 0;
   const tools = d.toolEvents ?? [];
 
