@@ -144,16 +144,14 @@
       provider unhealthy + retries `resolve_with_fallback` once. Full **mid-stream** failover is the
       separate deferred "hard interrupt" work (abort + resume the in-flight provider stream). Pairs with
       the proactive provider-health refresh item below (a background refresh would also pre-empt this).
-- [ ] **Consolidate token estimation (4 copies)** — `estimate_tokens` now exists in
-      `streaming/helpers.py`, `agent/context.py`, `agent/session.py`, and `agent/conversation_history.py`,
-      all the same rough `len/4`. Unify into one shared util — and consider using **`tiktoken`** (already
-      pulled in transitively by `tavily-python`) for accurate counts, which would tighten the new
-      context budget.
-- [ ] **Retire dead/legacy context knobs** — now that assembly is token-based: `Session.auto_summarize_at`
-      has a dead `pass` branch, `Session.max_messages` is a vestigial count cap, `ContextConfig` defaults
-      are stale (`summary_model="gpt-3.5-turbo"`, unused `tokens_per_message_estimate`), and the old
-      `ContextManager.prepare_context` is superseded by `assemble_ledger`. Prune them and make the
-      budget-header nudge reference the configurable `context.verbatim_budget_ratio` (it hardcodes "70%").
+- [x] **Consolidate token estimation (4 copies)** — messages, the prompt's blocks and stored turns
+      are counted by `api/agentx_ai/tokens.py` (`tiktoken`; `len/4` where it can't be loaded or a text
+      has over 20,000 characters). Still by length: tool schemas and the cut of tool results
+      (`streaming/helpers.py`), the Ambassador's two read limits, a turn whose provider reports no
+      usage, and figures for display.
+- [x] **Retire dead/legacy context knobs** — `Session.auto_summarize_at`, `Session.max_messages`,
+      `tokens_per_message_estimate` and `ContextManager.prepare_context` are gone, and the budget
+      header names the configured `context.verbatim_budget_ratio`.
 - [ ] **Proactive provider-health refresh for the fallback path** — `registry._provider_health` (used to
       skip a known-down provider) is only populated when something calls `/api/providers/health` (the
       dashboard poll). A small periodic background refresh would make the "unreachable" fallback tier
