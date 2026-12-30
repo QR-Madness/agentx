@@ -10,7 +10,7 @@ API is the integration surface for everything — chat, memory, agents, tools, a
 |---|---|
 | **Base URL** | `http://localhost:12319/api/` |
 | **Format** | JSON in, JSON out. `POST` bodies are `application/json`. |
-| **CORS** | Preflight (`OPTIONS`) is handled automatically. |
+| **CORS** | Preflight (`OPTIONS`) is handled automatically. A browser page uses the API from an allowed origin only: the desktop app, and what `CORS_ALLOWED_ORIGINS` names. While that variable is unset, `localhost:1420` is allowed, and in development mode every page that your machine itself serves (`localhost` on any port). A page from anywhere else can read nothing and change nothing. Programs that are no browser are not affected. |
 | **Errors** | Failures return a flat `{ "error": "message" }` body with an HTTP status that reflects the error kind (`400`, `401`, `404`, `5xx`). |
 
 ## Authentication

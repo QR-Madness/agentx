@@ -750,6 +750,8 @@ Rules the workflows keep, each with the test that holds it (`tests.WorkflowHygie
 
 Base URL: `http://localhost:12319/api/`
 
+**Which browser pages may use it** (`auth/origins.py`, `agentx_api/allowed_origins.py`): one list answers two questions about the page a browser names in `Origin`: whether its scripts read an answer (the CORS headers), and whether its requests change anything (`write_origin_middleware`, right after the CORS middleware, refuses every request that is no read from a page outside the list, before the sign-in and the view). The list is the CORS package's own, so the two answers cannot differ: `CORS_ALLOWED_ORIGINS` with the desktop app's origins and `AGENTX_PUBLIC_HOST`; where the variable is unset, the web client's dev server, and in `DEBUG` every page that this machine itself serves (`localhost` on any port; not the local network, where a page of another device is a stranger's). No setting allows every origin. A request without `Origin` comes from no browser and is left to the sign-in. Because a read is never refused, **a `GET` must change nothing and cost nothing**: the search providers' check, which asks each paid provider, is a `POST`. `tests.WriteOriginTest` holds the rule: whoever may read may write, and nobody else.
+
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/health` | GET | Health check (add `?include_memory=true` for DB status) |

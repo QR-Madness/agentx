@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 import os
 from pathlib import Path
 
+from .allowed_origins import TAURI_ORIGINS, origin_lists
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -72,6 +74,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'agentx_ai.auth.origins.write_origin_middleware',  # a page that changes something is an allowed one
     'agentx_ai.auth.middleware.AgentXAuthMiddleware',  # Phase 17: Session auth
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -153,33 +156,14 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# CORS settings for Tauri client and development
-# In production, set CORS_ALLOWED_ORIGINS env var to comma-separated list
-#
-# Tauri origins are always included regardless of the env var:
-#   tauri://localhost      — desktop (macOS/Windows/Linux custom scheme)
-#   http://tauri.localhost — Android WebView (uses http scheme, not custom)
-#   https://tauri.localhost — Android WebView HTTPS builds
-_TAURI_ORIGINS = [
-    "tauri://localhost",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-]
-
-_cors_origins_env = os.environ.get('CORS_ALLOWED_ORIGINS', '')
-if _cors_origins_env:
-    _from_env = [o.strip() for o in _cors_origins_env.split(',') if o.strip()]
-    CORS_ALLOWED_ORIGINS = list(dict.fromkeys(_from_env + _TAURI_ORIGINS))
-else:
-    # Development defaults - permissive for private server use
-    CORS_ALLOWED_ORIGINS = [
-        "http://localhost:1420",
-        "http://127.0.0.1:1420",
-        *_TAURI_ORIGINS,
-    ]
-    # Allow all origins in debug mode for easier development
-    if DEBUG:
-        CORS_ALLOW_ALL_ORIGINS = True
+# The browser pages that may use the API: read its answers (CORS) and change anything through it
+# (agentx_ai/auth/origins.py asks this same list for every request that is no read).
+# Set CORS_ALLOWED_ORIGINS to a comma-separated list; the desktop app's origins are always in.
+# Unset, the web client's dev server is allowed, and in DEBUG every page this machine itself serves.
+_TAURI_ORIGINS = list(TAURI_ORIGINS)
+_public_host = os.environ.get('AGENTX_PUBLIC_HOST', '').strip()
+CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGIN_REGEXES = origin_lists(
+    os.environ.get('CORS_ALLOWED_ORIGINS', ''), DEBUG, _public_host)
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -211,21 +195,14 @@ else:
         *_TAURI_ORIGINS,
     ]
 
-CORS_ALLOWED_ORIGIN_REGEXES = [
-    r"^https?://tauri\.localhost/?$",  # Matches both with and without trailing slash
-]
-
 # AGENTX_PUBLIC_HOST is a convenience knob for clusters fronted by an HTTPS
 # reverse proxy (e.g. Cloudflare Tunnel + nginx gateway).
 # Setting it to a bare hostname extends ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS,
 # and CSRF_TRUSTED_ORIGINS in one shot so the three lists can't drift.
-_public_host = os.environ.get('AGENTX_PUBLIC_HOST', '').strip()
 if _public_host:
     if _public_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(_public_host)
-    _public_origin = f'https://{_public_host}'
-    if isinstance(CORS_ALLOWED_ORIGINS, list) and _public_origin not in CORS_ALLOWED_ORIGINS:
-        CORS_ALLOWED_ORIGINS.append(_public_origin)
+    _public_origin = f'https://{_public_host}'  # origin_lists has put it into CORS_ALLOWED_ORIGINS
     if _public_origin not in CSRF_TRUSTED_ORIGINS:
         CSRF_TRUSTED_ORIGINS.append(_public_origin)
 

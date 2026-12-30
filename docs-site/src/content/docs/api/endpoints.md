@@ -2,7 +2,7 @@
 
 Base URL: `http://localhost:12319/api/`
 
-All endpoints return JSON. POST endpoints accept `application/json` bodies. All endpoints handle CORS preflight (`OPTIONS`) automatically.
+All endpoints return JSON. POST endpoints accept `application/json` bodies. All endpoints handle CORS preflight (`OPTIONS`) automatically. A browser page outside the allowed origins (`CORS_ALLOWED_ORIGINS`) can change nothing: a request of it that is no read is refused, with `403` where the browser sends it at all.
 
 A machine-readable OpenAPI 3.0 spec mirroring this reference lives at `OpenApi.yaml` in the repo root (lint it with `task api:spec:lint`) — browse it interactively in the [API Explorer](/docs/api-explorer).
 
@@ -51,7 +51,7 @@ Returns API, compute device, embedding engine, and (optionally) memory system he
 ### Search-backend health
 
 ```
-GET /api/tools/search-health
+POST /api/tools/search-health
 ```
 
 Probes the active web-search backend (Tavily/Brave) with a trivial query to confirm it is
