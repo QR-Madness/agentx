@@ -35,6 +35,7 @@ from .overlays import compose_argv
 from .spec import VALID_KINDS, VALID_TUNNELS
 
 TOKEN_FILE = ".manager-token"  # noqa: S105 — filename, not a credential
+UI_DIST = Path(__file__).parent.parent / "ui" / "dist"  # the built page
 
 
 def _load_or_create_token(root: Path) -> str:
@@ -42,12 +43,25 @@ def _load_or_create_token(root: Path) -> str:
     if env_token:
         return env_token
     path = root / TOKEN_FILE
-    if path.is_file():
-        return path.read_text().strip()
-    token = secrets.token_urlsafe(32)
-    path.write_text(token + "\n")
-    path.chmod(0o600)
+    token = path.read_text().strip() if path.is_file() else ""
+    if not token:  # no file yet, or a blank one: an empty token would let everybody in
+        token = secrets.token_urlsafe(32)
+        path.touch()
+        path.chmod(0o600)  # before the token is in it
+        path.write_text(token + "\n")
     return token
+
+
+def _page_file(build: Path, path: str) -> Path:
+    """The file of the built page at this path, else the page itself. No token is asked for
+    here, so nothing outside the build is served, whatever a path or a link says."""
+    try:
+        file = (build / path).resolve()
+        if file.is_relative_to(build) and file.is_file():
+            return file
+    except (OSError, ValueError):  # a name that no file can have
+        pass
+    return build / "index.html"
 
 
 def _cluster_url(env: dict[str, str]) -> str:
@@ -161,14 +175,15 @@ def create_app(root: Path) -> FastAPI:
     jobs = Jobs()
     net_rates = health.NetRateTracker()  # rates need successive samples → per-process state
 
-    app = FastAPI(title="AgentX Manager", version=__version__)
+    # Without FastAPI's own pages: they ask for no token and load scripts from elsewhere.
+    app = FastAPI(title="AgentX Manager", version=__version__, openapi_url=None)
 
     def require_token(request: Request) -> None:
         supplied = request.headers.get("X-Manager-Token", "")
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer "):
             supplied = supplied or auth.removeprefix("Bearer ")
-        if not secrets.compare_digest(supplied, token):
+        if not secrets.compare_digest(supplied.encode("latin-1"), token.encode()):
             raise HTTPException(401, "manager token required")
 
     guarded = Depends(require_token)
@@ -332,16 +347,13 @@ def create_app(root: Path) -> FastAPI:
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    ui_dist = Path(__file__).parent.parent / "ui" / "dist"
+    ui_dist = UI_DIST.resolve()
     if ui_dist.is_dir():
         app.mount("/assets", StaticFiles(directory=ui_dist / "assets"), name="assets")
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str) -> FileResponse:
-            candidate = ui_dist / path
-            if path and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(ui_dist / "index.html")
+            return FileResponse(_page_file(ui_dist, path))
 
     return app
 
