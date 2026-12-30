@@ -86,6 +86,14 @@ describe('WorkOrderCard', () => {
     expect(screen.getByText('research the topic')).toBeInTheDocument();
     expect(openModal).not.toHaveBeenCalled();
   });
+
+  it('opens the console by Enter on the row, and not by Enter on its arrow', () => {
+    render(<WorkOrderCard message={delegation()} />);
+    fireEvent.keyDown(screen.getByTitle('Expand preview'), { key: 'Enter' });
+    expect(openModal).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTitle('Open in the trace console'), { key: 'Enter' });
+    expect(openModal).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('WorkOrderReportMarker', () => {

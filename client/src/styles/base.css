@@ -159,6 +159,11 @@ button {
   outline-offset: 2px;
 }
 
+/* A button that waits for the pointer is there for the keyboard, too. */
+:where(a, button, [role='button']):focus-visible {
+  opacity: 1 !important;
+}
+
 /* See components/ui/RowOpen.tsx */
 .row-open {
   display: block;

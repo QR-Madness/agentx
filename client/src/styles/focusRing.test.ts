@@ -42,6 +42,12 @@ describe('the focus ring', () => {
     expect(rule?.body).toMatch(/outline: 2px solid var\(--focus-ring\)/);
   });
 
+  // Else the ring is as invisible as a button that waits for the pointer. Important, because it has to count over every component.
+  it('is around something that can be seen', () => {
+    const rule = rules.find((r) => r.file.endsWith('/base.css') && /opacity: 1 !important/.test(r.body));
+    expect(rule?.selectors.join(', ')).toBe(":where(a, button, [role='button']):focus-visible");
+  });
+
   it('is taken only from what shows the focus in another way', () => {
     const without = rules.filter((r) => /outline:\s*(none|0)\b/.test(r.body)).flatMap((r) => r.selectors.map((s) => `${r.file}: ${s}`));
     expect(without.length).toBeGreaterThan(20);

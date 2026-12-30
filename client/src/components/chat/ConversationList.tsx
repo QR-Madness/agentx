@@ -17,8 +17,8 @@ import { AvatarPicker } from '../common/AvatarPicker';
 import { getMeta } from '../../lib/conversationMeta';
 import { useModal } from '../../contexts/ModalContext';
 import { SURFACES } from '../../lib/surfaces';
-import './ConversationList.css';
 import { RowOpen } from '../ui/RowOpen';
+import './ConversationList.css';
 
 interface ConversationListProps {
   onActivated: () => void;
