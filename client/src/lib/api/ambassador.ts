@@ -494,6 +494,10 @@ export const ambassadorApi = {
   /** Fetch stored media (e.g. a generated avatar) as a Blob via the authed client, so
    *  an <img> can use an object URL (a raw <img src> can't carry the auth header). */
   async fetchMediaBlob(rawPath: string): Promise<Blob> {
+    // A stored file's path, as the callers give it.
+    if (!rawPath.startsWith('/')) {
+      throw { message: 'Not a stored file', status: 0, kind: 'http' };
+    }
     const response = await fetch(`${getBaseUrl()}${rawPath}`, { headers: authHeaders() });
     if (!response.ok) {
       throw { message: `Media fetch failed (${response.status})`, status: response.status, kind: 'http' };

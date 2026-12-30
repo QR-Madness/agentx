@@ -1,5 +1,5 @@
 import React from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
@@ -9,6 +9,7 @@ import rehypeKatex from 'rehype-katex';
 import { Copy, Check } from 'lucide-react';
 import { stripThinkingTags } from '../../lib/messages';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { InLink, MessagePicture, MessagePictures } from './MessagePicture';
 import 'katex/dist/katex.min.css';
 import './MessageContent.css';
 
@@ -22,13 +23,17 @@ interface MessageContentProps {
  * and a few plain elements more. A message can repeat text from anywhere (a web page, a
  * document, a tool's answer), so nothing in it may act on the app. An id or a name could
  * stand in for one of the page's own objects, and `accesskey` and `tabindex` take a key or a
- * place from them: only the ids of footnotes stay, which are made below.
+ * place from them: only the ids of footnotes stay, which are made below. A picture has one
+ * address, the one that `MessagePicture` asks about, so `<picture>` loses its other sources.
  */
 const withheld = new Set<unknown>(['id', 'name', 'accessKey', 'tabIndex']);
 const anyElement = (defaultSchema.attributes?.['*'] ?? []).filter(name => !withheld.has(name));
 const MESSAGE_HTML: SanitizeSchema = {
   ...defaultSchema,
-  tagNames: [...(defaultSchema.tagNames ?? []), 'abbr', 'caption', 'cite', 'figcaption', 'figure', 'mark', 'small', 'u', 'wbr'],
+  tagNames: [
+    ...(defaultSchema.tagNames ?? []).filter(name => name !== 'picture' && name !== 'source'),
+    'abbr', 'caption', 'cite', 'figcaption', 'figure', 'mark', 'small', 'u', 'wbr',
+  ],
   attributes: {
     ...defaultSchema.attributes,
     '*': [...anyElement, ['id', /^user-content-/, 'footnote-label']],
@@ -130,6 +135,49 @@ export function normalizeMathDelimiters(src: string): string {
     .join('');
 }
 
+/**
+ * Outside of the component on purpose. Made in there, they would be other elements on every render,
+ * and while an answer arrives, a picture in a table or a link would lose its state and the click.
+ */
+const PARTS: Components = {
+  img: MessagePicture,
+  // Style inline code
+  code({ className, children, ...props }) {
+    const isInline = !className;
+    return (
+      <code 
+        className={`${className || ''} ${isInline ? 'inline-code' : ''}`} 
+        {...props}
+      >
+        {children}
+      </code>
+    );
+  },
+  // A link opens in a new tab, whatever its form, or it would replace the app. Only
+  // one into the page itself stays here (a footnote's); an empty one leads nowhere.
+  a({ href, children, ...props }) {
+    const leaves = !!href && !href.startsWith('#');
+    return (
+      <a 
+        href={href || undefined} 
+        target={leaves ? '_blank' : undefined}
+        rel={leaves ? 'noopener noreferrer' : undefined}
+        {...props}
+      >
+        <InLink.Provider value={true}>{children}</InLink.Provider>
+      </a>
+    );
+  },
+  // Style tables
+  table({ children, ...props }) {
+    return (
+      <div className="table-wrapper">
+        <table {...props}>{children}</table>
+      </div>
+    );
+  },
+};
+
 const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className = '' }) => {
   const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
   // Think-tag strip is the render-level BACKSTOP: persistence, restore
@@ -173,6 +221,7 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
           rehypeHighlight,
         ]}
         components={{
+          ...PARTS,
           // Custom code block rendering with copy button
           pre({ children, ...props }) {
             const codeElement = React.Children.toArray(children).find(
@@ -200,41 +249,6 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
               </div>
             );
           },
-          // Style inline code
-          code({ className, children, ...props }) {
-            const isInline = !className;
-            return (
-              <code 
-                className={`${className || ''} ${isInline ? 'inline-code' : ''}`} 
-                {...props}
-              >
-                {children}
-              </code>
-            );
-          },
-          // A link opens in a new tab, whatever its form, or it would replace the app. Only
-          // one into the page itself stays here (a footnote's); an empty one leads nowhere.
-          a({ href, children, ...props }) {
-            const leaves = !!href && !href.startsWith('#');
-            return (
-              <a 
-                href={href || undefined} 
-                target={leaves ? '_blank' : undefined}
-                rel={leaves ? 'noopener noreferrer' : undefined}
-                {...props}
-              >
-                {children}
-              </a>
-            );
-          },
-          // Style tables
-          table({ children, ...props }) {
-            return (
-              <div className="table-wrapper">
-                <table {...props}>{children}</table>
-              </div>
-            );
-          },
         }}
       >
         {normalized}
@@ -256,7 +270,9 @@ const MessageContentOrText: React.FC<MessageContentProps> = (props) => (
       </div>
     )}
   >
-    <MessageContentImpl {...props} />
+    <MessagePictures>
+      <MessageContentImpl {...props} />
+    </MessagePictures>
   </ErrorBoundary>
 );
 

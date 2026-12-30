@@ -1,4 +1,4 @@
-<!-- release-version: 0.21.387 -->
+<!-- release-version: 0.21.388 -->
 <!--
   Human-written body for the NEXT release. The release action injects everything
   below the markers verbatim into the GitHub Release notes, between the title and
@@ -22,7 +22,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 ### Highlights
 
 - **Memory lives in PostgreSQL alone; Neo4j is gone** — memory starts empty after updating (transcripts stay): export before, import after, as the self-hosting guide shows.
-- **A calmer Chat** (once “Agents”) — reasoning, memory and tool calls fold into quiet rows; built-in tools show plain names.
+- **A calmer Chat** (once “Agents”) — reasoning, memory and tool calls fold into quiet rows; tools show plain names; web pictures wait for a click.
 - **Settings that explain themselves** — a gear opens them, search finds any; learning can be off.
 - **Model Providers, rebuilt** — link OpenRouter in one click or connect any OpenAI-compatible endpoint as `yourid:model`; a supply line shows where turns go.
 - **The whole organization on one chart** — managers, teams and independents; drag to arrange, edit in place.
@@ -36,7 +36,7 @@ AgentX is a self-hostable AI agent platform — Django API + Tauri client.
 - **An agent is the same wherever it works** — in the background, delegated or called by API.
 - **Claude and OpenAI work again with your own key** — each message is answered, and sent once.
 - **Turns and plans are recorded reliably** — delegating keeps earlier turns; a plan closes its own goal.
-- **Settings** — asks for a default model once a provider connects; audio, speech and Web Search lists save.
-- **Memory keeps what you say** — the newest word wins, and an agent can be told to forget.
-- **The release bundle starts again**, and its databases listen locally only: take its files.
-- **Security updates** — Django, torch and others, HTML in messages, the manager's page; some connectors ask to sign in.
+- **Settings** — asks for a default model once a provider connects; audio, speech and search lists save.
+- **Memory keeps what you say** — the newest word wins; an agent can be told to forget.
+- **The release bundle starts again**; its databases listen locally only: take its files.
+- **Security updates** — libraries, HTML in messages, the manager's page; some connectors ask to sign in.

@@ -26272,3 +26272,218 @@ class AnsweredSessionIdTest(TestCase):
 
     def test_a_background_job_records_the_session_of_a_failed_turn(self) -> None:
         self._round_trip(self._run_job, completes=False)
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class OutsidePictureTest(TestCase):
+    """A picture from another site: fetched after a click, from that site and from public addresses alone."""
+
+    URL = "https://user:secret@pictures.example:8443/a.png?q=1#part"
+
+    @staticmethod
+    def _answer(status: int = 200, body: bytes = b"PNG", piece: int = 2**20, **headers: str) -> Any:
+        """An answer that arrives piece by piece, as a site's does."""
+        import httpx
+
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for at in range(0, len(body), piece):
+                    yield body[at : at + piece]
+
+        return httpx.Response(status, stream=Body(), headers={k.replace("_", "-"): v for k, v in headers.items()})
+
+    def _ask(self, url: Any, answer=None, addresses: Any = ("93.184.215.14",)) -> tuple[int, dict, list[Any]]:
+        """The endpoint's status and answer, with the requests that left the server."""
+        import httpx
+        from agentx_ai import outside_picture
+
+        sent: list[httpx.Request] = []
+
+        async def site(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            made = answer(request) if answer else self._answer(content_type="image/png; x=y")
+            return await made if asyncio.iscoroutine(made) else made
+
+        async def resolve(host: str, port: int) -> list[str]:
+            found = addresses(host) if callable(addresses) else addresses
+            if not found:
+                raise OSError("unknown")
+            return list(found)
+
+        client, made_with = httpx.AsyncClient, []
+
+        def make(**options):
+            made_with.append(options)
+            return client(transport=httpx.MockTransport(site), **options)
+
+        async def whole(response) -> bytes:
+            return b"".join([part async for part in response.streaming_content])
+
+        with patch.object(outside_picture, "_resolve", resolve), patch.object(outside_picture.httpx, "AsyncClient", make):
+            response = self.client.post("/api/outside-picture", {"url": url}, content_type="application/json")
+            body = asyncio.run(whole(response)) if response.streaming else response.content
+        # Whole, a picture would stay in memory until Python collects Django's finished request.
+        self.assertEqual(response.streaming, b'"picture"' in body)
+        for options in made_with:
+            self.assertEqual(options, {"timeout": outside_picture.MAX_SECONDS, "trust_env": False})
+        return response.status_code, json.loads(body), sent
+
+    def _refused(self, url: str, why: str, **kwargs):
+        status, answer, sent = self._ask(url, **kwargs)
+        self.assertEqual(status, 404, url)
+        self.assertIn(why, answer["error"])
+        return sent
+
+    def test_the_picture_comes_from_the_address_that_was_checked(self):
+        status, answer, [request] = self._ask(self.URL)
+        self.assertEqual((status, answer), (200, {"picture": "data:image/png;base64,UE5H"}))
+        # Connected by address, asked for and certified by name; the name is not looked up twice.
+        self.assertEqual(str(request.url), "https://93.184.215.14:8443/a.png?q=1")
+        self.assertEqual(request.headers["host"], "pictures.example:8443")
+        self.assertEqual(request.extensions["sni_hostname"], "pictures.example")
+        # Nothing of the reader goes along, nor a password from the address.
+        self.assertEqual(set(request.headers), {"host", "accept", "accept-encoding", "user-agent", "connection"})
+        self.assertEqual(request.headers["accept-encoding"], "identity")
+
+    def test_a_picture_in_many_parts_arrives_whole(self):
+        import base64
+
+        body = os.urandom(1_000_001)
+        _, answer, _ = self._ask(self.URL, answer=lambda _: self._answer(200, body, 1_460, content_type="image/webp"))
+        kind, _, data = answer["picture"].partition(",")
+        self.assertEqual((kind, base64.b64decode(data, validate=True) == body), ("data:image/webp;base64", True))
+
+    def test_addresses_that_are_not_public_are_never_asked(self):
+        for address in (
+            "127.0.0.1", "10.0.0.5", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1",
+            "0.0.0.0",  # noqa: S104
+            "224.0.0.1", "240.0.0.1", "::1", "fe80::1", "fd00::1", "fec0::2", "ff02::1", "200::1",
+            # These stand for an IPv4 address.
+            "::ffff:127.0.0.1", "::7f00:1", "::ffff:0:7f00:1", "64:ff9b::a00:5", "2002:a00:5::1", "2001:0:a00:5::1",
+        ):
+            for found in ([address], ["93.184.215.14", address]):
+                with self.subTest(found):
+                    self.assertEqual(self._refused(self.URL, "is not a public address", addresses=found), [])
+        self.assertEqual(self._ask(self.URL, addresses=["2606:2800:21f:cb07::1"])[0], 200)
+
+    def test_a_private_address_is_refused_in_every_spelling(self):
+        from agentx_ai import outside_picture
+
+        for host in ("127.0.0.1", "2130706433", "0x7f.1", "[::1]", "[::ffff:127.0.0.1]", "localhost"):
+            with self.subTest(host), self.assertRaisesRegex(outside_picture.NoPicture, "is not a public address"):
+                asyncio.run(outside_picture.fetch(f"http://{host}/a.png"))
+
+    def test_the_reader_agreed_to_one_site(self):
+        def moved(to: str):
+            return lambda request: (
+                self._answer(302, location=to) if request.url.path == "/a.png" else self._answer(content_type="image/png"))
+
+        status, answer, sent = self._ask(self.URL, answer=moved("/b.png"))
+        self.assertEqual((status, list(answer), len(sent)), (200, ["picture"], 2))
+        for to, leads_to in (
+            ("http://other.example/b.png?q=1", "http://other.example/b.png?q=1"),
+            ("//other.example/b.png", "https://other.example/b.png"),
+            ("https://pictures.example/b.png", "https://pictures.example/b.png"),  # another port
+            ("https://a.pictures.example:8443/b.png", "https://a.pictures.example:8443/b.png"),
+        ):
+            with self.subTest(to):
+                status, answer, sent = self._ask(self.URL, answer=moved(to))
+                self.assertEqual((status, answer, len(sent)), (200, {"leads_to": leads_to}, 1))
+
+        again = iter((["93.184.215.14"], ["127.0.0.1"]))
+        sent = self._refused(self.URL, "is not a public address", answer=moved("/b.png"), addresses=lambda host: next(again))
+        self.assertEqual(len(sent), 1)
+        self._refused(self.URL, "Only addresses with http", answer=moved("file:///etc/hostname"))
+        self.assertEqual(len(self._refused(self.URL, "from one address to the next", answer=moved("/a.png"))), 4)
+
+    def test_what_is_no_picture_is_refused(self):
+        import httpx
+        from agentx_ai import outside_picture
+
+        def of(*args, **headers):
+            return lambda _: self._answer(*args, **headers)
+
+        big = b"x" * (outside_picture.MAX_BYTES + 1)
+        for why, answer in (
+            ("no picture at this address", of(content_type="text/html")),
+            ("no picture at this address", of()),
+            ("no picture at this address", of(content_type="image/png\tx")),
+            ("no picture at this address", of(content_type='image/png"')),
+            ("no picture at this address", of(content_type="image/png", content_encoding="gzip")),
+            ("answered with 404", of(404, content_type="image/png")),
+            ("too large", of(200, big, content_type="image/png")),
+            ("too many pieces", of(200, b"x" * 5_000, 1, content_type="image/png")),
+        ):
+            with self.subTest(why):
+                self._refused(self.URL, why, answer=answer)
+
+        def silent(request):
+            raise httpx.ConnectTimeout("nobody there", request=request)
+
+        self._refused(self.URL, "did not answer", answer=silent)
+        self._refused(self.URL, "was not found", addresses=[])
+        for url in ("", "a.png", "/api/config", "data:image/png;base64,AAAA", "ftp://pictures.example/a.png", "https://"):
+            with self.subTest(url):
+                self.assertEqual(self._refused(url, "Only addresses with http"), [])
+
+    def test_a_slow_site_holds_nobody_up(self):
+        import threading
+
+        from agentx_ai import outside_picture
+
+        async def never(_):
+            await asyncio.sleep(5)
+
+        with patch.object(outside_picture, "MAX_SECONDS", 0.05):
+            self._refused(self.URL, "did not answer", answer=never)
+
+        # Names are looked up in threads of their own, not in the few that the whole API shares.
+        held = []
+
+        def look_up(*_args, **_kwargs):
+            held.append(threading.current_thread().name)
+            return [(0, 0, 0, "", ("93.184.215.14", 80))]
+
+        with patch.object(outside_picture.socket, "getaddrinfo", look_up):
+            self.assertEqual(asyncio.run(outside_picture._resolve("pictures.example", 80)), ["93.184.215.14"])
+        self.assertTrue(held[0].startswith("outside-picture"), held)
+
+    def test_one_click_asks_for_six_at_a_time(self):
+        from agentx_ai import outside_picture
+
+        now = most = 0
+
+        async def public_address(*_):
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            await asyncio.sleep(0.05)
+            now -= 1
+            raise outside_picture.NoPicture("enough")
+
+        async def all_of_them():
+            wanted = [outside_picture.fetch(f"https://pictures.example/{n}.png") for n in range(20)]
+            return await asyncio.gather(*wanted, return_exceptions=True)
+
+        with patch.object(outside_picture, "_public_address", public_address), patch.object(
+            outside_picture, "_AT_ONCE", asyncio.Semaphore(outside_picture._AT_ONCE._value),
+        ), patch.object(outside_picture, "MAX_SECONDS", 0.15):  # each has its own, without the wait for its turn
+            answers = asyncio.run(all_of_them())
+        self.assertEqual((most, {str(a) for a in answers}), (6, {"enough"}))
+        self.assertEqual(outside_picture._LOOKUPS._max_workers, 6)  # so that a slow name holds up no other
+
+    @override_settings(AGENTX_AUTH_ENABLED=True, AGENTX_AUTH_BYPASS_LOCALHOST=False)
+    def test_it_asks_for_the_sign_in(self):
+        status, _, sent = self._ask(self.URL)
+        self.assertEqual((status, sent), (401, []))
+
+    def test_an_element_in_a_message_cannot_ask(self):
+        # <img src="/api/outside-picture?url=…"> asks with a GET, without a click.
+        self.assertEqual(self.client.get("/api/outside-picture", {"url": self.URL}).status_code, 405)
+
+    def test_another_website_cannot_ask(self):
+        # It can send these types without being let in first, and every other one not.
+        for kind in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"):
+            with self.subTest(kind):
+                answer = self.client.post("/api/outside-picture", json.dumps({"url": self.URL}), content_type=kind)
+                self.assertEqual(answer.status_code, 400)
