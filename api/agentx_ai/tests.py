@@ -777,6 +777,218 @@ class ApiCsrfExemptionTest(TestCase):
                          f"unsafe-method API views missing @csrf_exempt: {offenders}")
 
 
+def _origins(named: str = "", debug: bool = False, public_host: str = "") -> dict[str, Any]:
+    """The settings that ``settings.py`` makes of the environment, for ``override_settings``."""
+    from agentx_api.allowed_origins import origin_lists
+
+    listed, patterns = origin_lists(named, debug, public_host)
+    return {"CORS_ALLOWED_ORIGINS": listed, "CORS_ALLOWED_ORIGIN_REGEXES": patterns, "DEBUG": debug}
+
+
+# The lists as shipped: a developer's own CORS_ALLOWED_ORIGINS must not decide these tests.
+@override_settings(AGENTX_AUTH_ENABLED=False, **_origins())
+class WriteOriginTest(TestCase):
+    """A browser page that changes something through the API is one of its own clients: the pages
+    whose scripts may read an answer, and no others (``auth/origins.py``)."""
+
+    WRITE = "/api/outside-picture"  # answers 400 to a body that is no JSON, and does nothing
+    TAURI = ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")
+    OWN = (*TAURI, "http://localhost:1420", "http://127.0.0.1:1420")
+    FOREIGN = ("https://other.example", "http://other.example:1420", "http://localhost.other.example",
+               "http://localhost:1420.other.example", "https://tauri.localhost.other.example",
+               "tauri://localhost.other", "http://user@localhost:1420", "http://notlocalhost:1420",
+               "http://127.0.0.1.other.example", "http://localhost:port", "file://", "null", "")
+    THIS_MACHINE = ("http://localhost:5173", "http://127.0.0.1:1499", "http://[::1]:3000",
+                    "http://app.localhost:3000", "https://localhost")
+    # Other devices of the local network, and spellings that only look like this machine.
+    NEAR = ("http://192.168.1.20:1420", "http://10.0.0.7:1420", "http://100.64.0.3:1420", "http://169.254.169.254",
+            "http://127.0.0.2:1420", "http://2130706433:1420", "http://0x7f.1:1420", "http://[::ffff:8.8.8.8]:1420",
+            "http://my-laptop:1420", "http://my-laptop.local:1420", "http://localhost.:5173", "http://8.8.8.8:1420")
+    KINDS = ("application/json", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x")
+
+    def _write(self, origin: str | None, kind: str = "text/plain", method: str = "post", path: str | None = None):
+        headers = {} if origin is None else {"Origin": origin}
+        return getattr(self.client, method)(path or self.WRITE, "x", content_type=kind, headers=headers)
+
+    def _may_read(self, origin: str) -> bool:
+        answer = self.client.get("/api/health", headers={"Origin": origin})
+        self.assertEqual(answer.status_code, 200)
+        return answer.headers.get("Access-Control-Allow-Origin") == origin
+
+    def _may_write(self, origin: str) -> bool:
+        status = self._write(origin).status_code
+        self.assertIn(status, (400, 403))  # the view's own answer, or the refusal
+        return status == 400
+
+    def test_a_request_from_no_page_is_not_asked(self):
+        self.assertEqual(self._write(None).status_code, 400)  # the view's own answer
+
+    def test_the_apps_own_pages_may_write(self):
+        for origin in self.OWN:
+            with self.subTest(origin):
+                self.assertTrue(self._may_write(origin))
+
+    def test_a_page_that_is_not_allowed_changes_nothing(self):
+        for origin in (*self.FOREIGN, *self.THIS_MACHINE, *self.NEAR):
+            for kind in self.KINDS:
+                with self.subTest(origin=origin, kind=kind):
+                    answer = self._write(origin, kind)
+                    self.assertEqual(answer.status_code, 403)
+                    self.assertIn("CORS_ALLOWED_ORIGINS", answer.json()["error"])
+        with self.subTest("no body"):
+            answer = self.client.post(self.WRITE, headers={"Origin": "https://other.example"})
+            self.assertEqual(answer.status_code, 403)
+
+    def test_every_route_and_every_changing_method_is_guarded(self):
+        foreign = {"Origin": "https://other.example"}
+        for path in ("/api/agent/chat/stream", "/api/config/update", "/api/mcp/servers", "/api/auth/login",
+                     "/api/tools/search-health", "/api/none"):
+            with self.subTest(path):
+                self.assertEqual(self.client.post(path, headers=foreign).status_code, 403)
+        for method in ("PUT", "PATCH", "DELETE", "PROPFIND", "QUERY", "ANYTHING"):
+            with self.subTest(method):
+                self.assertEqual(self.client.generic(method, self.WRITE, headers=foreign).status_code, 403)
+        for method in ("GET", "HEAD", "OPTIONS"):
+            with self.subTest(method):
+                self.assertNotEqual(self.client.generic(method, "/api/health", headers=foreign).status_code, 403)
+
+    def test_what_costs_or_changes_something_is_no_read(self):
+        """A read is never refused, so nothing that a picture's address could trigger may act."""
+        self.assertEqual(self.client.get("/api/tools/search-health").status_code, 405)
+
+    def test_the_view_is_not_reached(self):
+        with patch("agentx_ai.views.parse_json_body") as parsed:
+            self._write("https://other.example", "application/json")
+        parsed.assert_not_called()
+
+    def test_reading_is_not_refused_and_stays_unread(self):
+        for origin in (*self.FOREIGN, *self.NEAR):
+            with self.subTest(origin):
+                self.assertFalse(self._may_read(origin))
+
+    def test_whoever_may_read_may_write_and_nobody_else(self):
+        """One list for both questions, however the environment sets it."""
+        asked = (*self.OWN, *self.FOREIGN, *self.THIS_MACHINE, *self.NEAR, "https://app.example", "https://agx.example")
+        for named in ("", "https://app.example", "https://app.example, http://localhost:5173"):
+            for debug in (False, True):
+                with override_settings(**_origins(named, debug, public_host="agx.example")):
+                    for origin in asked:
+                        with self.subTest(origin=origin, named=named, debug=debug):
+                            self.assertEqual(self._may_write(origin), self._may_read(origin))
+
+    def test_in_development_this_machines_own_pages_are_allowed_and_no_others(self):
+        with override_settings(**_origins(debug=True)):
+            for origin in (*self.OWN, *self.THIS_MACHINE):
+                with self.subTest(origin):
+                    self.assertTrue(self._may_write(origin))
+                    self.assertTrue(self._may_read(origin))
+            for origin in (*self.FOREIGN, *self.NEAR, "ftp://localhost"):
+                with self.subTest(origin):
+                    self.assertFalse(self._may_write(origin))
+                    self.assertFalse(self._may_read(origin))
+
+    def test_a_named_list_is_the_whole_list_beside_the_desktop_app(self):
+        for debug in (False, True):
+            with override_settings(**_origins("https://app.example", debug, public_host="agx.example")):
+                for origin in (*self.TAURI, "https://app.example", "https://agx.example"):
+                    with self.subTest(origin, debug=debug):
+                        self.assertTrue(self._may_write(origin))
+                for origin in ("http://app.example", "http://localhost:1420", *self.THIS_MACHINE, *self.NEAR):
+                    with self.subTest(origin, debug=debug):
+                        self.assertFalse(self._may_write(origin))
+
+    def test_a_page_that_the_api_itself_serves_may_write(self):
+        # The test client asks for "testserver". Behind a proxy that ends TLS, the scheme differs.
+        for origin, allowed in (("http://testserver", True), ("https://testserver", True), ("http://testserver:80", True),
+                                ("http://TESTSERVER", True), ("http://testserver:8080", False),
+                                ("http://testserver.other.example", False), ("tauri://testserver", False)):
+            with self.subTest(origin):
+                self.assertEqual(self._may_write(origin), allowed)
+        with self.subTest("the host's own default port"):
+            answer = self.client.post(self.WRITE, "x", content_type="text/plain",
+                                      headers={"Origin": "http://testserver", "Host": "testserver:80"})
+            self.assertEqual(answer.status_code, 400)
+
+    def test_a_page_cannot_name_itself_the_apis_own_host(self):
+        # The page's name leads to this machine, so Origin and Host agree: the host is not an allowed one.
+        rebound = {"Origin": "http://other.example", "Host": "other.example"}
+        self.assertEqual(self.client.post(self.WRITE, headers=rebound).status_code, 403)
+        forwarded = {"Origin": "http://other.example", "X-Forwarded-Host": "other.example"}
+        self.assertEqual(self.client.post(self.WRITE, headers=forwarded).status_code, 403)
+
+    def test_the_api_is_guarded_under_a_prefix_too(self):
+        answer = self.client.post(self.WRITE, "x", content_type="text/plain", SCRIPT_NAME="/agx",
+                                  headers={"Origin": "https://other.example"})
+        self.assertEqual(answer.status_code, 403)
+
+    def test_only_the_api_is_guarded(self):
+        for path in ("/admin/login/", "/apix", "/api"):
+            with self.subTest(path):
+                answer = self._write("https://other.example", path=path)
+                self.assertNotIn(b"CORS_ALLOWED_ORIGINS", answer.content)
+
+    async def test_it_holds_whichever_way_the_chain_calls_it(self):
+        from django.http import HttpRequest, JsonResponse
+
+        from agentx_ai.auth.origins import write_origin_middleware
+
+        def request(origin: str) -> HttpRequest:
+            made = HttpRequest()
+            made.method, made.path, made.path_info, made.META = "POST", self.WRITE, self.WRITE, {"HTTP_ORIGIN": origin, "SERVER_NAME": "testserver", "SERVER_PORT": "80"}
+            return made
+
+        async def view(_):
+            return JsonResponse({"reached": True})
+
+        guarded = write_origin_middleware(view)
+        self.assertEqual((await guarded(request("https://other.example"))).status_code, 403)
+        self.assertEqual((await guarded(request("tauri://localhost"))).status_code, 200)
+        through = await self.async_client.post(self.WRITE, "x", content_type="text/plain",
+                                               headers={"Origin": "https://other.example"})
+        self.assertEqual(through.status_code, 403)
+
+    def test_what_the_environment_makes_of_the_list(self):
+        from agentx_api.allowed_origins import LOOPBACK_ORIGIN, TAURI_ORIGIN, origin_lists
+
+        self.assertEqual(origin_lists("", False), ([*self.OWN[3:], *self.TAURI], [TAURI_ORIGIN]))
+        self.assertEqual(origin_lists("", True)[1], [TAURI_ORIGIN, LOOPBACK_ORIGIN])
+        named = origin_lists(" https://app.example ,https://b.example,, ", True, "agx.example")
+        self.assertEqual(named, (["https://app.example", "https://b.example", "https://agx.example", *self.TAURI], [TAURI_ORIGIN]))
+
+    def test_the_settings_hand_the_environment_to_the_list(self):
+        """The other tests set the lists themselves; this one asks ``settings.py`` in a fresh process."""
+        import subprocess
+        import sys
+
+        from django.conf import settings
+
+        from agentx_api.allowed_origins import origin_lists
+
+        ask = ("import json, dotenv; dotenv.load_dotenv = lambda *a, **k: False; from agentx_api import settings as s; "
+               "print(json.dumps([s.CORS_ALLOWED_ORIGINS, s.CORS_ALLOWED_ORIGIN_REGEXES]))")
+        for named, debug, host in (("", False, ""), ("", True, ""), ("https://app.example", True, "agx.example")):
+            with self.subTest(named=named, debug=debug, host=host):
+                env = {**os.environ, "CORS_ALLOWED_ORIGINS": named, "DJANGO_DEBUG": str(debug).lower(),
+                       "AGENTX_PUBLIC_HOST": host, "AGENTX_LOG_ARCHIVE_ENABLED": "false"}
+                run = subprocess.run([sys.executable, "-c", ask], cwd=settings.BASE_DIR, env=env,  # noqa: S603 - this interpreter, a fixed script
+                                     capture_output=True, text=True, check=True, timeout=60)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), list(origin_lists(named, debug, host)))
+
+    def test_it_stands_before_the_sign_in_and_no_setting_allows_everyone(self):
+        from django.conf import settings
+
+        order = settings.MIDDLEWARE
+        guard = order.index("agentx_ai.auth.origins.write_origin_middleware")
+        self.assertEqual(order[guard - 1], "corsheaders.middleware.CorsMiddleware")
+        self.assertLess(guard, order.index("agentx_ai.auth.middleware.AgentXAuthMiddleware"))
+        self.assertFalse(getattr(settings, "CORS_ALLOW_ALL_ORIGINS", False))
+        for name in ("settings.py", "allowed_origins.py"):
+            with open(os.path.join(settings.BASE_DIR, "agentx_api", name)) as source:
+                self.assertNotIn("CORS_ALLOW_ALL_ORIGINS", source.read())
+        with override_settings(CORS_ALLOW_ALL_ORIGINS=True):  # if somebody sets it, both answers follow
+            self.assertTrue(self._may_write("https://other.example") and self._may_read("https://other.example"))
+
+
 @override_settings(AGENTX_AUTH_ENABLED=False)
 class MCPRegistrySearchTest(TestCase):
     """GET /api/mcp/registry/search — the official-registry proxy: filtering,

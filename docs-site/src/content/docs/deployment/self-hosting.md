@@ -365,9 +365,12 @@ that's app auth, not the gateway.
       Django's allowed hosts. Set `AGENTX_PUBLIC_HOST` to the exact hostname and
       recreate the API container (`docker compose exec manager agentx-manager up`
       — env is read at boot).
-    - **Desktop client connects but the browser/web client is blocked by CORS** —
-      the API allows the desktop (Tauri) origins by default. For a web client served
-      from another origin, add it to `CORS_ALLOWED_ORIGINS` (comma-separated).
+    - **Desktop client connects but the browser/web client is blocked by CORS, or
+      its changes are answered with `403`** — the API allows the desktop (Tauri)
+      origins by default. For a web client served from another origin, add it to
+      `CORS_ALLOWED_ORIGINS` (comma-separated). That includes a web client opened by
+      the machine's name or its address on the network (`http://my-laptop:1420`):
+      only `localhost` is allowed without being named, and only in development mode.
     - **Chat streaming (SSE)** — the gateway proxies streams with buffering off
       and 600s read timeouts; no extra configuration. To verify a long stream
       survives the full path, run a streaming chat request with `curl -N` through

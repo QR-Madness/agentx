@@ -1211,7 +1211,7 @@ def _get_storage_metrics() -> dict:
 
 
 @csrf_exempt
-@require_methods("GET")
+@require_methods("POST")  # it asks every provider, and each question is paid for
 def search_health(request):
     """Probe each configured web-search backend and report what it unlocks.
 

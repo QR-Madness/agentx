@@ -289,7 +289,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
 
   /tools/search-health:
-    get:
+    post:
       tags: [Providers]
       operationId: searchHealth
       summary: Probe the configured web-search backends

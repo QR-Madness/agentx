@@ -1163,7 +1163,7 @@ export interface ModelRoleMember {
   following: 'explicit' | 'role' | 'fallback';
 }
 
-/** One provider's row in the search-health probe (`GET /api/tools/search-health`). */
+/** One provider's row in the search-health probe (`POST /api/tools/search-health`). */
 export interface SearchBackendHealth {
   backend: string;
   label: string;

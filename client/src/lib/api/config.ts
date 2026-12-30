@@ -57,7 +57,7 @@ export const configApi = {
     error?: string | null;
     backends?: SearchBackendHealth[];
   }> {
-    return apiRequest('/api/tools/search-health');
+    return apiRequest('/api/tools/search-health', { method: 'POST' });
   },
 
   /**
