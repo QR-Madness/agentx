@@ -5,7 +5,7 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach } from 'vitest';
+import { afterAll, afterEach } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
 // jsdom doesn't implement ResizeObserver; Radix components that measure
@@ -27,3 +27,18 @@ if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
 afterEach(() => {
   cleanup();
 });
+
+// What still waits when a test file ends (a toast's timer, a flash's) goes with it. Fired
+// later, it would wake React after jsdom has gone: "window is not defined" in a run whose
+// tests all passed, and only on a slow machine.
+const waiting = new Set<ReturnType<typeof setTimeout>>();
+const setRealTimeout = globalThis.setTimeout;
+globalThis.setTimeout = Object.assign(
+  (...args: Parameters<typeof setTimeout>) => {
+    const timer = setRealTimeout(...args);
+    waiting.add(timer);
+    return timer;
+  },
+  setRealTimeout,
+);
+afterAll(() => waiting.forEach((timer) => clearTimeout(timer)));
