@@ -1723,6 +1723,21 @@
   cursor: not-allowed;
 }
 
+/* On a phone: the name with its actions, and the figures under it. */
+@media (max-width: 640px) {
+  .jobs-list-header { display: none; }
+  .job-summary {
+    grid-template: 'open name name name actions' 'open state last rate actions' / 24px auto auto 1fr auto;
+    gap: 0 12px;
+  }
+  .job-expand-icon { grid-area: open; }
+  .job-name { grid-area: name; }
+  .job-status-badge { grid-area: state; }
+  .job-last-run { grid-area: last; }
+  .job-success-rate { grid-area: rate; }
+  .job-actions { grid-area: actions; }
+}
+
 /* Job Details */
 .job-details {
   padding: 16px 16px 16px 36px;
