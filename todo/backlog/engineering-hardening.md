@@ -109,8 +109,8 @@
         `fontFamily: 'inherit'`, so labels leave their boxes (7 of 38 test diagrams): name the family.
         `dark` is a new theme, ours is `classic-dark` now; `look` is ignored; `flowchart.curve: 'basis'`
         keeps the curved lines. The precache exception for `elk-*.js` (`vite.config.ts`) has no file left.
-      - *To decide:* in a label only `b`, `i`, `u`, `s`, `sub`, `sup` and `br` are still drawn, other HTML
-        shows as text. `@mermaid-js/plugin-html-labels` brings it back if the component also calls
+      - *To decide:* in a label only plain formatting (`b`, `strong`, `i`, `em`, `u`, `ins`, `s`, `strike`,
+        `del`, `sub`, `sup`, `br`) and links are still drawn; `code`, `span`, `small`, `p` and `div` show as text. `@mermaid-js/plugin-html-labels` brings it back if the component also calls
         `bindFunctions`. Math, icons, the hand-drawn look and ELK are packages of their own.
       - *Docs site:* group titles take the page's own background as their color (set `titleColor`), and
         `.mermaid` matches the drawing itself too, which gives it a second frame (`pre.mermaid`).
