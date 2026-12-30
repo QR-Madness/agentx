@@ -236,7 +236,22 @@ describe('MessageContent currency + math', () => {
   });
 });
 
-it('draws between its own top and bottom only', () => {
-  // Checked in Chromium with 124 messages: nothing of an ordinary one is cut, nor a focus ring.
-  expect(styles).toMatch(/\.message-content-markdown \{[^}]*clip-path: inset\(-4px -100vw\);/);
+// Checked in Chromium, Firefox and WebKitGTK with 182 messages: nothing of an ordinary one is cut, nor a focus ring.
+describe('a message draws between its own top and bottom only', () => {
+  const css = styles.replace(/\/\*[^]*?\*\//g, '');
+  const onScreen = css.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
+  const cuts = [...onScreen.matchAll(/([^{}]+)\{([^{}]*clip-path:[^{}]*)\}/g)]
+    .map(([, selector, body]) => [selector.trim(), /clip-path:\s*([^;]+);/.exec(body)?.[1].trim()]);
+
+  it('by one rule, which nothing further down takes back', () => {
+    expect(cuts).toEqual([['.message-content-markdown', 'inset(-.8em -100vw)']]);
+  });
+
+  it('and ends below a picture that floats in it, which would be cut otherwise', () => {
+    expect(onScreen).toMatch(/\.message-content-markdown::after\s*\{[^}]*clear: both;/);
+  });
+
+  it('and is whole on paper', () => {
+    expect(css).toMatch(/@media print\s*\{\s*\.message-content-markdown\s*\{\s*clip-path: none;/);
+  });
 });
