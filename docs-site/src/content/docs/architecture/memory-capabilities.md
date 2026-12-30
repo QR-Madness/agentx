@@ -270,19 +270,27 @@ row-level security by user. Working memory is in Redis. The tables are listed in
   (default-OFF — failed its abstention gate; see Memory-Roadmap §2.11).
 - **A follow-up is asked again** (default-ON; needs a fast model). "And where does she teach?"
   is understood only with the turns before it, and searched as it stands it finds little. When
-  the first search finds nothing that the cross-encoder rates as relevant, a fast model (the
+  the first search finds no fact that the cross-encoder rates as relevant, a fast model (the
   Fast Utility role) restates the message with the last turns and with the names memory uses
   for who is meant, and each restated question is searched and ranked for itself
   (`memory/formulate.py`, `RecallLayer._ask_again`). A message that stands alone is searched
-  once, as before, and without a model nothing changes. Eval (`eval_recall --arms formulate`,
-  16 made-up follow-ups, three runs with Gemini 3.1 Flash Lite): the right fact came first for
-  8% of them without it and for 55 to 58% with it, and was among the first five for 23% and
-  for 94 to 100%; the other categories are unchanged. In one run, two of the sixteen moved
-  down a little (from first to second or third place). The price is one small model call for
-  such a message before the answer starts, 0.5 to 1 second with that model. A slower or weaker
-  model gains less (two other small models: 59% and 81 to 91% among the first five), because
-  a call that passes the time limit changes nothing and an answer that states instead of asks
-  finds less.
+  once, as before, and without a model nothing changes.
+    - **Measured** (`eval_recall --arms formulate`, 16 made-up follow-ups, four runs with Gemini
+      3.1 Flash Lite): the best answer was first for 2 of them without it and for 7 or 8
+      with it, and among the first five for 3 and for 15 or 16; MRR 0.18 and 0.68 to 0.70. The
+      same two follow-ups move down a little in every run (from first place to second or
+      third). The older categories carry no conversation and are therefore unchanged.
+    - **What it costs.** For such a message, one small model call (a median of about 0.7 s)
+      and the searches for its questions, before the answer starts. Together they took a
+      median of 1.7 to 4.2 s in the four runs, each on a machine that was busy with other
+      work; the searches are the larger part under load, and an idle machine was not
+      measured. Most follow-ups are such messages. A model that fails three times in a row
+      is left alone for ten minutes.
+    - **What leaves the machine.** The last turns, the message and up to ten lines of
+      memory go to the fast model's provider.
+    - **Weaker models gain less.** Two other small models put the best answer among the
+      first five for 59% and for 81 to 91% of the cases; one of them failed on a quarter of
+      its calls and states where it should ask.
 - **A long message is searched by its ends, and a failed search costs no key fact.** Of a
   message over 2,000 characters, memory is searched with the beginning and the end
   (`formulate.searched_as`); the local embedder needs longer for a pasted document than its

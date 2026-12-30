@@ -129,6 +129,8 @@ def parse_questions(answer: str, limit: int = MAX_QUESTIONS, held: Iterable[str]
         if line.lower().startswith(("line 1:", "line 2:", "line 3:", "search:", "searches:")):
             line = line.split(":", 1)[1].strip()
         line = line.strip("\"'")
+        if says_nothing(line):  # "1. NONE"
+            continue
         if len(line) < 3 or line.lower() in (q.lower() for q in questions) or _plain(line) in shown:
             continue
         questions.append(_clip(line, _QUESTION_CHARS))

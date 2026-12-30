@@ -147,7 +147,12 @@ regression is not a win.
       2 s limit on a third of its calls and wrote statements where questions were asked for, and
       a model that cannot switch its reasoning off (`gpt-5-nano`) refuses the call, so nothing
       changes with it: a firmer prompt, and a retry without the no-reasoning flag; (8) the 16
-      cases vary by about 0.05 MRR between runs: more cases before any tuning of the threshold.
+      cases vary by about 0.05 MRR between runs: more cases before any tuning of the threshold,
+      among them cases held back from the prompt's wording, cases where nothing should be found,
+      and conversations whose own turns are stored (the evaluation stores none, so only a unit
+      test shows that an earlier turn must not count as something found); (9) the time limit
+      covers the model call only where the provider awaits its network, and the searches after
+      it have no limit: one deadline for the whole step, and the questions searched at once.
       *Research levers to fold into the rewrite step* ([recall survey](../research/2026-07-memory-recall-research.md)):
       **time-aware query expansion** for temporal asks (parse a time range, restrict scope — +7–11%
       on temporal reasoning in LongMemEval), **session/round-level decomposition** granularity for

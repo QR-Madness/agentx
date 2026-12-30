@@ -151,6 +151,33 @@ class RecallMetrics:
         }
 
 
+# A fast model that fails three times in a row (too slow for the time limit, or it refuses the
+# call) is left alone for ten minutes: each of those calls held a turn up and changed nothing.
+FORMULATE_FAILURES_BEFORE_PAUSE = 3
+FORMULATE_PAUSE_SECONDS = 600.0
+_formulate_failures: dict[str, int] = {}
+_formulate_paused_until: dict[str, float] = {}
+
+
+def _formulate_paused(model: str) -> bool:
+    return time.monotonic() < _formulate_paused_until.get(model, 0.0)
+
+
+def _formulate_answered(model: str, *, failed: bool) -> None:
+    """Counts a model's failures in a row; the third pauses it."""
+    if not failed:
+        _formulate_failures.pop(model, None)
+        return
+    _formulate_failures[model] = _formulate_failures.get(model, 0) + 1
+    if _formulate_failures[model] >= FORMULATE_FAILURES_BEFORE_PAUSE:
+        _formulate_failures.pop(model, None)
+        _formulate_paused_until[model] = time.monotonic() + FORMULATE_PAUSE_SECONDS
+        logger.warning(
+            f"[RecallLayer:Formulate] {model} failed {FORMULATE_FAILURES_BEFORE_PAUSE} times in a row; "
+            f"follow-ups are not restated for {int(FORMULATE_PAUSE_SECONDS // 60)} minutes"
+        )
+
+
 class RecallLayer:
     """
     Enhanced retrieval layer with multiple techniques.
@@ -385,11 +412,15 @@ class RecallLayer:
         # Step 8b: the message alone found nothing convincing, and the conversation is known:
         # ask again with what the message stands for (Tier 2).
         if context and settings.recall_formulate_enabled:
-            final_bundle = self._ask_again(
-                query, context, final_bundle, metrics,
-                user_id=user_id, channels=channels, channel=channel, top_k=top_k,
-                time_window_hours=time_window_hours, **kwargs,
-            )
+            try:
+                final_bundle = self._ask_again(
+                    query, context, final_bundle, metrics,
+                    user_id=user_id, channels=channels, channel=channel, top_k=top_k,
+                    time_window_hours=time_window_hours, **kwargs,
+                )
+            except Exception as e:  # noqa: BLE001 — an extra search never costs what the first one found
+                logger.warning(f"[RecallLayer:Formulate] second search failed: {type(e).__name__}: {e}")
+                metrics.formulate_mode, metrics.formulate_kept = "failed", False
 
         # Step 9: First-person attribution guard — a subject filter, not a
         # relevance signal, so it runs after the cross-encoder. Penalizes
@@ -1061,9 +1092,12 @@ class RecallLayer:
 
     @staticmethod
     def _best_score(bundle: MemoryBundle) -> float | None:
-        """The cross-encoder's best score in a ranked bundle; None when nothing was scored."""
+        """The cross-encoder's best score among a ranked bundle's facts; None when none was scored.
+
+        Facts only. Whoever passes a conversation is the chat, which shows a search's facts and
+        not its turns: an earlier turn in the same words would otherwise count as something found,
+        while nothing of it reaches the answer."""
         scores = [f["cross_encoder_score"] for f in bundle.facts if "cross_encoder_score" in f]
-        scores += [t["cross_encoder_score"] for t in bundle.relevant_turns if "cross_encoder_score" in t]
         return max(scores) if scores else None
 
     def _ask_again(
@@ -1093,7 +1127,9 @@ class RecallLayer:
         settings = self.settings
         best = metrics.formulate_best_before = self._best_score(found)
         if best is None or best >= settings.recall_formulate_below:
-            return found  # convincing already, or no cross-encoder to say what is
+            # Convincing already; or no cross-encoder to say what is; or no fact at all, and a
+            # search that finds none has none in its scope to find for another question either.
+            return found
 
         from ....model_roles import resolve_member_model
 
@@ -1101,6 +1137,9 @@ class RecallLayer:
         # chat's own model, which nobody chose for a call before an answer.
         model = resolve_member_model("recall_formulate", settings.recall_formulate_model)
         if not model:
+            return found
+        if _formulate_paused(model):
+            metrics.formulate_mode = "paused"
             return found
 
         start = time.perf_counter()
@@ -1112,6 +1151,7 @@ class RecallLayer:
 
         asked = time.perf_counter()
         questions = self._formulate(model, query, context, self._held(near))
+        _formulate_answered(model, failed=questions is None)
         metrics.formulate_model_ms = int((time.perf_counter() - asked) * 1000)
         metrics.formulate_mode = "failed" if questions is None else "model" if questions else "nothing"
         metrics.formulated = questions or []
@@ -1230,7 +1270,9 @@ class RecallLayer:
             from ....providers.base import NO_REASONING, Message, MessageRole
             from ....providers.registry import get_registry
 
-            provider, model_id, _ = get_registry().resolve_with_fallback(model)
+            provider, model_id, substituted = get_registry().resolve_with_fallback(model)
+            if substituted:  # the registry falls back to the default chat model, which is not to be used here
+                raise RuntimeError(substituted)
             messages = [
                 Message(role=MessageRole.SYSTEM, content=SYSTEM_PROMPT),
                 Message(role=MessageRole.USER, content=formulation_request(query, context, held)),
