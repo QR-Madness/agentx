@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CommandPalette } from './CommandPalette';
+import { findCommands, useCommands, type Command } from '../../hooks/useCommands';
 
 const setTheme = vi.fn();
 const modal = vi.hoisted(() => ({
@@ -39,6 +40,104 @@ vi.mock('../../contexts/ThemeContext', () => ({
 vi.mock('../../contexts/AmbassadorDockContext', () => ({
   useAmbassadorDock: () => ({ dockCapable: false, open: false, setOpen: vi.fn() }),
 }));
+
+const allCommands = () => renderHook(() => useCommands({ onNavigate: vi.fn(), onClose: vi.fn() })).result.current;
+
+/**
+ * What everyday words lead to: the command that Enter runs. A word added to one command can
+ * take a search away from another, so a change of a keyword is held against all of these.
+ */
+const LEADS_TO: Record<string, string> = {
+  'Go to Chat': 'c, chat, chats, open chat, go to chat, go to c, go to agents',
+  'Go to Start': 'start, home, open start, go to start, open home, go to home, go to s',
+  'Go to Dashboard': 'dashboard, open dashboard, go to dashboard, metrics, open metrics, status, go to d',
+  'New conversation': 'new chat, new conversation, create chat, new tab, start a new chat',
+  'Open Conversations': [
+    'conversations, open conversations, go to conversations, all chats, saved chats, save chat',
+    'chat history, list chats, old chats, switch chat, search chats, open sessions, rename chat',
+    'delete chat',
+  ].join(', '),
+  'Close conversation': 'close, close chat, close conversation, close tab',
+  'Open the Relay': 'relay, open relay, go to relay, open the relay',
+  'Turn off memory for this chat': 'turn off memory, disable memory, memory off, private, temporary',
+  'Turn off the team for this chat': 'turn off the team, turn off team, disable delegation, solo',
+  'Turn on Research mode': 'research mode, turn on research',
+  'Open Settings': 'open settings, go to settings, open s, preferences, config, open preferences',
+  'Settings: Overview': 'settings',
+  'Open Connectors & Tools': [
+    'tools, open tools, go to tools, connectors, open connectors, go to connectors, mcp, open mcp',
+    'go to mcp, skills, open skills, go to skills, servers, integrations, open tool, add tool',
+    'add server',
+  ].join(', '),
+  'Open Memory': [
+    'memory, open memory, go to memory, open m, facts, open facts, go to facts, entities, open entities',
+    'memories, open memories, go to memories, export memory, memory export, import memory',
+    'memory import, import, export, edit memory, edit fact, delete memory, forget',
+  ].join(', '),
+  'Open Sources': 'sources, open sources, go to sources, citations, references, open references, bibliography',
+  'Memory Consolidation': [
+    'consolidate, memory consolidation, open memory consolidation, go to memory consolidation',
+    'consolidate memory',
+  ].join(', '),
+  'Open Ambassador': 'ambassador, open ambassador, go to ambassador, briefing',
+  'Open Command Deck': 'deck, open deck, go to deck, command deck, open command deck, go to command deck',
+  'Open Plans': 'plans, open plans, go to plans, tasks, open tasks, go to tasks',
+  'Open Logs': 'logs, open logs, go to logs, console, open console',
+  'Open Tool Outputs': 'tool outputs, open tool outputs, go to tool outputs, outputs',
+  'Open Projects': [
+    'projects, open projects, go to projects, project, files, open files, go to files, documents',
+    'open documents, go to documents, upload, new file, new project, create project, workspaces',
+    'create new project, new files, create file, delete file, instructions',
+  ].join(', '),
+  'Open Organization': [
+    'organization, open organization, go to organization, org, open org, go to org, teams, open teams',
+    'go to teams, team, open team, create team, new team, agent teams, org chart, edit team',
+    'chain of command',
+  ].join(', '),
+  'Open Agent Roster': [
+    'roster, open roster, go to roster, agent roster, open agent roster, browse agents',
+    'browse agent roster, team roster',
+  ].join(', '),
+  'Agent profiles': [
+    'agents, agent, open agent, open agents, agent profiles, open agent profiles, go to agent profiles',
+    'profile, profiles, open profile, open profiles, go to profiles, go to profile, edit agent',
+    'edit agents, edit profile, create agent, create an agent, new agent, find agent, persona',
+    'open persona, create new profile, new profile, create profile, edit an agent, edit profiles',
+    'agent instructions, profile editor, model, bot',
+  ].join(', '),
+  'Enter focus mode': 'focus, focus mode, zen',
+  'Theme: Light': 'light mode, light theme, theme light',
+  'Theme: Cosmic Dark': 'dark mode',
+};
+
+describe('findCommands', () => {
+  const first = (commands: Command[], words: string) => findCommands(commands, words)[0]?.[1][0].label;
+
+  it.each(Object.entries(LEADS_TO))('leads to "%s"', (label, list) => {
+    const commands = allCommands();
+    // A phone's keyboard adds a space after a word.
+    for (const phrase of list.split(', ')) for (const words of [phrase, `${phrase} `]) expect([words, first(commands, words)]).toEqual([words, label]);
+  });
+
+  it('finds every page and surface by either verb', () => {
+    const commands = allCommands();
+    const places = commands.filter(c => /^(nav|open)-/.test(c.id));
+    expect(places.length).toBeGreaterThan(15);
+    for (const { label } of places) {
+      const place = label.replace(/^(Open|Go to) /, '').toLowerCase();
+      for (const words of [`open ${place}`, `go to ${place}`]) expect([words, first(commands, words)]).toEqual([words, label]);
+    }
+  });
+
+  it('finds nothing where no command has the letters', () => {
+    expect(findCommands(allCommands(), 'qqqq')).toEqual([]);
+  });
+
+  it("does not prefer the last of a command's words", () => {
+    const command = (id: string, keywords: string[]) => ({ id, keywords, label: id, group: 'Workspace' as const, icon: null, run: vi.fn() });
+    expect(findCommands([command('one', ['word', 'other']), command('two', ['other', 'word'])], 'word')[0][1].map(c => c.id)).toEqual(['one', 'two']);
+  });
+});
 
 describe('CommandPalette', () => {
   beforeEach(() => {
@@ -106,28 +205,16 @@ describe('CommandPalette', () => {
     expect(screen.getAllByRole('option')[0]).toHaveTextContent('Open Organization');
   });
 
-  it.each([
-    ['c', 'Go to Chat'], // from the first letter on
-    ['chat', 'Go to Chat'],
-    ['chats', 'Go to Chat'],
-    ['open chat', 'Go to Chat'],
-    ['go to agents', 'Go to Chat'], // the name it had before
-    ['go to agents ', 'Go to Chat'], // a phone's keyboard adds the space
-    ['agents', 'Agent profiles'],
-    ['open profile', 'Agent profiles'],
-    ['open agent profiles', 'Agent profiles'],
-    ['create agent', 'Agent profiles'],
-    ['memory', 'Open Memory'], // not the switch that turns it off for the chat
-    ['open facts', 'Open Memory'],
-    ['open entities', 'Open Memory'],
-    ['create team', 'Open Organization'],
-    ['new file', 'Open Projects'],
-  ])('for "%s" Enter runs %s, the first result', (words, first) => {
+  it('shows what the search finds, in its order, whatever was typed before, and Enter runs the first', () => {
     render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
-    fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: words } });
-    const chosen = screen.getByRole('option', { selected: true });
-    expect(chosen).toHaveTextContent(first);
-    expect(chosen).toBe(screen.getAllByRole('option')[0]);
+    const commands = allCommands();
+    for (const words of ['agents', 'agentsq', 'agents', 'open m', 'server', 'server ', 'server', 'qqqq', 'team', 'tools']) {
+      fireEvent.change(screen.getByPlaceholderText(/type a command/i), { target: { value: words } });
+      const shown = [...document.querySelectorAll('.cmdk-item-label')].map(label => label.textContent);
+      expect([words, shown]).toEqual([words, findCommands(commands, words).flatMap(([, found]) => found.map(c => c.label))]);
+      const chosen = screen.queryByRole('option', { selected: true });
+      expect([words, chosen?.querySelector('.cmdk-item-label')?.textContent]).toEqual([words, shown[0]]);
+    }
   });
 
   it('shows the results from the top, where the one is that Enter runs', async () => {

@@ -3,9 +3,9 @@
  *
  * The single, primary command surface (the TopBar's Workspace overflow was
  * removed in favor of this). A thin `cmdk` renderer over the `useCommands()`
- * registry: cmdk owns fuzzy filtering, ranking, ↑↓/Enter and ARIA; we add
- * grouping, a "Recent" section (empty-query only), a theme group, results that
- * show from the top, and a footer hint bar.
+ * registry, whose `findCommands` says what is shown and in which order: cmdk owns
+ * ↑↓/Enter and ARIA; we add grouping, a "Recent" section (empty-query only), a
+ * theme group, results that show from the top, and a footer hint bar.
  *
  * Opened/closed by RootLayout (which owns page-navigation state + the global key
  * listener); the strip's search pill dispatches `agentx:toggle-command-palette`.
@@ -17,14 +17,9 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Command, defaultFilter } from 'cmdk';
+import { Command } from 'cmdk';
 import { Search, Check, X } from 'lucide-react';
-import {
-  useCommands,
-  GROUP_ORDER,
-  type Command as Cmd,
-  type CommandGroup,
-} from '../../hooks/useCommands';
+import { findCommands, useCommands, type Command as Cmd } from '../../hooks/useCommands';
 import { getRecentCommandIds, pushRecentCommand } from '../../lib/recentCommands';
 import { COMMAND_PALETTE_OVERLAY_CLASS } from '../../lib/paletteLayer';
 import { isMac } from '../../lib/platform';
@@ -59,9 +54,9 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
     if (isOpen) setSearch('');
   }, [isOpen]);
 
-  // Enter runs the first entry, so the results are shown from the top. cmdk (1.1.1) sorts
-  // them and then scrolls to the entry chosen for the text before, because the new choice
-  // is not marked yet. That hid the new one; by the next frame cmdk is done.
+  // Enter runs the first entry, so the results are shown from the top. cmdk (1.1.1) scrolls
+  // to the entry chosen for the text before, because the new choice is not marked yet. That
+  // hid the new one; by the next frame cmdk is done.
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       if (listRef.current) listRef.current.scrollTop = 0;
@@ -80,30 +75,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
       .filter((c): c is Cmd => !!c);
   }, [isOpen, search, byId]);
 
-  const groups = useMemo<[CommandGroup, Cmd[]][]>(
-    () => {
-      // `searchOnly` commands (the per-section Settings family) appear once the
-      // user is looking for something, so ~20 entries don't bury the handful
-      // worth seeing when the palette first opens.
-      const query = search.trim();
-      const visible = query ? commands : commands.filter(c => !c.searchOnly);
-      const grouped = GROUP_ORDER
-        .map(g => [g, visible.filter(c => c.group === g)] as [CommandGroup, Cmd[]])
-        .filter(([, items]) => items.length > 0);
-      if (!query) return grouped;
-      // While searching, the group holding the best match comes first. cmdk 1.1.1
-      // sorts items within a group but never reorders groups (its sort looks a
-      // group up by internal id while the DOM tags it with its heading), so rank
-      // them here with the same scoring it applies to items; ties keep GROUP_ORDER.
-      const best = (items: Cmd[]) =>
-        Math.max(0, ...items.map(c => defaultFilter(c.searchValue ?? c.id, query, [c.label, ...(c.keywords ?? [])])));
-      return grouped
-        .map((group, order) => ({ group, order, score: best(group[1]) }))
-        .sort((a, b) => b.score - a.score || a.order - b.order)
-        .map(({ group }) => group);
-    },
-    [commands, search],
-  );
+  const groups = useMemo(() => findCommands(commands, search), [commands, search]);
 
   if (!isOpen) return null;
 
@@ -132,7 +104,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
         }}
       >
         <FocusReturn />
-        <Command label="Command palette">
+        <Command label="Command palette" shouldFilter={false}>
           <div className="cmdk-search">
             <Search size={16} className="cmdk-search-icon" />
             <Command.Input
@@ -175,8 +147,7 @@ export function CommandPalette({ isOpen, onClose, onNavigate }: CommandPalettePr
                 {items.map(cmd => (
                   <Command.Item
                     key={cmd.id}
-                    value={cmd.searchValue ?? cmd.id}
-                    keywords={[cmd.label, ...(cmd.keywords ?? [])]}
+                    value={cmd.id}
                     onSelect={() => run(cmd)}
                     className="cmdk-item"
                   >
