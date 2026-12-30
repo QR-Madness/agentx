@@ -5108,6 +5108,23 @@ class ImporterBatchEmbeddingTest(TestCase):
         self.assertIn("timeout", embedder.embed.call_args.kwargs)
         embedder.embed_single.assert_not_called()
 
+        # A block is bounded by its characters too: long replies are few to a block, in their
+        # order, and one that is longer than the bound stands alone.
+        long = ["a" * 30, "b" * 30, "c" * 30, "d" * 90, "e" * 5, "f" * 5]
+        with patch.object(importer_module, "_IMPORT_EMBED_CHARS", 64):
+            self.assertEqual(list(importer_module._blocks(long)), [long[:2], long[2:3], long[3:4], long[4:]])
+            self.assertEqual(list(importer_module._blocks([])), [])
+            self.assertEqual(list(importer_module._blocks(["", "", ""])), [["", "", ""]])
+        with patch.object(importer_module, "_IMPORT_EMBED_CHUNK", 2), patch.object(importer_module, "_IMPORT_EMBED_CHARS", 64):
+            self.assertEqual(list(importer_module._blocks(["x"] * 5)), [["x", "x"], ["x", "x"], ["x"]])
+
+        # An embedder that does not finish in time says so in words: its own error has none.
+        embedder.embed.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError) as stopped:
+            imp._embed_batch(["one", "two"])
+        self.assertIn("did not finish 2 texts (6 characters)", str(stopped.exception))
+        self.assertIn("Nothing was imported", str(stopped.exception))
+
         # Vectors land on the right rows, with the exact legacy text derivations.
         self.assertEqual(export.turns[0]["embedding"], [2.0])
         self.assertEqual(export.turns[2]["embedding"], [0.0])  # None content → ""

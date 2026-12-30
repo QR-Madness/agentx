@@ -124,9 +124,11 @@ library under the database as well. Take the compose file from the new bundle, o
 versioned name on that line, before you pull. Then check which extension the database holds:
 
 ```bash
-docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" \
-  -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "\dx vector"'
 ```
+
+(The names are the container's own, so the command is quoted for the container's shell: in
+your shell these variables are not set.)
 
 - **`0.8.x`**: nothing to do. `up` recreates the service on the named image and the schema
   bootstrap brings the extension to `0.8.7`.
@@ -164,24 +166,49 @@ docker compose exec api agentx import --input /app/data/memory-export.json
 In a source checkout, the same steps are:
 
 ```bash
-task memory:export          # before the update; writes data/memory_exports/<timestamp>_all.json
+task db:up && task memory:export   # before the update; writes data/memory_exports/<timestamp>_all.json
+task dev:down                      # still on the old checkout: this stops the Neo4j container too
 # update the checkout, then:
-task install && task db:migrate
+task install && task db:migrate    # its last line names revision 0017_no_tool_statistics
 task memory:import -- --input data/memory_exports/<timestamp>_all.json
+task dev                           # only now: first the import, then the app and its worker
 ```
 
-The import embeds everything again, so a large memory takes a while. The update leaves the old
-container in place. Remove it by name (`<name>-neo4j`; in a source checkout `<name>` is `default` if
+The import embeds everything again, so a large memory takes a while, and on a processor long
+replies take the longest: run it while the machine is idle. Its totals should match the
+export's. An import that stops has written nothing and leaves the file as it is, so it can be
+run again. If Memory is empty after the update although the import ran, `task db:migrate` did
+not: the API reports itself healthy on a database that was not migrated.
+
+Settings of the old store have no effect any more, and nothing says so: the extraction model,
+prompt and limits (`extraction_*`), the relevance filter (`relevance_filter_*`), the entity
+linking thresholds and model (`entity_linking_*`), `fact_confidence_threshold` and
+`recall_entity_graph_depth`. Their values stay in `memory_settings.json`. If you had changed
+them, look at Settings → Memory and at the model roles again.
+
+If the old stack was not stopped before the update, its Neo4j container is still there. Remove
+it by name (`<name>-neo4j`; in a source checkout `<name>` is `default` if
 `.env` was copied from `.env.example`, and `agent` if the variable is not set):
 
 ```bash
 docker stop -t 60 agentx-neo4j && docker rm agentx-neo4j
 ```
 
-Its data folder (`./data/neo4j`, or `clusters/<name>/db/neo4j`) is kept, and nothing reads it. If
-you updated without exporting, the export still needs the previous API image and its
-`docker-compose.yml` running on this folder, so keep both until the import is done. `NEO4J_*` lines
-left in `.env` have no effect.
+Its data folder (`./data/neo4j`, or `clusters/<name>/db/neo4j`) is kept, and nothing reads it.
+`NEO4J_*` lines left in `.env` have no effect.
+
+**If you updated without exporting,** the previous version can no longer use the database as it
+is, because the update has changed its tables: its start stops at a revision it does not know,
+and its export fails. Take the tables back first, with the new version:
+
+```bash
+uv run alembic downgrade 0014_pgvector_extension_update   # coming from v0.21.250: 0008_conversation_search_index
+```
+
+(in the bundle, the same `alembic downgrade …` inside the `api` container). Then run the previous
+version, with its own `docker-compose.yml`, on this folder, export, update again and import. Two
+things are lost on this way: the inputs and outputs of earlier tool calls, and whatever the new
+version had learned in the meantime.
 
 ### Backups
 
@@ -189,8 +216,11 @@ left in `.env` have no effect.
 backup, dump the PostgreSQL database:
 
 ```bash
-docker compose exec postgres pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.sql
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup.sql
 ```
+
+Check that `backup.sql` is not empty. In a source checkout, `task db:backup` does the same and
+checks it.
 
 ### The `agentx` CLI
 
