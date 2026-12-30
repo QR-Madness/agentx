@@ -103,7 +103,7 @@ One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Dev
 - `agent/tool_output_compressor.py` / `tool_output_chunker.py` — task-aware LLM compression for oversized tool outputs
 - `streaming/trajectory_compression.py` — Focus-style intra-trajectory compression for multi-round tool loops
 - `prompts/` — `PromptManager` + durable layered system-prompt stack (`LayerStore`). ★
-- `agent/context.py` — per-turn `assemble_turn_context` (verbatim budget + digest compaction + checkpoints/scratchpad); knobs in Settings → Memory → Conversation Context. ★
+- `agent/context_ledger.py` — per-turn `assemble_ledger`: fits the prompt's blocks (checkpoints, scratchpad, memory …) and the verbatim transcript into the token budget, by priority; `agent/context.py` writes the digest of older turns. Knobs in Settings → Memory → Conversation Context. ★
 - `agent/ambassador.py` (+ `_storage`/`_tools`/`aide_swarm`/`conversation_meta` siblings) — the **Ambassador**: parallel conversational operator (persistent "Inquiry" threads + the **Command Deck**). **Rule:** the tool belt **never executes a write** — reads auto-run; conversation-meta writes and `dispatch_task` are **proposal-only** (client confirm strip), the write side landing only as *your* user turns (relay/dispatch); sidecar-only, never pollutes the transcript. ★
 - `logging_kit/` — central logging (queue handler → console/ring-buffer/`/api/logs` + daily encrypted archives), `AGENTX_LOG_*` flags. ★
 
