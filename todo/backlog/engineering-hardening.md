@@ -247,6 +247,13 @@
       `formatCost` is shared since v0.21.386);
       the second SSE endpoint's own `close` (views.py ~4400) is driver-deduped like the chat one
       but the pattern deserves one shared terminator.
+- [ ] **Prices that are not prices** (found when v0.21.386 was read). OpenRouter lists `-1` for nine
+      router models (`openrouter/auto` among them), which means "varies"; `openrouter_provider.py`
+      takes it as a price, so 1,000 tokens in and 200 out cost -1,200 dollars. A work order whose
+      specialist counts no tokens (pictures), or that failed before its usage arrived, is estimated at
+      0 and shows `$0` (`alloy/executor.py`): estimate only if tokens were counted. And
+      `/metrics/usage` sums an unknown price as 0; it should say "unknown", so that the dashboard
+      need not guess from a zero.
 
 ### Overlay layering — follow-ups from the palette fix (2026-11-27, PR #174)
 
