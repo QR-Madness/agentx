@@ -153,6 +153,13 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface
       has a name to read out.
+- [x] **Whoever uses the keyboard sees where they are.** On 22 surfaces, 298 of 431 controls looked
+      the same with the focus and without, since `base.css` took the outline from every button. One
+      ring now, at least 3.8 to 1 against its background in all six themes.
+- [x] **Every row opens by keyboard.** Conversations, facts, entities, procedures, strategies, jobs
+      and plan steps took a click only.
+- [ ] **The jobs table on a phone.** Its columns are wider than the screen, so "Run now" and "Disable"
+      lie outside.
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.

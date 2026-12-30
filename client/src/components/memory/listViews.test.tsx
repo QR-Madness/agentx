@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { EntityListView } from './EntityListView';
 import { FactListView } from './FactListView';
 import { StrategyListView } from './StrategyListView';
-import type { MemoryEntity, MemoryFact, MemoryStrategy, ApiError } from '../../lib/api';
+import { ProcedureListView } from './ProcedureListView';
+import type { MemoryEntity, MemoryFact, MemoryProcedure, MemoryStrategy, ApiError } from '../../lib/api';
 
 const apiError = { message: 'boom', kind: 'server', status: 500 } as ApiError;
 
@@ -20,6 +21,11 @@ const fact: MemoryFact = {
 const strategy: MemoryStrategy = {
   id: 's1', description: 'Search then summarize', tool_sequence: ['search', 'summarize'],
   success_count: 5, failure_count: 1, success_rate: 0.83, channel: '_global',
+};
+
+const procedure: MemoryProcedure = {
+  id: 'p1', trigger: 'asked for sources', body: 'Name the page', rationale: '', scope: 'agent', strength: 1,
+  signal_kinds: [], evidence_refs: [], channel: '_global',
 };
 
 describe('EntityListView', () => {
@@ -161,5 +167,29 @@ describe('the memory that a row belongs to', () => {
     </>);
     expect(screen.getAllByText('All chats')).toHaveLength(3);
     expect(screen.queryByText('_global')).not.toBeInTheDocument();
+  });
+});
+
+describe('a row of any list', () => {
+  const list = { total: 1, loading: false, error: null };
+
+  it('opens and closes by its name, which is all the keyboard can reach of it', () => {
+    const select = vi.fn();
+    const { rerender } = render(<FactListView {...list} facts={[fact]} selectedFactId={null} onSelectFact={select} />);
+    fireEvent.click(screen.getByRole('button', { name: 'The sky is blue', expanded: false }));
+    rerender(<FactListView {...list} facts={[fact]} selectedFactId="f1" onSelectFact={select} />);
+    fireEvent.click(screen.getByRole('button', { name: 'The sky is blue', expanded: true }));
+    expect(select.mock.calls).toEqual([[fact], [null]]);
+  });
+
+  it('holds for the other lists', () => {
+    const select = vi.fn();
+    render(<EntityListView {...list} entities={[entity]} selectedEntityId={null} onSelectEntity={select} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ada Lovelace' }));
+    render(<StrategyListView {...list} strategies={[strategy]} selectedStrategyId={null} onSelectStrategy={select} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Search then summarize' }));
+    render(<ProcedureListView {...list} procedures={[procedure]} selectedProcedureId={null} onSelectProcedure={select} />);
+    fireEvent.click(screen.getByRole('button', { name: /when asked for sources/i }));
+    expect(select.mock.calls).toEqual([['e1'], [strategy], [procedure]]);
   });
 });

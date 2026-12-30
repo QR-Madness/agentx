@@ -8,11 +8,12 @@ const item: ConversationItem = {
   key: 'c1', kind: 'tab', title: 'Moral luck', meta: {}, lastMessageAt: null, messageCount: 2, tabId: 't1',
 };
 const commitRename = vi.fn();
+const openItem = vi.fn();
 
 function Row() {
   const [editing, setEditing] = useState(false);
   const handlers = {
-    startRename: () => setEditing(true), commitRename, setDraftTitle: vi.fn(), renameKeyDown: vi.fn(),
+    openItem, startRename: () => setEditing(true), commitRename, setDraftTitle: vi.fn(), renameKeyDown: vi.fn(),
     existingGroups: [], existingProjects: [], formatDate: () => '',
   } as unknown as RowHandlers;
   return (
@@ -25,6 +26,15 @@ function Row() {
 
 describe('ConversationRow', () => {
   afterEach(cleanup);
+
+  it('opens by its name too, which is all the keyboard can reach of it', () => {
+    render(<Row />);
+    const name = screen.getByRole('button', { name: 'Moral luck' });
+    fireEvent.click(name); // what Enter and Space do on a button
+    expect(openItem.mock.calls).toEqual([[item]]);
+    // The mouse opens the row, and leaves the focus where it was: else its actions would stay in view.
+    expect(fireEvent.mouseDown(name)).toBe(false);
+  });
 
   // The buttons lie over the end of the title: a click there would close the conversation.
   it('has no buttons over the title while it is edited, and the box keeps the focus', async () => {

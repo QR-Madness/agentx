@@ -7,6 +7,8 @@
 }
 
 .effective-preview__toggle {
+  outline-offset: -2px;
+  border-radius: inherit;
   display: flex;
   align-items: center;
   gap: 8px;
