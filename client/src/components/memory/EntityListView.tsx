@@ -4,6 +4,7 @@ import { Users, RefreshCw } from 'lucide-react';
 import type { MemoryEntity, ApiError } from '../../lib/api';
 import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
+import { RowOpen } from '../ui/RowOpen';
 
 export function EntityListView({
   entities, total, loading, error, selectedEntityId, onSelectEntity, channelName = name => name,
@@ -31,7 +32,7 @@ export function EntityListView({
           className={`memory-row${selectedEntityId === entity.id ? ' selected' : ''}`}
           onClick={() => onSelectEntity(selectedEntityId === entity.id ? null : entity.id)}
         >
-          <span className="entity-name">{entity.name}</span>
+          <span className="entity-name"><RowOpen aria-expanded={selectedEntityId === entity.id}>{entity.name}</RowOpen></span>
           <span className="entity-type badge">{entity.type}</span>
           <span className="entity-channel">{channelName(entity.channel)}</span>
           <span className="entity-salience">

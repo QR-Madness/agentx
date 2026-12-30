@@ -206,9 +206,12 @@
   color: var(--text-tertiary);
   opacity: 0;
   transition: opacity 0.15s;
+  min-width: 0; /* on a phone the step is what one taps */
+  min-height: 0;
 }
 
-.plan-step-jump:hover .plan-step-jump-icon {
+.plan-step-jump:hover .plan-step-jump-icon,
+.plan-step-jump:focus-within .plan-step-jump-icon {
   opacity: 1;
 }
 

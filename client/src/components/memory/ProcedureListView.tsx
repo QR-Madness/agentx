@@ -7,6 +7,7 @@ import type { MemoryProcedure, ApiError } from '../../lib/api';
 import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
 import { procedureHeadline } from './procedureLabel';
+import { RowOpen } from '../ui/RowOpen';
 
 export function ProcedureListView({
   procedures, total, loading, error, selectedProcedureId, onSelectProcedure,
@@ -38,7 +39,9 @@ export function ProcedureListView({
           className={`memory-row procedure-row${selectedProcedureId === procedure.id ? ' selected' : ''}`}
           onClick={() => onSelectProcedure(selectedProcedureId === procedure.id ? null : procedure)}
         >
-          <span className="procedure-trigger">{procedureHeadline(procedure.trigger, procedure.body)}</span>
+          <span className="procedure-trigger">
+            <RowOpen aria-expanded={selectedProcedureId === procedure.id}>{procedureHeadline(procedure.trigger, procedure.body)}</RowOpen>
+          </span>
           <span className="procedure-scope badge">{procedure.scope}</span>
           <span className="procedure-strength">
             <div className="success-bar">

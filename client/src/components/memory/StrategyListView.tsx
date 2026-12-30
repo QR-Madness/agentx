@@ -4,6 +4,7 @@ import { Zap, RefreshCw } from 'lucide-react';
 import type { MemoryStrategy, ApiError } from '../../lib/api';
 import { countOf } from '../../lib/format';
 import { formatTimestamp } from './formatTimestamp';
+import { RowOpen } from '../ui/RowOpen';
 
 export function StrategyListView({
   strategies, total, loading, error, selectedStrategyId, onSelectStrategy, channelName = name => name,
@@ -36,7 +37,9 @@ export function StrategyListView({
           className={`memory-row strategy-row${selectedStrategyId === strategy.id ? ' selected' : ''}`}
           onClick={() => onSelectStrategy(selectedStrategyId === strategy.id ? null : strategy)}
         >
-          <span className="strategy-description">{strategy.description}</span>
+          <span className="strategy-description">
+            <RowOpen aria-expanded={selectedStrategyId === strategy.id}>{strategy.description}</RowOpen>
+          </span>
           <span className="strategy-tools">
             <div className="tool-sequence">
               {strategy.tool_sequence.map((tool, i) => <span key={i} className="tool-chip">{tool}</span>)}
