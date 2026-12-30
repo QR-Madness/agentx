@@ -2162,6 +2162,62 @@ Turn techniques on for recall quality and off for latency and cost: each is anot
 
 **Managing it.** Inert while the guard is off. Given the guard's evaluation history, prefer a gentle value (~0.3) over exclusion if you enable it at all.
 
+### `recall_formulate_below`
+
+*How unconvincing the first search must be before memory is asked again.*
+
+**Default:** `0.0` · **Range:** -10 to 10 · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
+
+**What it is.** The cross-encoder's score under which the first search counts as having found nothing. The same score decides whether the second search is kept.
+
+**How it works.** The cross-encoder rates each candidate against the question; around zero a candidate is as likely relevant as not, well above it is a clear match, far below it has nothing to do with the question. If the best candidate of the first search is below this value, the follow-up is restated and searched again.
+
+**When to change it.** It keeps the extra model call away from messages that found what they asked for.
+
+**Managing it.** Leave it at 0. Raise it to ask again more often (more calls, more found), lower it to ask again only when the first search is far off.
+
+### `recall_formulate_enabled`
+
+*Ask memory again when a follow-up finds nothing by itself.*
+
+**Default:** `true` · **Set via:** `/api/memory/recall-settings`
+
+**What it is.** A message such as "And where does she teach?" is understood only with the turns before it, and searched as it stands it finds little. With this on, a fast model restates such a message as questions that stand alone ("Where does Amara, the user's sister, teach?"), and memory is searched for those.
+
+**How it works.** It runs only when the conversation has earlier turns and the first search found nothing that the cross-encoder rates as relevant (`recall_formulate_below`). The model (`recall_formulate_model`) reads the last turns, the new message and a few lines of memory that may be meant, and writes up to three searches, or says that the message needs none. Each search is ranked for itself, the best of all come first, and the result replaces the first search only if something in it is rated as relevant.
+
+**When to change it.** Follow-ups are how people talk. On the built-in evaluation's sixteen follow-up cases the best answer was among the first five for three of them without this, and for fifteen or sixteen with it. A message that stands alone is searched once, as before.
+
+**Managing it.** It needs a model: choose one for the Fast Utility role, or name one in `recall_formulate_model`. Without a model nothing is asked again. It also needs the cross-encoder stage (`cross_encoder_enabled`), which tells it that the first search found nothing. The cost falls on a follow-up that finds nothing by itself, which most do: one small model call and up to three more searches before the answer starts: 1.7 to 4.2 seconds in all where it was measured, on a busy machine. `recall_formulate_timeout` bounds the call, and a model that fails three times in a row is left alone for ten minutes. The last turns, the message and a few lines of memory go to that model's provider: choose a local model if they must not leave the machine.
+
+### `recall_formulate_model`
+
+*The model that restates a follow-up. Empty follows the Fast Utility role.*
+
+**Default:** `inherit` · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
+
+**What it is.** The small, fast model that writes what to search memory for when a follow-up finds nothing by itself. It never writes anything the user sees.
+
+**How it works.** Called at most once for a message, and only for a follow-up whose own words found nothing. Left empty, it follows the Fast Utility model role. With no model there either, nothing is asked again: the agent's own model is never used for this.
+
+**When to change it.** Speed matters more than depth here: the answer waits for this call. A small model restates a message well.
+
+**Managing it.** Prefer the role over a pinned model, so one choice serves every utility call. A model that thinks before it answers is asked not to.
+
+### `recall_formulate_timeout`
+
+*How long a turn waits for the restated question.*
+
+**Default:** `2.0` · **Range:** 0.5 to 10, seconds · **Set via:** `/api/memory/recall-settings` · Advanced — most installs never need to change this.
+
+**What it is.** The time limit of the model call that restates a follow-up, in seconds.
+
+**How it works.** If the model has not answered by then, the turn goes on with what the first search found. Nothing is retried.
+
+**When to change it.** The call happens before the answer starts, so a slow model would hold every follow-up back.
+
+**Managing it.** Two seconds suit a small hosted model. A local model on a slow machine may need more, or the feature off.
+
 ### `recall_hybrid_bm25_weight`
 
 *How much keyword matching counts when fusing the two searches.*

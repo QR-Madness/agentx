@@ -14,9 +14,11 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ModalProvider, useModal, useEscapeToClose } from '../../contexts/ModalContext';
 import { useFocusReturn } from '../../hooks/useFocusReturn';
+import { thePage, useCovering } from '../../hooks/useCovering';
 import { DropdownPortal } from '../ui/DropdownPortal';
 import { SURFACES } from '../../lib/surfaces';
 import { COMMAND_PALETTE_OVERLAY_CLASS } from '../../lib/paletteLayer';
+import { ModalDialog } from './ModalDialog';
 import { ModalPortal } from './ModalPortal';
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -34,12 +36,14 @@ vi.mock('./stubs', () => {
     };
   return {
     MemoryModalContent: surface('memory'),
+    AmbassadorDeckContent: surface('deck'),
     UnifiedSettingsModalContent: surface('settings'),
     LogsDrawerContent: () => <div data-testid="logs" />,
     PlansModalContent: () => <div data-testid="plans" />,
     SourcesDrawerContent: () => <div data-testid="sources" />,
     ConversationsDrawerContent: () => <div data-testid="conversations" />,
     WorkspacesDrawerContent: () => <div data-testid="workspaces" />,
+    ToolOutputBrowserContent: () => <div data-testid="outputs" />,
     AmbassadorDrawerContent: () => <div data-testid="ambassador" />,
     ToolsModalContent: () => <input data-testid="tools" autoFocus />,
   };
@@ -316,7 +320,7 @@ describe('ModalPortal keyboard focus', () => {
     expect(button('Memory')).toHaveFocus();
   });
 
-  it('is not held: the user can leave for the page behind it', async () => {
+  it('is not pulled back from what stays in use beside a page (the top bar, a toast)', async () => {
     await open(SURFACES.memory, 'memory');
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Tab' });
     act(() => { button('Another').focus(); });
@@ -364,5 +368,133 @@ describe('ModalPortal keyboard focus', () => {
     focusIsIn('unifiedSettings');
     escape();
     expect(button('Memory')).toHaveFocus();
+  });
+});
+
+describe('ModalPortal: what lies behind is out of reach', () => {
+  // jsdom knows `inert` as an attribute only, so its Tab key would not tell. That a browser
+  // then passes by what is inert was looked at in Chromium, Firefox and WebKitGTK.
+  const reached = (id: string) => screen.getByTestId(id).closest('[inert]') === null;
+  const within = (ids: string[]) => ids.filter(reached);
+  const PAGE = ['bar', 'page', 'menu'];
+  const open = async (surface: Parameters<typeof modal.openModal>[0], name: string) => {
+    act(() => { modal.openModal(surface); });
+    return screen.findByTestId(name);
+  };
+
+  let palette: (open: boolean) => void;
+  function Palette() {
+    const [on, setOn] = useState(false);
+    palette = setOn;
+    useCovering(on, () => [...thePage(), document.getElementById('modal-root')!]);
+    return null;
+  }
+
+  beforeEach(() => {
+    const root = document.createElement('div');
+    root.id = 'modal-root';
+    document.body.appendChild(root);
+    const anchorRef = { current: null };
+    render(
+      <ModalProvider>
+        <CaptureModalApi />
+        <Palette />
+        <div className="root-layout">
+          <header className="top-bar"><button data-testid="bar">Memory</button></header>
+          <main className="page-content"><button data-testid="page">Send</button></main>
+        </div>
+        <DropdownPortal isOpen onClose={() => {}} anchorRef={anchorRef}><button data-testid="menu">Row</button></DropdownPortal>
+        <button data-testid="gate">Connect</button>
+        <ModalPortal />
+      </ModalProvider>,
+    );
+  });
+  afterEach(() => {
+    document.getElementById('modal-root')?.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('while a page is open, and whole again after; a gate stays in use', async () => {
+    await open(SURFACES.settings, 'settings');
+    expect(within([...PAGE, 'settings', 'gate'])).toEqual(['settings', 'gate']);
+    escape();
+    expect(within(PAGE)).toEqual(PAGE);
+    expect(document.querySelector('[inert]')).toBeNull();
+  });
+
+  it('while it loads, the page is still in use', async () => {
+    act(() => { modal.openModal({ type: 'drawer', component: 'toolOutputBrowser' }); });
+    expect(within(PAGE)).toEqual(PAGE);
+    await screen.findByTestId('outputs');
+    expect(within(PAGE)).toEqual([]);
+  });
+
+  it('only the top of a stack is in reach, also when its content was loaded before', async () => {
+    for (let time = 0; time < 2; time++) {
+      await open(SURFACES.settings, 'settings');
+      await open(SURFACES.logs, 'logs');
+      expect(within([...PAGE, 'settings', 'logs'])).toEqual(['logs']);
+      escape();
+      expect(within([...PAGE, 'settings'])).toEqual(['settings']);
+      escape();
+      expect(within(PAGE)).toEqual(PAGE);
+    }
+  });
+
+  it('follows a page that is raised to the top', async () => {
+    await open(SURFACES.settings, 'settings');
+    await open(SURFACES.logs, 'logs');
+    act(() => { modal.openModal(SURFACES.settings); });
+    expect(within([...PAGE, 'settings', 'logs'])).toEqual(['settings']);
+  });
+
+  it('is in reach again before the focus goes back there', async () => {
+    screen.getByTestId('page').focus();
+    await open(SURFACES.settings, 'settings');
+    const returned: boolean[] = [];
+    screen.getByTestId('page').addEventListener('focus', () => returned.push(reached('page')));
+    escape();
+    expect(returned).toEqual([true]);
+  });
+
+  it.each([['memory', SURFACES.memory], ['deck', SURFACES.ambassadorDeck]] as const)(
+    'a page under the top bar leaves the bar in use, by the Tab key too; on a phone it covers the bar (%s)',
+    async (name, surface) => {
+      await open(surface, name);
+      expect(within([...PAGE, name])).toEqual(['bar', name]);
+      act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true })); });
+      expect(within([...PAGE, name])).toEqual(['bar', name]);
+      escape();
+      expect(within(PAGE)).toEqual(PAGE);
+
+      vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+      await open(surface, name);
+      expect(within([...PAGE, name])).toEqual([name]);
+    },
+  );
+
+  it('stays so when the palette over it closes, and the page that it opened covers the rest', async () => {
+    await open(SURFACES.settings, 'settings');
+    act(() => { palette(true); });
+    expect(within([...PAGE, 'settings'])).toEqual([]);
+    act(() => { palette(false); });
+    expect(within([...PAGE, 'settings'])).toEqual(['settings']);
+    act(() => { palette(true); });
+    act(() => { palette(false); modal.openModal(SURFACES.logs); });
+    await screen.findByTestId('logs');
+    expect(within([...PAGE, 'settings', 'logs'])).toEqual(['logs']);
+  });
+
+  it('a dialog inside a drawer covers the rest of the drawer', () => {
+    const drawer = (preview: boolean) => (
+      <div className="modal-layer">
+        <button data-testid="close">Close</button>
+        <div><button data-testid="file">File</button>{preview && <ModalDialog onClose={() => {}}><p data-testid="preview" /></ModalDialog>}</div>
+      </div>
+    );
+    const { rerender } = render(drawer(true));
+    expect(within(['close', 'file', 'preview'])).toEqual(['preview']);
+    rerender(drawer(false));
+    expect(within(['close', 'file'])).toEqual(['close', 'file']);
   });
 });
