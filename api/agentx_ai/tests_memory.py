@@ -4551,6 +4551,18 @@ class RecallAsksAgainTest(TestCase):
                 self.assertEqual(
                     layer._formulate("fast:model", self.MESSAGE, RecallContext(turns=self.SAID), held), expected)
 
+    def test_an_answer_without_a_search_is_no_failure(self) -> None:
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
+
+        layer = RecallLayer(MagicMock(), MagicMock())
+        layer._settings = get_settings()
+        for content, expected in (("1. NONE", []), ("Line 1: NONE", []), ("Amara: the user's sister", []), (" ", None)):
+            provider = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=content)))
+            registry = SimpleNamespace(resolve_with_fallback=lambda model, _p=provider: (_p, "m", None))
+            with self.subTest(content), patch("agentx_ai.providers.registry.get_registry", return_value=registry):
+                self.assertEqual(layer._formulate("fast:model", self.MESSAGE, RecallContext(turns=self.SAID),
+                                                  ["Amara: the user's sister"]), expected)
+
     def test_a_numbered_none_is_no_search(self) -> None:
         from agentx_ai.kit.agent_memory.memory import formulate as f
 

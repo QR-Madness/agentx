@@ -152,7 +152,10 @@ regression is not a win.
       and conversations whose own turns are stored (the evaluation stores none, so only a unit
       test shows that an earlier turn must not count as something found); (9) the time limit
       covers the model call only where the provider awaits its network, and the searches after
-      it have no limit: one deadline for the whole step, and the questions searched at once.
+      it have no limit: one deadline for the whole step, and the questions searched at once;
+      (10) the pause after three failures is kept per model for the whole process: calls that
+      were under way when it began still count afterwards, a repaired key does not lift it, and
+      an evaluation of a weak model depends on the order of its cases.
       *Research levers to fold into the rewrite step* ([recall survey](../research/2026-07-memory-recall-research.md)):
       **time-aware query expansion** for temporal asks (parse a time range, restrict scope — +7–11%
       on temporal reasoning in LongMemEval), **session/round-level decomposition** granularity for

@@ -1287,7 +1287,10 @@ class RecallLayer:
         answer = result.content or ""
         if says_nothing(answer):
             return []
-        return parse_questions(answer, held=held) or None
+        questions = parse_questions(answer, held=held)
+        # An answer without a search ("1. NONE", a copied line) is an answer: only silence is a
+        # failure, which counts towards the pause.
+        return questions if questions or answer.strip() else None
 
     def _pool_output_width(self, top_k: int) -> int:
         """Technique output width: the full candidate pool when the post-fusion
