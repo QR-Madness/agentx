@@ -9,6 +9,7 @@ import rehypeKatex from 'rehype-katex';
 import { Copy, Check } from 'lucide-react';
 import { stripThinkingTags } from '../../lib/messages';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { InLink, MessagePicture, MessagePictures } from './MessagePicture';
 import 'katex/dist/katex.min.css';
 import './MessageContent.css';
 
@@ -22,13 +23,17 @@ interface MessageContentProps {
  * and a few plain elements more. A message can repeat text from anywhere (a web page, a
  * document, a tool's answer), so nothing in it may act on the app. An id or a name could
  * stand in for one of the page's own objects, and `accesskey` and `tabindex` take a key or a
- * place from them: only the ids of footnotes stay, which are made below.
+ * place from them: only the ids of footnotes stay, which are made below. A picture has one
+ * address, the one that `MessagePicture` asks about, so `<picture>` loses its other sources.
  */
 const withheld = new Set<unknown>(['id', 'name', 'accessKey', 'tabIndex']);
 const anyElement = (defaultSchema.attributes?.['*'] ?? []).filter(name => !withheld.has(name));
 const MESSAGE_HTML: SanitizeSchema = {
   ...defaultSchema,
-  tagNames: [...(defaultSchema.tagNames ?? []), 'abbr', 'caption', 'cite', 'figcaption', 'figure', 'mark', 'small', 'u', 'wbr'],
+  tagNames: [
+    ...(defaultSchema.tagNames ?? []).filter(name => name !== 'picture' && name !== 'source'),
+    'abbr', 'caption', 'cite', 'figcaption', 'figure', 'mark', 'small', 'u', 'wbr',
+  ],
   attributes: {
     ...defaultSchema.attributes,
     '*': [...anyElement, ['id', /^user-content-/, 'footnote-label']],
@@ -173,6 +178,7 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
           rehypeHighlight,
         ]}
         components={{
+          img: MessagePicture,
           // Custom code block rendering with copy button
           pre({ children, ...props }) {
             const codeElement = React.Children.toArray(children).find(
@@ -223,7 +229,7 @@ const MessageContentImpl: React.FC<MessageContentProps> = ({ content, className 
                 rel={leaves ? 'noopener noreferrer' : undefined}
                 {...props}
               >
-                {children}
+                <InLink.Provider value={true}>{children}</InLink.Provider>
               </a>
             );
           },
@@ -256,7 +262,9 @@ const MessageContentOrText: React.FC<MessageContentProps> = (props) => (
       </div>
     )}
   >
-    <MessageContentImpl {...props} />
+    <MessagePictures>
+      <MessageContentImpl {...props} />
+    </MessagePictures>
   </ErrorBoundary>
 );
 

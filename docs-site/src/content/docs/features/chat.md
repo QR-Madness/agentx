@@ -50,6 +50,15 @@ quiet one-line rows, and each row opens when you want the detail:
 An answer that uses tools on the way stays one answer, with the agent's picture and name at its
 start. Color marks state only: a call that **failed** is the one row that stands out.
 
+**Pictures from the web** wait for you. In a picture's place is a button that names its site, such as
+**Show pictures from example.com**, and shows that site's pictures in this message. Loading a picture
+tells its site that somebody is looking at it, and an answer can repeat a picture from any page the
+agent has read, so nothing goes to another site before you agree. If a site passes the request on to
+another one, you are asked about that one, too. Your server fetches the picture, from public addresses
+only; one in your own network opens in the browser instead. The same holds for a Markdown file that
+you open in a project. A diagram never loads anything from another site, and one that is built around
+such a picture is not drawn.
+
 Under the answer, a footer names the model and gives the tokens, the estimated cost and the time
 taken. Copy and the other message actions appear when you point at the answer; on a touch screen
 they are always there.

@@ -8,6 +8,7 @@
  * are memoized per path (blobs are content-addressed server-side, so a path is stable).
  */
 
+import { agentApi } from './api/agent';
 import { ambassadorApi } from './api/ambassador';
 import { mediaAvatarPath } from './avatars';
 
@@ -30,25 +31,38 @@ function _touch(rawPath: string, p: Promise<string>): void {
   oldestPromise.then((url) => URL.revokeObjectURL(url)).catch(() => undefined);
 }
 
+function _cached(key: string, load: () => Promise<string>): Promise<string> {
+  const known = _cache.get(key);
+  if (known) {
+    _touch(key, known);
+    return known;
+  }
+
+  const p = load().catch((err) => {
+    _cache.delete(key); // allow a retry on transient failure
+    throw err;
+  });
+  _touch(key, p);
+  return p;
+}
+
 /** Resolve a served-blob raw path (e.g. `/api/workspaces/{ws}/documents/{doc}/raw`) to an
  * object URL (LRU-cached). Type-agnostic — images, audio, and video all resolve the same way. */
 export function resolveMediaBlob(rawPath: string): Promise<string> {
-  const cached = _cache.get(rawPath);
-  if (cached) {
-    _touch(rawPath, cached);
-    return cached;
-  }
-
-  const p = ambassadorApi
-    .fetchMediaBlob(rawPath)
-    .then((blob) => URL.createObjectURL(blob))
-    .catch((err) => {
-      _cache.delete(rawPath); // allow a retry on transient failure
-      throw err;
-    });
-  _touch(rawPath, p);
-  return p;
+  return _cached(rawPath, async () => URL.createObjectURL(await ambassadorApi.fetchMediaBlob(rawPath)));
 }
+
+/** A picture from another site, fetched by the API, for the page itself loads none: a data URL,
+ *  or the address of yet another site where the first one sends the request. */
+export function resolveOutsidePicture(url: string): Promise<string> {
+  return _cached(url, async () => {
+    const { picture, leads_to } = await agentApi.outsidePicture(url);
+    return picture ?? leads_to ?? '';
+  });
+}
+
+/** Whether that picture has been asked for already: showing it again tells its site nothing new. */
+export const isKnownPicture = (url: string): boolean => _cache.has(url);
 
 /** Back-compat alias (predates audio/video support). */
 export const resolveMediaImage = resolveMediaBlob;

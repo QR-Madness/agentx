@@ -153,6 +153,14 @@ export function isKnownElementType(type: string): type is ExhibitElement['type']
   return KNOWN_ELEMENT_TYPES.has(type as ExhibitElement['type']);
 }
 
+/**
+ * A stored file's path, by the server's own rule (`streaming/exhibits.py`), else ''. A restored
+ * exhibit is made from the agent's call as it was written, also when the server refused it.
+ */
+function storedFile(url: string | undefined): string {
+  return url && /^\/api\/workspaces\/[\w-]+\/documents\/[\w-]+\/raw$/.test(url) ? url : '';
+}
+
 /** Map one wire element into the typed UI {@link ExhibitElement} shape. */
 function elementFromWire(el: ExhibitWireElement): ExhibitElement {
   if (el.type === 'choice') {
@@ -184,10 +192,10 @@ function elementFromWire(el: ExhibitWireElement): ExhibitElement {
     };
   }
   if (el.type === 'image') {
-    return { type: 'image', url: el.url ?? '', alt: el.alt, title: el.title };
+    return { type: 'image', url: storedFile(el.url), alt: el.alt, title: el.title };
   }
   if (el.type === 'audio' || el.type === 'video') {
-    return { type: el.type, url: el.url ?? '', caption: el.caption, title: el.title };
+    return { type: el.type, url: storedFile(el.url), caption: el.caption, title: el.title };
   }
   if (el.type === 'text') {
     return { type: 'text', content: el.content ?? '', title: el.title };

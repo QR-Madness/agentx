@@ -2190,6 +2190,53 @@ paths:
       responses:
         '200':
           description: Stored (same shape as /agent/chat/images)
+  /outside-picture:
+    post:
+      tags: [Agent]
+      operationId: outsidePicture
+      summary: Fetch a picture from another site for a message
+      description: >-
+        The client's pages load nothing from other sites, for showing a message contacts nobody
+        but the reader's own server. Once the reader has asked for a picture, the client gets it
+        here. The server asks public addresses only and sends nothing of the reader along. It
+        follows a redirect within the site; one to another site is answered with `leads_to`,
+        because the reader agreed to the first one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  description: The picture's full address (http or https)
+      responses:
+        '200':
+          description: The picture, or the address of the other site that has it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  picture:
+                    type: string
+                    description: A data URL; the picture has at most 10 MB
+                  leads_to:
+                    type: string
+                    format: uri
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No picture; `error` says why, in words for the reader
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /agent/ambassador/relay:
     post:
       tags: [Agent]

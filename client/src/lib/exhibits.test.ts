@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { ambassadorApi } from './api/ambassador';
 import { exhibitFromWire, citationExhibitFromWebSearch } from './exhibits';
 
 describe('exhibitFromWire', () => {
@@ -106,5 +107,36 @@ describe('citationExhibitFromWebSearch', () => {
     expect(citationExhibitFromWebSearch([], 'x')).toBeNull();
     expect(citationExhibitFromWebSearch(undefined, 'x')).toBeNull();
     expect(citationExhibitFromWebSearch([{ title: '', url: '' }], 'x')).toBeNull();
+  });
+});
+
+describe('a media element of a restored exhibit', () => {
+  // It is made from the agent's call as it was written, also when the server refused it.
+  const urlOf = (type: string, url: string) => {
+    const [element] = exhibitFromWire({ id: 'x', elements: [{ type, url }] }).elements;
+    return 'url' in element ? element.url : undefined;
+  };
+
+  it.each(['image', 'audio', 'video'])('%s keeps the path of a stored file', (type) => {
+    expect(urlOf(type, '/api/workspaces/ws_home/documents/doc-1/raw')).toBe('/api/workspaces/ws_home/documents/doc-1/raw');
+  });
+
+  it.each([
+    'https://other.example/x', '//other.example/x', '.other.example/x', '@other.example/x', ':1@other.example/x',
+    '/api/config', '/api/workspaces/w/documents/d/raw?x=1', '/api/workspaces/../w/documents/d/raw',
+    '/api/workspaces/w/documents/d/raw\n', ' /api/workspaces/w/documents/d/raw', '',
+  ])('asks for nothing else: %j', (url) => {
+    for (const type of ['image', 'audio', 'video']) expect(urlOf(type, url)).toBe('');
+  });
+});
+
+describe('fetchMediaBlob', () => {
+  it('takes a path of the server, never an address', async () => {
+    const asked = vi.spyOn(globalThis, 'fetch');
+    for (const path of ['.other.example/x', '@other.example/x', 'https://other.example/x', '']) {
+      await expect(ambassadorApi.fetchMediaBlob(path)).rejects.toMatchObject({ message: 'Not a stored file' });
+    }
+    expect(asked).not.toHaveBeenCalled();
+    asked.mockRestore();
   });
 });

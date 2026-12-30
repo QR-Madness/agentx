@@ -5,6 +5,10 @@
  * initialized once with `securityLevel: 'strict'` (sanitizes diagram-embedded
  * HTML/links — the trusted, sanitized SVG is what we inject). A failed render
  * never throws: it falls back to the raw source as plain text + an error chip.
+ *
+ * What a source would load from another site (a label's picture, a style's background, an
+ * actor's icon) is held back by the page's policy in index.html, also while mermaid measures.
+ * A node that is such a picture (`@{ img: … }`) stops the drawing: mermaid waits for its size.
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
@@ -64,7 +68,11 @@ function MermaidElementImpl({ element }: ElementRenderProps) {
       } catch (e) {
         if (cancelled || seq !== renderSeq.current) return;
         setSvg(null);
-        setError(e instanceof Error ? e.message : 'Failed to render diagram');
+        setError(
+          (e as Error)?.name === 'EncodingError'
+            ? 'A picture in this diagram could not be loaded'
+            : 'Diagram failed to render',
+        );
       }
     })();
     return () => {
@@ -83,7 +91,7 @@ function MermaidElementImpl({ element }: ElementRenderProps) {
         />
       ) : error ? (
         <div className="flex flex-col gap-1.5 rounded-md border border-line bg-surface-sunken p-3">
-          <span className="text-xs font-medium text-warning">Diagram failed to render</span>
+          <span className="text-xs font-medium text-warning">{error}</span>
           <pre className="overflow-x-auto text-xs text-fg-muted">
             <code>{content}</code>
           </pre>
