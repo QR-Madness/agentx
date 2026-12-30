@@ -144,9 +144,11 @@
       provider unhealthy + retries `resolve_with_fallback` once. Full **mid-stream** failover is the
       separate deferred "hard interrupt" work (abort + resume the in-flight provider stream). Pairs with
       the proactive provider-health refresh item below (a background refresh would also pre-empt this).
-- [x] **Consolidate token estimation (4 copies)** — every budget counts with
-      `api/agentx_ai/tokens.py` (`tiktoken`, with `len/4` where it is missing). Only figures for the
-      eye still divide by four: a turn whose provider reports no usage, and the log's cards.
+- [x] **Consolidate token estimation (4 copies)** — messages, the prompt's blocks and stored turns
+      are counted by `api/agentx_ai/tokens.py` (`tiktoken`; `len/4` where it is missing or a text has
+      over 20,000 characters). Still by length: tool schemas and the cut of tool results
+      (`streaming/helpers.py`), the Ambassador's two read limits, a turn whose provider reports no
+      usage, and figures for display.
 - [x] **Retire dead/legacy context knobs** — `Session.auto_summarize_at`, `Session.max_messages`,
       `tokens_per_message_estimate` and `ContextManager.prepare_context` are gone, and the budget
       header names the configured `context.verbatim_budget_ratio`.
