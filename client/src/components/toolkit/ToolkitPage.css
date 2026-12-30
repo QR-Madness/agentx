@@ -95,6 +95,7 @@
 }
 
 .toolkit-accordion-trigger {
+  outline-offset: -2px;
   width: 100%;
   display: flex;
   align-items: center;
@@ -554,7 +555,6 @@ button.toolkit-chip.solid:hover {
 .toolkit-hint:hover,
 .toolkit-hint:focus-visible {
   color: var(--text-secondary);
-  outline: none;
 }
 
 /* KEY / value / remove triplet inside a KV editor */

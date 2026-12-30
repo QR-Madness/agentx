@@ -20,6 +20,7 @@ import { useJobs, useJob } from '../lib/hooks';
 import { api, JobStatus } from '../lib/api';
 import { countOf } from '../lib/format';
 import { Button } from './ui';
+import { RowOpen } from './ui/RowOpen';
 
 // Format duration for display
 function formatDuration(ms: number): string {
@@ -106,7 +107,7 @@ function JobRow({ job, onRefresh }: { job: JobStatus; onRefresh: () => void }) {
         <span className="job-expand-icon">
           {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </span>
-        <span className="job-name">{job.name}</span>
+        <span className="job-name"><RowOpen aria-expanded={expanded}>{job.name}</RowOpen></span>
         <span className={`job-status-badge ${job.status}`}>
           {statusIcon()}
           <span>{job.status}</span>

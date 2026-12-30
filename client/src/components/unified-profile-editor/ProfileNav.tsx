@@ -90,7 +90,8 @@ function rowInteraction(onSelect: () => void) {
     tabIndex: 0,
     onClick: onSelect,
     onKeyDown: (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
+      // On the handle these keys pick the row up and put it down.
+      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault();
         onSelect();
       }

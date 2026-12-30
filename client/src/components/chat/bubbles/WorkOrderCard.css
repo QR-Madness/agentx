@@ -81,6 +81,7 @@
 
 /* The pill row */
 .work-order-row {
+  outline-offset: -2px;
   display: flex;
   align-items: center;
   gap: 0.5rem;

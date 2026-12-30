@@ -436,6 +436,7 @@
 
 /* Memory Row */
 .memory-row {
+  position: relative;
   display: grid;
   grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
   gap: 12px;
@@ -1647,6 +1648,7 @@
 }
 
 .job-summary {
+  position: relative;
   display: grid;
   grid-template-columns: 24px 2fr 100px 100px 80px 80px;
   gap: 12px;

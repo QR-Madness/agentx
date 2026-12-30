@@ -17,6 +17,7 @@ import { AvatarPicker } from '../common/AvatarPicker';
 import { getMeta } from '../../lib/conversationMeta';
 import { useModal } from '../../contexts/ModalContext';
 import { SURFACES } from '../../lib/surfaces';
+import { RowOpen } from '../ui/RowOpen';
 import './ConversationList.css';
 
 interface ConversationListProps {
@@ -173,7 +174,7 @@ export function ConversationList({ onActivated, autoFocusSearch = true }: Conver
                   {c.restoringId === run.run_id ? <Loader2 size={14} className="spin" /> : <Radio size={14} className="history-running-dot" />}
                 </div>
                 <div className="history-item-info">
-                  <span className="history-item-title">{run.message.slice(0, 60) || 'Running conversation'}</span>
+                  <RowOpen><span className="history-item-title">{run.message.slice(0, 60) || 'Running conversation'}</span></RowOpen>
                   <span className="history-item-meta">running · {c.formatDate(run.updated_at)}</span>
                 </div>
               </div>
