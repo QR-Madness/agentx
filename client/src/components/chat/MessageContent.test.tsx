@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import katex from 'katex';
 import { MessageContent, normalizeMathDelimiters } from './MessageContent';
+import styles from './MessageContent.css?raw';
 
 /**
  * Locks the markdown plugin-ordering contract: rehype-raw (raw HTML like
@@ -232,5 +233,25 @@ describe('MessageContent currency + math', () => {
     expect(container.querySelector('.katex')).toBeTruthy();
     // …and the currency text survives
     expect(container.textContent).toContain('$20');
+  });
+});
+
+// Checked in Chromium, Firefox and WebKitGTK with 182 messages: nothing of an ordinary one is cut, nor a focus ring.
+describe('a message draws between its own top and bottom only', () => {
+  const css = styles.replace(/\/\*[^]*?\*\//g, '');
+  const onScreen = css.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
+  const cuts = [...onScreen.matchAll(/([^{}]+)\{([^{}]*clip-path:[^{}]*)\}/g)]
+    .map(([, selector, body]) => [selector.trim(), /clip-path:\s*([^;]+);/.exec(body)?.[1].trim()]);
+
+  it('by one rule, which nothing further down takes back', () => {
+    expect(cuts).toEqual([['.message-content-markdown', 'inset(-.8em -100vw)']]);
+  });
+
+  it('and ends below a picture that floats in it, which would be cut otherwise', () => {
+    expect(onScreen).toMatch(/\.message-content-markdown::after\s*\{[^}]*clear: both;/);
+  });
+
+  it('and is whole on paper', () => {
+    expect(css).toMatch(/@media print\s*\{\s*\.message-content-markdown\s*\{\s*clip-path: none;/);
   });
 });

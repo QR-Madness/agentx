@@ -25,6 +25,12 @@ export const agentApi = {
     return { workspace_id: res.workspace_id, doc_id: res.doc_id, media_type: res.media_type, url: res.url };
   },
 
+  /** A picture from another site, once the reader has asked for it: a data URL, or the address
+   *  of yet another site that the first one sends the request on to. */
+  async outsidePicture(url: string): Promise<{ picture?: string; leads_to?: string }> {
+    return apiRequest('/api/outside-picture', { method: 'POST', body: JSON.stringify({ url }) });
+  },
+
   /** Back-compat alias for image callers (predates the media generalization). */
   async uploadChatImage(file: File): Promise<ChatImageRef & { url: string }> {
     return agentApi.uploadChatMedia(file);
