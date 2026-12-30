@@ -1,6 +1,6 @@
 /**
  * Whoever uses the keyboard sees where they are: base.css draws a ring around the control that has the
- * focus. Until v0.21.388 it took the outline from every button instead, and two thirds of the controls
+ * focus. Until v0.21.389 it took the outline from every button instead, and two thirds of the controls
  * looked the same with the focus and without.
  *
  * `outline: none` is for text fields, which show the focus by their border and glow. Anything else needs
