@@ -175,6 +175,7 @@ describe('api facade', () => {
         "logArchiveUrl",
         "login",
         "logout",
+        "outsidePicture",
         "patchConversationMeta",
         "pruneAvatars",
         "putOrganizationLayout",

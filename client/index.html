@@ -5,6 +5,15 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>AgentX - AI Toolbox</title>
+    <!-- Pictures, media, fonts and styles come from the app alone: showing a message or a diagram
+         contacts no other site, whatever its text looks like. A picture from another site is
+         fetched by the API after a click (components/chat/MessagePicture.tsx). -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="img-src 'self' data: blob:; media-src 'self' data: blob: mediastream:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+    <!-- Firefox would look up the name of every link that is shown on an http: page. -->
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
     <!-- PWA / installable-web. The manifest link is injected by vite-plugin-pwa
          (web build only). These are the bits it doesn't manage: iOS home-screen
          behaviour (Safari has no manifest support for these) + theme color. -->

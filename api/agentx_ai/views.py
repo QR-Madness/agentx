@@ -1544,6 +1544,41 @@ def mcp_registry_search(request):
     return JsonResponse({"results": results[:limit], "count": len(results)})
 
 
+@csrf_exempt
+async def outside_picture(request):
+    """POST /api/outside-picture {url}: a picture from another site, once a reader has asked for it.
+
+    Answers ``{picture}``, a data URL, or ``{leads_to}``, the address of the other site that has it.
+    A POST, which nothing in a message can send.
+    """
+    from base64 import b64encode
+
+    from .outside_picture import Elsewhere, NoPicture, fetch
+
+    if request.method != "POST":
+        return json_error("Method not allowed", status=405)
+    if request.content_type != "application/json":  # what another website can send without being let in
+        return json_error("The body must be JSON", status=400)
+    data, error = parse_json_body(request)
+    if error:
+        return error
+    try:
+        body, kind = await fetch(str(data.get("url") or ""))
+    except NoPicture as e:
+        return json_error(str(e), status=404)
+    except Elsewhere as e:
+        return JsonResponse({"leads_to": str(e)})
+
+    async def parts():
+        yield f'{{"picture": "data:{kind};base64,'
+        for at in range(0, len(body), 196_608):  # whole groups of three bytes
+            yield b64encode(body[at : at + 196_608])
+        yield '"}'
+
+    # In parts: whole, it would stay in memory until Python collects Django's finished request.
+    return StreamingHttpResponse(parts(), content_type="application/json")
+
+
 def mcp_tools(request):
     """List available tools from connected MCP servers."""
     manager = get_mcp_manager()
