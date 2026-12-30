@@ -84,6 +84,11 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
   const [selectedProcedure, setSelectedProcedure] = useState<MemoryProcedure | null>(null);
 
   const [consolidateMessage, setConsolidateMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  useEffect(() => {
+    if (!consolidateMessage) return;
+    const timer = setTimeout(() => setConsolidateMessage(null), 5000);
+    return () => clearTimeout(timer);
+  }, [consolidateMessage]);
   // Bumped by reloadAll: the Explore graph runs its own queries and refetches when this changes.
   const [graphRefreshToken, setGraphRefreshToken] = useState(0);
 
@@ -190,10 +195,8 @@ export function MemoryWorkbench({ onClose }: { onClose: () => void }) {
       setConsolidateMessage(kind === 'success'
         ? { type: 'success', text: `Extracted ${countOf(e, 'entity', 'entities')}, ${countOf(f, 'fact')}, ${countOf(r, 'relationship')}` }
         : { type: 'error', text: learningIsOff(learned) ? `${message} Turn it on in Settings, under Memory, Consolidation.` : message });
-      setTimeout(() => setConsolidateMessage(null), 5000);
     } catch (err) {
       setConsolidateMessage({ type: 'error', text: `Consolidation failed: ${(err as Error).message}` });
-      setTimeout(() => setConsolidateMessage(null), 5000);
     }
     // Reload even after a failure: the pipeline runs every job and fails the
     // run if any one fails, so the other jobs may still have written.

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { MemoryEntity, MemoryExtractReceipt, MemoryFact, MemoryStrategy } from '../../lib/api';
 import { MemoryWorkbench } from './MemoryWorkbench';
@@ -153,6 +153,23 @@ describe('MemoryWorkbench — what it shows first', () => {
     finish({ success: true, duration_ms: 1, errors: [], results: { consolidate: { entities: 0, facts: 2, relationships: 0 } } });
     expect(await screen.findByText('Extracted 0 entities, 2 facts, 0 relationships')).toBeInTheDocument();
     expect(screen.queryByText('Reading new messages…')).toBeNull();
+  });
+
+  it('shows each result for five seconds, also one that follows another', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const later = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+    const user = await openWorkbench();
+    await tool(user, 'Consolidate now');
+    await screen.findByText(/^Extracted/);
+    later(3500);
+    api.consolidateNow.mockRejectedValue(new Error('no answer'));
+    await tool(user, 'Consolidate now');
+    const second = await screen.findByText(/^Consolidation failed/);
+    later(3500);
+    expect(second).toBeInTheDocument();
+    later(2000);
+    expect(second).not.toBeInTheDocument();
   });
 });
 
