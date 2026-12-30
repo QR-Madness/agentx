@@ -2,9 +2,10 @@
  * ModalDialog — Centered overlay modal
  */
 
-import { type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { useEscapeToClose, type ModalSize } from '../../contexts/ModalContext';
+import { besides, useCovering } from '../../hooks/useCovering';
 
 interface ModalDialogProps {
   size?: ModalSize;
@@ -29,8 +30,15 @@ const SIZE_MAX_WIDTHS: Record<ModalSize, string> = {
 export function ModalDialog({ size = 'md', showClose = true, name, onClose, children }: ModalDialogProps) {
   useEscapeToClose(onClose);
 
+  // Opened inside a surface (the preview in the Projects drawer), it covers the rest of that surface.
+  const backdrop = useRef<HTMLDivElement>(null);
+  useCovering(true, () => {
+    const layer = backdrop.current?.closest('.modal-layer');
+    return layer ? besides(backdrop.current!, layer) : [];
+  });
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div ref={backdrop} className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-dialog"
         style={{ maxWidth: SIZE_MAX_WIDTHS[size] }}

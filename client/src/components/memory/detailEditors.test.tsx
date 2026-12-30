@@ -44,6 +44,7 @@ vi.mock('../../lib/hooks', () => {
     useUnlinkFactEntity: mutation,
     useFactProvenance: () => ({ fetch: vi.fn(), loading: false }),
     useMemoryEntities: () => ({ entities: [], loading: false }),
+    useIsMobile: () => false,
   };
 });
 vi.mock('../../contexts/AuthContext', () => ({

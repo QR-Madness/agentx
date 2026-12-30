@@ -6,6 +6,8 @@ import { lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, 
 import { createPortal } from 'react-dom';
 import { useModal, ModalEntryContext, type ModalInstance } from '../../contexts/ModalContext';
 import { lendFocus, placeNow, useFocusReturn } from '../../hooks/useFocusReturn';
+import { thePage, useCovering } from '../../hooks/useCovering';
+import { useIsMobile } from '../../lib/hooks';
 import { useAuth } from '../../contexts/AuthContext';
 import { isFromCommandPalette, isInCommandPalette } from '../../lib/paletteLayer';
 import { DrawerPanel } from './DrawerPanel';
@@ -99,10 +101,27 @@ const FULLSCREEN_SURFACES = new Set<string>([
   'orgManager',
 ]);
 
+/** They begin under the top bar, which stays in use, by the keyboard too. On a phone they cover it. */
+const UNDER_THE_BAR = new Set<string>(['memory', 'ambassadorDeck']);
+
+/**
+ * Puts what lies behind a layer out of reach: the page and the layers beneath. Like `TakeFocus` it stands
+ * beside the layer's content, so until that is there, the page is still in use. `at` is the layer's place
+ * in the stack, and so among the elements: its own is not to be had yet when the content was loaded before.
+ */
+function CoverRest({ component, at }: { component: string; at: number }) {
+  const belowBar = !useIsMobile() && UNDER_THE_BAR.has(component);
+  useCovering(`${at} ${belowBar}`, () => [
+    ...thePage(belowBar),
+    ...[...document.querySelectorAll('.modal-layer')].slice(0, at),
+  ]);
+  return null;
+}
+
 /**
  * Moves the keyboard focus into a layer. It stands beside the layer's content, so it acts when that is
- * there, not while it loads. The top bar stays in use above a full-screen surface, so this is no trap:
- * the user can leave.
+ * there, not while it loads. It moves the focus once and does not hold it: `CoverRest` sees to it that
+ * there is nowhere behind the layer to go.
  */
 function TakeFocus({ layer, place, top }: {
   layer: RefObject<HTMLDivElement | null>; place: RefObject<HTMLElement | null>; top: boolean;
@@ -149,13 +168,19 @@ function TakeFocus({ layer, place, top }: {
 }
 
 /** One entry of the stack, with the keyboard focus in it from the time it opens until it closes. */
-function ModalLayer({ modal, top }: { modal: ModalInstance; top: boolean }) {
+function ModalLayer({ modal, at, top }: { modal: ModalInstance; at: number; top: boolean }) {
   const layer = useRef<HTMLDivElement>(null);
   const place = useFocusReturn();
   return (
     <div ref={layer} className="modal-layer" data-modal={modal.component}>
       <ModalEntryContext.Provider value={modal.id}>
-        <ModalRenderer modal={modal} onceShown={<TakeFocus layer={layer} place={place} top={top} />} />
+        <ModalRenderer
+          modal={modal}
+          onceShown={<>
+            <CoverRest component={modal.component} at={at} />
+            <TakeFocus layer={layer} place={place} top={top} />
+          </>}
+        />
       </ModalEntryContext.Provider>
     </div>
   );
@@ -235,7 +260,7 @@ export function ModalPortal() {
   return createPortal(
     <>
       {modals.map((modal, at) => (
-        <ModalLayer key={modal.id} modal={modal} top={at === modals.length - 1} />
+        <ModalLayer key={modal.id} modal={modal} at={at} top={at === modals.length - 1} />
       ))}
     </>,
     portalRoot

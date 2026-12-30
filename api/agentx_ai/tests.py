@@ -11949,6 +11949,29 @@ class AnsweredTurnTest(TestCase):
         _, told = self._ask()
         self.assertEqual((told["thinking"], told["has_thinking"]), (None, False))
 
+    def test_a_search_of_memory_that_fails_costs_the_turn_no_key_fact(self) -> None:
+        """What is maintained does not depend on what is searched: a search that times out, as for a
+        very long message on a slow embedder, leaves the key facts and procedures in the turn."""
+        from agentx_ai.agent.core import Agent
+        from agentx_ai.kit.agent_memory.models import MemoryBundle
+
+        kept = {"id": "f1", "claim": "The choir meets on Mondays", "confidence": 0.9}
+        found = {"id": "f2", "claim": "The minutes are kept by Bo", "confidence": 0.9}
+        for failed in (True, False):
+            memory = MagicMock()
+            memory.get_salient_core.return_value = MemoryBundle(facts=[dict(kept)])
+            memory.recall.side_effect = TimeoutError() if failed else None
+            memory.recall.return_value = MemoryBundle(facts=[dict(found)])
+            memory.key_procedures.return_value = []
+            with self.subTest(failed=failed), patch.object(Agent, "memory", memory):
+                asked, told = self._ask(remembers=True)
+                sent = "\n".join(str(content) for _, content in asked["messages"])
+                self.assertEqual(told["status"], "complete")
+                self.assertEqual(memory.recall.call_count, 1)
+                self.assertIn(kept["claim"], sent)
+                self.assertEqual(found["claim"] in sent, not failed)
+                self.assertEqual(memory.key_procedures.called, failed)
+
     def test_a_turn_that_fails_says_why_and_what_there_is_of_an_answer(self) -> None:
         from agentx_ai.agent.core import Agent
 

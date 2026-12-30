@@ -109,6 +109,9 @@ ARMS: list[Arm] = [
         overrides={**_FUSED_DEFAULT, "recall_first_person_guard": True},
         default=False,
         note="fused + first-person guard (default-OFF: failed its §2.11 abstention gate)"),
+    Arm("formulate", overrides={**_FUSED_DEFAULT, "recall_formulate_enabled": True},
+        requires_llm=True, default=False,
+        note="fused + a follow-up restated by a fast model (needs recall_formulate_model provider)"),
     Arm("hyde", overrides={**_FUSED_DEFAULT, "recall_enable_hyde": True},
         requires_llm=True, default=False,
         note="fused + HyDE (needs recall_hyde_model provider)"),
@@ -279,6 +282,7 @@ class Command(BaseCommand):
         process-locally via ``pin_memory_settings`` — never written to disk."""
         from agentx_ai.kit.agent_memory.config import get_settings, pin_memory_settings
         from agentx_ai.kit.agent_memory.evals import recall_scoring as sc
+        from agentx_ai.kit.agent_memory.memory.formulate import RecallContext
         from agentx_ai.kit.agent_memory.memory.interface import AgentMemory
 
         max_k = max([*ks, top_k])
@@ -286,6 +290,7 @@ class Command(BaseCommand):
         if llm_model and arm.requires_llm:
             updates["recall_hyde_model"] = llm_model
             updates["recall_self_query_model"] = llm_model
+            updates["recall_formulate_model"] = llm_model
         override = get_settings().model_copy(update=updates)
 
         self._reset_access_stats()
@@ -303,8 +308,10 @@ class Command(BaseCommand):
             for q in queries:
                 t0 = perf_counter()
                 bundle = mem.recall(q.query, top_k=max_k, channels=[CHANNEL],
-                                      use_recall_layer=arm.use_recall_layer)
+                                      use_recall_layer=arm.use_recall_layer,
+                                      context=RecallContext(turns=q.context) if q.context else None)
                 latency_ms = (perf_counter() - t0) * 1000
+                asked = getattr(mem.recall_layer.last_metrics, "to_dict", dict)() if arm.use_recall_layer else {}
                 fact_rank = [f["id"] for f in bundle.facts]
                 # Base-path turn dicts from get_recent_turns carry no id —
                 # resolve those to seeded ids by verbatim content.
@@ -337,6 +344,10 @@ class Command(BaseCommand):
                 }
                 for k in ks:
                     row[f"recall@{k}"] = sc.recall_at_k(ranked, relevant, k)
+                if asked.get("formulate_mode"):  # the message was asked again: how, and what came of it
+                    row["asked_again"] = {key.removeprefix("formulate_"): asked[key] for key in (
+                        "formulate_mode", "formulated", "formulate_kept", "formulate_best_before",
+                        "formulate_best_after", "formulate_latency_ms", "formulate_model_ms")}
                 rows.append(row)
 
         result = {

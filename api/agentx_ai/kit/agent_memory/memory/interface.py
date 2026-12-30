@@ -33,6 +33,7 @@ from .backend import (
 )
 from .working import WorkingMemory
 from .retrieval import MemoryRetriever, RetrievalWeights
+from .formulate import RecallContext, searched_as
 from .recall import RecallLayer
 from .semantic import MARKED
 
@@ -960,6 +961,16 @@ class AgentMemory:
             channels, limit=limit, user_id=self.user_id,
         )
 
+    def key_procedures(self) -> list[dict[str, Any]]:
+        """The key procedures as ``recall`` attaches them, for a turn whose search failed: they are
+        maintained, not searched. Never raises."""
+        bundle = MemoryBundle()
+        try:
+            self._attach_reflex_procedures(bundle, self._default_recall_channels())
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"Key procedures skipped: {e}")
+        return bundle.procedures
+
     def get_reflex_procedures(self, *, limit: int = 5) -> list[dict[str, Any]]:
         """The key procedures of this instance's default recall channels."""
         return self.procedural.get_reflex_procedures(
@@ -1032,6 +1043,7 @@ class AgentMemory:
         strategy_weights: RetrievalWeights | dict[str, float] | None = None,
         channels: list[str] | None = None,
         use_recall_layer: bool = True,
+        context: RecallContext | None = None,
     ) -> MemoryBundle:
         """
         Retrieve relevant memories for the given query.
@@ -1055,12 +1067,16 @@ class AgentMemory:
             use_recall_layer: If True (default), use RecallLayer with enhanced
                 retrieval techniques (hybrid search, entity-centric, query expansion).
                 Set to False for basic vector search only.
+            context: The turns before the query, when it is a message of a conversation
+                (``RecallContext``). A message that finds nothing by itself is then asked
+                again with what it stands for. Used by the RecallLayer only.
 
         Returns:
             MemoryBundle with aggregated results
         """
         # A query's words are bound into PostgreSQL, whose driver refuses a text with a NUL.
-        query = storable_text(query)
+        # A long message is searched by its beginning and its end.
+        query = searched_as(storable_text(query))
         start_time = time.perf_counter()
         success = True
         error_msg = None
@@ -1080,6 +1096,7 @@ class AgentMemory:
                     include_procedural=include_procedural,
                     strategy_weights=strategy_weights,
                     conversation_id=self.conversation_id,
+                    context=context,
                 )
             else:
                 # Use base retriever for basic vector search

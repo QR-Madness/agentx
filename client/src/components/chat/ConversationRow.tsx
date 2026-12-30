@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent,
 } from '../ui/DropdownMenu';
 import { Checkbox } from '../ui/Checkbox';
+import { RowOpen } from '../ui/RowOpen';
 import { getAvatarIcon } from '../../lib/avatars';
 import { CONVERSATION_COLORS, conversationColorValue } from '../../lib/conversationColors';
 import { countOf } from '../../lib/format';
@@ -91,10 +92,12 @@ function ConversationRowImpl({
             aria-label="Rename conversation"
           />
         ) : (
-          <span className="history-item-title" onDoubleClick={(e) => { e.stopPropagation(); h.startRename(item); }}>
-            {meta.pinned && <Pin size={11} className="history-item-pinflag" />}
-            {item.title}
-          </span>
+          <RowOpen aria-current={isActive || undefined}>
+            <span className="history-item-title" onDoubleClick={(e) => { e.stopPropagation(); h.startRename(item); }}>
+              {meta.pinned && <Pin size={11} className="history-item-pinflag" />}
+              {item.title}
+            </span>
+          </RowOpen>
         )}
         <span className="history-item-meta">
           {countOf(item.messageCount, 'message')} · {h.formatDate(item.lastMessageAt)}

@@ -95,7 +95,11 @@ export function WorkOrderCard({ message }: BubbleProps<'delegation'>) {
           tabIndex={0}
           title="Open in the trace console"
           onClick={openConsole}
-          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') openConsole(); }}
+          onKeyDown={e => {
+            if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return; // the arrow has keys of its own
+            e.preventDefault();
+            openConsole();
+          }}
         >
           <span className="work-order-icon"><Users size={13} /></span>
           <span className="work-order-label">Work Order</span>

@@ -142,6 +142,26 @@ def _resolve_turn_workspace(workspace_id, conv_id):
         return workspace_id, False
 
 
+def _search_memory(agent, message: str, before: list) -> Any:
+    """This message's search of memory, or None where it failed. The turn then goes on with what is
+    maintained and not searched, the key facts and procedures: a search can time out, on a slow
+    embedder or a busy store, and used to take those along."""
+    from .kit.agent_memory.memory.formulate import RecallContext
+
+    try:
+        return agent.memory.recall(
+            query=message,  # a long one is searched by its beginning and its end (formulate.searched_as)
+            top_k=agent.config.memory_top_k,
+            time_window_hours=agent.config.memory_time_window_hours,
+            # A follow-up ("And where does she teach?") is understood with the turns before it:
+            # recall may ask again with what it stands for.
+            context=RecallContext.from_messages(before),
+        )
+    except Exception as err:  # noqa: BLE001
+        logger.warning("Memory search failed (%s: %s); the turn goes on with the key facts", type(err).__name__, err)
+        return None
+
+
 def _append_corpus_awareness_blocks(blocks, workspace_id, conv_id, shrink_tail):
     """Append the STABLE corpus-awareness ledger blocks: the project instructions,
     the attached-workspace file manifest, and a catalog of images generated earlier in
@@ -3073,12 +3093,10 @@ def chat_turn(
                 try:
                     emit_status("recalling")
                     core_bundle = agent.memory.get_salient_core()
-                    memory_bundle = agent.memory.recall(
-                        query=message,  # Use full message for the recall supplement
-                        top_k=agent.config.memory_top_k,
-                        time_window_hours=agent.config.memory_time_window_hours,
-                    )
-                    if memory_bundle is not None:
+                    memory_bundle = _search_memory(agent, message, context)
+                    if memory_bundle is None:  # the search failed: what is maintained stays
+                        core_bundle.procedures = agent.memory.key_procedures()
+                    else:
                         # The key procedures ("how we work here") are
                         # maintained-not-searched like the key facts, so render
                         # them in the stable block, not the droppable supplement.
