@@ -126,18 +126,55 @@ regression is not a win.
 > needs memory in-context *before* it generates, so this can't be streamed in after the fact. Ties
 > foundation #3 (stable memory core) + the Retrieval Quality items below.
 
-- [ ] **Tier 2 — smart pre-turn recall (start here; the 80/20)** — replace `recall(query=message)`
-      with: (1) a **conversational query rewrite / step-back** (one fast-model call: "should we go
-      after this?" → "active goals; current project scope; prior strategic decisions; known
-      constraints/risks"); (2) **anchor retrieval on `get_active_goals()` + `session.summary`**, not
-      the raw message (both already exist, recall ignores them); (3) fan the sub-queries out
-      concurrently. Synchronous but cheap; fixes the completion gap on every turn.
+- [x] **Tier 2, first part: a follow-up is restated** — when the message alone finds nothing
+      convincing, one fast-model call restates it with the last turns and memory's own names, and
+      each question is searched and ranked for itself (`memory/formulate.py`,
+      `RecallLayer._ask_again`, settings `recall_formulate_*`, arm `formulate` of `eval_recall`
+      with the corpus's `conversational` and `context_switch` cases).
+- [ ] **Tier 2, what is left** — (1) **anchor on `get_active_goals()` and the conversation
+      state's digest**: the restating model reads the last four turns and nothing else; (2) search
+      the questions **at the same time**: they run one after the other, which on a loaded machine
+      took about a second beside the model's own; (3) an **evaluation category for small talk**
+      that checks the model stays quiet (`NONE`): a call for every "thanks" costs waiting time,
+      and today only a unit test and a hand probe cover it; (4) **show the restated question** in
+      the chat's memory row; (5) a restated question still ranks by its words, so it finds
+      "Amara teaches…" only because the model was given the name: ranking by an entity's
+      description would lift `multi_hop` as well (right fact first for half of them today);
+      (6) **how often it asks**: the first search of most follow-ups is unconvincing, so a chosen
+      fast model is called on most follow-up turns (0.5 to 1 s before the answer starts). Worth
+      measuring on real chats whether a cheaper sign than the cross-encoder's score (a pronoun, a
+      message of a few words) could decide; (7) **weaker models**: Nemotron Lightning passed the
+      2 s limit on a third of its calls and wrote statements where questions were asked for, and
+      a model that cannot switch its reasoning off (`gpt-5-nano`) refuses the call, so nothing
+      changes with it: a firmer prompt, and a retry without the no-reasoning flag; (8) the 16
+      cases vary by about 0.05 MRR between runs: more cases before any tuning of the threshold,
+      among them cases held back from the prompt's wording, cases where nothing should be found,
+      and conversations whose own turns are stored (the evaluation stores none, so only a unit
+      test shows that an earlier turn must not count as something found); (9) the time limit
+      covers the model call only where the provider awaits its network, and the searches after
+      it have no limit: one deadline for the whole step, and the questions searched at once;
+      (10) the pause after three failures is kept per model for the whole process: calls that
+      were under way when it began still count afterwards, a repaired key does not lift it, and
+      an evaluation of a weak model depends on the order of its cases.
       *Research levers to fold into the rewrite step* ([recall survey](../research/2026-07-memory-recall-research.md)):
       **time-aware query expansion** for temporal asks (parse a time range, restrict scope — +7–11%
       on temporal reasoning in LongMemEval), **session/round-level decomposition** granularity for
       episodic indexing, and **chain-of-note reading** (extract per-retrieved-memory supporting
       evidence before answering).
-- [ ] **Fast recall model knob** — add `recall.expansion_model` (rewrite/step-back/expansion) defaulting
+- [ ] **From the stress probe of 2026-12-30** (a throwaway store; what it repaired is in
+      Development-Notes, "A long message, and a search that fails") — still open: (1) the
+      consolidation skips a claim that is empty, and stores one that is only spaces
+      (`jobs.py`, "Validate required fields": strip before the check); `learn_fact` itself
+      checks nothing and is reached only through the consolidation; (2) a claim of 60,000
+      characters passes the embedder's time limit: cap what extraction may store as one claim;
+      (3) 800 facts took 173 s to store one at a time (4.6 a second): an import embeds in
+      batches, `learn_fact` does not; (4) with 16 callers at once the slowest recalls took
+      about 6 s on a 16-core machine: one embedder queue serves them all; (5) the probe is a
+      script outside the repository: worth a `manage.py` command beside `eval_recall` if it is
+      to run again.
+- [x] **Fast recall model knob** — shipped as `recall_formulate_model`, which follows the Fast
+      Utility role (nothing is asked again when no model is chosen). The original note:
+      add `recall.expansion_model` (rewrite/step-back/expansion) defaulting
       to a fast tier (local `nemotron-nano` like `combined_extraction_model`, or a Haiku/Flash-class
       cloud model). The expensive chat model never touches recall; sub-queries parallelize.
 - [ ] **Tier 1 — passive working-set watchdog (always-on, state-driven)** — a debounced background

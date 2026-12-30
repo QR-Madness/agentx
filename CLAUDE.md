@@ -86,7 +86,7 @@ Tauri Client (React 19 + Vite)          Django API (port 12319)
 
 One-liners for orientation; ★ = deep internals in [`Development-Notes.md`](Development-Notes.md).
 
-- `kit/agent_memory/` — memory system, lazy connections (`interface.py` → `connections.py` → impls); `RecallLayer` = 5 retrieval techniques (hybrid, entity-centric, query expansion, HyDE, self-query) + a cross-encoder rerank stage (default-ON). ★
+- `kit/agent_memory/` — memory system, lazy connections (`interface.py` → `connections.py` → impls); `RecallLayer` = 5 retrieval techniques (hybrid, entity-centric, query expansion, HyDE, self-query) + a cross-encoder rerank stage (default-ON); a follow-up is asked again (`formulate.py`). ★
 - `kit/shell/` — Agent Shells: **opt-in per-workspace** (`workspaces.allow_shell`, off by default) sandboxed command execution — bubblewrap jail default, Docker-container backend optional. Internals + threat model ★. e2e: `scripts/shell_e2e.py`.
 - `kit/workspaces/` — File Workspaces & Document RAG, surfaced as **Projects** (instructions ride every turn; durable conversation membership; `_project_{ws_id}` memory channels; `ws_home` is never a project). Read + write agent tools (partial edits take an `expected_sha256` soft write-lock); roster + internals ★. e2e: `scripts/rag_e2e.py`.
 - `mcp/` — MCP client manager, server registry, tool executor, transports, remote OAuth 2.1, registry-search proxy; `mcp_servers.json`; `media_passthrough.py` surfaces returned image/audio blocks as exhibits (capped, untrusted). Client surface: **Connectors & Tools** (internally `toolkit`). ★

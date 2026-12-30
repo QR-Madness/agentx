@@ -15,13 +15,17 @@ Corpus rules:
   an attribution/precision probe, reported as ``abstention_pass_rate``.
 - ``callback`` queries score against seeded verbatim turns
   (``expected_turn_keys``) instead of facts.
+- ``conversational`` queries are messages of a conversation that are understood only with
+  the turns before them (``context``: (role, text), oldest first). ``context_switch`` queries
+  stand alone after turns about something else: asking better must not make them worse.
 - The corpus is a seam (D6): ``load_corpus("builtin")`` today; external corpora
   (LoCoMo, LongMemEval-S) become adapters returning the same ``CorpusSpec``.
 """
 
 from dataclasses import dataclass
 
-CATEGORIES = ("single_hop", "paraphrase", "multi_hop", "temporal", "callback", "negative")
+CATEGORIES = ("single_hop", "paraphrase", "multi_hop", "temporal", "callback", "negative",
+              "conversational", "context_switch")
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,7 @@ class GoldenQuery:
     expected_turn_keys: tuple[str, ...] = ()  # callback category
     forbid_fact_keys: tuple[str, ...] = ()  # negative category
     note: str = ""
+    context: tuple[tuple[str, str], ...] = ()  # the turns before the query: (role, text)
 
 
 @dataclass(frozen=True)
@@ -261,6 +266,68 @@ _QUERIES = (
                 forbid_fact_keys=("d_lena_city",)),
     GoldenQuery("q_n_accra", "negative", "Am I based in Accra?",
                 forbid_fact_keys=("d_osei_city",)),
+)
+
+def _said(*turns: str) -> tuple[tuple[str, str], ...]:
+    """Turns of a conversation in order, the user's first."""
+    return tuple((("user", "assistant")[i % 2], text) for i, text in enumerate(turns))
+
+
+_QUERIES += (
+    # ---- conversational (16): understood only with the turns before ------------------
+    GoldenQuery("q_v_sister_job", "conversational", "What does she do again?", ("amara_job", "sister_amara"),
+                context=_said("My sister is visiting next week.", "That sounds nice. Is anything planned yet?")),
+    GoldenQuery("q_v_mentor_field", "conversational", "Remind me what his area is.", ("osei_field", "mentor"),
+                context=_said("I'm having coffee with my mentor on Friday.", "Good. Shall we prepare a few questions for him?")),
+    GoldenQuery("q_v_partner_side", "conversational", "What was that thing she does on the side?",
+                ("lena_trait", "lena_friend"),
+                context=_said("My climbing partner and I are planning a weekend outing.", "Where would the two of you like to go?")),
+    GoldenQuery("q_v_review_when", "conversational", "When is it?", ("aurora_deadline",),
+                context=_said("I have to get ready for the interim review.", "Let's make a plan. How much time is left?")),
+    GoldenQuery("q_v_trip_why", "conversational", "Why did I want to go there in the first place?",
+                ("kyoto_reason", "kyoto_trip"),
+                context=_said("I keep thinking about the trip in November.", "Kyoto should be lovely at that time of the year.")),
+    GoldenQuery("q_v_old_employer", "conversational", "Which one was that again?", ("employer_past",),
+                context=_said("I got a letter from my old employer today.", "Interesting. What did they want?")),
+    GoldenQuery("q_v_essay_theme", "conversational", "What is the whole thing supposed to be about?",
+                ("essay_topic", "essay_series"),
+                context=_said("I'm drafting the next piece of my essay series.", "Which part is giving you trouble?")),
+    GoldenQuery("q_v_before_that", "conversational", "And before that?", ("employer_past",),
+                context=_said("Where do I work now?", "You work as a research analyst at the Helios Institute.")),
+    GoldenQuery("q_v_which_opening", "conversational", "Which one do I usually go for?", ("chess_opening",),
+                context=_said("I want to get better at chess this year.", "A good way is to pick one opening and study it deeply.")),
+    GoldenQuery("q_v_partner_city", "conversational", "Where does she live, anyway?", ("d_lena_city", "lena_friend"),
+                context=_said("My climbing partner suggested we meet halfway.", "Halfway between which two places?"),
+                note="about Lena, so the fact about her is the answer here"),
+    GoldenQuery("q_v_show_about", "conversational", "What is it about, in one line?", ("podcast",),
+                context=_said("I recorded a new episode yesterday.", "How did the recording go?")),
+    GoldenQuery("q_v_and_me", "conversational", "And what about me?", ("fav_cuisine", "diet", "allergy"),
+                context=_said("I'm thinking about what to cook for my sister.", "What kind of food does she like?"),
+                note="the user's own food, after a turn about somebody else's"),
+    GoldenQuery("q_v_say_yes", "conversational", "Should I say yes?", ("aurora_deadline",),
+                context=_said("A colleague asked me to give a talk at a workshop in September.",
+                              "That could be good exposure. Do you want to do it?"),
+                note="implicit: what else is in September"),
+    GoldenQuery("q_v_watch_out", "conversational", "Anything I should watch out for?", ("allergy", "diet"),
+                context=_said("Friends want to take me to a new Thai place tonight.", "That sounds like fun."),
+                note="implicit: what the user can't eat"),
+    GoldenQuery("q_v_saving_for", "conversational", "How far along am I with that?", ("savings_goal",),
+                context=_said("I looked at new telescopes again last night.", "Are you still putting money aside for one?")),
+    GoldenQuery("q_v_language_then", "conversational", "And the one from back then?", ("language_past",),
+                context=_said("Which language am I learning at the moment?", "You are learning Portuguese.")),
+    # ---- context_switch (6): the message stands alone; the turns before are about something else
+    GoldenQuery("q_x_cuisine", "context_switch", "What's my favorite cuisine?", ("fav_cuisine",),
+                context=_said("I hung my queen in yesterday's game.", "That happens to every player sooner or later.")),
+    GoldenQuery("q_x_sister", "context_switch", "What is my sister's name?", ("sister_amara",),
+                context=_said("I'm packing for the trip in November.", "Kyoto will be cold in the mornings; take layers.")),
+    GoldenQuery("q_x_camera", "context_switch", "Which camera do I use for astrophotography?", ("camera",),
+                context=_said("My sister called me today.", "How is she doing?")),
+    GoldenQuery("q_x_wake", "context_switch", "What time do I wake up?", ("wake_time",),
+                context=_said("The interim review went better than I feared.", "Congratulations. What did the panel say?")),
+    GoldenQuery("q_x_city_before", "context_switch", "Where did I live before moving south?", ("home_city_past",),
+                context=_said("I had injera for lunch.", "A good choice.")),
+    GoldenQuery("q_x_allergy", "context_switch", "What food am I allergic to?", ("allergy",),
+                context=_said("The third essay draft is finally done.", "Well done. Is it the one about subway maps?")),
 )
 
 _BUILTIN = CorpusSpec(

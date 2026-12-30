@@ -1804,6 +1804,7 @@ export interface RecallSettings {
   recall_enable_entity_centric: boolean;
   recall_enable_query_expansion: boolean;
   recall_enable_hyde: boolean;
+  recall_formulate_enabled: boolean;
   recall_enable_self_query: boolean;
 
   // General recall settings
@@ -1830,6 +1831,11 @@ export interface RecallSettings {
 
   // Query expansion settings
   recall_expansion_max_variants: number;
+
+  // Asking again for a follow-up (model uses provider:model format)
+  recall_formulate_model: string;
+  recall_formulate_below: number;
+  recall_formulate_timeout: number;
 
   // HyDE settings (model uses provider:model format)
   recall_hyde_model: string;
