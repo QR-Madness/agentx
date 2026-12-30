@@ -195,6 +195,12 @@ class Settings(BaseSettings):
     # --- Query Expansion Settings ---
     recall_expansion_max_variants: int = 3  # Max query variants to generate
 
+    # --- Asking again with what a message stands for (Tier 2; needs the cross-encoder stage) ---
+    recall_formulate_enabled: bool = True
+    recall_formulate_model: str = "inherit"  # → fast_utility role; none chosen = the last turns are searched
+    recall_formulate_below: float = 0.0  # cross-encoder score under which the first search found "nothing"
+    recall_formulate_timeout: float = 2.0  # seconds for the model
+
     # --- HyDE Settings (only used if recall_enable_hyde=True) ---
     # Models use provider:model format (e.g., "lmstudio:google/gemma-3-4b")
     recall_hyde_model: str = "inherit"  # → fast_utility role
@@ -637,6 +643,7 @@ def get_recall_settings() -> dict[str, Any]:
         "recall_enable_entity_centric": settings.recall_enable_entity_centric,
         "recall_enable_query_expansion": settings.recall_enable_query_expansion,
         "recall_enable_hyde": settings.recall_enable_hyde,
+        "recall_formulate_enabled": settings.recall_formulate_enabled,
         "recall_enable_self_query": settings.recall_enable_self_query,
 
         # General recall settings
@@ -665,6 +672,9 @@ def get_recall_settings() -> dict[str, Any]:
         "recall_expansion_max_variants": settings.recall_expansion_max_variants,
 
         # HyDE settings (model uses provider:model format)
+        "recall_formulate_model": settings.recall_formulate_model,
+        "recall_formulate_below": settings.recall_formulate_below,
+        "recall_formulate_timeout": settings.recall_formulate_timeout,
         "recall_hyde_model": settings.recall_hyde_model,
         "recall_hyde_temperature": settings.recall_hyde_temperature,
         "recall_hyde_max_tokens": settings.recall_hyde_max_tokens,

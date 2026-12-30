@@ -76,6 +76,10 @@ ROLE_MEMBERS: dict[str, dict[str, str]] = {
         "role": "fast_utility", "label": "Recall — self-query",
         "kind": "memory", "source": "recall_self_query_model",
     },
+    "recall_formulate": {
+        "role": "fast_utility", "label": "Recall — follow-up questions",
+        "kind": "memory", "source": "recall_formulate_model",
+    },
     "aide": {
         "role": "fast_utility", "label": "Ambassador aide digests",
         "kind": "config", "source": "ambassador.aide.model",

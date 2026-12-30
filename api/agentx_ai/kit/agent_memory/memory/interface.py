@@ -33,6 +33,7 @@ from .backend import (
 )
 from .working import WorkingMemory
 from .retrieval import MemoryRetriever, RetrievalWeights
+from .formulate import RecallContext
 from .recall import RecallLayer
 from .semantic import MARKED
 
@@ -1032,6 +1033,7 @@ class AgentMemory:
         strategy_weights: RetrievalWeights | dict[str, float] | None = None,
         channels: list[str] | None = None,
         use_recall_layer: bool = True,
+        context: RecallContext | None = None,
     ) -> MemoryBundle:
         """
         Retrieve relevant memories for the given query.
@@ -1055,6 +1057,9 @@ class AgentMemory:
             use_recall_layer: If True (default), use RecallLayer with enhanced
                 retrieval techniques (hybrid search, entity-centric, query expansion).
                 Set to False for basic vector search only.
+            context: The turns before the query, when it is a message of a conversation
+                (``RecallContext``). A message that finds nothing by itself is then asked
+                again with what it stands for. Used by the RecallLayer only.
 
         Returns:
             MemoryBundle with aggregated results
@@ -1080,6 +1085,7 @@ class AgentMemory:
                     include_procedural=include_procedural,
                     strategy_weights=strategy_weights,
                     conversation_id=self.conversation_id,
+                    context=context,
                 )
             else:
                 # Use base retriever for basic vector search

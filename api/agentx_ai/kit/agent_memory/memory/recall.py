@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..config import get_settings
 from ..models import MemoryBundle
+from .formulate import SYSTEM_PROMPT, RecallContext, anchored_query, formulation_request, parse_questions
 from ....utils.async_bridge import run_coro_sync as _run_coro_sync
 
 if TYPE_CHECKING:
@@ -84,6 +85,16 @@ class RecallMetrics:
     first_person_guard_applied: bool = False
     first_person_penalized: int = 0
 
+    # Asked again with what the message stands for (Tier 2): "model", "anchor", or "" when the
+    # message alone was enough. ``formulate_kept`` says whether the second search was the better one.
+    formulate_mode: str = ""
+    formulated: list[str] = field(default_factory=list)
+    formulate_kept: bool = False
+    formulate_best_before: float | None = None  # the cross-encoder's best score for the message alone
+    formulate_best_after: float | None = None
+    formulate_latency_ms: int = 0
+    formulate_model_ms: int = 0
+
     # Final
     final_results: int = 0
     duplicates_removed: int = 0
@@ -119,6 +130,13 @@ class RecallMetrics:
             "rerank_stage_latency_ms": self.rerank_stage_latency_ms,
             "first_person_guard_applied": self.first_person_guard_applied,
             "first_person_penalized": self.first_person_penalized,
+            "formulate_mode": self.formulate_mode,
+            "formulated": [q[:100] for q in self.formulated],
+            "formulate_kept": self.formulate_kept,
+            "formulate_best_before": self.formulate_best_before,
+            "formulate_best_after": self.formulate_best_after,
+            "formulate_latency_ms": self.formulate_latency_ms,
+            "formulate_model_ms": self.formulate_model_ms,
             "final_results": self.final_results,
             "duplicates_removed": self.duplicates_removed,
             "total_latency_ms": self.total_latency_ms,
@@ -153,6 +171,8 @@ class RecallLayer:
         # Optional settings override (tests). When None, settings resolve live
         # via get_settings() so runtime updates propagate — see the property.
         self._settings: Any = None
+        # What the last recall did, for whoever shows or measures it.
+        self.last_metrics: RecallMetrics | None = None
 
         # Question words for query expansion
         self._question_words = {
@@ -188,6 +208,7 @@ class RecallLayer:
         top_k: int = 10,
         channels: list[str] | None = None,
         time_window_hours: int | None = None,
+        context: RecallContext | None = None,
         **kwargs,
     ) -> MemoryBundle:
         """
@@ -199,6 +220,9 @@ class RecallLayer:
             top_k: Number of results per category
             channels: Channels to search (default: current + _global)
             time_window_hours: Optional time filter
+            context: The turns before the query, when it is a message of a conversation.
+                If the query alone finds nothing convincing, memory is asked again with
+                what the query stands for (see ``formulate.py``).
             **kwargs: Additional arguments passed to base retriever
 
         Returns:
@@ -350,6 +374,15 @@ class RecallLayer:
             metrics.rerank_stage_turns = ce_stats["turns"]
             metrics.rerank_stage_latency_ms = ce_stats["latency_ms"]
 
+        # Step 8b: the message alone found nothing convincing, and the conversation is known:
+        # ask again with what the message stands for (Tier 2).
+        if context and settings.recall_formulate_enabled:
+            final_bundle = self._ask_again(
+                query, context, final_bundle, metrics,
+                user_id=user_id, channels=channels, channel=channel, top_k=top_k,
+                time_window_hours=time_window_hours, **kwargs,
+            )
+
         # Step 9: First-person attribution guard — a subject filter, not a
         # relevance signal, so it runs after the cross-encoder. Penalizes
         # (never drops) facts about other people on first-person queries.
@@ -370,6 +403,7 @@ class RecallLayer:
 
         # Log summary
         self._log_recall_summary(metrics)
+        self.last_metrics = metrics
 
         return final_bundle
 
@@ -1012,6 +1046,193 @@ class RecallLayer:
         except Exception as e:
             logger.warning(f"[RecallLayer:SelfQuery] Filter extraction failed: {e}")
             return {}
+
+    # ------------------------------------------------------------------
+    # Asking again with what the message stands for (Tier 2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _best_score(bundle: MemoryBundle) -> float | None:
+        """The cross-encoder's best score in a ranked bundle; None when nothing was scored."""
+        scores = [f["cross_encoder_score"] for f in bundle.facts if "cross_encoder_score" in f]
+        scores += [t["cross_encoder_score"] for t in bundle.relevant_turns if "cross_encoder_score" in t]
+        return max(scores) if scores else None
+
+    def _ask_again(
+        self,
+        query: str,
+        context: RecallContext,
+        found: MemoryBundle,
+        metrics: RecallMetrics,
+        *,
+        user_id: str,
+        channels: list[str] | None,
+        channel: str,
+        top_k: int,
+        time_window_hours: int | None,
+        **kwargs,
+    ) -> MemoryBundle:
+        """
+        A second search for a message that is understood only with the turns before it.
+
+        Made only when the cross-encoder rated nothing of the first search as relevant
+        (below ``recall_formulate_below``), so a message that stands alone costs nothing more.
+        The second search is kept only if it found something the cross-encoder does rate as
+        relevant: with nothing to find, the answer is the one of today.
+        """
+        settings = self.settings
+        best = metrics.formulate_best_before = self._best_score(found)
+        if best is None or best >= settings.recall_formulate_below:
+            return found  # convincing already, or no cross-encoder to say what is
+
+        start = time.perf_counter()
+        search = {"user_id": user_id, "channels": channels, "channel": channel, "top_k": top_k,
+                  "time_window_hours": time_window_hours, **kwargs}
+        anchor = anchored_query(query, context)
+        # What the last turns were about, searched first: it tells the model the names that memory
+        # uses, and without a model it is the second search.
+        near, _ = self._merge_bundles(*self._search_for(anchor, **search))
+
+        asked = time.perf_counter()
+        questions = self._formulate(query, context, self._held(near))
+        metrics.formulate_model_ms = int((time.perf_counter() - asked) * 1000)
+        metrics.formulate_mode = "model" if questions else "anchor"
+        metrics.formulated = questions or [anchor]
+
+        ranked: list[MemoryBundle] = []
+        if not questions:
+            ranked.append(self._cross_encoder_stage(anchor, near, top_k)[0])
+        for n, question in enumerate(questions):
+            if question.strip().lower() == query.strip().lower():
+                continue  # the first search was this one
+            pool, _ = self._merge_bundles(*self._search_for(question, **search), *([near] if n == 0 else []))
+            ranked.append(self._cross_encoder_stage(question, pool, top_k)[0])
+        if not ranked:
+            metrics.formulate_latency_ms = int((time.perf_counter() - start) * 1000)
+            return found
+
+        again = self._best_first([*ranked, found], top_k)
+        best_again = metrics.formulate_best_after = self._best_score(again)
+        metrics.formulate_kept = best_again is not None and best_again >= settings.recall_formulate_below
+        metrics.formulate_latency_ms = int((time.perf_counter() - start) * 1000)
+        logger.debug(
+            f"[RecallLayer:Formulate] {metrics.formulate_mode}: {metrics.formulated!r} "
+            f"best {best:.2f} → {best_again if best_again is None else round(best_again, 2)} "
+            f"kept={metrics.formulate_kept} in {metrics.formulate_latency_ms}ms"
+        )
+        return again if metrics.formulate_kept else found
+
+    @staticmethod
+    def _held(bundle: MemoryBundle, entities: int = 4, facts: int = 6) -> list[str]:
+        """A few lines of what a search found, for the model that restates the message."""
+        lines = [
+            f"{e['name']}: {e['description']}" if e.get("description") else str(e["name"])
+            for e in bundle.entities[:entities] if e.get("name")
+        ]
+        return [*lines, *(str(f["claim"]) for f in bundle.facts[:facts] if f.get("claim"))]
+
+    @staticmethod
+    def _best_first(ranked: list[MemoryBundle], top_k: int) -> MemoryBundle:
+        """
+        One bundle from several ranked ones: each was ranked against its own question, and the
+        result takes the best of all first. A list keeps its own order (the cross-encoder's, with
+        its bounded demotion); among the lists, the one whose next candidate scores highest gives.
+        The last bundle is what the message alone had found: it also lends the rest of the bundle.
+        """
+        def key(item: dict[str, Any]) -> Any:
+            return item.get("id") or item.get("claim") or item.get("content") or id(item)
+
+        def one(lists: list[list[dict[str, Any]]], limit: int) -> list[dict[str, Any]]:
+            at, seen, out = [0] * len(lists), set(), []
+            while len(out) < limit:
+                best: tuple[float, int] | None = None
+                for i, items in enumerate(lists):
+                    while at[i] < len(items) and key(items[at[i]]) in seen:
+                        at[i] += 1
+                    if at[i] < len(items):
+                        score = float(items[at[i]].get("cross_encoder_score", float("-inf")))
+                        if best is None or score > best[0]:
+                            best = (score, i)
+                if best is None:
+                    break
+                item = lists[best[1]][at[best[1]]]
+                seen.add(key(item))
+                out.append(item)
+            return out
+
+        found = ranked[-1]
+        pinned = one([[t for t in b.relevant_turns if t.get("always_include")] for b in ranked], top_k)
+        rest = one([[t for t in b.relevant_turns if not t.get("always_include")] for b in ranked],
+                   max(0, top_k - len(pinned)))
+        return MemoryBundle(
+            facts=one([b.facts for b in ranked], top_k),
+            entities=one([b.entities for b in ranked], top_k),
+            relevant_turns=pinned + rest,
+            strategies=found.strategies,
+            active_goals=found.active_goals,
+            user_context=found.user_context,
+        )
+
+    def _search_for(
+        self,
+        question: str,
+        *,
+        user_id: str,
+        channels: list[str] | None,
+        channel: str,
+        top_k: int,
+        time_window_hours: int | None,
+        **kwargs,
+    ) -> list[MemoryBundle]:
+        """The base, hybrid and entity searches for one more question."""
+        settings = self.settings
+        bundles = [self.base_retriever.retrieve(
+            query=question, user_id=user_id, top_k=top_k, channels=channels,
+            time_window_hours=time_window_hours, defer_cross_encoder=True, **kwargs,
+        )]
+        if settings.recall_enable_hybrid or settings.recall_enable_entity_centric:
+            embedding = self.memory.embedder.embed_single(question)
+            where = channels or [channel, "_global"]
+            if settings.recall_enable_hybrid:
+                bundles.append(self._hybrid_retrieval(
+                    query=question, embedding=embedding, user_id=user_id, channels=where, top_k=top_k)[0])
+            if settings.recall_enable_entity_centric:
+                bundles.append(self._entity_centric_retrieval(
+                    query=question, embedding=embedding, user_id=user_id, channels=where, top_k=top_k)[0])
+        return bundles
+
+    def _formulate(self, query: str, context: RecallContext, held: list[str]) -> list[str]:
+        """
+        The message as questions that stand alone, by the fast model of the ``fast_utility`` role.
+
+        Empty when no such model is chosen, when it fails, or when it takes longer than
+        ``recall_formulate_timeout``: the caller then searches with the last turns instead.
+        Never the chat's own model, which nobody chose for a call before every answer.
+        """
+        settings = self.settings
+        try:
+            import asyncio
+
+            from ....model_roles import resolve_member_model
+            from ....providers.base import NO_REASONING, Message, MessageRole
+            from ....providers.registry import get_registry
+
+            model_pref = resolve_member_model("recall_formulate", settings.recall_formulate_model)
+            if not model_pref:
+                return []
+            provider, model_id, _ = get_registry().resolve_with_fallback(model_pref)
+            messages = [
+                Message(role=MessageRole.SYSTEM, content=SYSTEM_PROMPT),
+                Message(role=MessageRole.USER, content=formulation_request(query, context, held)),
+            ]
+            result = _run_coro_sync(asyncio.wait_for(
+                provider.complete(messages, model_id, temperature=0.0, max_tokens=160, extra_body=NO_REASONING),
+                timeout=settings.recall_formulate_timeout,
+            ))
+            return parse_questions(result.content or "")
+        except Exception as e:
+            logger.warning(f"[RecallLayer:Formulate] no restated question: {type(e).__name__}: {e}")
+            return []
 
     def _pool_output_width(self, top_k: int) -> int:
         """Technique output width: the full candidate pool when the post-fusion
