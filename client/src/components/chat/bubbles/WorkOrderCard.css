@@ -197,6 +197,7 @@
 }
 @container (max-width: 400px) {
   .work-order-ticket { display: none; } /* the agent's name needs the room; the trace has the number */
+  .work-order-row:has(.work-order-mode-tag, .work-order-depth) .work-order-label { display: none; }
 }
 
 /* Expanded preview */
