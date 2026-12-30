@@ -533,7 +533,7 @@ export function RelayMenu({
   if (isMobile) {
     if (!isOpen) return null;
     return createPortal(
-      <div className="relay-sheet-backdrop" onClick={onClose}>
+      <div className="relay-sheet-backdrop" data-page-menu onClick={onClose}>
         <FocusReturn />
         <div onClick={(e) => e.stopPropagation()}>{body}</div>
       </div>,

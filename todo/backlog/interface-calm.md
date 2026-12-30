@@ -153,6 +153,12 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface
       has a name to read out.
+- [x] **The Tab key stays in what is open.** It walked out of every page, drawer and dialog, and out of the
+      palette, into the page behind. What lies behind is `inert` now, for a screen reader as well.
+      The top bar above Memory and the Deck is not covered, so Tab goes there too.
+- [ ] **The same for what is not in the modal stack:** the model picker, the image lightbox and the forms of
+      Connectors & Tools. Tab goes on into the surface beneath, and those forms don't take the focus when they
+      open. `useCovering` has the means.
 - [ ] **What is selected is marked three times.** The active page in the phone dock (fill, glow
       and underline), the open conversation in the sidebar (gradient tile, bar and fill) and the
       top bar's active pill (fill and underline). One mark each would do; which one is a choice.

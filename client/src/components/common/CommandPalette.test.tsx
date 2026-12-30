@@ -272,6 +272,27 @@ describe('CommandPalette', () => {
       expect(onWindow).not.toHaveBeenCalled();
     });
 
+    it('puts all beneath it out of reach while it is open, but not the toasts and the gates', () => {
+      const beneath = document.createElement('div');
+      beneath.innerHTML = '<div id="root"><div class="root-layout"></div><div class="gate"></div></div><div id="modal-root"></div><div id="toast-root"></div><div class="picker"></div>';
+      const rest = [...beneath.children];
+      document.body.append(...rest);
+      const outOfReach = () => [...document.querySelectorAll('[inert]')].map(el => el.id || el.className).filter(Boolean);
+      try {
+        const palette = (isOpen: boolean) => <CommandPalette isOpen={isOpen} onClose={vi.fn()} onNavigate={vi.fn()} />;
+        // The app keeps it mounted and closed.
+        const { rerender } = render(palette(false));
+        expect(outOfReach()).toEqual([]);
+        rerender(palette(true));
+        expect(outOfReach()).toEqual(['root-layout', 'modal-root', 'picker']);
+        expect(screen.getByPlaceholderText(/type a command/i).closest('[inert]')).toBeNull();
+        rerender(palette(false));
+        expect(document.querySelector('[inert]')).toBeNull();
+      } finally {
+        rest.forEach(el => el.remove());
+      }
+    });
+
     it('keeps typing and list navigation to itself', () => {
       render(<CommandPalette isOpen onClose={vi.fn()} onNavigate={vi.fn()} />);
       const input = screen.getByPlaceholderText(/type a command/i);
