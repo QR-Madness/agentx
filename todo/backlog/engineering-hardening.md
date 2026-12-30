@@ -145,8 +145,8 @@
       separate deferred "hard interrupt" work (abort + resume the in-flight provider stream). Pairs with
       the proactive provider-health refresh item below (a background refresh would also pre-empt this).
 - [x] **Consolidate token estimation (4 copies)** — messages, the prompt's blocks and stored turns
-      are counted by `api/agentx_ai/tokens.py` (`tiktoken`; `len/4` where it is missing or a text has
-      over 20,000 characters). Still by length: tool schemas and the cut of tool results
+      are counted by `api/agentx_ai/tokens.py` (`tiktoken`; `len/4` where it can't be loaded or a text
+      has over 20,000 characters). Still by length: tool schemas and the cut of tool results
       (`streaming/helpers.py`), the Ambassador's two read limits, a turn whose provider reports no
       usage, and figures for display.
 - [x] **Retire dead/legacy context knobs** — `Session.auto_summarize_at`, `Session.max_messages`,
