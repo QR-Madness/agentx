@@ -140,6 +140,15 @@ the next tap. Telling them apart needs the pointer's type from script; not done 
 - [x] **The palette shows what Enter runs.** It scrolled to the entry chosen for the text before, which
       hid the new first one, or a part of it, for 12 of the 20 words tried on a wide screen. And
       "memory" opens Memory; it used to turn memory off for the chat.
+- [x] **The palette finds a page by either verb, whatever was typed before.** "go to tools" and "close
+      chat" chose the switch that turns off the team for the chat. And cmdk sorts only the entries that
+      were already on the list, so a word typed after another one chose a different entry than a fresh
+      search in 124 of 341 random tries. The palette finds and ranks by itself now, with cmdk's scores,
+      and a table of 200 everyday phrases says where each one leads. Tried and dropped: a scoring of our
+      own (each typed word by itself, or a least score); both lost ordinary phrases, and a search engine
+      is not what we want to maintain.
+- [ ] **The palette tells a screen reader the old choice.** After typing, `aria-activedescendant` names
+      the entry that was chosen for the text before, until an arrow key is pressed (cmdk 1.1.1).
 - [x] **Keyboard focus and full-page surfaces.** It goes into a page, drawer or dialog when that opens,
       and back to the button when it closes, also from a menu, the command palette or a question. The
       Relay menu takes it too. After a click in a page the keys scroll what was clicked. Every surface

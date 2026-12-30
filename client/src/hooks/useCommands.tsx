@@ -25,6 +25,7 @@ import {
 import { getAllSections } from '../components/unified-settings/sections';
 import { MemoryIcon } from '../components/common/MemoryIcon';
 import { useMemo } from 'react';
+import { defaultFilter } from 'cmdk';
 import { useModal } from '../contexts/ModalContext';
 import { useConversation } from '../contexts/ConversationContext';
 import { useUIChrome } from '../contexts/UIChromeContext';
@@ -41,7 +42,7 @@ import type { PageId } from '../layouts/TopBar';
 export type CommandGroup =
   | 'Navigation' | 'Conversation' | 'Workspace' | 'Settings' | 'Theme' | 'Account';
 
-export const GROUP_ORDER: CommandGroup[] = [
+const GROUP_ORDER: CommandGroup[] = [
   'Navigation', 'Conversation', 'Workspace', 'Settings', 'Theme', 'Account',
 ];
 
@@ -61,15 +62,54 @@ export interface Command {
    */
   searchOnly?: boolean;
   /**
-   * What the palette's fuzzy search ranks as this command's own name (the cmdk item
-   * value; defaults to `id`). cmdk scores a match at the start of the value above a
-   * keyword match, so give it the everyday words a user types for the command when
-   * a keyword it shares with other commands would otherwise tie them (groups break
-   * ties in `GROUP_ORDER`). Must be unique across commands. It takes the `id`'s place in
-   * the search, so words only the id had ("open …") go into the keywords.
+   * What the search takes for this command's own name; it stands in the `id`'s place.
+   * A match at its start scores above one in a keyword, so give it the everyday words a
+   * user types when a keyword that other commands have too would otherwise tie them.
    */
   searchValue?: string;
 }
+
+/**
+ * The commands for a text, the best group and the best command first; Enter runs that one.
+ * The scores are cmdk's. Filtering and sorting are ours: cmdk (1.1.1) never reorders groups,
+ * and it leaves an entry that comes back into the list, say after a typo, where it lands.
+ * It joins a command's words into one text and looks for the letters in order, so a word
+ * added to one command can take a search away from another: the table in
+ * `CommandPalette.test.tsx` says what everyday words lead to.
+ */
+export function findCommands(commands: Command[], search: string): [CommandGroup, Command[]][] {
+  const query = search.trim(); // a phone's keyboard adds a space after a word
+  // The last word of all would score a little higher than the others: the '' takes that place.
+  const score = (c: Command) => defaultFilter(c.searchValue ?? c.id, query, [c.label, ...(c.keywords ?? []), '']);
+  const found = commands
+    .filter(c => query || !c.searchOnly)
+    .map(c => ({ c, score: query ? score(c) : 1 }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score); // ties keep the registry's order, and below GROUP_ORDER
+  return GROUP_ORDER
+    .map(group => ({ group, items: found.filter(({ c }) => c.group === group) }))
+    .filter(({ items }) => items.length > 0)
+    .sort((a, b) => b.items[0].score - a.items[0].score)
+    .map(({ group, items }) => [group, items.map(({ c }) => c)]);
+}
+
+/**
+ * A page or a surface is found by "open" and by "go to", whichever its label says, if any:
+ * nobody who types "go to memory" can know that the entry says "Open". The verbs stand
+ * before the other keywords, so that they go with those too ("open facts").
+ */
+function withBothVerbs(cmd: Command): Command {
+  if (!/^(nav|open)-/.test(cmd.id)) return cmd;
+  const place = cmd.label.replace(/^(Open|Go to) /, '');
+  const verbs = [`Open ${place}`, `Go to ${place}`].filter(phrase => phrase !== cmd.label);
+  return { ...cmd, keywords: [...verbs, ...(cmd.keywords ?? [])] };
+}
+
+/**
+ * The themes that "dark mode" and "light mode" mean, the two that the system's setting picks
+ * from. On every theme, these words led searches like "add tool" to one, and Enter switches at once.
+ */
+const MODE_WORDS: Record<string, string[]> = { cosmic: ['dark mode'], light: ['light mode'] };
 
 interface UseCommandsArgs {
   onNavigate: (page: PageId) => void;
@@ -107,29 +147,29 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
 
     const cmds: Command[] = [
       // Navigation
-      { id: 'nav-chat', group: 'Navigation', label: `Go to ${PAGES.agentx}`, searchValue: 'chat', icon: <MessageSquare size={16} />, keywords: ['agentx', 'conversation', 'chats', 'open chat'], run: go('agentx') },
+      { id: 'nav-chat', group: 'Navigation', label: `Go to ${PAGES.agentx}`, searchValue: 'chat', icon: <MessageSquare size={16} />, keywords: ['agentx', 'conversation', 'chats', 'go to agents'], run: go('agentx') },
       { id: 'nav-start', group: 'Navigation', label: `Go to ${PAGES.start}`, icon: <Home size={16} />, keywords: ['home'], run: go('start') },
       { id: 'nav-dashboard', group: 'Navigation', label: `Go to ${PAGES.dashboard}`, icon: <LayoutDashboard size={16} />, keywords: ['metrics', 'status'], run: go('dashboard') },
 
       // Conversation
-      { id: 'conv-new', group: 'Conversation', label: 'New conversation', hint: shortcutHint('T'), icon: <Plus size={16} />, keywords: ['tab', 'create', 'chat'], run: () => { void navigate('agentx').then(left => { if (left) addTab(); }); onClose(); } },
-      { id: 'open-conversations', group: 'Conversation', label: 'Open conversations', icon: <MessagesSquare size={16} />, keywords: ['tabs', 'switch', 'list', 'sessions', 'sidebar'], run: open('conversations') },
+      { id: 'conv-new', group: 'Conversation', label: 'New conversation', hint: shortcutHint('T'), icon: <Plus size={16} />, keywords: ['tab', 'create', 'chat', 'start a new chat'], run: () => { void navigate('agentx').then(left => { if (left) addTab(); }); onClose(); } },
+      { id: 'open-conversations', group: 'Conversation', label: 'Open Conversations', icon: <MessagesSquare size={16} />, keywords: ['tabs', 'switch', 'list', 'sessions', 'sidebar', 'all chats', 'saved chats', 'chat history', 'rename chats', 'delete chats'], run: open('conversations') },
 
       // Workspace
       { id: 'open-settings', group: 'Workspace', label: 'Open Settings', hint: shortcutHint(','), icon: <Settings size={16} />, keywords: ['config', 'preferences', 'providers'], run: open('settings') },
-      { id: 'open-tools', group: 'Workspace', label: 'Open Connectors & Tools', icon: <Wrench size={16} />, keywords: ['toolkit', 'mcp', 'servers', 'connectors', 'integrations', 'skills', 'registry', 'catalog'], run: open('tools') },
-      { id: 'open-memory', group: 'Workspace', label: 'Open Memory', searchValue: 'memory', icon: <MemoryIcon size={16} />, keywords: ['open facts', 'open entities', 'recall', 'memories'], run: open('memory') },
+      { id: 'open-tools', group: 'Workspace', label: 'Open Connectors & Tools', icon: <Wrench size={16} />, keywords: ['toolkit', 'mcp', 'servers', 'connectors', 'integrations', 'skills', 'registry', 'catalog', 'add tools', 'add servers'], run: open('tools') },
+      { id: 'open-memory', group: 'Workspace', label: 'Open Memory', searchValue: 'memory', icon: <MemoryIcon size={16} />, keywords: ['facts', 'entities', 'recall', 'memories', 'export memory', 'import memory', 'edit memory facts', 'delete memory', 'forget'], run: open('memory') },
       { id: 'open-sources', group: 'Workspace', label: 'Open Sources', icon: <BookMarked size={16} />, keywords: ['citations', 'bibliography', 'references', 'links'], run: open('sources') },
-      { id: 'open-consolidation', group: 'Workspace', label: 'Memory Consolidation', icon: <Zap size={16} />, keywords: ['consolidate', 'memory', 'extract', 'facts', 'entities', 'lightning'], run: open('consolidation') },
+      { id: 'open-consolidation', group: 'Workspace', label: 'Memory Consolidation', searchValue: 'memory consolidation', icon: <Zap size={16} />, keywords: ['consolidate', 'memory', 'extract', 'facts', 'entities'], run: open('consolidation') },
       { id: 'open-ambassador', group: 'Workspace', label: 'Open Ambassador', icon: <Radio size={16} />, keywords: ['briefing', 'summarize', 'interpret', 'turn', 'parallel', 'ambassadors'], run: () => { void navigate('agentx').then(left => { if (left) openAmbassador(); }); onClose(); } },
       { id: 'open-ambassador-deck', group: 'Workspace', label: 'Open Command Deck', icon: <LayoutDashboard size={16} />, keywords: ['ambassador', 'deck', 'agents', 'overview', 'survey', 'roster', 'discovered'], run: open('ambassadorDeck') },
       { id: 'open-plans', group: 'Workspace', label: 'Open Plans', icon: <ListChecks size={16} />, keywords: ['tasks', 'subtasks', 'progress'], run: open('plans') },
       { id: 'open-logs', group: 'Workspace', label: 'Open Logs', icon: <ScrollText size={16} />, keywords: ['console', 'debug', 'server', 'trace'], run: open('logs') },
       { id: 'open-tool-outputs', group: 'Workspace', label: 'Open Tool Outputs', icon: <FileStack size={16} />, keywords: ['debug', 'stored', 'cache', 'outputs', 'tool', 'results'], run: open('toolOutputBrowser') },
-      { id: 'open-workspaces', group: 'Workspace', label: 'Open Projects', icon: <FolderOpen size={16} />, keywords: ['workspaces', 'projects', 'create new files', 'documents', 'upload', 'rag', 'pdf', 'corpus', 'knowledge', 'instructions'], run: open('workspaces') },
-      { id: 'open-teams', group: 'Workspace', label: 'Open Organization', searchValue: 'teams organization', icon: <Network size={16} />, keywords: ['organization', 'org', 'org chart', 'agent teams', 'team', 'teams', 'create new team', 'manage', 'manager', 'lead', 'members', 'chain of command', 'delegation', 'a2a', 'a2a manager', 'alloy', 'workflow'], run: open('teams') },
-      { id: 'open-roster', group: 'Workspace', label: 'Browse agent roster', icon: <Bot size={16} />, keywords: ['roster', 'agents', 'org', 'organization', 'chart', 'manager', 'lead', 'team', 'chain of command', 'dossier', 'who'], run: open('roster') },
-      { id: 'open-profile', group: 'Workspace', label: 'Agent profiles', searchValue: 'agents agent profiles', icon: <BrainCircuit size={16} />, keywords: ['profile', 'profiles', 'agent', 'agents', 'open agent profiles', 'create new agent profile', 'persona', 'model', 'temperature', 'prompt', 'edit'], run: open('profileEditor') },
+      { id: 'open-workspaces', group: 'Workspace', label: 'Open Projects', icon: <FolderOpen size={16} />, keywords: ['workspaces', 'projects', 'create new files', 'delete files', 'documents', 'upload', 'rag', 'pdf', 'corpus', 'knowledge', 'instructions', 'create new project'], run: open('workspaces') },
+      { id: 'open-teams', group: 'Workspace', label: 'Open Organization', searchValue: 'teams organization', icon: <Network size={16} />, keywords: ['open teams', 'org', 'org chart', 'agent teams', 'team', 'teams', 'create new team', 'edit team', 'manage', 'manager', 'lead', 'members', 'chain of command', 'delegation', 'a2a', 'a2a manager', 'alloy', 'workflow'], run: open('teams') },
+      { id: 'open-roster', group: 'Workspace', label: 'Open Agent Roster', searchValue: 'roster of agents', icon: <Bot size={16} />, keywords: ['open roster', 'browse agent roster', 'team roster', 'org', 'organization', 'chart', 'manager', 'lead', 'chain of command', 'dossier', 'who'], run: open('roster') },
+      { id: 'open-profile', group: 'Workspace', label: 'Agent profiles', searchValue: 'agents agent profiles', icon: <BrainCircuit size={16} />, keywords: ['profile', 'profiles', 'agent', 'open agents', 'create new agent profile', 'edit an agent profile', 'persona', 'bots', 'model', 'temperature', 'prompt', 'instructions'], run: open('profileEditor') },
       { id: 'focus', group: 'Workspace', label: focusMode ? 'Exit focus mode' : 'Enter focus mode', hint: 'Zen', icon: focusMode ? <EyeOff size={16} /> : <Eye size={16} />, keywords: ['zen', 'immersive', 'hide', 'chrome'], run: () => { toggleFocusMode(); onClose(); } },
 
       // Theme — registry-driven: adding a theme to THEMES surfaces it here automatically.
@@ -140,7 +180,7 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
           group: 'Theme',
           label: `Theme: ${t.displayName}`,
           icon: <Icon size={16} />,
-          keywords: ['appearance', ...t.description.toLowerCase().split(/[^a-z]+/).filter(Boolean)],
+          keywords: ['appearance', ...(MODE_WORDS[t.name] ?? []), ...t.description.toLowerCase().split(/[^a-z]+/).filter(Boolean)],
           isActive: preference === t.name,
           run: theme(t.name as ThemePreference),
         };
@@ -167,7 +207,10 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
       cmds.push({
         id: 'toggle-mem', group: 'Conversation',
         label: activeTab?.noMemorization ? 'Turn on memory for this chat' : 'Turn off memory for this chat',
-        icon: <Zap size={16} />, keywords: ['disable memorization for this chat', 'enable memorization for this chat', 'private', 'temporary'],
+        icon: <Zap size={16} />,
+        keywords: activeTab?.noMemorization
+          ? ['memory on', 'enable memorization for this chat']
+          : ['memory off', 'disable memorization for this chat', 'private', 'temporary'],
         run: () => { updateTab(activeTabId, { noMemorization: !activeTab?.noMemorization }); onClose(); },
       });
     }
@@ -180,7 +223,7 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
         icon: <Users size={16} />, keywords: ['solo', 'disable delegation for this chat', 'enable delegation for this chat', 'delegate', 'roster'],
         run: () => { updateTab(activeTabId, { noDelegation: !activeTab?.noDelegation }); onClose(); },
       });
-      cmds.push({ id: 'conv-close', group: 'Conversation', label: 'Close conversation', hint: shortcutHint('W'), icon: <X size={16} />, keywords: ['tab', 'remove'], run: () => { closeTab(activeTabId); onClose(); } });
+      cmds.push({ id: 'conv-close', group: 'Conversation', label: 'Close conversation', hint: shortcutHint('W'), icon: <X size={16} />, keywords: ['tab', 'remove', 'close chat'], run: () => { closeTab(activeTabId); onClose(); } });
 
       // Relay bridge: these reach ChatPanel state via window events (the
       // registry can't hold refs into the composer). Navigate to the chat
@@ -214,9 +257,9 @@ export function useCommands({ onNavigate, onClose }: UseCommandsArgs): Command[]
     // Account (only when auth is enabled + signed in)
     if (authRequired && isAuthenticated) {
       cmds.push({ id: 'change-password', group: 'Account', label: 'Change Password', icon: <KeyRound size={16} />, keywords: ['account', 'security', 'login'], run: open('changePassword') });
-      cmds.push({ id: 'sign-out', group: 'Account', label: 'Sign Out', icon: <LogOut size={16} />, keywords: ['logout', 'exit', 'session', 'account'], run: () => { onClose(); logout().then(() => onNavigate('start')); } });
+      cmds.push({ id: 'sign-out', group: 'Account', label: 'Sign Out', icon: <LogOut size={16} />, keywords: ['logout', 'log out', 'exit', 'session', 'account'], run: () => { onClose(); logout().then(() => onNavigate('start')); } });
     }
 
-    return cmds;
+    return cmds.map(withBothVerbs);
   }, [openModal, isOpen, closeModal, openAmbassador, onNavigate, onClose, addTab, closeTab, activeTabId, activeTab, updateTab, focusMode, toggleFocusMode, preference, setTheme, authRequired, isAuthenticated, logout]);
 }
