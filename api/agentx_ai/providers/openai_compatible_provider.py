@@ -31,14 +31,15 @@ from .base import (
     ModelCapabilities,
     ModelProvider,
     ProviderConfig,
+    ReasoningStream,
     StreamChunk,
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
+    drop_stray_think_closer,
     finalize_tool_calls,
     log_llm_request,
     normalize_openai_usage,
     parse_openai_tool_calls,
-    process_reasoning_delta,
 )
 
 logger = logging.getLogger(__name__)
@@ -157,7 +158,7 @@ class OpenAICompatibleProvider(ModelProvider):
             }
 
         return CompletionResult(
-            content=choice.message.content or "",
+            content=drop_stray_think_closer(choice.message.content or ""),
             finish_reason=choice.finish_reason or "stop",
             tool_calls=tool_calls,
             usage=usage,
@@ -205,7 +206,7 @@ class OpenAICompatibleProvider(ModelProvider):
 
         client = self._get_client()
         pending_tool_calls: dict[int, dict[str, Any]] = {}
-        in_reasoning = False
+        reasoning_stream = ReasoningStream()
         usage_payload: dict[str, Any] | None = None
 
         try:
@@ -239,16 +240,15 @@ class OpenAICompatibleProvider(ModelProvider):
                 # DeepSeek-style servers stream thinking in `reasoning_content`;
                 # surface it as <think> like the other OpenAI-dialect providers.
                 reasoning = getattr(delta, "reasoning_content", None) or ""
-                content, in_reasoning = process_reasoning_delta(
-                    reasoning, delta.content or "", in_reasoning
-                )
+                content = reasoning_stream.delta(reasoning, delta.content or "")
                 if content:
                     yield StreamChunk(content=content, finish_reason=finish_reason)
 
                 if finish_reason:
-                    if in_reasoning:
-                        yield StreamChunk(content="</think>", finish_reason=None)
-                        in_reasoning = False
+                    closing = reasoning_stream.finish()
+                    if closing:
+                        # A reasoning block left open, or text held as a possible tag
+                        yield StreamChunk(content=closing, finish_reason=None)
                     if finish_reason == "tool_calls" and pending_tool_calls:
                         yield StreamChunk(
                             content="",
@@ -258,6 +258,12 @@ class OpenAICompatibleProvider(ModelProvider):
                         pending_tool_calls.clear()
                     elif finish_reason != "tool_calls":
                         yield StreamChunk(content="", finish_reason=finish_reason)
+
+            # A stream that ends without a finish reason: close its reasoning block
+            # and give up the text it held.
+            closing = reasoning_stream.finish()
+            if closing:
+                yield StreamChunk(content=closing)
 
             if usage_payload is not None:
                 yield StreamChunk(content="", usage=usage_payload)

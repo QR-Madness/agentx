@@ -20,18 +20,19 @@ from .base import (
     ModelCapabilities,
     ModelProvider,
     ProviderConfig,
+    ReasoningStream,
     SpeechResult,
     StreamChunk,
     TranscriptionResult,
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
+    drop_stray_think_closer,
     extract_media_blocks,
     finalize_tool_calls,
     health_failure,
     log_llm_request,
     normalize_openai_usage,
     parse_openai_tool_calls,
-    process_reasoning_delta,
 )
 
 logger = logging.getLogger(__name__)
@@ -190,10 +191,12 @@ class OpenRouterProvider(ModelProvider):
         if choice.message.tool_calls:
             tool_calls = parse_openai_tool_calls(choice.message.tool_calls)
 
+        content = drop_stray_think_closer(choice.message.content or "")
+
         # Empty content + reasoning present = a thinking route burned the whole
         # output budget on hidden reasoning. Alias drift onto a reasoning model
         # silently breaks small-budget utility calls without this breadcrumb.
-        if not (choice.message.content or "").strip() and (
+        if not content.strip() and (
             getattr(choice.message, "reasoning", None)
             or getattr(choice.message, "reasoning_details", None)
         ):
@@ -213,7 +216,7 @@ class OpenRouterProvider(ModelProvider):
             }
 
         return CompletionResult(
-            content=choice.message.content or "",
+            content=content,
             finish_reason=choice.finish_reason or "stop",
             tool_calls=tool_calls,
             usage=usage,
@@ -270,7 +273,7 @@ class OpenRouterProvider(ModelProvider):
                 extra_body={"usage": {"include": True}},
             )
             pending_tool_calls: dict[int, dict[str, Any]] = {}
-            in_reasoning = False
+            reasoning_stream = ReasoningStream()
             usage_payload: dict[str, Any] | None = None
             media_blocks: list[dict[str, Any]] = []
 
@@ -312,18 +315,16 @@ class OpenRouterProvider(ModelProvider):
                     or getattr(delta, "reasoning_content", None)
                     or ""
                 )
-                content, in_reasoning = process_reasoning_delta(
-                    reasoning, delta.content or "", in_reasoning
-                )
+                content = reasoning_stream.delta(reasoning, delta.content or "")
                 if content:
                     yield StreamChunk(content=content, finish_reason=finish_reason)
 
                 # Handle stream end
                 if finish_reason:
-                    if in_reasoning:
-                        # Close a reasoning block left open at stream end
-                        yield StreamChunk(content="</think>", finish_reason=None)
-                        in_reasoning = False
+                    closing = reasoning_stream.finish()
+                    if closing:
+                        # A reasoning block left open, or text held as a possible tag
+                        yield StreamChunk(content=closing, finish_reason=None)
                     if finish_reason == "tool_calls" and pending_tool_calls:
                         yield StreamChunk(
                             content="",
@@ -333,6 +334,12 @@ class OpenRouterProvider(ModelProvider):
                         pending_tool_calls.clear()
                     elif finish_reason != "tool_calls":
                         yield StreamChunk(content="", finish_reason=finish_reason)
+
+            # A stream that ends without a finish reason: close its reasoning block
+            # and give up the text it held.
+            closing = reasoning_stream.finish()
+            if closing:
+                yield StreamChunk(content=closing)
 
             if usage_payload is not None or media_blocks:
                 yield StreamChunk(
