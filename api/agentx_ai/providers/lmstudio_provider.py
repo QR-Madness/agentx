@@ -18,6 +18,7 @@ from .base import (
     ModelCapabilities,
     ModelProvider,
     ProviderConfig,
+    ReasoningStream,
     StreamChunk,
     ToolCall,
     accumulate_tool_call_delta,
@@ -25,7 +26,7 @@ from .base import (
     finalize_tool_calls,
     log_llm_request,
     normalize_openai_usage,
-    process_reasoning_delta,
+    normalize_think_tags,
 )
 
 logger = logging.getLogger(__name__)
@@ -127,28 +128,6 @@ class LMStudioProvider(ModelProvider):
         except json.JSONDecodeError:
             return None
 
-    @staticmethod
-    def _process_reasoning_content(
-        reasoning: str,
-        content: str,
-        in_reasoning: bool,
-    ) -> tuple[str, bool]:
-        """
-        Process reasoning_content and content fields from delta.
-
-        Some models (like Nemotron) output thinking in 'reasoning_content'
-        field. This method wraps reasoning in <think> tags for UI display.
-
-        Args:
-            reasoning: reasoning_content from delta
-            content: content from delta
-            in_reasoning: whether we're currently in a reasoning block
-
-        Returns:
-            (output_string, new_in_reasoning_state)
-        """
-        return process_reasoning_delta(reasoning, content, in_reasoning)
-    
     async def complete(
         self,
         messages: list[Message],
@@ -188,7 +167,7 @@ class LMStudioProvider(ModelProvider):
             await client.close()
 
         message = response.choices[0].message
-        content = message.content or ""
+        content = normalize_think_tags(message.content or "")
 
         # Parse tool calls if present
         tool_calls = None
@@ -290,7 +269,7 @@ class LMStudioProvider(ModelProvider):
                 pending_tool_calls: dict[int, dict[str, Any]] = {}
                 chunk_count = 0
                 buffer = ""
-                in_reasoning = False
+                reasoning_stream = ReasoningStream()
                 usage_payload: dict[str, Any] | None = None
 
                 # Use aiter_bytes for unbuffered streaming
@@ -323,10 +302,9 @@ class LMStudioProvider(ModelProvider):
                         finish_reason = choice.get("finish_reason")
 
                         # Process reasoning and content
-                        content, in_reasoning = self._process_reasoning_content(
+                        content = reasoning_stream.delta(
                             delta.get("reasoning_content", ""),
                             delta.get("content", ""),
-                            in_reasoning,
                         )
 
                         # Accumulate tool call deltas (using shared helper)
@@ -340,10 +318,10 @@ class LMStudioProvider(ModelProvider):
 
                         # Handle stream end
                         if finish_reason:
-                            # Close reasoning block if still open
-                            if in_reasoning:
-                                yield StreamChunk(content="</think>", finish_reason=None)
-                                in_reasoning = False
+                            # A reasoning block left open, or text held as a possible tag
+                            closing = reasoning_stream.finish()
+                            if closing:
+                                yield StreamChunk(content=closing, finish_reason=None)
 
                             # Emit tool calls or final chunk
                             if finish_reason == "tool_calls" and pending_tool_calls:
@@ -355,6 +333,11 @@ class LMStudioProvider(ModelProvider):
                                 pending_tool_calls.clear()
                             elif finish_reason != "tool_calls":
                                 yield StreamChunk(content="", finish_reason=finish_reason)
+
+                # A stream that ends without a finish reason still gives up what it held.
+                closing = reasoning_stream.finish()
+                if closing:
+                    yield StreamChunk(content=closing)
 
                 if usage_payload is not None:
                     yield StreamChunk(content="", usage=usage_payload)

@@ -21061,6 +21061,291 @@ class ReasoningDeltaTest(TestCase):
         self.assertEqual(text, "<think>endless thinking</think>")
         self.assertEqual(chunks[-1].finish_reason, "length")
 
+    # ---- the content's own think tags (ThinkTagNormalizer) ----
+
+    def test_vendor_think_tags_take_the_shared_spelling(self):
+        from agentx_ai.providers.base import normalize_think_tags
+
+        self.assertEqual(
+            normalize_think_tags("<mm:think>weigh both</mm:think>The second."),
+            "<think>weigh both</think>The second.",
+        )
+        # Whatever the case; and a closing tag with text before it keeps its place.
+        self.assertEqual(
+            normalize_think_tags("<MM:Think>weigh</MM:THINK>Done."),
+            "<think>weigh</think>Done.",
+        )
+        self.assertEqual(
+            normalize_think_tags("weigh both</mm:think>The second."),
+            "weigh both</think>The second.",
+        )
+
+    def test_a_closing_tag_that_opens_the_content_is_dropped(self):
+        """Live: a MiniMax answer arrived as `</mm:think>Hello there, friend!`
+        (the provider had kept the block) and the tag stood in the chat as text."""
+        from agentx_ai.providers.base import normalize_think_tags
+
+        for closer in ("</mm:think>", "</think>", "</thinking>", "</MM:THINK>"):
+            with self.subTest(closer=closer):
+                self.assertEqual(
+                    normalize_think_tags(f"{closer}Hello there, friend!"),
+                    "Hello there, friend!",
+                )
+                self.assertEqual(normalize_think_tags(f"\n {closer}\nHello."), "\n \nHello.")
+        self.assertEqual(normalize_think_tags("</think></mm:think>Hi"), "Hi")
+        # Only the opening of the content counts: a block the content opened
+        # itself keeps its close, and so does one with text before it.
+        self.assertEqual(normalize_think_tags("<think>plan</think>Hi"), "<think>plan</think>Hi")
+        self.assertEqual(normalize_think_tags("plan</think>Hi"), "plan</think>Hi")
+
+    def test_text_without_such_a_tag_passes_unchanged(self):
+        from agentx_ai.providers.base import normalize_think_tags
+
+        for text in (
+            "", "plain words", "a < b and b > a", "<div>markup</div>", "ends with <",
+            "<mm:thinker> is no tag", "</mm:thin", "<thinking>kept</thinking>after",
+            "x </thinking> y", "1 <mm: 2", "<<mm:", "< /think>", "</thinker>no tag",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(normalize_think_tags(text), text)
+
+    def test_pieces_join_to_what_the_whole_gives(self):
+        """A chunk boundary can cut a tag anywhere: every cut of the text into
+        three pieces (empty ones included) gives what the whole text gives."""
+        from agentx_ai.providers.base import ThinkTagNormalizer, normalize_think_tags
+
+        for text in (
+            "</mm:think>Hello there, friend!",
+            "<mm:think>weigh both</mm:think>The second.",
+            " \n</think>Hi < there",
+            "a < b </mm:think> c <",
+            "</thinking><MM:think>x</mm:THINK>",
+            "no tag at all, only a < and a >",
+        ):
+            whole = normalize_think_tags(text)
+            for i in range(len(text) + 1):
+                for j in range(i, len(text) + 1):
+                    tags = ThinkTagNormalizer()
+                    joined = "".join(
+                        tags.feed(piece) for piece in (text[:i], text[i:j], text[j:])
+                    ) + tags.flush()
+                    self.assertEqual(joined, whole, (text, i, j))
+            tags = ThinkTagNormalizer()
+            by_character = "".join(tags.feed(ch) for ch in text) + tags.flush()
+            self.assertEqual(by_character, whole, text)
+
+    def test_stream_state_drops_the_closing_tag_after_a_reasoning_field(self):
+        from agentx_ai.providers.base import ReasoningStream
+
+        stream = ReasoningStream()
+        out = stream.delta("weigh both", "")
+        out += stream.delta("", "</mm:think>")
+        out += stream.delta("", "The second.")
+        out += stream.finish()
+        self.assertEqual(out, "<think>weigh both</think>The second.")
+        self.assertEqual(stream.finish(), "")
+
+    def test_stream_state_gives_up_held_text_at_the_end(self):
+        from agentx_ai.providers.base import ReasoningStream
+
+        stream = ReasoningStream()
+        out = stream.delta("weigh", "") + stream.delta("", "<")  # held: may open a tag
+        self.assertEqual(out, "<think>weigh")
+        self.assertEqual(stream.finish(), "</think><")
+        self.assertEqual(stream.finish(), "")
+
+    def test_stream_state_takes_a_delta_without_fields(self):
+        """A local server's delta can carry `null` for either field."""
+        from agentx_ai.providers.base import ReasoningStream
+
+        stream = ReasoningStream()
+        self.assertEqual(stream.delta(None, None), "")
+        self.assertEqual(stream.delta("", "answer"), "answer")
+        self.assertEqual(stream.finish(), "")
+
+
+class ThinkTagSeamTest(TestCase):
+    """Every provider that speaks the OpenAI dialect passes a model's content
+    through one seam (`ReasoningStream` streamed, `normalize_think_tags` whole),
+    whichever route reaches the model. Live: MiniMax's `</mm:think>` opened an
+    answer and stood in the chat as text."""
+
+    ANSWER = "Hello there, friend!"
+
+    @staticmethod
+    def _sdk_providers():
+        from agentx_ai.providers.base import ProviderConfig
+        from agentx_ai.providers.openai_compatible_provider import OpenAICompatibleProvider
+        from agentx_ai.providers.openai_provider import OpenAIProvider
+        from agentx_ai.providers.openrouter_provider import OpenRouterProvider
+        from agentx_ai.providers.vercel_provider import VercelProvider
+
+        return [
+            OpenRouterProvider(ProviderConfig(api_key="k")),
+            OpenAIProvider(ProviderConfig(api_key="k")),
+            VercelProvider(ProviderConfig(api_key="k")),
+            OpenAICompatibleProvider(
+                ProviderConfig(api_key="k", base_url="https://models.example/v1"),
+                name="example",
+            ),
+        ]
+
+    @staticmethod
+    def _lmstudio():
+        from agentx_ai.providers.base import ProviderConfig
+        from agentx_ai.providers.lmstudio_provider import LMStudioProvider
+
+        return LMStudioProvider(ProviderConfig(api_key="k"))
+
+    @staticmethod
+    def _collect(provider):
+        from agentx_ai.providers.base import Message, MessageRole
+
+        async def collect():
+            return [
+                chunk async for chunk in provider.stream(
+                    [Message(role=MessageRole.USER, content="hi")], "test/model"
+                )
+            ]
+
+        return asyncio.run(collect())
+
+    def _sdk_stream(self, provider, pieces, finish):
+        """*pieces* as content deltas through the provider's SDK stream loop,
+        ended by a *finish* reason, or by nothing when it is None."""
+        deltas = [(piece, None) for piece in pieces]
+        if finish:
+            deltas.append((None, finish))
+        sdk_chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(
+                delta=SimpleNamespace(content=content, tool_calls=None),
+                finish_reason=reason,
+            )])
+            for content, reason in deltas
+        ]
+
+        async def fake_create(**kwargs):
+            async def gen():
+                for chunk in sdk_chunks:
+                    yield chunk
+            return gen()
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+            close=AsyncMock(),
+        )
+        with patch.object(provider, "_get_client", return_value=fake_client):
+            return self._collect(provider)
+
+    def _lmstudio_stream(self, pieces, finish):
+        """The same through LM Studio's own loop, which reads the HTTP stream."""
+        events = [{"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                  for piece in pieces]
+        if finish:
+            events.append({"choices": [{"delta": {}, "finish_reason": finish}]})
+        byte_events = [f"data: {json.dumps(event)}\n\n".encode() for event in events]
+
+        class _StreamCtx:
+            async def __aenter__(self):
+                async def aiter_bytes():
+                    for event in byte_events:
+                        yield event
+
+                return SimpleNamespace(status_code=200, aiter_bytes=aiter_bytes)
+
+            async def __aexit__(self, *a):
+                return False
+
+        class _HttpClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            def stream(self, method, url, json=None, headers=None):
+                return _StreamCtx()
+
+        with patch("httpx.AsyncClient", _HttpClient):
+            return self._collect(self._lmstudio())
+
+    def _streams(self, pieces, finish="stop"):
+        """Each provider's name with the chunks its stream loop gives."""
+        yield "LMStudioProvider", self._lmstudio_stream(pieces, finish)
+        for provider in self._sdk_providers():
+            yield type(provider).__name__, self._sdk_stream(provider, pieces, finish)
+
+    def test_a_streamed_answer_loses_the_stray_closing_tag(self):
+        # The tag arrives cut in two, the harder of the two ways.
+        for name, chunks in self._streams(["</mm:", "think>" + self.ANSWER]):
+            with self.subTest(provider=name):
+                self.assertEqual("".join(c.content for c in chunks), self.ANSWER)
+                self.assertEqual(chunks[-1].finish_reason, "stop")
+
+    def test_a_streamed_vendor_block_becomes_a_think_block(self):
+        pieces = ["<mm:think>weigh", " both</mm:th", "ink>", self.ANSWER]
+        for name, chunks in self._streams(pieces):
+            with self.subTest(provider=name):
+                self.assertEqual(
+                    "".join(c.content for c in chunks),
+                    "<think>weigh both</think>" + self.ANSWER,
+                )
+
+    def test_text_held_as_a_possible_tag_is_given_up_at_the_end(self):
+        for finish in ("stop", None):  # None: the stream just ends
+            for name, chunks in self._streams(["a <", " b, and then <"], finish):
+                with self.subTest(provider=name, finish=finish):
+                    self.assertEqual("".join(c.content for c in chunks), "a < b, and then <")
+
+    def test_a_whole_answer_loses_the_stray_closing_tag(self):
+        def response():
+            message = SimpleNamespace(content="</mm:think>" + self.ANSWER, tool_calls=None)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message, finish_reason="stop")],
+                usage=None, model="test/model", model_dump=dict,
+            )
+
+        async def fake_create(**kwargs):
+            return response()
+
+        from agentx_ai.providers.base import Message, MessageRole
+
+        for provider in [self._lmstudio(), *self._sdk_providers()]:
+            fake_client = SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+                close=AsyncMock(),
+            )
+            with self.subTest(provider=type(provider).__name__), \
+                    patch.object(provider, "_get_client", return_value=fake_client):
+                result = asyncio.run(provider.complete(
+                    [Message(role=MessageRole.USER, content="hi")], "test/model"
+                ))
+                self.assertEqual(result.content, self.ANSWER)
+
+    def test_every_openai_dialect_provider_goes_through_the_seam(self):
+        """A provider module that builds `StreamChunk`s from a model's deltas uses
+        the stream state and the whole-answer function, never the bare helper
+        with a flag of its own. Anthropic is exempt: its thinking arrives as
+        typed blocks, not as tags in the text."""
+        import pathlib
+
+        import agentx_ai.providers as providers_package
+
+        exempt = {"anthropic_provider.py"}
+        checked = []
+        for path in sorted(pathlib.Path(providers_package.__file__).parent.glob("*_provider.py")):
+            if path.name in exempt:
+                continue
+            source = path.read_text()
+            checked.append(path.name)
+            self.assertIn("ReasoningStream()", source, path.name)
+            self.assertIn("normalize_think_tags(", source, path.name)
+            self.assertNotIn("process_reasoning_delta", source, path.name)
+        self.assertEqual(len(checked), 5, checked)
+
 
 class OpenRouterStreamUsageTest(TestCase):
     """Streaming must request OpenRouter usage accounting and surface the
