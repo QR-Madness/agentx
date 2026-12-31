@@ -23,10 +23,10 @@ from .base import (
     ToolCall,
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
+    drop_stray_think_closer,
     finalize_tool_calls,
     log_llm_request,
     normalize_openai_usage,
-    normalize_think_tags,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,7 +167,7 @@ class LMStudioProvider(ModelProvider):
             await client.close()
 
         message = response.choices[0].message
-        content = normalize_think_tags(message.content or "")
+        content = drop_stray_think_closer(message.content or "")
 
         # Parse tool calls if present
         tool_calls = None
@@ -334,7 +334,8 @@ class LMStudioProvider(ModelProvider):
                             elif finish_reason != "tool_calls":
                                 yield StreamChunk(content="", finish_reason=finish_reason)
 
-                # A stream that ends without a finish reason still gives up what it held.
+                # A stream that ends without a finish reason: close its reasoning block
+                # and give up the text it held.
                 closing = reasoning_stream.finish()
                 if closing:
                     yield StreamChunk(content=closing)

@@ -182,136 +182,112 @@ def process_reasoning_delta(
     return output, in_reasoning
 
 
-# Think tags a vendor spells its own way, and the shared spelling each becomes.
-# Everything after the providers (the client's ThinkingBubble, the output parser,
-# the tool loop's guards) knows the shared spelling only: a new vendor spelling
-# is one entry here and nothing downstream. Keys are lower case.
-VENDOR_THINK_TAGS: dict[str, str] = {
-    "<mm:think>": "<think>",
-    "</mm:think>": "</think>",
-}
+# A thinking block's closing tag in a vendor's own spelling (lower case). A
+# provider that splits a model's thinking off into the reasoning field can leave
+# this tag behind at the head of the content (live: MiniMax, when the block was
+# empty). Nothing after the providers knows these spellings, and Markdown does
+# not read a name with a colon as a tag, so one that gets through stands in the
+# chat as text. A new spelling is one entry here.
+VENDOR_THINK_CLOSERS: tuple[str, ...] = ("</mm:think>",)
 
-_VENDOR_TAGS = tuple(VENDOR_THINK_TAGS)
-# Closing tags that are dropped when they open the content (see ThinkTagNormalizer).
-_LEADING_CLOSERS = ("</think>", "</thinking>") + tuple(
-    tag for tag in _VENDOR_TAGS if tag.startswith("</")
-)
-_TAGS_AT_START = _VENDOR_TAGS + ("</think>", "</thinking>")
+_LONGEST_CLOSER = max(len(closer) for closer in VENDOR_THINK_CLOSERS)
 
 
-class ThinkTagNormalizer:
+class StrayThinkCloser:
     """
-    Brings the think tags in one answer's content to the shared spelling.
+    Drops a vendor's closing think tag (``VENDOR_THINK_CLOSERS``) that stands at
+    the head of an answer's content: it closes a block whose opening never
+    reached the content, so nothing of it belongs to the answer.
 
-    Two rules:
-    - a vendor's tag (``VENDOR_THINK_TAGS``) becomes the shared one, wherever it stands;
-    - a closing tag before any other text is dropped: it closes a block whose
-      opening never reached the content (the provider sent the reasoning in its
-      own field, or kept it), so nothing of it belongs to the answer.
+    Only the head counts, which is the content before any text other than
+    whitespace. Once such text has passed, everything passes unchanged: a tag
+    that an answer mentions further on is the answer's own.
 
     Fed a stream's content piece by piece. A tag cut by a chunk boundary is held
     until it is whole, so the pieces join to exactly what the whole text gives
-    (``normalize_think_tags``). Text that holds no such tag passes unchanged.
+    (``drop_stray_think_closer``).
     """
 
     def __init__(self) -> None:
+        self._at_head = True
         self._held = ""
-        self._at_start = True
 
     def feed(self, text: str) -> str:
         """The text to pass on for one more piece of content."""
-        if not text:
-            return ""
+        if not self._at_head or not text:
+            return text
         pending = self._held + text
         self._held = ""
         out: list[str] = []
-        pos = 0
-        while True:
-            lt = pending.find("<", pos)
-            if lt == -1:
-                self._emit(out, pending[pos:])
+        while pending:
+            rest = pending.lstrip()
+            out.append(pending[:len(pending) - len(rest)])
+            if not rest:
                 break
-            self._emit(out, pending[pos:lt])
-            rest = pending[lt:]
-            tag = self._tag_at(rest)
-            if tag is not None:
-                pos = lt + len(tag)
-                if not (self._at_start and tag in _LEADING_CLOSERS):
-                    self._emit(out, VENDOR_THINK_TAGS.get(tag, tag))
+            low = rest[:_LONGEST_CLOSER].lower()
+            closer = next((c for c in VENDOR_THINK_CLOSERS if low.startswith(c)), None)
+            if closer is not None:
+                pending = rest[len(closer):]
                 continue
-            if self._may_become_tag(rest):
+            if any(c.startswith(low) for c in VENDOR_THINK_CLOSERS):
                 self._held = rest
                 break
-            self._emit(out, "<")
-            pos = lt + 1
+            self._at_head = False
+            out.append(rest)
+            break
         return "".join(out)
 
     def flush(self) -> str:
-        """What is still held when the content ends: text that looked like the
-        start of a tag and never became one."""
+        """What is still held when the content ends: the start of a tag that
+        never became one."""
         held, self._held = self._held, ""
         return held
 
-    def _tags(self) -> tuple[str, ...]:
-        return _TAGS_AT_START if self._at_start else _VENDOR_TAGS
 
-    def _tag_at(self, rest: str) -> str | None:
-        for tag in self._tags():
-            if rest[:len(tag)].lower() == tag:
-                return tag
-        return None
-
-    def _may_become_tag(self, rest: str) -> bool:
-        low = rest.lower()
-        return any(len(low) < len(tag) and tag.startswith(low) for tag in self._tags())
-
-    def _emit(self, out: list[str], text: str) -> None:
-        if not text:
-            return
-        out.append(text)
-        if self._at_start and text.strip():
-            self._at_start = False
-
-
-def normalize_think_tags(text: str) -> str:
-    """``ThinkTagNormalizer`` for an answer that arrives whole (``complete``)."""
-    tags = ThinkTagNormalizer()
-    return tags.feed(text) + tags.flush()
+def drop_stray_think_closer(text: str) -> str:
+    """``StrayThinkCloser`` for an answer that arrives whole (``complete``)."""
+    closer = StrayThinkCloser()
+    return closer.feed(text) + closer.flush()
 
 
 class ReasoningStream:
     """
-    One streamed answer's reasoning, in the shared ``<think>`` form.
-
-    What the stream loop of every OpenAI-dialect provider keeps between deltas:
-    whether a ``<think>`` block is open around the reasoning field
-    (``process_reasoning_delta``), and the content's own think tags
-    (``ThinkTagNormalizer``). A provider never passes a model's content on
-    without it.
+    One streamed answer's reasoning, as the stream loop of every OpenAI-dialect
+    provider keeps it between deltas: the ``<think>`` block around the reasoning
+    field (``process_reasoning_delta``), and the stray closing tag a provider can
+    leave at the head of the content that follows (``StrayThinkCloser``).
     """
 
     def __init__(self) -> None:
         self._in_reasoning = False
-        self._tags = ThinkTagNormalizer()
+        self._closer = StrayThinkCloser()
 
     def delta(self, reasoning: str | None, content: str | None) -> str:
         """The text to emit for one delta's reasoning and content fields (either
         may be missing: a local server sends ``null`` for a field it leaves out)."""
-        output, self._in_reasoning = process_reasoning_delta(
-            reasoning or "", self._tags.feed(content or ""), self._in_reasoning
-        )
-        return output
+        output = ""
+        if reasoning:
+            # The content before this reasoning is complete: what was held as a
+            # possible tag goes out first, in its place. And the content after
+            # the reasoning stands at a head again.
+            output = self._emit("", self._closer.flush())
+            self._closer = StrayThinkCloser()
+        return output + self._emit(reasoning or "", self._closer.feed(content or ""))
 
     def finish(self) -> str:
-        """The text to emit when the stream ends: content that was held as a
-        possible tag, and the close of a reasoning block still open. Empty when
-        there is neither, and on every later call."""
-        output, self._in_reasoning = process_reasoning_delta(
-            "", self._tags.flush(), self._in_reasoning
-        )
+        """The text to emit when the stream ends: content still held as a possible
+        tag, then the close of a reasoning block left open. Empty when there is
+        neither, and on every later call."""
+        output = self._emit("", self._closer.flush())
         if self._in_reasoning:
             output += "</think>"
             self._in_reasoning = False
+        return output
+
+    def _emit(self, reasoning: str, content: str) -> str:
+        output, self._in_reasoning = process_reasoning_delta(
+            reasoning, content, self._in_reasoning
+        )
         return output
 
 

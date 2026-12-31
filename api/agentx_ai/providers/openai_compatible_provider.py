@@ -35,10 +35,10 @@ from .base import (
     StreamChunk,
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
+    drop_stray_think_closer,
     finalize_tool_calls,
     log_llm_request,
     normalize_openai_usage,
-    normalize_think_tags,
     parse_openai_tool_calls,
 )
 
@@ -158,7 +158,7 @@ class OpenAICompatibleProvider(ModelProvider):
             }
 
         return CompletionResult(
-            content=normalize_think_tags(choice.message.content or ""),
+            content=drop_stray_think_closer(choice.message.content or ""),
             finish_reason=choice.finish_reason or "stop",
             tool_calls=tool_calls,
             usage=usage,
@@ -259,7 +259,8 @@ class OpenAICompatibleProvider(ModelProvider):
                     elif finish_reason != "tool_calls":
                         yield StreamChunk(content="", finish_reason=finish_reason)
 
-            # A stream that ends without a finish reason still gives up what it held.
+            # A stream that ends without a finish reason: close its reasoning block
+            # and give up the text it held.
             closing = reasoning_stream.finish()
             if closing:
                 yield StreamChunk(content=closing)

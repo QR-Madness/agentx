@@ -26,12 +26,12 @@ from .base import (
     TranscriptionResult,
     accumulate_tool_call_delta,
     convert_messages_to_openai_format,
+    drop_stray_think_closer,
     extract_media_blocks,
     finalize_tool_calls,
     health_failure,
     log_llm_request,
     normalize_openai_usage,
-    normalize_think_tags,
     parse_openai_tool_calls,
 )
 
@@ -191,7 +191,7 @@ class OpenRouterProvider(ModelProvider):
         if choice.message.tool_calls:
             tool_calls = parse_openai_tool_calls(choice.message.tool_calls)
 
-        content = normalize_think_tags(choice.message.content or "")
+        content = drop_stray_think_closer(choice.message.content or "")
 
         # Empty content + reasoning present = a thinking route burned the whole
         # output budget on hidden reasoning. Alias drift onto a reasoning model
@@ -335,7 +335,8 @@ class OpenRouterProvider(ModelProvider):
                     elif finish_reason != "tool_calls":
                         yield StreamChunk(content="", finish_reason=finish_reason)
 
-            # A stream that ends without a finish reason still gives up what it held.
+            # A stream that ends without a finish reason: close its reasoning block
+            # and give up the text it held.
             closing = reasoning_stream.finish()
             if closing:
                 yield StreamChunk(content=closing)
