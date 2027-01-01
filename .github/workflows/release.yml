@@ -321,7 +321,7 @@ jobs:
         # Needs DOCKERHUB_TOKEN to be a Read/Write/Delete PAT. Non-fatal: a cosmetic
         # overview sync should never block a release.
         continue-on-error: true
-        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa  # v5.0.0
+        uses: peter-evans/dockerhub-description@19aa72802ae6730a0c3106ae5a7927a91d2177d4  # v5.0.1
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -515,7 +515,7 @@ jobs:
           echo "=== bundle ==="; ls -la agentx-deploy.tar.gz; tar -tzf agentx-deploy.tar.gz
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5  # v3.1.1
         with:
           tag_name: v${{ inputs.version }}
           name: AgentX v${{ inputs.version }} (Alpha)
