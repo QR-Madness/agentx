@@ -23578,10 +23578,10 @@ class WorkspaceTextEndpointTest(TestCase):
 
 
 class UploadTypesInClientTest(TestCase):
-    """The client offers exactly the file types the server takes.
+    """The composer's file picker names exactly the file types the server takes.
 
-    Both file inputs (the composer's and the Projects hub's) use ``UPLOAD_EXTENSIONS`` of
-    ``client/src/lib/api/workspaces.ts``. This test reads that file.
+    It uses ``UPLOAD_EXTENSIONS`` of ``client/src/lib/api/workspaces.ts``. This test reads
+    that file.
     """
 
     def test_the_client_mirrors_the_servers_list(self):

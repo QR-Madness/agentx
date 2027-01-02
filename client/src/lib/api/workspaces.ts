@@ -55,7 +55,8 @@ export interface WorkspacePatch {
   instructions?: string;
 }
 
-/** The file types a project takes. The server decides (`workspace_allowed_extensions`);
+/** The file types a project takes, for the composer's picker. The hub's picker offers every
+ * file, since an installation may take more. The server decides (`workspace_allowed_extensions`);
  * this list mirrors its default, and a server test fails when the two differ. */
 export const UPLOAD_EXTENSIONS = [
   'pdf', 'txt', 'md', 'markdown', 'rst', 'csv', 'json', 'yaml', 'yml',
@@ -63,8 +64,9 @@ export const UPLOAD_EXTENSIONS = [
   'sh', 'sql', 'html', 'css', 'toml', 'ini', 'log', 'text',
 ] as const;
 
-/** `UPLOAD_EXTENSIONS` as a file input's `accept`. */
-export const UPLOAD_ACCEPT = UPLOAD_EXTENSIONS.map(ext => `.${ext}`).join(',');
+/** `UPLOAD_EXTENSIONS` as a file input's `accept`. The two general types are for phones, whose
+ * pickers grey out an extension they do not know. */
+export const UPLOAD_ACCEPT = [...UPLOAD_EXTENSIONS.map(ext => `.${ext}`), 'text/*', 'application/pdf'].join(',');
 
 /** Ingestion status of an uploaded document. */
 export type WorkspaceDocumentStatus = 'pending' | 'ready' | 'failed';

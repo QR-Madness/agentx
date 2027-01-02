@@ -5,7 +5,7 @@
 // to set `x-markdown-tokens` when it serves a twin under Accept negotiation.
 
 export const MARKDOWN_TOKENS: Record<string, number> = {
-  '/docs/api/endpoints.md': 23483,
+  '/docs/api/endpoints.md': 23563,
   '/docs/api/models.md': 2644,
   '/docs/architecture/agent-teams.md': 2567,
   '/docs/architecture/api.md': 1324,
@@ -38,7 +38,7 @@ export const MARKDOWN_TOKENS: Record<string, number> = {
   '/docs/features/prompts.md': 732,
   '/docs/features/providers.md': 1408,
   '/docs/features/reasoning.md': 1115,
-  '/docs/features/workspaces.md': 1483,
+  '/docs/features/workspaces.md': 1515,
   '/docs/getting-started/concepts.md': 1200,
   '/docs/getting-started/configuration.md': 2805,
   '/docs/getting-started/first-session.md': 1402,

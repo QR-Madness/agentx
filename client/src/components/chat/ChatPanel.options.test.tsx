@@ -4,7 +4,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,6 +22,7 @@ const m = vi.hoisted(() => {
   };
   return {
     ...store, store, patch, known,
+    createWorkspace: vi.fn(async () => ({ workspace: { id: 'ws_new' } })), uploadDocument: vi.fn(async () => ({})),
     agents: { activeProfile: ada as object, profiles: [ada, bo], getAgentName: () => 'Ada', getProfileById: () => null },
     stream: {
       state: { phase: 'idle', liveContent: '', activeDelegations: new Map(), activity: null },
@@ -53,6 +54,7 @@ vi.mock('../../lib/api', async (original) => {
   const real = await original<{ api: object }>();
   return { ...real, api: {
     ...real.api,
+    createWorkspace: m.createWorkspace, uploadDocument: m.uploadDocument,
     getWorkspace: async (id: string) => ({ workspace: { id, name: 'Field study' } }),
     getConfig: async () => ({ preferences: m.store.preferences }), getContextLimits: async () => null,
     listModels: async () => ({ models: [{ id: 'openai:gpt-other', name: 'Other', provider: 'openai' }] }),
@@ -211,11 +213,31 @@ describe('the project of a chat', () => {
     expect(openModal.mock.calls).toEqual(hubOn(undefined));
   });
 
+  // jsdom has no picker. The stand-in does what a browser may do: clearing the input empties the
+  // very list that the change event handed out.
+  it('gets the files picked before it existed', async () => {
+    render(<ChatPanel />);
+    await settled();
+    const input = [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].find(i => i.accept === UPLOAD_ACCEPT)!;
+    const list = [new File(['x'], 'a.md'), new File(['y'], 'b.md')];
+    Object.defineProperties(input, {
+      files: { value: list },
+      value: { get: () => '', set: () => { list.length = 0; } },
+    });
+    fireEvent.change(input);
+    expect(list).toEqual([]);
+    await waitFor(() => expect(m.uploadDocument).toHaveBeenCalledTimes(2));
+    expect(m.createWorkspace).toHaveBeenCalledTimes(1);
+    expect((m.uploadDocument.mock.calls as unknown as [string, File][]).map(([id, { name }]) => [id, name]))
+      .toEqual([['ws_new', 'a.md'], ['ws_new', 'b.md']]);
+  });
+
   it('takes the files the server takes', async () => {
     render(<ChatPanel />);
     await settled();
     const accepted = [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].map(input => input.accept);
     expect(accepted).toContain(UPLOAD_ACCEPT);
+    expect(UPLOAD_ACCEPT).toMatch(/^\.pdf,.*,\.text,text\/\*,application\/pdf$/);
     expect(accepted.join()).not.toMatch(/\.(xml|cc|hpp|rb|php)\b/);
   });
 });

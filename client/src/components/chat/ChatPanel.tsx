@@ -789,7 +789,9 @@ export function ChatPanel() {
   // One that only has media in Home isn't in one: the server doesn't record Home as a
   // conversation's place, so on another device its files would not be searched.
   const handlePickDocs = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !activeTab) return;
+    // A copy, taken now: the input is cleared as soon as this waits, and its list with it.
+    const picked = Array.from(files ?? []);
+    if (picked.length === 0 || !activeTab) return;
     const convKey = activeTab.sessionId ?? activeTab.id;
     setAttachingFile(true);
     try {
@@ -807,7 +809,7 @@ export function ChatPanel() {
         notifySuccess(`Created project “${name}” and added this conversation to it.`, 'Project');
       }
       let ok = 0;
-      for (const file of Array.from(files)) {
+      for (const file of picked) {
         try {
           await api.uploadDocument(workspaceId, file);
           ok += 1;

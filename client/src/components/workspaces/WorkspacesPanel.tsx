@@ -9,13 +9,13 @@
  * Polls while any document is still ingesting (pending).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Check, ChevronLeft, FilePlus2, FileText, FolderKanban, Home, Link2, Link2Off, Loader2, MessageSquare,
   MessageSquarePlus, Pencil, Plus, RotateCcw, Terminal, Trash2, Upload, X,
 } from 'lucide-react';
 import {
-  api, apiErrorMessage, toApiError, UPLOAD_ACCEPT,
+  api, apiErrorMessage, toApiError,
   type ConversationSummary, type Workspace, type WorkspaceDocument,
 } from '../../lib/api';
 import { useNotify } from '../../contexts/NotificationContext';
@@ -82,6 +82,36 @@ function showChatPage(): void {
   window.dispatchEvent(new CustomEvent('agentx:navigate', { detail: 'agentx' }));
 }
 
+/** Escape cancels a small form. It is marked as handled, so the hub around it stays open. */
+function onEscape(cancel: () => void) {
+  return (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    cancel();
+  };
+}
+
+const REASON_MAX = 90;
+const REASONS_SHOWN = 3;
+
+/** A long reason without its details in brackets (the server lists every type it takes), or cut. */
+function shortReason(reason: string): string {
+  if (reason.length <= REASON_MAX) return reason;
+  const details = reason.indexOf(' (');
+  if (details > 0 && details <= REASON_MAX) return reason.slice(0, details);
+  return `${reason.slice(0, REASON_MAX - 1).trimEnd()}…`;
+}
+
+/** What the user reads after an upload: how many files failed, and each reason once. */
+function uploadFailure(errors: unknown[], picked: number): { title: string; message: string } {
+  const reasons = [...new Set(errors.map(err => shortReason(apiErrorMessage(err))))];
+  const more = reasons.length - REASONS_SHOWN;
+  return {
+    title: picked === 1 ? 'Upload failed' : `${errors.length} of ${picked} files not uploaded`,
+    message: reasons.slice(0, REASONS_SHOWN).join(' · ') + (more > 0 ? ` · and ${more} more` : ''),
+  };
+}
+
 const WHAT_A_PROJECT_IS = 'A project keeps files, instructions and conversations together.';
 
 export function WorkspacesPanel({
@@ -126,7 +156,10 @@ export function WorkspacesPanel({
       const { workspaces } = await api.listWorkspaces();
       setWorkspaces(workspaces);
       // The first project, never Home: without a project the page says what one is.
-      setSelectedId(prev => prev ?? workspaces.find(w => w.id !== HOME_ID)?.id ?? null);
+      // Also for a chat that still names a project which is gone.
+      setSelectedId(prev => (workspaces.some(w => w.id === prev)
+        ? prev
+        : workspaces.find(w => w.id !== HOME_ID)?.id ?? null));
     } catch (err) {
       notify.notifyError(err, 'Could not load projects');
     } finally {
@@ -155,14 +188,16 @@ export function WorkspacesPanel({
   }, []);
 
   useEffect(() => { void refreshWorkspaces(); }, [refreshWorkspaces]);
+  // Only for a project in the list: the id the hub was opened with may be gone.
+  const knownId = workspaces.some(w => w.id === selectedId) ? selectedId : null;
   useEffect(() => {
-    if (selectedId) void refreshDocuments(selectedId);
+    if (knownId) void refreshDocuments(knownId);
     else setDocuments([]);
-  }, [selectedId, refreshDocuments]);
+  }, [knownId, refreshDocuments]);
   useEffect(() => {
-    if (selectedId && selectedId !== HOME_ID) void refreshConversations(selectedId);
+    if (knownId && knownId !== HOME_ID) void refreshConversations(knownId);
     else setConversations([]);
-  }, [selectedId, refreshConversations]);
+  }, [knownId, refreshConversations]);
 
   // Poll while any document is still ingesting.
   useEffect(() => {
@@ -358,15 +393,14 @@ export function WorkspacesPanel({
   const uploadFiles = useCallback(async (files: FileList | File[]) => {
     if (!selectedId) return;
     const picked = Array.from(files);
-    const failed = new Map<string, string[]>();  // the reason, and the files it stopped
+    const errors: unknown[] = [];
     setUploading(true);
     try {
       for (const file of picked) {
         try {
           await api.uploadDocument(selectedId, file);
         } catch (err) {
-          const reason = apiErrorMessage(err);
-          failed.set(reason, [...(failed.get(reason) ?? []), file.name]);
+          errors.push(err);
         }
       }
       await refreshDocuments(selectedId);
@@ -374,14 +408,7 @@ export function WorkspacesPanel({
     } finally {
       setUploading(false);
     }
-    if (failed.size > 0) {
-      const count = [...failed.values()].flat().length;
-      notify.notify({
-        kind: 'error',
-        title: picked.length === 1 ? 'Upload failed' : `${count} of ${picked.length} files not uploaded`,
-        message: [...failed].map(([reason, names]) => `${names.join(', ')}: ${reason}`).join(' · '),
-      });
-    }
+    if (errors.length > 0) notify.notify({ kind: 'error', ...uploadFailure(errors, picked.length) });
   }, [selectedId, notify, refreshDocuments, refreshWorkspaces]);
 
   const createTextDocument = useCallback(async () => {
@@ -504,10 +531,11 @@ export function WorkspacesPanel({
   const projects = useMemo(() => workspaces.filter(w => w.id !== HOME_ID), [workspaces]);
   const homeWs = useMemo(() => workspaces.find(w => w.id === HOME_ID) ?? null, [workspaces]);
 
-  // A row's buttons: on hover, while anything in the row has the focus, and always on a phone.
+  // A row's buttons: on hover, while the keyboard is anywhere in the row, and always on a phone.
+  // Not for any focus: a click with the mouse leaves one behind, and the buttons would stay.
   const rowAction = isMobile
     ? ''
-    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100';
+    : 'opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 focus-visible:opacity-100';
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface-base text-fg">
@@ -544,13 +572,13 @@ export function WorkspacesPanel({
           {creating && (
             <form
               onSubmit={e => { e.preventDefault(); void createWorkspace(); }}
+              onKeyDown={onEscape(() => { setCreating(false); setDraftName(''); })}
               className="mb-2 flex items-center gap-1"
             >
               <Input
                 autoFocus value={draftName} placeholder="Project name…"
                 onChange={e => setDraftName(e.target.value)}
                 onBlur={() => { if (!draftName.trim()) setCreating(false); }}
-                onKeyDown={e => { if (e.key === 'Escape') { setCreating(false); setDraftName(''); } }}
                 className="ax-field--sm"
               />
               <IconButton type="submit" aria-label="Create project" size="sm" tone="accent">
@@ -665,11 +693,7 @@ export function WorkspacesPanel({
                     <form
                       onSubmit={e => { e.preventDefault(); void renameWorkspace(); }}
                       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setRenaming(false); }}
-                      onKeyDown={e => {
-                        if (e.key !== 'Escape') return;
-                        e.preventDefault();  // handled: the hub itself stays open
-                        setRenaming(false);
-                      }}
+                      onKeyDown={onEscape(() => setRenaming(false))}
                       className="flex min-w-0 items-center gap-1"
                     >
                       <Input
@@ -708,7 +732,7 @@ export function WorkspacesPanel({
                         placeholder="What is this project about?"
                         onChange={e => setDescDraft(e.target.value)}
                         onBlur={() => void saveDescription()}
-                        onKeyDown={e => { if (e.key === 'Escape') setEditingDesc(false); }}
+                        onKeyDown={onEscape(() => setEditingDesc(false))}
                         className="ax-field--sm text-xs"
                       />
                     </form>
@@ -832,7 +856,7 @@ export function WorkspacesPanel({
                   <span><span className="font-medium text-accent">Click to upload</span> a file, or drop it here</span>
                   <span className="text-2xs uppercase tracking-caps">PDF · text · markdown · code</span>
                   <input
-                    ref={fileInputRef} type="file" accept={UPLOAD_ACCEPT} multiple className="hidden"
+                    ref={fileInputRef} type="file" multiple className="hidden"
                     onChange={e => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = ''; }}
                   />
                 </button>
@@ -842,13 +866,13 @@ export function WorkspacesPanel({
                   {namingDoc ? (
                     <form
                       onSubmit={e => { e.preventDefault(); void createTextDocument(); }}
+                      onKeyDown={onEscape(() => { setNamingDoc(false); setDocNameDraft(''); })}
                       className="flex items-center gap-1.5"
                     >
                       <Input
                         autoFocus value={docNameDraft} placeholder="notes.md"
                         onChange={e => setDocNameDraft(e.target.value)}
                         onBlur={() => { if (!docNameDraft.trim()) setNamingDoc(false); }}
-                        onKeyDown={e => { if (e.key === 'Escape') { setNamingDoc(false); setDocNameDraft(''); } }}
                         className="ax-field--sm"
                       />
                       <Button type="submit" size="sm">Create</Button>
@@ -900,7 +924,7 @@ export function WorkspacesPanel({
                                   onBlur={() => void renameDoc(doc, group.folder)}
                                   onKeyDown={e => {
                                     if (e.key === 'Enter') { e.preventDefault(); void renameDoc(doc, group.folder); }
-                                    if (e.key === 'Escape') setRenamingId(null);
+                                    onEscape(() => setRenamingId(null))(e);
                                   }}
                                   className="ax-field--sm min-w-0 flex-1"
                                   aria-label="File name"

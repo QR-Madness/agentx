@@ -34,7 +34,8 @@ vi.mock('../../lib/api', async (original) => {
     getConfig: async () => ({}),
   } };
 });
-import { UPLOAD_ACCEPT } from '../../lib/api';
+import { UPLOAD_EXTENSIONS } from '../../lib/api';
+import { useEscapeToClose } from '../../contexts/ModalContext';
 import { WorkspacesPanel } from './WorkspacesPanel';
 
 const HOME = { id: 'ws_home', name: 'Home', document_count: 3, used_bytes: 10 };
@@ -65,6 +66,21 @@ describe('WorkspacesPanel', () => {
     expect(await screen.findByRole('button', { name: 'New project' })).toBeInTheDocument();
     expect(screen.getByText('A project keeps files, instructions and conversations together.')).toBeInTheDocument();
     expect(screen.getByText('Personal media · 3 files')).toBeInTheDocument();
+  });
+
+  it('opens the first project when the one asked for is gone, without asking for its files', async () => {
+    fixed.workspaces = [HOME, project(), { ...project('Garden'), id: 'ws_2' }];
+    render(<WorkspacesPanel initialWorkspaceId="ws_gone" />);
+    expect(await screen.findAllByText('Field study')).toHaveLength(2);
+    await screen.findByText('No files yet.');
+    expect(fixed.api.listDocuments.mock.calls).toEqual([['ws_1']]);
+  });
+
+  it.each([['ws_2', 'Garden'], ['ws_home', 'Home']])('opens the one asked for: %s', async (id, name) => {
+    fixed.workspaces = [HOME, project(), { ...project('Garden'), id: 'ws_2' }];
+    render(<WorkspacesPanel initialWorkspaceId={id} />);
+    expect(await screen.findAllByText(name)).toHaveLength(2);
+    expect(fixed.api.listDocuments.mock.calls).toEqual([[id]]);
   });
 
   it('opens the first project', async () => {
@@ -145,6 +161,51 @@ describe('WorkspacesPanel', () => {
     });
   });
 
+  // The drawer around the hub closes on an Escape that nobody took.
+  describe('Escape', () => {
+    const Drawer = ({ onClose }: { onClose: () => void }) => {
+      useEscapeToClose(onClose);
+      return <WorkspacesPanel />;
+    };
+
+    it.each([
+      ['a new project', 'New', () => screen.queryByPlaceholderText('Project name…')],
+      ['the name', 'Rename project', () => screen.queryByRole('button', { name: 'Save name' })],
+      ['the description', 'Add a description…', () => screen.queryByPlaceholderText('What is this project about?')],
+      ['a new document', 'New document', () => screen.queryByPlaceholderText('notes.md')],
+      ["a file's name", 'Rename notes.md', () => screen.queryByRole('textbox', { name: 'File name' })],
+    ])('cancels %s and leaves the hub open', async (_, opener, form) => {
+      fixed.documents = [file()];
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      render(<Drawer onClose={onClose} />);
+      await screen.findByText('notes.md');
+      await user.click(screen.getByRole('button', { name: opener }));
+      expect(form()).toBeInTheDocument();
+      await user.keyboard('Draft{Escape}');
+      expect(form()).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      await user.keyboard('{Escape}');  // nothing left to cancel
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['New', 'Create project'], ['New document', 'Create'],
+    ])('does so from the button of the form too: %s', async (opener, submit) => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      render(<Drawer onClose={onClose} />);
+      await screen.findByText('No files yet.');
+      await user.click(screen.getByRole('button', { name: opener }));
+      await user.keyboard('Draft');
+      await user.tab();
+      expect(screen.getByRole('button', { name: submit })).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('button', { name: submit })).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+  });
+
   describe('the way to the chat', () => {
     const pages: string[] = [];
     const onNavigate = (e: Event) => { pages.push((e as CustomEvent<string>).detail); };
@@ -197,9 +258,10 @@ describe('WorkspacesPanel', () => {
       return ['Rename notes.md', 'Remove notes.md', 'Remove from project'].map(name => screen.getByRole('button', { name }));
     };
 
-    it('show on hover and while the row has the focus', async () => {
+    it('show on hover and while the keyboard is in the row, not after a click', async () => {
       for (const button of await buttons()) {
-        expect(button).toHaveClass('opacity-0', 'group-hover:opacity-100', 'group-focus-within:opacity-100', 'focus-visible:opacity-100');
+        expect(button).toHaveClass('opacity-0', 'group-hover:opacity-100', 'group-has-[:focus-visible]:opacity-100', 'focus-visible:opacity-100');
+        expect(button.className).not.toContain('focus-within');
         expect(button.closest('li')).toHaveClass('group');
       }
     });
@@ -215,7 +277,7 @@ describe('WorkspacesPanel', () => {
       render(<WorkspacesPanel />);
       await screen.findByText('No files yet.');
       const input = document.querySelector<HTMLInputElement>('input[type=file]')!;
-      expect(input.accept).toBe(UPLOAD_ACCEPT);
+      expect(input.accept).toBe('');  // the server decides, and may take more than usual
       fixed.api.listWorkspaces.mockClear();
       fixed.api.listDocuments.mockClear();
       await act(async () => { fireEvent.change(input, { target: { files: names.map(name => new File(['x'], name)) } }); });
@@ -223,28 +285,44 @@ describe('WorkspacesPanel', () => {
       expect(fixed.api.listDocuments).toHaveBeenCalledWith('ws_1');
     };
 
-    it('goes on after a file that fails, refreshes, and says which failed and why', async () => {
+    const refusal = (message: string, status: number) => ({ message, status, kind: 'server' });
+    const UNSUPPORTED = refusal(
+      `file type not supported (allowed: ${UPLOAD_EXTENSIONS.join(', ')})`, 415);
+    const TOO_LARGE = refusal('file is 60000000 bytes; per-file limit is 52428800', 413);
+    const said = () => fixed.notify.notify.mock.calls.map(([{ title, message }]) => [title, message]);
+
+    it('goes on after a file that fails, refreshes, and says how many failed and why', async () => {
       fixed.api.uploadDocument.mockImplementation(async (_: string, { name }: File) => {
-        if (name === 'big.md') throw new Error('file is too large');
-        if (name.endsWith('.exe')) throw new Error('file type not supported');
+        if (name === 'big.md') throw TOO_LARGE;
+        if (name === 'a.exe') throw UNSUPPORTED;
         return {};
       });
-      await upload('a.exe', 'b.md', 'big.md', 'c.exe', 'd.md');
-      expect(fixed.api.uploadDocument.mock.calls.map(([, { name }]) => name)).toEqual(['a.exe', 'b.md', 'big.md', 'c.exe', 'd.md']);
-      expect(fixed.notify.notify.mock.calls).toEqual([[{
-        kind: 'error', title: '3 of 5 files not uploaded',
-        message: 'a.exe, c.exe: file type not supported · big.md: file is too large',
-      }]]);
+      await upload('a.exe', 'big.md', 'c.md');
+      expect(fixed.api.uploadDocument.mock.calls.map(([, { name }]) => name)).toEqual(['a.exe', 'big.md', 'c.md']);
+      expect(said()).toEqual([[
+        '2 of 3 files not uploaded',
+        'file type not supported · file is 60000000 bytes; per-file limit is 52428800',
+      ]]);
     });
 
     it('refreshes when the only file fails, and is silent when none does', async () => {
-      fixed.api.uploadDocument.mockRejectedValueOnce(new Error('file is empty'));
-      await upload('a.md');
-      expect(fixed.notify.notify).toHaveBeenCalledWith({ kind: 'error', title: 'Upload failed', message: 'a.md: file is empty' });
+      fixed.api.uploadDocument.mockRejectedValueOnce(UNSUPPORTED);
+      await upload('a.exe');
+      expect(said()).toEqual([['Upload failed', 'file type not supported']]);
       cleanup();
       fixed.notify.notify.mockClear();
       await upload('a.md', 'b.md');
-      expect(fixed.notify.notify).not.toHaveBeenCalled();
+      expect(said()).toEqual([]);
+    });
+
+    it('names a reason once, cuts a long one, and stops at three', async () => {
+      const reasons = [UNSUPPORTED, UNSUPPORTED, refusal('x'.repeat(200), 500), TOO_LARGE, refusal('file is empty', 415), refusal('gone', 404)];
+      for (const reason of reasons) fixed.api.uploadDocument.mockRejectedValueOnce(reason);
+      await upload('1', '2', '3', '4', '5', '6');
+      expect(said()).toEqual([[
+        '6 of 6 files not uploaded',
+        `file type not supported · ${'x'.repeat(89)}… · file is 60000000 bytes; per-file limit is 52428800 · and 2 more`,
+      ]]);
     });
   });
 
