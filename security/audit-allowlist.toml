@@ -129,21 +129,22 @@ review_by = 2027-01-31
 ecosystem = "crates"
 package = "zbus"
 ids = ["RUSTSEC-2026-0724", "GHSA-pw6x-mf6v-82h4", "RUSTSEC-2026-0740",
-       "GHSA-v9rf-3vmw-55xv"]
+       "GHSA-v9rf-3vmw-55xv", "RUSTSEC-2026-0752", "GHSA-jpqc-cvpm-8cx4"]
 projects = ["desktop"]
 reason = """
 A single D-Bus message can make the receiving connection stop reading or end,
-cause a panic, or use up memory (Linux only). zbus comes from
-tauri-plugin-opener, which connects to the bus only to show a file in the file
-manager (reveal_item_in_dir.rs), with a connection made for that one call.
-Nothing in AgX calls it: it opens links (openUrl in
-client/src/platform/opener.tauri.ts). 5.19.2, released on 2026-12-29, has all
-the fixes, and the plugin takes it (^5.9). We take it once it is five days old,
-by choice, and the weekly check of January 4 asks for it: `cargo update -p zbus
---precise 5.19.2` in client/src-tauri, as Dependabot raises direct dependencies
-only. Clears when the lock has it.
+cause a panic, or use up memory; separately, a deadlock can stop a service from
+answering calls (Linux only). zbus comes from tauri-plugin-opener, which
+connects to the bus only to show a file in the file manager
+(reveal_item_in_dir.rs), with a connection made for that one call; it offers no
+service. Nothing in AgX calls it: it opens links (openUrl in
+client/src/platform/opener.tauri.ts). 5.19.3, released on 2026-12-31, has all
+the fixes in the 5 line, and the plugin takes it (^5.9). We take it once it is
+five days old, by choice, which it is from 2027-01-05 23:03 UTC: `cargo update
+-p zbus --precise 5.19.3` in client/src-tauri, as Dependabot raises direct
+dependencies only. Clears when the lock has it.
 """
-review_by = 2027-01-03
+review_by = 2027-01-06
 
 [[advisory]]
 ecosystem = "crates"
@@ -154,7 +155,7 @@ reason = """
 Data from a D-Bus message can use up memory while it is read, or cause a panic
 when it is converted.
 zvariant is the data format of zbus and is in the lock only through it, so the
-zbus entry above holds for it as well. Fixed in 5.15.2, which zbus 5.19.2
+zbus entry above holds for it as well. Fixed in 5.15.2, which zbus 5.19.3
 requires: both leave together.
 """
-review_by = 2027-01-03
+review_by = 2027-01-06
