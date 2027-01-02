@@ -227,7 +227,7 @@ old exports through the **same** backfill function (one mapping, two callers).
 
 v0.21.30 shipped the token-budgeted assembler — but it fit **only the transcript** and kept
 every SYSTEM block by fiat, while the preamble kept growing (checkpoints, scratchpad, summary,
-memory bundle, participants, key procedures, budget header, soon the workspace manifest). When
+memory bundle, participants, key procedures, budget header, later the workspace manifest). When
 sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`agent/context_ledger.py`).
 
 - ✅ The assembler is now a **ledger**: each contributor registers a `LedgerBlock(priority,
@@ -244,8 +244,8 @@ sidecars grew, the transcript silently shrank. **v0.21.90 lands the ledger** (`a
   from the key facts at the query; the allocator reads the configurable `context.verbatim_budget_ratio`
   (no hardcoded "70%" in the path).
 - ⏭ **Follow-ups:** migrate `agent/core.py` + `alloy/executor.py` to native ledger blocks (they keep
-  the wrapper for now); build the **workspace manifest** (Todo §⭐ Workspaces) *as a ledger block from
-  day one*; surface the allocation report as a real Context Inspector view.
+  the wrapper for now); ~~build the **workspace manifest** as a ledger block~~ (shipped v0.21.104,
+  `workspace_manifest`, priority 85); surface the allocation report as a real Context Inspector view.
 
 ---
 
