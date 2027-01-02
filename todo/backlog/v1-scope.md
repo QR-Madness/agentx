@@ -1,12 +1,14 @@
-# V2 Scope — Core, Adopt, Freeze, Cut
+# V1 Scope — Core, Adopt, Freeze, Cut
 
 > Part of the AgentX TODO — index: [Todo.md](../../Todo.md)
 
 ---
 
+V1 is version 1.0.0. Documents written before 2027-01-01 call this release V2.
+
 ### The call
 
-**Direction set 2026-12-22.** V2 is the release where AgentX gets narrower. It is the target of the
+**Direction set 2026-12-22.** V1 is the release where AgentX gets narrower. It is the target of the
 memory store consolidation ([memory-store-consolidation.md](memory-store-consolidation.md)) and of
 the interface work, with developer experience included. Before it ships, the platform stops
 maintaining its own version of what a standard already does well, and spends that effort on the two
