@@ -270,6 +270,13 @@ describe('WorkspacesPanel', () => {
       fixed.mobile = true;
       for (const button of await buttons()) expect(button).not.toHaveClass('opacity-0');
     });
+
+    it("follow the same rule for a project's delete button in the list", async () => {
+      render(<WorkspacesPanel initialWorkspaceId="ws_1" />);
+      const button = await screen.findByRole('button', { name: 'Delete Field study' });
+      expect(button).toHaveClass('opacity-0', 'group-hover:opacity-100', 'group-has-[:focus-visible]:opacity-100', 'focus-visible:opacity-100');
+      expect(button.parentElement).toHaveClass('group');
+    });
   });
 
   describe('uploading', () => {

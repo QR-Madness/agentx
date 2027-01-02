@@ -608,7 +608,8 @@ export function WorkspacesPanel({
                   {/* Full-width hit target; the title gets the whole rail width
                       and only truncates on genuinely long names. The delete
                       button floats over the trailing edge, revealed on hover
-                      (always visible on touch, where there's no hover).
+                      and while the keyboard is in the row (always visible on
+                      touch, where there's no hover).
                       A bare button centres its parts side by side (base.css),
                       so the column is set here, as on the file rows. */}
                   <button
@@ -630,7 +631,7 @@ export function WorkspacesPanel({
                     aria-label={`Delete ${ws.name}`}
                     size="xs"
                     tone="danger"
-                    className={`absolute right-1.5 top-1.5 ${isMobile ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
+                    className={`absolute right-1.5 top-1.5 ${rowAction}`}
                     onClick={() => void deleteWorkspace(ws)}
                   >
                     <Trash2 size={14} />
