@@ -224,6 +224,7 @@ export const DIRECTION: DirectionColumn[] = [
       'Layered memory — 4 types, 5-technique recall, per-agent self-knowledge, background consolidation',
       'Agent Teams — lead + specialist delegation, @-mention routing, per-agent tool isolation',
       'Ambassador — a parallel briefer with two-way voice (TTS + STT)',
+      'Projects — files, instructions, conversations and a memory channel in one place; agents search the files and cite them',
     ],
   },
   {
@@ -240,7 +241,6 @@ export const DIRECTION: DirectionColumn[] = [
     title: 'Next',
     items: [
       'Memory hardening — event-sourced write path, bitemporal facts, a capability registry',
-      'File Workspaces & Document RAG — hand agents a corpus, not just memory + web',
       'Settings Advisor + Manifest — a self-tuning control plane',
       'Factory canvas — a visual multi-agent workflow editor',
     ],

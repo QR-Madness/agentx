@@ -99,7 +99,7 @@ per-workspace quota (`SUM(size_bytes)`) checks → typed `WorkspaceError` (415/4
 `workspace_views.py` (`/api/workspaces*`). **Retrieval (Slice 2, v0.21.104)** — two-tier (`retrieval.py`): `search_manifest` (catalog: filename/tag/summary
 ILIKE → the right *file*) and `query_chunks` (semantic: embed query → pgvector cosine `<=>` over
 `document_chunks` → the right *passage*), plus `read_document` (paginated). Surfaced to the model as three
-internal tools (`mcp/internal_tools.py` `@register_tool`: `workspace_search`/`document_query`/`read_document`,
+internal tools (`mcp/internal_tools.py` `@register_tool`: `project_search`/`document_query`/`read_document`,
 in `RETRIEVAL_TOOL_NAMES` so they bypass size-gating), scoped to the turn's workspace via
 `InternalToolContext.workspace_id` (set in the chat-stream view from the request's `workspace_id`). A
 `document_query` hit auto-emits a passive `source_type="doc"` citation (`streaming/exhibits.py::citation_exhibit_from_document_query`

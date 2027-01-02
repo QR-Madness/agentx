@@ -3014,6 +3014,14 @@ paths:
                 properties:
                   workspace:
                     $ref: '#/components/schemas/Workspace'
+        '400':
+          description: >-
+            The body is not a JSON object, `name` is empty, `description` or `instructions` is
+            over its limit, or a field has a value it does not accept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           $ref: '#/components/responses/NotFound'
     delete:

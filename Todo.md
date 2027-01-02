@@ -56,9 +56,9 @@ Two pull requests written in parallel claim the same number, and the later one t
 | File | Contents |
 |------|----------|
 | [foundation.md](todo/backlog/foundation.md) | The real next-session priority order |
-| [v2-scope.md](todo/backlog/v2-scope.md) | ⭐ V2 scope — core, adopt, freeze, cut: what the platform keeps building and what it hands to a standard (direction set 2026-12-22) |
+| [v1-scope.md](todo/backlog/v1-scope.md) | ⭐ V1 scope — core, adopt, freeze, cut: what the platform keeps building and what it hands to a standard (direction set 2026-12-22) |
 | [cognitive-os.md](todo/backlog/cognitive-os.md) | Cognitive OS — the north-star map (abstractive; pillars cross-reference the concrete tracks) |
-| [workspaces.md](todo/backlog/workspaces.md) | ⭐ File Workspaces & Document RAG |
+| [workspaces.md](todo/backlog/workspaces.md) | ⭐ Projects (File Workspaces & Document RAG) — shipped; what is still open |
 | [memory-recall.md](todo/backlog/memory-recall.md) | ⭐ Active Memory Recall (3 tiers) · pairs with `Memory-Roadmap.md` |
 | [memory-store-consolidation.md](todo/backlog/memory-store-consolidation.md) | ⭐ Memory store consolidation — Neo4j → PostgreSQL (**ratified 2026-11-12**, ADR-21; a hard cut, ADR-22; **cut 2026-12-24**, v0.21.340: PostgreSQL is the only memory store; what is left is follow-up work) |
 | [procedural.md](todo/backlog/procedural.md) | ⭐ Procedural Memory (encode → replay → activate) · pairs with `Memory-Roadmap.md` |

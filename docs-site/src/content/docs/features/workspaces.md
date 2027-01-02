@@ -37,8 +37,9 @@ A conversation stays in its project until you remove it. Inside a project, the a
   and `read_document`;
 - **writes documents into the project:** notes, plans, reports, or "memory files" it keeps
   current across conversations (`create_document`, `update_document`). They're indexed like any
-  upload. This is on by default, and the `workspace_agent_write_tools` setting turns it off.
-  Agents write Markdown and plain text only;
+  upload. This is on by default. The app has no control for it: to turn it off, set
+  `"workspace_agent_write_tools": false` in `data/memory_settings.json` on the server. Agents
+  write Markdown and plain text only;
 - **cites** the documents it used, in the conversation's **Sources** panel;
 - **remembers in the project's channel:** what it learns goes to the project's
   [memory channel](memory.md#channels--projects), and recall still draws on your global memory.
