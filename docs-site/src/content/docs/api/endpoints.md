@@ -860,11 +860,12 @@ GET    /api/workspaces/{workspace_id}/shell/container          # container backe
 POST   /api/workspaces/{workspace_id}/shell/container/{action} # action ∈ start|stop|reset|remove
 ```
 
-`description` is capped at 500 chars and `instructions` at 8000 (`400` beyond). Membership
-`PUT` returns `400` for a non-UUID conversation id or for `ws_home` (the reserved personal
-Home space is not a project); `DELETE` returns `404` if the conversation isn't linked to
-that workspace. Conversation rows from `/api/conversations` carry a `workspace_id` field
-(null when the conversation is in no project).
+`description` is capped at 500 chars and `instructions` at 8000. The workspace `PATCH` returns
+`400` beyond those limits, and also for a body that is not a JSON object, an empty `name`, or a
+value that a field does not accept. Membership `PUT` returns `400` for a non-UUID conversation
+id or for `ws_home` (the reserved personal Home space is not a project); `DELETE` returns `404`
+if the conversation isn't linked to that workspace. Conversation rows from `/api/conversations`
+carry a `workspace_id` field (null when the conversation is in no project).
 
 **Response (manifest list):**
 ```json

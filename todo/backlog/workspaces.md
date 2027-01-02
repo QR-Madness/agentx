@@ -4,7 +4,7 @@
 
 ---
 
-### ⭐ Workspaces & Document RAG (major foundation gap)
+### ⭐ Workspaces & Document RAG (shipped as Projects)
 
 > **Slices 1–2 shipped (v0.21.103–104)** — Slice 1: backend foundation
 > (`workspaces`/`documents`/`document_chunks` schema via Alembic `0002`, content-addressed blob store,
@@ -32,8 +32,8 @@
 > profile; opt-out `memory.project_channels`), agent-facing **project terminology** (manifest
 > block + tool descriptions), and a startup **ingestion sweep** for `pending` docs stranded by
 > restarts (plus sliced background-timeout embedding + `/reingest`, v0.21.149). **Projects
-> follow-ups:** default agent profile per project; client Memory drawer renders `_project_*`
-> channels with the project's name; multi-workspace projects; project archives/templates.
+> follow-ups:** default agent profile per project; multi-workspace projects; project
+> archives/templates.
 >
 > ⭐ **Agent-writable project documents + project prompting — shipped v0.21.161.**
 > `create_document`/`update_document` internal tools + `POST/PUT …/documents/text` endpoints
@@ -44,8 +44,8 @@
 > `project_identity` ledger block (prio 90; empty projects announce themselves), and the
 > model-visible rename finished — **`workspace_search` → `project_search`** with `_TOOL_ALIASES`
 > (legacy name + `_internal.workspace_search` profile entries keep working). Client preview/edit
-> = Slice C (v0.21.162). **Write-path follow-ups:** document rename endpoint; lightweight doc
-> version history (content-addressing makes retained shas cheap); agent-generated PDFs (fpdf2 +
+> = Slice C (v0.21.162). **Write-path follow-ups:** lightweight doc version
+> history (content-addressing makes retained shas cheap); agent-generated PDFs (fpdf2 +
 > markdown) if client-side export proves insufficient; skip Haiku re-enrich on near-identical
 > edit-saves; **Google Drive import (long-term)** — seam is the source-agnostic
 > `service.upload_document(filename, content_type, raw)`; a future `kit/workspaces/imports/gdrive.py`
@@ -53,52 +53,57 @@
 > does NOT support RFC 7591 dynamic registration — use pre-registered client credentials).
 >
 > ⭐ **Agent shells spawn *inside* the workspace — shipped v0.21.108** (`kit/shell/`): opt-in
-> (`shell.enabled`), bubblewrap-jailed `run_command` + path-jailed `write_file`/`read_file`/`list_files`,
+> per project, bubblewrap-jailed `run_command` + path-jailed `write_file`/`read_file`/`list_files`,
 > with the workspace materialized into a per-conversation work dir as the CWD (network off, FS jailed, env
 > scrubbed). See Development-Notes → "Agent Shells". **Shell follow-ups:** sync agent edits back into the
-> workspace; client Settings toggle + per-agent "Allow shell" checkbox + terminal-style rendering;
+> workspace; per-agent "Allow shell" checkbox + terminal-style rendering;
 > seccomp/egress allow-list; per-command confirmation. **Workspace follow-ups:** code-aware/AST chunking,
 > folder/repo ingestion, `web_crawl → workspace`, cross-workspace search, Alloy-team shared workspaces,
 > sha256 snapshots/restore.
 
-> Confirmed absent: no upload endpoint, no file/document store, no workspace, no ingestion. Agents can
-> RAG over their *learned memory* (PostgreSQL + pgvector) and the *web* (Tavily), but a user can't hand them
-> a PDF / codebase / folder of docs. **Retrieval is trivial on our stack** (reuse chunker + embeddings
-> + pgvector) — the real design is the **pattern**: a persistent *workspace* with a searchable
-> **manifest**, and conversation→workspace tagging that **injects the file list** so the agent is
-> *aware* of its corpus (a mini data-warehouse) rather than blindly semantic-searching a blob.
+> **The pattern behind it:** a persistent *workspace* with a searchable **manifest**, and a
+> conversation→workspace link that **injects the file list**, so the agent is *aware* of its corpus (a
+> mini data-warehouse) rather than blindly semantic-searching a blob.
 
-- [ ] **Workspace as a first-class entity** — a named, persistent container of files + metadata (CRUD,
-      like agent profiles), **not** per-conversation. A **conversation is tagged to a workspace** (a
-      field on the conversation/session); attach/switch is a UI action. (A workspace can later be shared
-      by an Alloy team as a common knowledge base.)
-- [ ] **Workspace manifest (the catalog / "data-warehouse index")** — per file `{filename, type, size,
-      auto-generated tags, short summary}`, kept queryable. Retrieval is **two-tier**: (1) **manifest
-      search** by filename/tag/summary → the right *file*; (2) **semantic chunk search** → the right
-      *passage*. Mirrors the shipped `tool_output_section` (list → fetch) + `tool_output_query`
-      (semantic) pattern, just persisted.
-- [ ] **Manifest injected into context (stably)** — the tagged workspace's **file list** rides the
-      Slice-6 `assemble_ledger` preamble as a **stable** system block (names + tags only, bounded;
-      aligns with the "stable core, minimal transient" principle), so the agent always knows *what it
-      has* before retrieving. This awareness is what makes it a workspace, not just a vector store.
-- [ ] **Ingestion (reuse, don't rebuild)** — parse (pdf/text/md/code) → **chunk**
-      (`agent/tool_output_chunker.py`) → **auto-tag + summarize** (reuse the extraction/LLM infra) →
-      **embed** (`kit/agent_memory/embedding_queue.py` + provider) → **pgvector** (`document_chunks`) +
-      a manifest row. Upload endpoint (multipart) + durable file store + composer drop-zone + Workspace drawer.
-- [ ] **Retrieval tools + citations** — `workspace_search` (manifest: name/tag), `document_query`
-      (semantic chunks), `read_document` (paginated) — registered like the existing stored-output tools;
-      hits auto-capture a `citation` exhibit (`source_type: "doc"`) → the conversation **Bibliography**.
-- [ ] **Storage backend + quota (Docker)** — **three-store separation** (don't put bytes in Postgres):
-      **(1) bytes → a blob store**, content-addressed by **sha256** (free dedup + integrity) — local
-      disk at `${AGENTX_DB_DIR:-./data}/workspaces/{workspace_id}/{sha256}` for dev (matches the
-      PG/Redis bind-mount pattern), swappable for a **MinIO (S3-compatible) container in
-      `docker-compose`** on the production / multi-cluster path (Phase 17 `prod:*`/`cluster:*`).
-      **(2) manifest/metadata → Postgres** (`workspaces` + `documents`: `filename, content_type,
-      size_bytes, sha256, storage_key, tags[], summary, status`). **(3) vectors → Postgres + pgvector**
-      (`document_chunks`, `vector(N)` with an ivfflat index). Join
-      key = `document.id`/`storage_key`. **Per-workspace + per-user quotas** enforced at upload
-      (`SUM(size_bytes)` vs a configurable byte budget; reject + notify), plus per-file size/type
-      allow-lists. Wire into `task db:init` (create the dir) + `db:status`.
+#### Shipped
+
+- [x] **Workspace as a first-class entity** — a named, persistent container of files + metadata (CRUD),
+      **not** per-conversation. A conversation belongs to at most one project
+      (`workspace_conversations`); attaching and switching are UI actions.
+- [x] **Workspace manifest (the catalog / "data-warehouse index")** — per file `{filename, type, size,
+      auto-generated tags, short summary}`, kept queryable. Retrieval is **two-tier** (`retrieval.py`):
+      (1) **manifest search** by filename/tag/summary → the right *file*; (2) **semantic chunk search**
+      → the right *passage*.
+- [x] **Manifest injected into context (stably)** — the project's **file list** rides the ledger as a
+      **stable** block (names, tags and short summaries, bounded), so the agent always knows *what it
+      has* before retrieving.
+- [x] **Ingestion** — multipart upload → parse (pdf/text/md/code) → **chunk** → **embed** → **pgvector**
+      (`document_chunks`), then **auto-tag + summarize** into the manifest row. Files are added in the
+      Projects hub, or from a chat through the Relay.
+- [x] **Retrieval tools + citations** — `project_search` (manifest), `document_query` (semantic chunks),
+      `read_document` (paginated); a `document_query` hit auto-captures a `citation` exhibit
+      (`source_type: "doc"`) → the conversation's **Sources**.
+- [x] **Storage + quota** — **three-store separation** (no bytes in Postgres): **(1) bytes → a blob
+      store** on local disk, content-addressed by **sha256** (dedup + integrity), at
+      `${AGENTX_DB_DIR:-./data}/workspaces/{workspace_id}/{sha256}`; **(2) manifest/metadata →
+      Postgres** (`workspaces` + `documents`); **(3) vectors → Postgres + pgvector**
+      (`document_chunks`, ivfflat index). A per-workspace byte quota, a per-file size limit and a
+      file-type allow-list are enforced at upload.
+- [x] **Follow-ups that have landed** — the Memory drawer names a project's channel after the project
+      (`Project: <name>`); documents can be renamed (`PATCH …/documents/{id}`, the hub and the
+      `rename_document` tool); "Allow shell" is a switch on each project in the hub.
+
+#### Still open
+
+- [ ] **Drop zone in the chat composer** — files reach a chat through the Relay's file picker today; the
+      Projects hub has the only document drop target.
+- [ ] **S3-compatible blob store** — e.g. a **MinIO** container in `docker-compose` on the production /
+      multi-cluster path (Phase 17 `prod:*`/`cluster:*`). Callers only see an opaque `storage_key`, so
+      the store can be swapped behind `storage.py`.
+- [ ] **Per-user quotas** — the byte budget is per workspace only.
+- [ ] **`workspaces` in `task db:init` and `db:status`** — the directory is created on the first upload
+      instead, and `db:status` lists containers only.
+- [ ] **A project shared by an Agent Team** as a common knowledge base.
 - [ ] *(later)* code-aware/AST chunking, folder/repo ingestion, `web_crawl` → workspace (crawl a site
       *into* a workspace), cross-workspace search.
 - [ ] *(future)* **Content-addressed store doubles as snapshots / restore points** — because blobs are

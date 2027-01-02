@@ -9,6 +9,7 @@ Where AgentX is and where it's headed — intentionally high-level. For per-rele
 - **Layered memory** — episodic / semantic / procedural / working, 5-technique recall, per-agent self-knowledge, background consolidation
 - **Agent Alloy** — supervisor + specialist delegation, @-mention routing, per-agent tool isolation
 - **Ambassador** — a parallel briefer that narrates a conversation by voice or text, without ever entering the transcript
+- **Projects** — files, instructions, conversations and a memory channel in one place; agents search the files and cite them
 
 ## Now
 
@@ -19,7 +20,6 @@ Where AgentX is and where it's headed — intentionally high-level. For per-rele
 ## Next
 
 - **Memory hardening** — event-sourced write path, bitemporal facts, a capability registry
-- **File Workspaces & Document RAG** — hand agents a corpus, not just memory + web
 - **Settings Advisor + Manifest** — a self-tuning control plane
 - **Organization canvas** — arrange the org chart and draw reporting lines directly on it
 

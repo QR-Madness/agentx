@@ -80,10 +80,9 @@
    `ContextManager.prepare_context`/`estimate_tokens`, and the stale `ContextConfig` fields (only
    `summary_model` remains).
 
-> ⭐ **Major missing capability — File Workspaces & Document RAG** (see section below). Slots near the
-> top once the chat-legibility slice lands: today agents can search learned *memory* + the *web* but
-> can't be handed a file/codebase/folder. Bigger build than 1–5 but capability-defining, and mostly
-> *reuse* — schedule it as its own slice.
+> ⭐ **File Workspaces & Document RAG — shipped as Projects** (v0.21.103 onward): beside learned
+> *memory* and the *web*, agents search, read and cite the files of a project. What is still open,
+> folder/repo ingestion included, is in [workspaces.md](workspaces.md).
 >
 > The **Settings Manifest** (keystone) is the bridge: foundational *and* the precondition for the
 > meta-layer — reasonable once the above land, since it directly cleans up settings + validation.
