@@ -24,7 +24,7 @@ from typing import Any
 
 from django.views.decorators.csrf import csrf_exempt
 
-from .kit.workspaces import repository, storage
+from .kit.workspaces import ingestion, repository, storage
 from .kit.workspaces.service import (
     WorkspaceError,
     create_text_document,
@@ -91,6 +91,7 @@ def _serialize_document(doc: dict[str, Any]) -> dict[str, Any]:
         "summary": doc.get("summary") or "",
         "status": doc.get("status"),
         "error": doc.get("error"),
+        "stalled": ingestion.is_stalled(doc),
         "created_at": _iso(doc.get("created_at")),
         "updated_at": _iso(doc.get("updated_at")),
     }
@@ -340,19 +341,16 @@ def workspace_avatars_prune(request, workspace_id: str):
 @csrf_exempt
 @require_methods("POST")
 def workspace_document_reingest(request, workspace_id: str, document_id: str):
-    """Re-run ingestion for a document (typically after a `failed` — e.g. an
-    embedding timeout under load). Resets status to pending and re-fires the
+    """Re-run ingestion for a document that failed (e.g. an embedding timeout under
+    load) or stalled in `pending`. Resets status to pending and re-fires the
     background pipeline; the blob is already stored so no re-upload is needed."""
     doc = repository.get_document(document_id)
     if not doc or doc["workspace_id"] != workspace_id:
         return json_error("Document not found", status=404)
-    if doc.get("status") == "pending":
-        return json_success({"document": _serialize_document(doc)})  # already queued
-    from .kit.workspaces.ingestion import ingest_document_async
-    repository.set_document_status(document_id, "pending", None)
-    ingest_document_async(document_id)
+    queued = ingestion.requeue_document(document_id)
     refreshed = repository.get_document(document_id) or doc
-    return json_success({"document": _serialize_document(refreshed)}, status=202)
+    # 200: already queued or running, nothing was started.
+    return json_success({"document": _serialize_document(refreshed)}, status=202 if queued else 200)
 
 
 @csrf_exempt

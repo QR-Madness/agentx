@@ -327,7 +327,15 @@
   display: flex;
   align-items: center;
 }
-.history-section-row .history-section-toggle { flex: 1; min-width: 0; }
+.history-section-row .history-section-toggle { flex: 1; min-width: 0; justify-content: flex-start; }
+/* One line: a long name is cut, and the icons and the count keep their width. */
+.history-section-row .history-section-toggle > :is(svg, .history-section-count) { flex: none; }
+.history-section-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .history-section-action {
   opacity: 0;
   margin-right: 0.5rem;

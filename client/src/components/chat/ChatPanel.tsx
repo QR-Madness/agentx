@@ -25,7 +25,7 @@ import {
   Map as MapIcon,
   ImagePlus,
 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api, UPLOAD_ACCEPT } from '../../lib/api';
 import { contextChipState, seedContextInfo, seedModelId } from '../../lib/contextChip';
 import { modelShortLabel } from '../../lib/modelLabel';
 import {
@@ -1365,7 +1365,7 @@ export function ChatPanel() {
           {attachedWorkspaceId && (
             <WorkspaceBadge
               workspaceId={attachedWorkspaceId}
-              onOpen={() => openModal(SURFACES.workspaces)}
+              onOpen={() => openModal({ ...SURFACES.workspaces, props: { initialWorkspaceId: attachedWorkspaceId } })}
             />
           )}
           {traceRun && (
@@ -1681,7 +1681,7 @@ export function ChatPanel() {
           <input
             ref={docInputRef}
             type="file"
-            accept=".pdf,.txt,.md,.markdown,.csv,.json,.log,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.go,.rs,.java,.c,.cc,.cpp,.h,.hpp,.sh,.rb,.php,.sql,text/*,application/pdf"
+            accept={UPLOAD_ACCEPT}
             multiple
             hidden
             onChange={(e) => {
@@ -1737,7 +1737,7 @@ export function ChatPanel() {
             uploadingAudio={uploadingAudio > 0}
             recordingVoice={recording}
             audioEnabled={audioEnabled}
-            onOpenProject={() => openModal(SURFACES.workspaces)}
+            onOpenProject={() => openModal({ ...SURFACES.workspaces, props: { initialWorkspaceId: projectId } })}
             projectName={projectName}
             hasProject={!!projectId}
             onAutoTitle={handleAutoTitle}

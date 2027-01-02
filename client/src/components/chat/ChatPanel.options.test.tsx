@@ -53,6 +53,7 @@ vi.mock('../../lib/api', async (original) => {
   const real = await original<{ api: object }>();
   return { ...real, api: {
     ...real.api,
+    getWorkspace: async (id: string) => ({ workspace: { id, name: 'Field study' } }),
     getConfig: async () => ({ preferences: m.store.preferences }), getContextLimits: async () => null,
     listModels: async () => ({ models: [{ id: 'openai:gpt-other', name: 'Other', provider: 'openai' }] }),
     listProviders: async () => ({ providers: [] }), listBackgroundChats: async () => ({ jobs: [] }), listChatRuns: async () => ({ runs: [] }),
@@ -65,6 +66,9 @@ vi.mock('./CheckpointsBadge', () => ({ CheckpointsBadge: () => null }));
 vi.mock('./ConversationStateBadge', () => ({ ConversationStateBadge: () => null }));
 vi.mock('./MessageBubble', () => ({ MessageBubble: () => null }));
 import { ChatPanel } from './ChatPanel';
+import { UPLOAD_ACCEPT } from '../../lib/api';
+import { patchMeta } from '../../lib/conversationMeta';
+import { SURFACES } from '../../lib/surfaces';
 
 const settled = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
 const start = async (tab: object = {}, agent: object = {}) => {
@@ -168,6 +172,51 @@ describe('the options of a chat', () => {
     expect(m.store.tab.modelOverride).toBe('openai:gpt-other');
     expect(panel()).toBeNull();
     expect(options).toHaveFocus();
+  });
+});
+
+describe('the project of a chat', () => {
+  const openModal = vi.fn();
+  beforeEach(() => {
+    Element.prototype.scrollTo = m.nothing as never;
+    Element.prototype.scrollIntoView = m.nothing;
+    openModal.mockClear();
+    m.stable.modal = { openModal };
+    m.store.tab = { id: 't1', title: 'Moral luck', sessionId: null, messages: [] };
+  });
+  afterEach(() => { cleanup(); patchMeta('t1', { workspaceId: undefined }); m.stable.modal = { openModal: m.nothing }; });
+  const openRelay = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Open Relay menu' }));
+    await settled();
+  };
+  const hubOn = (initialWorkspaceId?: string) => [[{ ...SURFACES.workspaces, props: { initialWorkspaceId } }]];
+
+  it('is where its badge and the Relay open the hub', async () => {
+    patchMeta('t1', { workspaceId: 'ws_7' });
+    render(<ChatPanel />);
+    await settled();
+    await userEvent.click(screen.getByTitle(/^Project: Field study/));
+    expect(openModal.mock.calls).toEqual(hubOn('ws_7'));
+    openModal.mockClear();
+    await openRelay();
+    await userEvent.click(screen.getByText('Project', { exact: true }));
+    expect(openModal.mock.calls).toEqual(hubOn('ws_7'));
+  });
+
+  it('is none in a new chat: the hub opens as it is', async () => {
+    render(<ChatPanel />);
+    await settled();
+    await openRelay();
+    await userEvent.click(screen.getByText('Browse or attach a project'));
+    expect(openModal.mock.calls).toEqual(hubOn(undefined));
+  });
+
+  it('takes the files the server takes', async () => {
+    render(<ChatPanel />);
+    await settled();
+    const accepted = [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].map(input => input.accept);
+    expect(accepted).toContain(UPLOAD_ACCEPT);
+    expect(accepted.join()).not.toMatch(/\.(xml|cc|hpp|rb|php)\b/);
   });
 });
 

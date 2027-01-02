@@ -851,7 +851,7 @@ GET    /api/workspaces/{workspace_id}/documents/{document_id}
 PATCH  /api/workspaces/{workspace_id}/documents/{document_id}       # { name } → rename base name (keeps folder + ext; doc_id unchanged); 409 on collision
 DELETE /api/workspaces/{workspace_id}/documents/{document_id}
 GET    /api/workspaces/{workspace_id}/documents/{document_id}/raw   # serve blob bytes (e.g. generated avatars)
-POST   /api/workspaces/{workspace_id}/documents/{document_id}/reingest  # retry ingestion (blob reused) → 202
+POST   /api/workspaces/{workspace_id}/documents/{document_id}/reingest  # retry a failed or stalled ingestion (blob reused) → 202; 200 = already under way
 POST   /api/workspaces/{workspace_id}/avatars/prune                 # delete `avatars/` files no agent profile references → { deleted[], count }
 GET    /api/workspaces/{workspace_id}/conversations                 # the project's conversations (same shape as /api/conversations)
 PUT    /api/workspaces/{workspace_id}/conversations/{conversation_id}    # add to project (upsert — moves from any other project)
@@ -871,9 +871,13 @@ that workspace. Conversation rows from `/api/conversations` carry a `workspace_i
 { "documents": [ {
   "id": "doc_…", "filename": "report.pdf", "content_type": "application/pdf",
   "size_bytes": 174892, "sha256": "…", "tags": ["…"], "summary": "…",
-  "status": "ready", "error": null, "created_at": "…", "updated_at": "…"
+  "status": "ready", "error": null, "stalled": false, "created_at": "…", "updated_at": "…"
 } ] }
 ```
+
+`stalled` is true when a document has been `pending` for more than ten minutes and the server is
+not working on it (after a restart, for example). Such a document can be re-ingested like a
+`failed` one; a document that is merely waiting its turn can not.
 
 Upload errors: `415` unsupported file type, `413` per-file size limit or workspace quota
 exceeded. Supported v1 types: PDF + text/markdown/code.

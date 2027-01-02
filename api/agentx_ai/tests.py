@@ -23577,6 +23577,179 @@ class WorkspaceTextEndpointTest(TestCase):
         self.assertEqual(resp.status_code, 415)
 
 
+class UploadTypesInClientTest(TestCase):
+    """The client offers exactly the file types the server takes.
+
+    Both file inputs (the composer's and the Projects hub's) use ``UPLOAD_EXTENSIONS`` of
+    ``client/src/lib/api/workspaces.ts``. This test reads that file.
+    """
+
+    def test_the_client_mirrors_the_servers_list(self):
+        from pathlib import Path
+
+        from agentx_ai.kit.agent_memory.config import Settings
+
+        source = Path(__file__).resolve().parents[2] / "client/src/lib/api/workspaces.ts"
+        declared = re.search(
+            r"export const UPLOAD_EXTENSIONS = \[(.*?)\]", source.read_text(encoding="utf-8"), re.DOTALL
+        )
+        assert declared is not None, "UPLOAD_EXTENSIONS is no longer in client/src/lib/api/workspaces.ts"
+        client = re.findall(r"'([^']+)'", declared.group(1))
+        # The shipped default, not the running settings: an .env may change those.
+        server = Settings.model_fields["workspace_allowed_extensions"].default
+        self.assertEqual(
+            sorted(client), sorted(server),
+            "UPLOAD_EXTENSIONS (client/src/lib/api/workspaces.ts) and "
+            "workspace_allowed_extensions (kit/agent_memory/config.py) must be the same list.",
+        )
+
+
+@override_settings(AGENTX_AUTH_ENABLED=False)
+class WorkspaceReingestTest(TestCase):
+    """A document that failed or stalled is ingested again; one at work is left alone."""
+
+    def setUp(self) -> None:
+        from agentx_ai.kit.workspaces import ingestion
+        self.ingestion = ingestion
+        self.addCleanup(ingestion._in_progress.clear)
+
+    def _doc(self, minutes: float = 30, **over):
+        from datetime import UTC, datetime, timedelta
+        return {"id": "doc_1", "workspace_id": "ws_1", "filename": "a.md", "status": "pending",
+                "updated_at": datetime.now(UTC) - timedelta(minutes=minutes), **over}
+
+    def test_stalled_is_old_pending_and_not_in_progress(self):
+        stalled = self.ingestion.is_stalled
+        self.assertTrue(stalled(self._doc(minutes=11)))
+        self.assertFalse(stalled(self._doc(minutes=9)))
+        self.assertFalse(stalled(self._doc(status="failed")))
+        self.assertFalse(stalled(self._doc(updated_at=None)))
+        self.ingestion._begin("doc_1")  # waits behind other documents, however long
+        self.assertFalse(stalled(self._doc(minutes=300)))
+        self.ingestion._end("doc_1")
+        self.assertTrue(stalled(self._doc(minutes=300)))
+
+    def _requeue(self, claimed: bool):
+        """(result, the claim's arguments, threads started)"""
+        with patch.object(self.ingestion.repository, "claim_for_ingestion", return_value=claimed) as claim, \
+             patch.object(self.ingestion.threading, "Thread") as thread:
+            result = self.ingestion.requeue_document("doc_1")
+        return result, claim.call_args.args, thread.call_count
+
+    def test_requeue_starts_one_run_and_only_when_it_gets_the_document(self):
+        self.assertEqual(self._requeue(False), (False, ("doc_1", 600.0), 0))
+        self.assertEqual(dict(self.ingestion._in_progress), {})
+        self.assertEqual(self._requeue(True), (True, ("doc_1", 600.0), 1))
+        self.assertEqual(dict(self.ingestion._in_progress), {"doc_1": 1})
+        # Under way now: a pending document is out of reach, however old its row is.
+        self.assertEqual(self._requeue(False), (False, ("doc_1", None), 0))
+        self.assertEqual(dict(self.ingestion._in_progress), {"doc_1": 1})
+
+    def test_requeue_lets_go_when_the_database_fails(self):
+        with patch.object(self.ingestion.repository, "claim_for_ingestion", side_effect=OSError), \
+             self.assertRaises(OSError):
+            self.ingestion.requeue_document("doc_1")
+        self.assertEqual(dict(self.ingestion._in_progress), {})
+
+    def test_an_ingestion_is_in_progress_from_its_request_to_its_end(self):
+        import threading
+        go = threading.Event()
+        ended = threading.Event()
+        end = self.ingestion._end
+
+        def ending(document_id):
+            end(document_id)
+            ended.set()
+
+        def broken(_):
+            go.wait(5)
+            raise OSError("the database went away")
+
+        with patch.object(self.ingestion, "ingest_document", side_effect=broken), \
+             patch.object(self.ingestion, "_end", side_effect=ending), \
+             patch("threading.excepthook"):
+            self.ingestion.ingest_document_async("doc_1")
+            self.assertEqual(dict(self.ingestion._in_progress), {"doc_1": 1})
+            go.set()
+            self.assertTrue(ended.wait(5))
+        self.assertEqual(dict(self.ingestion._in_progress), {})
+
+    def test_the_sweep_holds_what_it_found_and_skips_what_is_under_way(self):
+        seen = []
+
+        def ingest(document_id):
+            seen.append((document_id, sorted(self.ingestion._in_progress)))
+            return {"status": "ready"}
+
+        self.ingestion._begin("b")  # an upload's own ingestion
+        with patch.object(self.ingestion.repository, "pending_document_ids", return_value=["a", "b", "c"]), \
+             patch.object(self.ingestion, "ingest_document", side_effect=ingest):
+            result = self.ingestion.ingest_pending_documents()
+        self.assertEqual(seen, [("a", ["a", "b", "c"]), ("c", ["a", "b", "c"])])
+        self.assertEqual(result["processed"], 2)
+        self.assertEqual(dict(self.ingestion._in_progress), {"b": 1})
+
+    def test_endpoint_says_whether_it_started_anything(self):
+        from agentx_ai import workspace_views as views
+        url = "/api/workspaces/ws_1/documents/doc_1/reingest"
+        for queued, status in ((True, 202), (False, 200)):
+            with patch.object(views.repository, "get_document", return_value=self._doc()), \
+                 patch.object(views.ingestion, "requeue_document", return_value=queued) as requeue:
+                resp = self.client.post(url)
+            self.assertEqual(resp.status_code, status)
+            self.assertIs(resp.json()["document"]["stalled"], True)
+            requeue.assert_called_once_with("doc_1")
+        with patch.object(views.repository, "get_document", return_value=self._doc(workspace_id="ws_2")), \
+             patch.object(views.ingestion, "requeue_document") as requeue:
+            self.assertEqual(self.client.post(url).status_code, 404)
+        requeue.assert_not_called()
+
+    def test_claim_and_chunks_against_postgres(self):
+        from agentx_ai.kit.agent_memory.connections import PostgresConnection, get_postgres_session
+        if PostgresConnection.health_check().get("status") != "healthy":
+            self.skipTest("Postgres unavailable")
+        from sqlalchemy import text
+
+        from agentx_ai.kit.workspaces import repository
+
+        ws = repository.create_workspace(name="unit-test-reingest")
+        try:
+            doc_id = repository.create_document(
+                workspace_id=ws["id"], filename="a.md", content_type="text/markdown",
+                size_bytes=1, sha256="0" * 64, storage_key="unit-test/none",
+            )["id"]
+
+            def age():
+                with get_postgres_session() as s:
+                    s.execute(
+                        text("UPDATE documents SET updated_at = NOW() - INTERVAL '1 hour' WHERE id = :id"),
+                        {"id": doc_id},
+                    )
+                    s.commit()
+
+            self.assertFalse(repository.claim_for_ingestion(doc_id, 600.0))  # fresh
+            age()
+            self.assertTrue(self.ingestion.is_stalled(repository.get_document(doc_id) or {}))
+            self.assertFalse(repository.claim_for_ingestion(doc_id, None))  # under way here
+            self.assertTrue(repository.claim_for_ingestion(doc_id, 600.0))
+            self.assertFalse(repository.claim_for_ingestion(doc_id, 600.0))  # the second request
+            repository.set_document_status(doc_id, "failed", "a reason")
+            self.assertTrue(repository.claim_for_ingestion(doc_id, None))
+            doc = repository.get_document(doc_id) or {}
+            self.assertEqual((doc["status"], doc["error"]), ("pending", None))
+
+            vector = [0.0] * 1024
+            for _ in range(2):
+                repository.replace_chunks(doc_id, ws["id"], [(0, "one", vector), (1, "two", vector)])
+            with get_postgres_session() as s:
+                count = s.execute(
+                    text("SELECT COUNT(*) FROM document_chunks WHERE document_id = :id"), {"id": doc_id}
+                ).scalar()
+            self.assertEqual(count, 2)
+        finally:
+            repository.delete_workspace(ws["id"])
+
+
 class ProjectPromptingTest(TestCase):
     """Slice B: the `project-collaboration` builtin layer, the always-on project
     identity block, and the workspace_search → project_search rename/alias."""

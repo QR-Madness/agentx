@@ -14,7 +14,10 @@ import {
   Check, ChevronLeft, FilePlus2, FileText, FolderKanban, Home, Link2, Link2Off, Loader2, MessageSquare,
   MessageSquarePlus, Pencil, Plus, RotateCcw, Terminal, Trash2, Upload, X,
 } from 'lucide-react';
-import { api, toApiError, type ConversationSummary, type Workspace, type WorkspaceDocument } from '../../lib/api';
+import {
+  api, apiErrorMessage, toApiError, UPLOAD_ACCEPT,
+  type ConversationSummary, type Workspace, type WorkspaceDocument,
+} from '../../lib/api';
 import { useNotify } from '../../contexts/NotificationContext';
 import { useConversation } from '../../contexts/ConversationContext';
 import { useAgentProfile } from '../../contexts/AgentProfileContext';
@@ -74,6 +77,11 @@ function groupDocuments(documents: WorkspaceDocument[]): DocGroup[] {
     }));
 }
 
+/** The hub lives outside the page layout, which listens for this to switch pages. */
+function showChatPage(): void {
+  window.dispatchEvent(new CustomEvent('agentx:navigate', { detail: 'agentx' }));
+}
+
 const WHAT_A_PROJECT_IS = 'A project keeps files, instructions and conversations together.';
 
 export function WorkspacesPanel({
@@ -96,6 +104,8 @@ export function WorkspacesPanel({
   const [selectedId, setSelectedId] = useState<string | null>(initialWorkspaceId ?? null);
   const [documents, setDocuments] = useState<WorkspaceDocument[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  // All of the project's conversations; the server sends at most the latest 100.
+  const [conversationTotal, setConversationTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -135,10 +145,12 @@ export function WorkspacesPanel({
 
   const refreshConversations = useCallback(async (workspaceId: string) => {
     try {
-      const { conversations } = await api.listWorkspaceConversations(workspaceId);
+      const { conversations, total } = await api.listWorkspaceConversations(workspaceId);
       setConversations(conversations);
+      setConversationTotal(total);
     } catch {
       setConversations([]);  // older server without membership — degrade quietly
+      setConversationTotal(0);
     }
   }, []);
 
@@ -314,6 +326,7 @@ export function WorkspacesPanel({
     // Pre-session attach: rides tab.id meta until the first message lands a
     // session id (setSessionId migrates the meta; the server records membership).
     patchMeta(tab.id, { workspaceId: selected.id });
+    showChatPage();
     onClose?.();
   }, [selected, isHome, addTab, onClose]);
 
@@ -326,6 +339,7 @@ export function WorkspacesPanel({
       notify.notifyError(err, 'Could not open conversation');
       return;
     }
+    showChatPage();
     onClose?.();
   }, [tabs, switchTab, restoreConversation, notify, onClose]);
 
@@ -343,17 +357,30 @@ export function WorkspacesPanel({
 
   const uploadFiles = useCallback(async (files: FileList | File[]) => {
     if (!selectedId) return;
+    const picked = Array.from(files);
+    const failed = new Map<string, string[]>();  // the reason, and the files it stopped
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
-        await api.uploadDocument(selectedId, file);
+      for (const file of picked) {
+        try {
+          await api.uploadDocument(selectedId, file);
+        } catch (err) {
+          const reason = apiErrorMessage(err);
+          failed.set(reason, [...(failed.get(reason) ?? []), file.name]);
+        }
       }
       await refreshDocuments(selectedId);
       await refreshWorkspaces();  // refresh used_bytes / count
-    } catch (err) {
-      notify.notifyError(err, 'Upload failed');
     } finally {
       setUploading(false);
+    }
+    if (failed.size > 0) {
+      const count = [...failed.values()].flat().length;
+      notify.notify({
+        kind: 'error',
+        title: picked.length === 1 ? 'Upload failed' : `${count} of ${picked.length} files not uploaded`,
+        message: [...failed].map(([reason, names]) => `${names.join(', ')}: ${reason}`).join(' · '),
+      });
     }
   }, [selectedId, notify, refreshDocuments, refreshWorkspaces]);
 
@@ -477,6 +504,11 @@ export function WorkspacesPanel({
   const projects = useMemo(() => workspaces.filter(w => w.id !== HOME_ID), [workspaces]);
   const homeWs = useMemo(() => workspaces.find(w => w.id === HOME_ID) ?? null, [workspaces]);
 
+  // A row's buttons: on hover, while anything in the row has the focus, and always on a phone.
+  const rowAction = isMobile
+    ? ''
+    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100';
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface-base text-fg">
       <header className="flex items-center justify-between border-b border-line px-4 py-3">
@@ -548,13 +580,16 @@ export function WorkspacesPanel({
                   {/* Full-width hit target; the title gets the whole rail width
                       and only truncates on genuinely long names. The delete
                       button floats over the trailing edge, revealed on hover
-                      (always visible on touch, where there's no hover). */}
+                      (always visible on touch, where there's no hover).
+                      A bare button centres its parts side by side (base.css),
+                      so the column is set here, as on the file rows. */}
                   <button
                     onClick={() => setSelectedId(ws.id)}
-                    className="w-full min-w-0 bg-transparent px-2.5 py-2 pr-9 text-left"
+                    title={ws.name}
+                    className="flex w-full min-w-0 flex-col items-start gap-0 bg-transparent px-2.5 py-2 pr-9 text-left"
                   >
-                    <span className="flex items-center gap-1.5">
-                      <span className={`truncate font-medium ${ws.id === selectedId ? 'text-accent' : 'text-fg'}`}>
+                    <span className="flex w-full min-w-0 items-center gap-1.5">
+                      <span className={`min-w-0 truncate font-medium ${ws.id === selectedId ? 'text-accent' : 'text-fg'}`}>
                         {ws.name}
                       </span>
                       {ws.id === attachedId && <Link2 size={12} className="shrink-0 text-accent" />}
@@ -629,22 +664,31 @@ export function WorkspacesPanel({
                   {renaming ? (
                     <form
                       onSubmit={e => { e.preventDefault(); void renameWorkspace(); }}
+                      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setRenaming(false); }}
+                      onKeyDown={e => {
+                        if (e.key !== 'Escape') return;
+                        e.preventDefault();  // handled: the hub itself stays open
+                        setRenaming(false);
+                      }}
                       className="flex min-w-0 items-center gap-1"
                     >
                       <Input
                         autoFocus value={draftName}
                         onChange={e => setDraftName(e.target.value)}
-                        onBlur={() => setRenaming(false)}
-                        onKeyDown={e => { if (e.key === 'Escape') setRenaming(false); }}
                         className="ax-field--sm"
                       />
-                      <IconButton type="submit" aria-label="Save name" size="sm" tone="accent">
+                      {/* WebKit gives a pressed button no focus, so the blur would not
+                          say where it went: the press leaves the focus in the input. */}
+                      <IconButton
+                        type="submit" aria-label="Save name" size="sm" tone="accent"
+                        onMouseDown={e => e.preventDefault()}
+                      >
                         <Check size={15} />
                       </IconButton>
                     </form>
                   ) : (
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="min-w-0 truncate text-lg font-semibold tracking-tight">{selected.name}</span>
+                      <span className="min-w-0 truncate text-lg font-semibold tracking-tight" title={selected.name}>{selected.name}</span>
                       <IconButton
                         aria-label="Rename project"
                         size="xs"
@@ -788,7 +832,7 @@ export function WorkspacesPanel({
                   <span><span className="font-medium text-accent">Click to upload</span> a file, or drop it here</span>
                   <span className="text-2xs uppercase tracking-caps">PDF · text · markdown · code</span>
                   <input
-                    ref={fileInputRef} type="file" multiple className="hidden"
+                    ref={fileInputRef} type="file" accept={UPLOAD_ACCEPT} multiple className="hidden"
                     onChange={e => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = ''; }}
                   />
                 </button>
@@ -906,13 +950,13 @@ export function WorkspacesPanel({
                                   aria-label={`Rename ${doc.filename}`}
                                   title="Rename"
                                   size="xs"
-                                  className="opacity-0 group-hover:opacity-100"
+                                  className={rowAction}
                                   onClick={() => { setRenameDraft(leafName(doc.filename, group.folder)); setRenamingId(doc.id); }}
                                 >
                                   <Pencil size={13} />
                                 </IconButton>
                               )}
-                              {doc.status === 'failed' && (
+                              {(doc.status === 'failed' || doc.stalled) && (
                                 <IconButton
                                   aria-label={`Retry ingesting ${doc.filename}`}
                                   title="Retry ingestion"
@@ -927,7 +971,7 @@ export function WorkspacesPanel({
                                 aria-label={`Remove ${doc.filename}`}
                                 size="xs"
                                 tone="danger"
-                                className="opacity-0 group-hover:opacity-100"
+                                className={rowAction}
                                 onClick={() => void deleteDocument(doc)}
                               >
                                 <Trash2 size={14} />
@@ -946,7 +990,11 @@ export function WorkspacesPanel({
                     <div className="mb-1.5 flex items-center justify-between px-0.5">
                       <span className="text-2xs font-semibold uppercase tracking-caps text-fg-muted">
                         Conversations
-                        <span className="ml-1.5 font-mono font-normal">{conversations.length}</span>
+                        <span className="ml-1.5 font-mono font-normal">
+                          {conversationTotal > conversations.length
+                            ? `${conversations.length.toLocaleString()} of ${conversationTotal.toLocaleString()}`
+                            : conversations.length}
+                        </span>
                       </span>
                       <Button variant="ghost" size="sm" className="text-accent" onClick={newChatInProject}>
                         <MessageSquarePlus size={13} /> New chat in this project
@@ -966,9 +1014,10 @@ export function WorkspacesPanel({
                             <MessageSquare size={14} className="shrink-0 text-fg-muted" />
                             <button
                               onClick={() => void openConversation(conv)}
-                              className="min-w-0 flex-1 bg-transparent text-left"
+                              title={getDisplayTitle(conv.conversation_id, conv.title)}
+                              className="flex min-w-0 flex-1 flex-col items-start gap-0 bg-transparent text-left"
                             >
-                              <span className="block truncate text-sm">
+                              <span className="block w-full truncate text-sm">
                                 {getDisplayTitle(conv.conversation_id, conv.title)}
                               </span>
                               <span className="block font-mono text-2xs text-fg-muted">
@@ -980,7 +1029,7 @@ export function WorkspacesPanel({
                               title="Remove from project (keeps the conversation)"
                               size="xs"
                               tone="danger"
-                              className="opacity-0 group-hover:opacity-100"
+                              className={rowAction}
                               onClick={() => void removeConversation(conv)}
                             >
                               <X size={13} />
