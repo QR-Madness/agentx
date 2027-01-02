@@ -4,7 +4,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,6 +22,7 @@ const m = vi.hoisted(() => {
   };
   return {
     ...store, store, patch, known,
+    createWorkspace: vi.fn(async () => ({ workspace: { id: 'ws_new' } })), uploadDocument: vi.fn(async () => ({})),
     agents: { activeProfile: ada as object, profiles: [ada, bo], getAgentName: () => 'Ada', getProfileById: () => null },
     stream: {
       state: { phase: 'idle', liveContent: '', activeDelegations: new Map(), activity: null },
@@ -53,6 +54,8 @@ vi.mock('../../lib/api', async (original) => {
   const real = await original<{ api: object }>();
   return { ...real, api: {
     ...real.api,
+    createWorkspace: m.createWorkspace, uploadDocument: m.uploadDocument,
+    getWorkspace: async (id: string) => ({ workspace: { id, name: 'Field study' } }),
     getConfig: async () => ({ preferences: m.store.preferences }), getContextLimits: async () => null,
     listModels: async () => ({ models: [{ id: 'openai:gpt-other', name: 'Other', provider: 'openai' }] }),
     listProviders: async () => ({ providers: [] }), listBackgroundChats: async () => ({ jobs: [] }), listChatRuns: async () => ({ runs: [] }),
@@ -65,6 +68,9 @@ vi.mock('./CheckpointsBadge', () => ({ CheckpointsBadge: () => null }));
 vi.mock('./ConversationStateBadge', () => ({ ConversationStateBadge: () => null }));
 vi.mock('./MessageBubble', () => ({ MessageBubble: () => null }));
 import { ChatPanel } from './ChatPanel';
+import { UPLOAD_ACCEPT } from '../../lib/api';
+import { patchMeta } from '../../lib/conversationMeta';
+import { SURFACES } from '../../lib/surfaces';
 
 const settled = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
 const start = async (tab: object = {}, agent: object = {}) => {
@@ -168,6 +174,71 @@ describe('the options of a chat', () => {
     expect(m.store.tab.modelOverride).toBe('openai:gpt-other');
     expect(panel()).toBeNull();
     expect(options).toHaveFocus();
+  });
+});
+
+describe('the project of a chat', () => {
+  const openModal = vi.fn();
+  beforeEach(() => {
+    Element.prototype.scrollTo = m.nothing as never;
+    Element.prototype.scrollIntoView = m.nothing;
+    openModal.mockClear();
+    m.stable.modal = { openModal };
+    m.store.tab = { id: 't1', title: 'Moral luck', sessionId: null, messages: [] };
+  });
+  afterEach(() => { cleanup(); patchMeta('t1', { workspaceId: undefined }); m.stable.modal = { openModal: m.nothing }; });
+  const openRelay = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Open Relay menu' }));
+    await settled();
+  };
+  const hubOn = (initialWorkspaceId?: string) => [[{ ...SURFACES.workspaces, props: { initialWorkspaceId } }]];
+
+  it('is where its badge and the Relay open the hub', async () => {
+    patchMeta('t1', { workspaceId: 'ws_7' });
+    render(<ChatPanel />);
+    await settled();
+    await userEvent.click(screen.getByTitle(/^Project: Field study/));
+    expect(openModal.mock.calls).toEqual(hubOn('ws_7'));
+    openModal.mockClear();
+    await openRelay();
+    await userEvent.click(screen.getByText('Project', { exact: true }));
+    expect(openModal.mock.calls).toEqual(hubOn('ws_7'));
+  });
+
+  it('is none in a new chat: the hub opens as it is', async () => {
+    render(<ChatPanel />);
+    await settled();
+    await openRelay();
+    await userEvent.click(screen.getByText('Browse or attach a project'));
+    expect(openModal.mock.calls).toEqual(hubOn(undefined));
+  });
+
+  // jsdom has no picker. The stand-in does what a browser may do: clearing the input empties the
+  // very list that the change event handed out.
+  it('gets the files picked before it existed', async () => {
+    render(<ChatPanel />);
+    await settled();
+    const input = [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].find(i => i.accept === UPLOAD_ACCEPT)!;
+    const list = [new File(['x'], 'a.md'), new File(['y'], 'b.md')];
+    Object.defineProperties(input, {
+      files: { value: list },
+      value: { get: () => '', set: () => { list.length = 0; } },
+    });
+    fireEvent.change(input);
+    expect(list).toEqual([]);
+    await waitFor(() => expect(m.uploadDocument).toHaveBeenCalledTimes(2));
+    expect(m.createWorkspace).toHaveBeenCalledTimes(1);
+    expect((m.uploadDocument.mock.calls as unknown as [string, File][]).map(([id, { name }]) => [id, name]))
+      .toEqual([['ws_new', 'a.md'], ['ws_new', 'b.md']]);
+  });
+
+  it('takes the files the server takes', async () => {
+    render(<ChatPanel />);
+    await settled();
+    const accepted = [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].map(input => input.accept);
+    expect(accepted).toContain(UPLOAD_ACCEPT);
+    expect(UPLOAD_ACCEPT).toMatch(/^\.pdf,.*,\.text,text\/\*,application\/pdf$/);
+    expect(accepted.join()).not.toMatch(/\.(xml|cc|hpp|rb|php)\b/);
   });
 });
 

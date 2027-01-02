@@ -55,6 +55,19 @@ export interface WorkspacePatch {
   instructions?: string;
 }
 
+/** The file types a project takes, for the composer's picker. The hub's picker offers every
+ * file, since an installation may take more. The server decides (`workspace_allowed_extensions`);
+ * this list mirrors its default, and a server test fails when the two differ. */
+export const UPLOAD_EXTENSIONS = [
+  'pdf', 'txt', 'md', 'markdown', 'rst', 'csv', 'json', 'yaml', 'yml',
+  'py', 'js', 'ts', 'tsx', 'jsx', 'go', 'rs', 'java', 'c', 'h', 'cpp',
+  'sh', 'sql', 'html', 'css', 'toml', 'ini', 'log', 'text',
+] as const;
+
+/** `UPLOAD_EXTENSIONS` as a file input's `accept`. The two general types are for phones, whose
+ * pickers grey out an extension they do not know. */
+export const UPLOAD_ACCEPT = [...UPLOAD_EXTENSIONS.map(ext => `.${ext}`), 'text/*', 'application/pdf'].join(',');
+
 /** Ingestion status of an uploaded document. */
 export type WorkspaceDocumentStatus = 'pending' | 'ready' | 'failed';
 
@@ -70,6 +83,8 @@ export interface WorkspaceDocument {
   summary: string;
   status: WorkspaceDocumentStatus;
   error: string | null;
+  /** Pending for long with nothing working on it: it can be retried. Absent on older servers. */
+  stalled?: boolean;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -174,7 +189,7 @@ export const workspacesApi = {
     });
   },
 
-  /** Re-run ingestion for a document (e.g. after a failed embedding under load). */
+  /** Re-run ingestion for a document that failed or stalled. */
   async reingestDocument(
     workspaceId: string,
     documentId: string,

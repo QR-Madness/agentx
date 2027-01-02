@@ -134,8 +134,8 @@ export function ConversationList({ onActivated, autoFocusSearch = true }: Conver
           return (
             <div key={collapseKey}>
               <div className="history-section-row">
-                <button className="history-section-label history-section-toggle" onClick={() => c.toggleGroupCollapse(collapseKey)}>
-                  {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />} <FolderKanban size={11} /> {project.name} <span className="history-section-count">{project.items.length}</span>
+                <button className="history-section-label history-section-toggle" title={project.name} onClick={() => c.toggleGroupCollapse(collapseKey)}>
+                  {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />} <FolderKanban size={11} /> <span className="history-section-name">{project.name}</span> <span className="history-section-count">{project.items.length}</span>
                 </button>
                 <button
                   className="history-item-action history-section-action"

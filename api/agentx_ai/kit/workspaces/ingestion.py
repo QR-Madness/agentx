@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ...agent.tool_output_chunker import chunk_text
@@ -35,6 +37,39 @@ _ENRICH_INPUT_CHARS = 6000  # cap text sent to the summarizer
 _EMBED_SLICE_SIZE = 16
 _EMBED_SLICE_TIMEOUT_S = 600.0
 _EMBED_LOCK = threading.Lock()
+
+# A `pending` document can be retried once its row has not changed for this long AND this
+# process has no ingestion of it. Time alone would not do: behind a few large PDFs a document
+# waits longer than this for _EMBED_LOCK, and is not stuck.
+STALLED_AFTER = timedelta(minutes=10)
+# How many ingestions of each document this process has queued or running.
+_in_progress: Counter[str] = Counter()
+_in_progress_lock = threading.Lock()
+
+
+def _begin(document_id: str) -> bool:
+    """Count an ingestion in; pair with :func:`_end`. True when it is the document's only one."""
+    with _in_progress_lock:
+        _in_progress[document_id] += 1
+        return _in_progress[document_id] == 1
+
+
+def _end(document_id: str) -> None:
+    with _in_progress_lock:
+        _in_progress[document_id] -= 1
+        if _in_progress[document_id] <= 0:
+            del _in_progress[document_id]
+
+
+def is_stalled(doc: dict[str, Any]) -> bool:
+    """Whether a document has been ``pending`` for long with nothing here working on it."""
+    updated_at = doc.get("updated_at")
+    if doc.get("status") != "pending" or not isinstance(updated_at, datetime):
+        return False
+    with _in_progress_lock:
+        if doc["id"] in _in_progress:
+            return False
+    return datetime.now(UTC) - updated_at > STALLED_AFTER
 
 
 def ingest_document(document_id: str) -> dict[str, Any]:
@@ -112,16 +147,57 @@ def _superseded(document_id: str, started_sha256: str) -> bool:
 
 def ingest_document_async(document_id: str) -> None:
     """Fire-and-forget ingestion on a daemon thread (called from the upload view)."""
-    threading.Thread(
-        target=ingest_document, args=(document_id,), daemon=True,
-        name=f"ingest-{document_id}",
-    ).start()
+    _begin(document_id)
+    _start(document_id)
+
+
+def _start(document_id: str) -> None:
+    """Start the thread of an ingestion already counted in; it counts itself out."""
+    def run() -> None:
+        try:
+            ingest_document(document_id)
+        finally:
+            _end(document_id)
+
+    try:
+        threading.Thread(target=run, daemon=True, name=f"ingest-{document_id}").start()
+    except BaseException:
+        _end(document_id)
+        raise
+
+
+def requeue_document(document_id: str) -> bool:
+    """Ingest a document again on request. False when that is already under way.
+
+    A ``pending`` document is taken only when it has stalled (:func:`is_stalled`); the row
+    decides, so two requests at once start one ingestion.
+    """
+    alone = _begin(document_id)
+    try:
+        claimed = repository.claim_for_ingestion(
+            document_id, STALLED_AFTER.total_seconds() if alone else None
+        )
+    except BaseException:
+        _end(document_id)
+        raise
+    if not claimed:
+        _end(document_id)
+        return False
+    _start(document_id)
+    return True
 
 
 def ingest_pending_documents(limit: int = 25) -> dict[str, Any]:
     """Sweep documents stuck in ``pending`` (e.g. after a restart) and ingest them."""
-    ids = repository.pending_document_ids(limit=limit)
-    results = [ingest_document(doc_id) for doc_id in ids]
+    # All are counted in at once: those waiting their turn here are not stuck, and one that
+    # an upload or a retry is already ingesting is left to it.
+    found = repository.pending_document_ids(limit=limit)
+    mine = [(doc_id, _begin(doc_id)) for doc_id in found]
+    try:
+        results = [ingest_document(doc_id) for doc_id, alone in mine if alone]
+    finally:
+        for doc_id, _ in mine:
+            _end(doc_id)
     return {
         "processed": len(results),
         "ready": sum(1 for r in results if r.get("status") == "ready"),

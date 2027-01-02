@@ -456,6 +456,30 @@ def set_document_status(document_id: str, status: str, error: str | None = None)
         s.commit()
 
 
+def claim_for_ingestion(document_id: str, stalled_after_s: float | None) -> bool:
+    """Reset a document to ``pending`` for another ingestion. True for one caller only.
+
+    A document that is already ``pending`` is claimed only when its row has not changed for
+    ``stalled_after_s`` seconds (``None``: never). Claiming touches the row, so of two
+    requests at once the second finds it fresh and gets False.
+    """
+    with get_postgres_session() as s:
+        res = s.execute(
+            text(
+                """
+                UPDATE documents
+                SET status = 'pending', error = NULL, updated_at = NOW()
+                WHERE id = :id
+                  AND (status <> 'pending'
+                       OR updated_at < NOW() - make_interval(secs => CAST(:secs AS double precision)))
+                """
+            ),
+            {"id": document_id, "secs": stalled_after_s},
+        )
+        s.commit()
+        return getattr(res, "rowcount", 0) > 0
+
+
 def delete_document(document_id: str) -> str | None:
     """Delete a document (chunks cascade). Returns its ``storage_key`` for blob cleanup."""
     doc = get_document(document_id)
@@ -483,9 +507,11 @@ def replace_chunks(
 ) -> int:
     """Replace a document's chunks with ``(chunk_index, text, embedding)`` rows.
 
-    Idempotent for re-ingestion: clears existing chunks first.
+    Idempotent for re-ingestion: clears existing chunks first. The document's row is locked
+    for it, so two ingestions of one document follow each other and never add up their chunks.
     """
     with get_postgres_session() as s:
+        s.execute(text("SELECT id FROM documents WHERE id = :id FOR UPDATE"), {"id": document_id})
         s.execute(text("DELETE FROM document_chunks WHERE document_id = :id"), {"id": document_id})
         for idx, chunk_text, embedding in chunks:
             s.execute(

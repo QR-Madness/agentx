@@ -9,12 +9,15 @@
  * Polls while any document is still ingesting (pending).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Check, ChevronLeft, FilePlus2, FileText, FolderKanban, Home, Link2, Link2Off, Loader2, MessageSquare,
   MessageSquarePlus, Pencil, Plus, RotateCcw, Terminal, Trash2, Upload, X,
 } from 'lucide-react';
-import { api, toApiError, type ConversationSummary, type Workspace, type WorkspaceDocument } from '../../lib/api';
+import {
+  api, apiErrorMessage, toApiError,
+  type ConversationSummary, type Workspace, type WorkspaceDocument,
+} from '../../lib/api';
 import { useNotify } from '../../contexts/NotificationContext';
 import { useConversation } from '../../contexts/ConversationContext';
 import { useAgentProfile } from '../../contexts/AgentProfileContext';
@@ -74,6 +77,41 @@ function groupDocuments(documents: WorkspaceDocument[]): DocGroup[] {
     }));
 }
 
+/** The hub lives outside the page layout, which listens for this to switch pages. */
+function showChatPage(): void {
+  window.dispatchEvent(new CustomEvent('agentx:navigate', { detail: 'agentx' }));
+}
+
+/** Escape cancels a small form. It is marked as handled, so the hub around it stays open. */
+function onEscape(cancel: () => void) {
+  return (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    cancel();
+  };
+}
+
+const REASON_MAX = 90;
+const REASONS_SHOWN = 3;
+
+/** A long reason without its details in brackets (the server lists every type it takes), or cut. */
+function shortReason(reason: string): string {
+  if (reason.length <= REASON_MAX) return reason;
+  const details = reason.indexOf(' (');
+  if (details > 0 && details <= REASON_MAX) return reason.slice(0, details);
+  return `${reason.slice(0, REASON_MAX - 1).trimEnd()}…`;
+}
+
+/** What the user reads after an upload: how many files failed, and each reason once. */
+function uploadFailure(errors: unknown[], picked: number): { title: string; message: string } {
+  const reasons = [...new Set(errors.map(err => shortReason(apiErrorMessage(err))))];
+  const more = reasons.length - REASONS_SHOWN;
+  return {
+    title: picked === 1 ? 'Upload failed' : `${errors.length} of ${picked} files not uploaded`,
+    message: reasons.slice(0, REASONS_SHOWN).join(' · ') + (more > 0 ? ` · and ${more} more` : ''),
+  };
+}
+
 const WHAT_A_PROJECT_IS = 'A project keeps files, instructions and conversations together.';
 
 export function WorkspacesPanel({
@@ -96,6 +134,8 @@ export function WorkspacesPanel({
   const [selectedId, setSelectedId] = useState<string | null>(initialWorkspaceId ?? null);
   const [documents, setDocuments] = useState<WorkspaceDocument[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  // All of the project's conversations; the server sends at most the latest 100.
+  const [conversationTotal, setConversationTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -116,7 +156,10 @@ export function WorkspacesPanel({
       const { workspaces } = await api.listWorkspaces();
       setWorkspaces(workspaces);
       // The first project, never Home: without a project the page says what one is.
-      setSelectedId(prev => prev ?? workspaces.find(w => w.id !== HOME_ID)?.id ?? null);
+      // Also for a chat that still names a project which is gone.
+      setSelectedId(prev => (workspaces.some(w => w.id === prev)
+        ? prev
+        : workspaces.find(w => w.id !== HOME_ID)?.id ?? null));
     } catch (err) {
       notify.notifyError(err, 'Could not load projects');
     } finally {
@@ -135,22 +178,26 @@ export function WorkspacesPanel({
 
   const refreshConversations = useCallback(async (workspaceId: string) => {
     try {
-      const { conversations } = await api.listWorkspaceConversations(workspaceId);
+      const { conversations, total } = await api.listWorkspaceConversations(workspaceId);
       setConversations(conversations);
+      setConversationTotal(total);
     } catch {
       setConversations([]);  // older server without membership — degrade quietly
+      setConversationTotal(0);
     }
   }, []);
 
   useEffect(() => { void refreshWorkspaces(); }, [refreshWorkspaces]);
+  // Only for a project in the list: the id the hub was opened with may be gone.
+  const knownId = workspaces.some(w => w.id === selectedId) ? selectedId : null;
   useEffect(() => {
-    if (selectedId) void refreshDocuments(selectedId);
+    if (knownId) void refreshDocuments(knownId);
     else setDocuments([]);
-  }, [selectedId, refreshDocuments]);
+  }, [knownId, refreshDocuments]);
   useEffect(() => {
-    if (selectedId && selectedId !== HOME_ID) void refreshConversations(selectedId);
+    if (knownId && knownId !== HOME_ID) void refreshConversations(knownId);
     else setConversations([]);
-  }, [selectedId, refreshConversations]);
+  }, [knownId, refreshConversations]);
 
   // Poll while any document is still ingesting.
   useEffect(() => {
@@ -314,6 +361,7 @@ export function WorkspacesPanel({
     // Pre-session attach: rides tab.id meta until the first message lands a
     // session id (setSessionId migrates the meta; the server records membership).
     patchMeta(tab.id, { workspaceId: selected.id });
+    showChatPage();
     onClose?.();
   }, [selected, isHome, addTab, onClose]);
 
@@ -326,6 +374,7 @@ export function WorkspacesPanel({
       notify.notifyError(err, 'Could not open conversation');
       return;
     }
+    showChatPage();
     onClose?.();
   }, [tabs, switchTab, restoreConversation, notify, onClose]);
 
@@ -343,18 +392,23 @@ export function WorkspacesPanel({
 
   const uploadFiles = useCallback(async (files: FileList | File[]) => {
     if (!selectedId) return;
+    const picked = Array.from(files);
+    const errors: unknown[] = [];
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
-        await api.uploadDocument(selectedId, file);
+      for (const file of picked) {
+        try {
+          await api.uploadDocument(selectedId, file);
+        } catch (err) {
+          errors.push(err);
+        }
       }
       await refreshDocuments(selectedId);
       await refreshWorkspaces();  // refresh used_bytes / count
-    } catch (err) {
-      notify.notifyError(err, 'Upload failed');
     } finally {
       setUploading(false);
     }
+    if (errors.length > 0) notify.notify({ kind: 'error', ...uploadFailure(errors, picked.length) });
   }, [selectedId, notify, refreshDocuments, refreshWorkspaces]);
 
   const createTextDocument = useCallback(async () => {
@@ -477,6 +531,12 @@ export function WorkspacesPanel({
   const projects = useMemo(() => workspaces.filter(w => w.id !== HOME_ID), [workspaces]);
   const homeWs = useMemo(() => workspaces.find(w => w.id === HOME_ID) ?? null, [workspaces]);
 
+  // A row's buttons: on hover, while the keyboard is anywhere in the row, and always on a phone.
+  // Not for any focus: a click with the mouse leaves one behind, and the buttons would stay.
+  const rowAction = isMobile
+    ? ''
+    : 'opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 focus-visible:opacity-100';
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface-base text-fg">
       <header className="flex items-center justify-between border-b border-line px-4 py-3">
@@ -512,13 +572,13 @@ export function WorkspacesPanel({
           {creating && (
             <form
               onSubmit={e => { e.preventDefault(); void createWorkspace(); }}
+              onKeyDown={onEscape(() => { setCreating(false); setDraftName(''); })}
               className="mb-2 flex items-center gap-1"
             >
               <Input
                 autoFocus value={draftName} placeholder="Project name…"
                 onChange={e => setDraftName(e.target.value)}
                 onBlur={() => { if (!draftName.trim()) setCreating(false); }}
-                onKeyDown={e => { if (e.key === 'Escape') { setCreating(false); setDraftName(''); } }}
                 className="ax-field--sm"
               />
               <IconButton type="submit" aria-label="Create project" size="sm" tone="accent">
@@ -548,13 +608,17 @@ export function WorkspacesPanel({
                   {/* Full-width hit target; the title gets the whole rail width
                       and only truncates on genuinely long names. The delete
                       button floats over the trailing edge, revealed on hover
-                      (always visible on touch, where there's no hover). */}
+                      and while the keyboard is in the row (always visible on
+                      touch, where there's no hover).
+                      A bare button centres its parts side by side (base.css),
+                      so the column is set here, as on the file rows. */}
                   <button
                     onClick={() => setSelectedId(ws.id)}
-                    className="w-full min-w-0 bg-transparent px-2.5 py-2 pr-9 text-left"
+                    title={ws.name}
+                    className="flex w-full min-w-0 flex-col items-start gap-0 bg-transparent px-2.5 py-2 pr-9 text-left"
                   >
-                    <span className="flex items-center gap-1.5">
-                      <span className={`truncate font-medium ${ws.id === selectedId ? 'text-accent' : 'text-fg'}`}>
+                    <span className="flex w-full min-w-0 items-center gap-1.5">
+                      <span className={`min-w-0 truncate font-medium ${ws.id === selectedId ? 'text-accent' : 'text-fg'}`}>
                         {ws.name}
                       </span>
                       {ws.id === attachedId && <Link2 size={12} className="shrink-0 text-accent" />}
@@ -567,7 +631,7 @@ export function WorkspacesPanel({
                     aria-label={`Delete ${ws.name}`}
                     size="xs"
                     tone="danger"
-                    className={`absolute right-1.5 top-1.5 ${isMobile ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
+                    className={`absolute right-1.5 top-1.5 ${rowAction}`}
                     onClick={() => void deleteWorkspace(ws)}
                   >
                     <Trash2 size={14} />
@@ -629,22 +693,27 @@ export function WorkspacesPanel({
                   {renaming ? (
                     <form
                       onSubmit={e => { e.preventDefault(); void renameWorkspace(); }}
+                      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setRenaming(false); }}
+                      onKeyDown={onEscape(() => setRenaming(false))}
                       className="flex min-w-0 items-center gap-1"
                     >
                       <Input
                         autoFocus value={draftName}
                         onChange={e => setDraftName(e.target.value)}
-                        onBlur={() => setRenaming(false)}
-                        onKeyDown={e => { if (e.key === 'Escape') setRenaming(false); }}
                         className="ax-field--sm"
                       />
-                      <IconButton type="submit" aria-label="Save name" size="sm" tone="accent">
+                      {/* WebKit gives a pressed button no focus, so the blur would not
+                          say where it went: the press leaves the focus in the input. */}
+                      <IconButton
+                        type="submit" aria-label="Save name" size="sm" tone="accent"
+                        onMouseDown={e => e.preventDefault()}
+                      >
                         <Check size={15} />
                       </IconButton>
                     </form>
                   ) : (
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="min-w-0 truncate text-lg font-semibold tracking-tight">{selected.name}</span>
+                      <span className="min-w-0 truncate text-lg font-semibold tracking-tight" title={selected.name}>{selected.name}</span>
                       <IconButton
                         aria-label="Rename project"
                         size="xs"
@@ -664,7 +733,7 @@ export function WorkspacesPanel({
                         placeholder="What is this project about?"
                         onChange={e => setDescDraft(e.target.value)}
                         onBlur={() => void saveDescription()}
-                        onKeyDown={e => { if (e.key === 'Escape') setEditingDesc(false); }}
+                        onKeyDown={onEscape(() => setEditingDesc(false))}
                         className="ax-field--sm text-xs"
                       />
                     </form>
@@ -798,13 +867,13 @@ export function WorkspacesPanel({
                   {namingDoc ? (
                     <form
                       onSubmit={e => { e.preventDefault(); void createTextDocument(); }}
+                      onKeyDown={onEscape(() => { setNamingDoc(false); setDocNameDraft(''); })}
                       className="flex items-center gap-1.5"
                     >
                       <Input
                         autoFocus value={docNameDraft} placeholder="notes.md"
                         onChange={e => setDocNameDraft(e.target.value)}
                         onBlur={() => { if (!docNameDraft.trim()) setNamingDoc(false); }}
-                        onKeyDown={e => { if (e.key === 'Escape') { setNamingDoc(false); setDocNameDraft(''); } }}
                         className="ax-field--sm"
                       />
                       <Button type="submit" size="sm">Create</Button>
@@ -856,7 +925,7 @@ export function WorkspacesPanel({
                                   onBlur={() => void renameDoc(doc, group.folder)}
                                   onKeyDown={e => {
                                     if (e.key === 'Enter') { e.preventDefault(); void renameDoc(doc, group.folder); }
-                                    if (e.key === 'Escape') setRenamingId(null);
+                                    onEscape(() => setRenamingId(null))(e);
                                   }}
                                   className="ax-field--sm min-w-0 flex-1"
                                   aria-label="File name"
@@ -906,13 +975,13 @@ export function WorkspacesPanel({
                                   aria-label={`Rename ${doc.filename}`}
                                   title="Rename"
                                   size="xs"
-                                  className="opacity-0 group-hover:opacity-100"
+                                  className={rowAction}
                                   onClick={() => { setRenameDraft(leafName(doc.filename, group.folder)); setRenamingId(doc.id); }}
                                 >
                                   <Pencil size={13} />
                                 </IconButton>
                               )}
-                              {doc.status === 'failed' && (
+                              {(doc.status === 'failed' || doc.stalled) && (
                                 <IconButton
                                   aria-label={`Retry ingesting ${doc.filename}`}
                                   title="Retry ingestion"
@@ -927,7 +996,7 @@ export function WorkspacesPanel({
                                 aria-label={`Remove ${doc.filename}`}
                                 size="xs"
                                 tone="danger"
-                                className="opacity-0 group-hover:opacity-100"
+                                className={rowAction}
                                 onClick={() => void deleteDocument(doc)}
                               >
                                 <Trash2 size={14} />
@@ -946,7 +1015,11 @@ export function WorkspacesPanel({
                     <div className="mb-1.5 flex items-center justify-between px-0.5">
                       <span className="text-2xs font-semibold uppercase tracking-caps text-fg-muted">
                         Conversations
-                        <span className="ml-1.5 font-mono font-normal">{conversations.length}</span>
+                        <span className="ml-1.5 font-mono font-normal">
+                          {conversationTotal > conversations.length
+                            ? `${conversations.length.toLocaleString()} of ${conversationTotal.toLocaleString()}`
+                            : conversations.length}
+                        </span>
                       </span>
                       <Button variant="ghost" size="sm" className="text-accent" onClick={newChatInProject}>
                         <MessageSquarePlus size={13} /> New chat in this project
@@ -966,9 +1039,10 @@ export function WorkspacesPanel({
                             <MessageSquare size={14} className="shrink-0 text-fg-muted" />
                             <button
                               onClick={() => void openConversation(conv)}
-                              className="min-w-0 flex-1 bg-transparent text-left"
+                              title={getDisplayTitle(conv.conversation_id, conv.title)}
+                              className="flex min-w-0 flex-1 flex-col items-start gap-0 bg-transparent text-left"
                             >
-                              <span className="block truncate text-sm">
+                              <span className="block w-full truncate text-sm">
                                 {getDisplayTitle(conv.conversation_id, conv.title)}
                               </span>
                               <span className="block font-mono text-2xs text-fg-muted">
@@ -980,7 +1054,7 @@ export function WorkspacesPanel({
                               title="Remove from project (keeps the conversation)"
                               size="xs"
                               tone="danger"
-                              className="opacity-0 group-hover:opacity-100"
+                              className={rowAction}
                               onClick={() => void removeConversation(conv)}
                             >
                               <X size={13} />

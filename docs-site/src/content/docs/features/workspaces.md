@@ -98,7 +98,9 @@ graph LR
     S --> R
 ```
 
-A document moves `pending → ready` (or `failed`), with live status in the hub. Storage is split
+A document moves `pending → ready` (or `failed`), with live status in the hub. One that failed, or
+that has been waiting for more than ten minutes with nothing working on it, has a **Retry
+ingestion** button. Storage is split
 three ways: file **bytes** in a content-addressed blob store (deduplicated by sha256),
 **manifest** rows in PostgreSQL, and **chunk vectors** in pgvector. Retrieval runs in two tiers:
 the catalog search finds the right file by name, tag and summary, then the semantic search finds

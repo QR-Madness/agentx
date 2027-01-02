@@ -25,7 +25,7 @@ import {
   Map as MapIcon,
   ImagePlus,
 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api, UPLOAD_ACCEPT } from '../../lib/api';
 import { contextChipState, seedContextInfo, seedModelId } from '../../lib/contextChip';
 import { modelShortLabel } from '../../lib/modelLabel';
 import {
@@ -789,7 +789,9 @@ export function ChatPanel() {
   // One that only has media in Home isn't in one: the server doesn't record Home as a
   // conversation's place, so on another device its files would not be searched.
   const handlePickDocs = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !activeTab) return;
+    // A copy, taken now: the input is cleared as soon as this waits, and its list with it.
+    const picked = Array.from(files ?? []);
+    if (picked.length === 0 || !activeTab) return;
     const convKey = activeTab.sessionId ?? activeTab.id;
     setAttachingFile(true);
     try {
@@ -807,7 +809,7 @@ export function ChatPanel() {
         notifySuccess(`Created project “${name}” and added this conversation to it.`, 'Project');
       }
       let ok = 0;
-      for (const file of Array.from(files)) {
+      for (const file of picked) {
         try {
           await api.uploadDocument(workspaceId, file);
           ok += 1;
@@ -1365,7 +1367,7 @@ export function ChatPanel() {
           {attachedWorkspaceId && (
             <WorkspaceBadge
               workspaceId={attachedWorkspaceId}
-              onOpen={() => openModal(SURFACES.workspaces)}
+              onOpen={() => openModal({ ...SURFACES.workspaces, props: { initialWorkspaceId: attachedWorkspaceId } })}
             />
           )}
           {traceRun && (
@@ -1681,7 +1683,7 @@ export function ChatPanel() {
           <input
             ref={docInputRef}
             type="file"
-            accept=".pdf,.txt,.md,.markdown,.csv,.json,.log,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.go,.rs,.java,.c,.cc,.cpp,.h,.hpp,.sh,.rb,.php,.sql,text/*,application/pdf"
+            accept={UPLOAD_ACCEPT}
             multiple
             hidden
             onChange={(e) => {
@@ -1737,7 +1739,7 @@ export function ChatPanel() {
             uploadingAudio={uploadingAudio > 0}
             recordingVoice={recording}
             audioEnabled={audioEnabled}
-            onOpenProject={() => openModal(SURFACES.workspaces)}
+            onOpenProject={() => openModal({ ...SURFACES.workspaces, props: { initialWorkspaceId: projectId } })}
             projectName={projectName}
             hasProject={!!projectId}
             onAutoTitle={handleAutoTitle}

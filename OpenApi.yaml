@@ -3307,12 +3307,24 @@ paths:
     post:
       tags: [Workspaces]
       operationId: workspaceDocumentReingest
-      summary: Re-run ingestion for a document (e.g. after a failed embedding under load)
-      description: Resets the document to `pending` and re-fires the background pipeline; the stored blob is reused, no re-upload needed. Already-pending documents return 200 unchanged.
+      summary: Re-run ingestion for a document that failed or stalled
+      description: >-
+        Resets the document to `pending` and re-fires the background pipeline; the stored blob
+        is reused, no re-upload needed. A `pending` document is queued again only when it is
+        `stalled`; otherwise it returns 200 unchanged.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: '#/components/parameters/DocumentId'
       responses:
+        '200':
+          description: Already queued or running; nothing was started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document:
+                    $ref: '#/components/schemas/WorkspaceDocument'
         '202':
           description: Ingestion re-queued
           content:
@@ -7013,6 +7025,11 @@ components:
         error:
           type: string
           nullable: true
+        stalled:
+          type: boolean
+          description: >-
+            The document has been `pending` for more than ten minutes and the server is not
+            working on it, so it can be re-ingested.
         created_at:
           type: string
           format: date-time

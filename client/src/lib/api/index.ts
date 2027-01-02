@@ -95,6 +95,7 @@ export type {
   ContainerAction,
   ContainerStatus,
 } from './workspaces';
+export { UPLOAD_ACCEPT, UPLOAD_EXTENSIONS } from './workspaces';
 export * from './errors';
 export * from './version';
 export { setAuthRequired } from './core';
